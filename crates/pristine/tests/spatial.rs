@@ -248,3 +248,74 @@ fn standalone_geometry_signatures_enable_host_conversions() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn native_point_to_local_matches_lune_at_tile_seams() {
+    let source = r#"
+        pub fn native(p: CFrame, v: Vector3) -> Vector3 { Engine.nativePointToLocal(p, v) }
+        pub fn portable(p: CFrame, v: Vector3) -> Vector3 { Engine.pointToLocal(p, v) }
+        pub fn vector(x: number, y: number, z: number) -> Vector3 { Engine.vector(x, y, z) }
+        pub fn pose(v: Vector3, x: number, y: number, z: number) -> CFrame {
+            Engine.pose(v, x, y, z)
+        }
+        pub fn x(v: Vector3) -> number { Engine.x(v) }
+        pub fn y(v: Vector3) -> number { Engine.y(v) }
+        pub fn z(v: Vector3) -> number { Engine.z(v) }
+        pub fn ring(v: Vector3) -> int {
+            let x = Engine.x(v)
+            let z = Engine.z(v)
+            let ax = if x < 0 { -x } else { x }
+            let az = if z < 0 { -z } else { z }
+            let d = if ax > az { ax } else { az }
+            let r = floor[d / 200.0 + 0.5] ?? 3
+            if r > 3 { 3 } else { r }
+        }
+    "#;
+    let module = pristine::compile(source).unwrap();
+    let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    luau_analyze::check("native_seam", &code);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.luau"), code).unwrap();
+    fs::write(
+        dir.path().join("run.luau"),
+        include_str!("fixtures/spatial/native_seam.luau"),
+    )
+    .unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let output = Command::new(lune)
+        .current_dir(dir.path())
+        .args(["run", "run.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn lune_cli_constructs_native_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("geometry.pr");
+    fs::write(
+        &path,
+        "pub fn rounded() -> number {
+            let frame = Engine.pose(Engine.vector(0, 0, 0), 0, 0, 0)
+            let point = Engine.vector(16777217, 0, 0)
+            Engine.x(Engine.nativePointToLocal(frame, point))
+        }",
+    )
+    .unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .env("PRISTINE_LUNE", lune)
+        .arg("run")
+        .arg(path)
+        .args(["rounded", "--backend", "lune"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"16777216\n");
+}

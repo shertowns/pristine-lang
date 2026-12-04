@@ -431,6 +431,7 @@ pub struct Module {
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
     has_ui: bool,
     has_analytics: bool,
+    model_native_point_to_local: std::cell::RefCell<Option<Box<spatial::NativePointToLocalHost>>>,
     model_blockcast: std::cell::RefCell<Option<Box<spatial::QueryHost>>>,
     model_scene: std::cell::RefCell<Option<ModelInstance>>,
     profile_events: std::cell::RefCell<Vec<(String, String)>>,

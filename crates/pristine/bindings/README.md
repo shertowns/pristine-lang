@@ -149,6 +149,7 @@ A game can receive numeric pose samples, convert them into a local rigid transfo
 | `Engine.pose(position,rx,ry,rz)`, `Engine.position(pose)` | Construct a `CFrame` using XYZ Euler angles in radians, or read its translation. |
 | `Engine.toWorld(base,relative)`, `Engine.toLocal(base,world)` | Compose a pose with its base or express a world pose relative to that base. |
 | `Engine.pointToWorld`, `pointToLocal`, `directionToWorld`, `directionToLocal` | Each takes `(base:CFrame,v:Vector3)`. Translation applies to points. Directions only rotate. |
+| `Engine.nativePointToLocal(base, worldPoint) -> Vector3` | Calls the host's `CFrame:PointToObjectSpace` for a gameplay rule that depends on native rounding. Both arguments are values. The call is synchronous and needs no service capability. |
 | `Engine.pivot(m)`, `Engine.pivotTo(m,pose)` | Read or set a `Model` pivot. These require `reads` and `writes`, respectively. |
 | `Engine.blockcast(start,size,direction,exclude)` | Sweep a box through Workspace, excluding the supplied `Model` and its descendants. Returns `Option<SpatialHit>` and requires `reads`. Hit accessors are `Engine.hitDistance`, `Engine.hitPosition` and `Engine.hitNormal`. |
 | `Engine.findModel(root,path)`, `Engine.findFolder(root,path)` | Read the current children relative to a `Model` or `Folder`. Each call retries the full `Array<string>` path. Missing or ambiguous names, empty paths, and incorrect classes return `None`. Intermediate nodes must be models or folders. |
@@ -158,6 +159,16 @@ A game can receive numeric pose samples, convert them into a local rigid transfo
 Source arithmetic uses finite binary64 components. Roblox geometry uses engine precision at the call boundary. Box dimensions are positive and at most 512 studs per axis. The direction is a displacement of at most 1,024 studs. Zero displacement produces `None`. Rust public arguments and engine-returned CFrames require finite components and a right-handed orthonormal rotation, with tolerance 1e-4 for engine rounding.
 
 The Rust reference host accepts scripted collision results through `Module::set_model_blockcast`, with an empty world by default. `queue_model_frame(render,dt)` scripts one pulse per successful source sleep. The linked-place regression runs native Lune CFrame/Vector3 conversions, with simulated collision, streaming, and render services at three optimization levels. [Regression](../tests/spatial.rs)
+
+### Choosing transform precision at a tile seam
+
+`Engine.pointToLocal(frame, point)` subtracts the translation and applies the transposed rotation using binary64 arithmetic. Importing native geometry copies its components with their existing precision. Subsequent portable arithmetic can land on either side of a native gameplay threshold.
+
+For example, rotate a frame at `(4, -3, -7)` by `1/129` radians about Y. Use the host's `PointToWorldSpace` to place a point at local `(100, 0, 20)`. On pinned Lune, the portable inverse gives X = `99.99999889490341`. Native `PointToObjectSpace` gives X = `100`, Z = `20`. Rounding to the nearest 200-stud ring selects 0 and 1 respectively. [Executable seam and neighboring points](../tests/fixtures/spatial/native_seam.luau)
+
+Use `let localPoint = Engine.nativePointToLocal(frame, point)` when the game uses the native result. The emitted call uses the original native operands for geometry imported through `$fromCFrame` and `$fromVector3`. For geometry constructed in Pristine, it creates native datatypes from the stored components first. This conversion occurs at the call site. Earlier portable transforms keep their own rounding. Inputs must fit the finite binary32 range and the result must be finite.
+
+`pristine run` and `pristine test` with `--backend lune` supply the native constructors. A standalone Lune module needs constructors in its environment when an operand was constructed in Pristine. Rust embedders provide the same deterministic, nonyielding transform via `Module::set_model_native_point_to_local`. The reference CLI reports `E0301` when execution reaches the operation without a native host.
 
 ### Converting geometry in a Luau host
 

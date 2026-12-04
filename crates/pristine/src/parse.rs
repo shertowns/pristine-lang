@@ -1299,6 +1299,7 @@ pub(super) fn module_at(
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,
             analytics_events: Default::default(),
+            model_native_point_to_local: Default::default(),
             model_blockcast: Default::default(),
             model_scene: Default::default(),
             profile_events: Default::default(),

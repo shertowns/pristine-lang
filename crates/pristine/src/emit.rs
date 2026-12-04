@@ -1596,7 +1596,7 @@ impl Module {
             }
         }
         if self.has_engine {
-            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics, self.has_spatial);
+            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics, self.has_spatial, &target);
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });

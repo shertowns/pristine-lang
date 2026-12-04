@@ -107,7 +107,7 @@ impl Checker {
             Position => (vec![pose], vector),
             Delta => (vec![vector, vector], vector),
             X | Y | Z => (vec![vector], number),
-            PointToWorld | DirectionToWorld | PointToLocal | DirectionToLocal => {
+            PointToWorld | DirectionToWorld | PointToLocal | NativePointToLocal | DirectionToLocal => {
                 (vec![pose, vector], vector)
             }
             Pivot => (vec![model], pose),

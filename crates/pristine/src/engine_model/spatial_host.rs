@@ -14,6 +14,15 @@ impl ModelInstance {
     }
 }
 impl Module {
+    /// Supply native CFrame and Vector3 construction and PointToObjectSpace for the reference evaluator.
+    pub fn set_model_native_point_to_local(
+        &self,
+        transform: impl Fn(spatial::Pose, spatial::Vector) -> std::result::Result<spatial::Vector, String>
+            + 'static,
+    ) {
+        self.model_native_point_to_local
+            .replace(Some(Box::new(transform)));
+    }
     /// Set the deterministic world's nonyielding collision query. An unconfigured world has no colliders.
     pub fn set_model_blockcast(
         &self,
@@ -40,6 +49,33 @@ impl Module {
             return Ok(v);
         }
         match (op, args) {
+            (Op::NativePointToLocal, [Spatial(Pose(frame)), Spatial(Vector(point))]) => {
+                let exceeds_range = |n: &f64| n.abs() > f64::from(f32::MAX);
+                if frame
+                    .position
+                    .iter()
+                    .chain(frame.rotation.iter().flatten())
+                    .any(exceeds_range)
+                {
+                    return Err(error("R0001", span, "CFrame exceeds native range"));
+                }
+                if point.iter().any(exceeds_range) {
+                    return Err(error("R0001", span, "Vector3 exceeds native range"));
+                }
+                let host = self.model_native_point_to_local.borrow();
+                let transform = host.as_ref().ok_or_else(|| {
+                    error(
+                        "E0301",
+                        span,
+                        "nativePointToLocal requires a native geometry host",
+                    )
+                })?;
+                let local = transform(**frame, *point).map_err(|why| error("E0301", span, why))?;
+                if !local.into_iter().all(f64::is_finite) {
+                    return Err(error("R0001", span, "nonfinite spatial result"));
+                }
+                Ok(Spatial(Vector(local)))
+            }
             (Op::Pivot, [Engine(m)]) => Ok(Spatial(Pose(Arc::new(*m.0.pivot.read().unwrap())))),
             (Op::PivotTo, [Engine(m), Spatial(Pose(p))]) => {
                 *m.0.pivot.write().unwrap() = p

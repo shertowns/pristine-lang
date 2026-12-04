@@ -191,6 +191,7 @@ operations! {
     PointToWorld => "pointToWorld",
     DirectionToWorld => "directionToWorld",
     PointToLocal => "pointToLocal",
+    NativePointToLocal => "nativePointToLocal",
     DirectionToLocal => "directionToLocal",
     Pivot => "pivot",
     PivotTo => "pivotTo",
@@ -264,5 +265,6 @@ impl Op {
         Ok(Some(result))
     }
 }
+pub(crate) type NativePointToLocalHost = dyn Fn(Pose, Vector) -> std::result::Result<Vector, String>;
 pub type QueryHost =
     dyn Fn(Pose, Vector, Vector, &ModelInstance) -> std::result::Result<Option<Hit>, String>;

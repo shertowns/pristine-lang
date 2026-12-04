@@ -154,7 +154,7 @@ impl Operation {
     }
 }
 
-pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool) {
+pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, target: &EmitTarget<'_>) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
@@ -193,6 +193,13 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
     });
     code.push_str(include_str!("players.luau"));
     if spatial {
+        // Standalone modules use their host environment. Executable Lune targets
+        // load the Roblox datatypes only when a native constructor is needed.
+        code.push_str(if matches!(target, EmitTarget::Module) {
+            "local function geometryTypes(): any return getfenv() end\n"
+        } else {
+            "local function geometryTypes(): any return (require :: any)('@lune/roblox') end\n"
+        });
         code.push_str(if linked { "local function spatialService(name: string): any return game:GetService(name) end\n" } else { "local function spatialService(_name: string): any error(\"requires linked Roblox service\") end\n" });
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));

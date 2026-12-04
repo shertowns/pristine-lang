@@ -3,8 +3,10 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     wrap: (any) -> EngineHandle?, validHandle: (any, string) -> boolean)
     type Components = {number}
     local kinds: {[any]: string} = setmetatable({}, {__mode="k"}) :: any
+    -- Native datatypes are immutable. Retain the original while its sealed import is live.
+    local nativeValues: {[Components]: any} = setmetatable({}, {__mode="k"}) :: any
     local function finite(x: number): number
-        assert(type(x) == "number" and math.abs(x) < math.huge, "nonfinite spatial component")
+        assert(type(x) == "number" and math.abs(x) < math.huge, "R0001: nonfinite spatial component")
         return x
     end
     local function seal(kind: string, a: Components): Components
@@ -51,8 +53,8 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     end
     -- Delayed lookup keeps loading a module independent of Roblox services and engine datatypes.
     local function nativeFrame(p: Components): any
-        local env: any = getfenv()
-        local frame = env.CFrame.new(table.unpack(p))
+        local frames = assert(geometryTypes().CFrame, "native CFrame construction requires the host CFrame datatype")
+        local frame = frames.new(table.unpack(p))
         finite(frame.Position.X)
         finite(frame.Position.Y)
         finite(frame.Position.Z)
@@ -64,8 +66,8 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         return seal("CFrame", parts)
     end
     local function nativeVector(v: Components): any
-        local env: any = getfenv()
-        return env.Vector3.new(v[1],v[2],v[3])
+        local vectors = assert(geometryTypes().Vector3, "native Vector3 construction requires the host Vector3 datatype")
+        return vectors.new(v[1],v[2],v[3])
     end
     local function fromVector(v: any): Components
         return vector(v.X, v.Y, v.Z)
@@ -74,7 +76,9 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         return function(value: any): Components?
             if type(value) == "table" or typeof(value) ~= kind then return nil end
             local ok, components = pcall(read, value)
-            return if ok then components else nil
+            if not ok then return nil end
+            nativeValues[components] = value
+            return components
         end
     end
     local function exportNative(kind: string, construct: (Components) -> any)
@@ -86,6 +90,16 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             end
             return construct(value)
         end
+    end
+    local toVector3 = exportNative("Vector3", nativeVector)
+    local toCFrame = exportNative("CFrame", nativeFrame)
+    local function nativePointToLocal(base: Components, point: Components): Components
+        local frame = nativeValues[base] or assert(toCFrame(base), "R0001: CFrame exceeds native range")
+        local world = nativeValues[point] or assert(toVector3(point), "R0001: Vector3 exceeds native range")
+        local result = frame:PointToObjectSpace(world)
+        local components = fromVector(result)
+        nativeValues[components] = result
+        return components
     end
     local function sessionRaw(root: EngineHandle): any
         return if validHandle(root,"Folder") then rawHandle(root,"Folder") else rawHandle(root,"Model")
@@ -161,8 +175,8 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         valid = function(v: any,k: string): boolean return kinds[v] == k end,
         fromVector3 = importNative("Vector3", fromVector),
         fromCFrame = importNative("CFrame", fromFrame),
-        toVector3 = exportNative("Vector3", nativeVector),
-        toCFrame = exportNative("CFrame", nativeFrame),
+        toVector3 = toVector3,
+        toCFrame = toCFrame,
         vector = vector, pose = pose, position = position,
         literal = seal, fromFrame = fromFrame, nativeFrame = nativeFrame,
         delta = function(a: Components,b: Components) return vector(a[1]-b[1],a[2]-b[2],a[3]-b[3]) end,
@@ -174,6 +188,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         pointToWorld = function(a: Components,b: Components) return transformVector(a,b,false,true) end,
         directionToWorld = function(a: Components,b: Components) return transformVector(a,b,false,false) end,
         pointToLocal = function(a: Components,b: Components) return transformVector(a,b,true,true) end,
+        nativePointToLocal = nativePointToLocal,
         directionToLocal = function(a: Components,b: Components) return transformVector(a,b,true,false) end,
         pivot = function(m: EngineHandle)
             return fromFrame(rawHandle(m,"Model"):GetPivot())

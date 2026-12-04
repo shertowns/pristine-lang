@@ -325,3 +325,69 @@ fn ancestry_proof_tracks_both_locals_and_current_world() {
     .unwrap();
     compile("fn f(h: Instance) -> bool uses reads, writes, yields { if Engine.isAudioPlayer(h) { Engine.setName(h, \"same class\") let child = Engine.waitForChild(h, \"x\", 1) Engine.isPlaying(h) } else { false } }").unwrap();
 }
+
+#[test]
+fn reference_native_point_to_local_uses_explicit_host() {
+    use pristine::spatial::{Pose, SpatialValue};
+
+    let source =
+        "fn localPoint(p: CFrame, v: Vector3) -> Vector3 { Engine.nativePointToLocal(p, v) }";
+    let module = compile(source).unwrap();
+    let frame = Pose {
+        position: [1.00000000001, 2., 3.],
+        ..Pose::default()
+    };
+    let point = [1.00000000002, 4., 5.];
+    let args = [
+        Value::Spatial(SpatialValue::Pose(frame.into())),
+        Value::Spatial(SpatialValue::Vector(point)),
+    ];
+    let run = || module.run("localPoint", &args);
+    assert_eq!(
+        run().unwrap_err().message,
+        "nativePointToLocal requires a native geometry host"
+    );
+    module.set_model_native_point_to_local(move |p, v| {
+        assert_eq!(p, frame);
+        assert_eq!(v, point);
+        Ok([7., 8., 9.])
+    });
+    assert_eq!(
+        run().unwrap(),
+        Value::Spatial(SpatialValue::Vector([7., 8., 9.]))
+    );
+    module.set_model_native_point_to_local(|_, _| Err("geometry unavailable".into()));
+    assert_eq!(run().unwrap_err().message, "geometry unavailable");
+    module.set_model_native_point_to_local(|_, _| Ok([f64::INFINITY, 0., 0.]));
+    assert_eq!(run().unwrap_err().message, "nonfinite spatial result");
+
+    let max = f64::from(f32::MAX);
+    let beyond = f64::from_bits(max.to_bits() + 1);
+    module.set_model_native_point_to_local(move |p, v| {
+        assert_eq!(p.position[1], max);
+        assert_eq!(v[2], -max);
+        Ok([0.; 3])
+    });
+    let at_limit = |position_y, point_z| {
+        let p = Pose {
+            position: [0., position_y, 0.],
+            ..frame
+        };
+        module.run(
+            "localPoint",
+            &[
+                Value::Spatial(SpatialValue::Pose(p.into())),
+                Value::Spatial(SpatialValue::Vector([0., 0., point_z])),
+            ],
+        )
+    };
+    assert!(at_limit(max, -max).is_ok());
+    for (p, v, why) in [
+        (beyond, -max, "CFrame exceeds native range"),
+        (max, -beyond, "Vector3 exceeds native range"),
+    ] {
+        let error = at_limit(p, v).unwrap_err();
+        assert_eq!(error.code, "R0001");
+        assert_eq!(error.message, why);
+    }
+}
