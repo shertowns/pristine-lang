@@ -71,12 +71,12 @@ impl Module {
             .collect()
     }
 
-    pub(crate) fn verify_package(&mut self) -> Result<()> {
+    pub(crate) fn verify_package(&mut self) -> std::result::Result<(), Box<Report>> {
         // Even a function without clauses must be total on typed inputs.
         for f in &self.functions {
             let r = report(self, f);
             if r.status != "proved" {
-                return Err(r.diagnostic);
+                return Err(Box::new(r));
             }
         }
         for f in &mut self.functions {

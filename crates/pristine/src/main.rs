@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 const HELP: &str = "pristine resolve PROJECT [--offline]
 pristine check FILE_OR_PROJECT [--json]
-pristine verify FILE [--json]
+pristine verify FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--backend reference|lune] [--optimize 0|1|2]
@@ -170,6 +170,10 @@ fn execute() -> std::result::Result<(), String> {
     let diag = |d| diagnostic(&path, d, json);
     let m = compile_input(&path).map_err(|e| match e {
         InputError::Source(d) => diag(d),
+        InputError::Verification(r) if json && command == "verify" => {
+            serde_json::Value::Array(vec![verification_json(&path, *r)]).to_string()
+        }
+        InputError::Verification(r) => diag(r.diagnostic),
         InputError::Load(message) => message,
     })?;
     match command.as_str() {

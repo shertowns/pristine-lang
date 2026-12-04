@@ -150,6 +150,26 @@ fn verified_fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn project_counterexample_matches_standalone_and_replays() {
+    let dir = verified_fixture();
+    let source = dir.path().join("src/lib.pr").canonicalize().unwrap();
+    fs::copy(fixture("strict_debit.pr"), &source).unwrap();
+    let report = json_result("verify", dir.path(), false);
+    assert_eq!(report, json_result("verify", &source, false));
+    let witness = &report[0]["model"];
+    let balance = witness["balance"].as_i64().unwrap();
+    let price = witness["price"].as_i64().unwrap();
+    assert_eq!(balance, price);
+    let replay = cli(
+        "run",
+        &source,
+        &["debit", &balance.to_string(), &price.to_string()],
+    );
+    assert!(replay.status.success());
+    assert_eq!(replay.stdout, b"-1\n");
+}
+
+#[test]
 fn manifest_verifies_totality_and_enforces_preconditions() {
     let dir = verified_fixture();
     let source = dir.path().join("src/lib.pr");

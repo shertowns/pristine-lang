@@ -30,6 +30,7 @@ impl Diagnostic {
 pub enum InputError {
     Load(String),
     Source(Diagnostic),
+    Verification(Box<verify::Report>),
 }
 
 type BuildResult<T> = std::result::Result<T, InputError>;
@@ -110,7 +111,7 @@ impl Build<'_> {
             t.source = Some(source.clone());
         }
         if package.verify {
-            module.verify_package().map_err(located)?;
+            module.verify_package().map_err(InputError::Verification)?;
         }
         let offset = self.output.functions.len();
         self.output
