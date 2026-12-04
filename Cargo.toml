@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/pristine", "crates/pristine-packages"]
+resolver = "2"

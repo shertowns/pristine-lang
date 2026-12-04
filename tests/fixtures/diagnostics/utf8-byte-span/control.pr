@@ -1,0 +1,2 @@
+// Café costs ¥5 🍵
+pub fn price()->int { 5 }

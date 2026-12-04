@@ -1,0 +1,29 @@
+pub record Fighter { hp: i32, armor: i32 }
+pub enum Hit { Kill, Damage(amount: i32) }
+
+fn apply(f: Fighter, amount: i32) -> Hit {
+    let taken = amount - f.armor
+    if taken >= f.hp { Hit.Kill } else { Hit.Damage(taken) }
+}
+fn damage(hit: Hit) -> i32 {
+    match hit {
+        Hit.Kill => 0,
+        Hit.Damage(amount) => amount,
+    }
+}
+test "hits" {
+    let f = Fighter { armor: 3, hp: 10 }
+    let wounded = Fighter { hp: f.hp - 1, ..f }
+    assert wounded.hp == 9 && wounded.armor == f.armor && f.hp == 10
+    assert damage(apply(f, 5)) == 2
+    assert apply(f, 13) == Hit.Kill
+    assert f == Fighter { hp: 10, armor: 3 }
+}
+test "left literal takes field width" {
+    let f = Fighter { hp: 3, armor: 0 }
+    assert 1 + f.hp == 4
+}
+test "left literal takes match width" {
+    let hit = Hit.Damage(3)
+    assert 1 + (match hit { Kill => 0, Damage(amount) => amount }) == 4
+}

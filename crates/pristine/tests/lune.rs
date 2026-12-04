@@ -1,0 +1,126 @@
+use pristine::{compile, EmitTarget, Value};
+use std::fmt::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn run_script(source: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "pristine-test-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("suite.luau");
+    fs::write(&script, source).unwrap();
+    let exe = std::env::var_os("PRISTINE_LUNE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+    let result = Command::new(exe).arg("run").arg(script).output();
+    fs::remove_dir_all(dir).unwrap();
+    let output = result.expect("install the pinned runner with tools/setup-lune.sh");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+struct Generator(u64);
+impl Generator {
+    fn choose(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (self.0 >> 32) % n
+    }
+    fn integer(&mut self, depth: u8) -> String {
+        if depth == 0 {
+            return ["x", "y", "0", "1", "-2", "9007199254740991"][self.choose(6) as usize].into();
+        }
+        match self.choose(6) {
+            0 => format!("(- {})", self.integer(depth - 1)),
+            1 => format!(
+                "if {} {{ {} }} else {{ {} }}",
+                self.boolean(depth - 1),
+                self.integer(depth - 1),
+                self.integer(depth - 1)
+            ),
+            2 => format!("helper({})", self.integer(depth - 1)),
+            n => format!(
+                "({} {} {})",
+                self.integer(depth - 1),
+                ["+", "-", "*"][(n - 3) as usize],
+                self.integer(depth - 1)
+            ),
+        }
+    }
+    fn boolean(&mut self, depth: u8) -> String {
+        if depth > 0 && self.choose(2) == 0 {
+            return format!(
+                "({} || {})",
+                self.boolean(depth - 1),
+                self.boolean(depth - 1)
+            );
+        }
+        format!("({} <= {})", self.integer(depth), self.integer(depth))
+    }
+}
+#[test]
+#[ignore = "requires pinned Lune; run cargo test --test lune -- --ignored"]
+fn differential_scalar_programs_and_boundaries() {
+    let mut g = Generator(20261204);
+    let mut programs = vec![
+        "x + y".into(),
+        "x - y".into(),
+        "x * y".into(),
+        "if x >= y {let z = x - y z} else {-1}".into(),
+        "if true || x * y > 0 {42} else {x + y}".into(),
+        "if false && x * y > 0 {x - y} else {-1}".into(),
+    ];
+    programs.extend((0..80).map(|_| g.integer(3)));
+    let inputs = [
+        (0, 0),
+        (7, 7),
+        (-10, 1),
+        (9007199254740991, 2),
+        (-9007199254740991, -2),
+        (3, 3002399751580331),
+        (3, -3002399751580331),
+    ];
+    for level in 0..=2 {
+        let mut suite = format!("--!optimize {level}\n");
+        for (i, body) in programs.iter().enumerate() {
+            let src =
+                format!("pub fn f(x:int,y:int)->int {{ {body} }} fn helper(a:int)->int {{a-1}}");
+            let m = compile(&src).unwrap();
+            let module = m.emit(EmitTarget::Module, Some(level)).unwrap();
+            assert!(module.starts_with(&format!("--!optimize {level}\n")));
+            writeln!(suite, "do\nlocal m = (function()\n{module}end)()").unwrap();
+            for (x, y) in inputs {
+                match m.run("f", &[Value::Int(x), Value::Int(y)]) {
+                    Ok(v) => writeln!(
+                        suite,
+                        "assert(m.f({x},{y}) == {v}, 'program {i}, inputs {x}, {y}')"
+                    )
+                    .unwrap(),
+                    Err(d) => {
+                        assert_eq!(d.code, "R0001");
+                        writeln!(suite,"do local ok, err = pcall(m.f,{x},{y})\nassert(not ok and string.find(tostring(err), 'R0001', 1, true), 'expected overflow in {i}') end").unwrap();
+                    }
+                }
+            }
+            suite.push_str("end\n");
+        }
+        assert!(!suite.contains("]==]"));
+        run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{suite}]==], {{optimizationLevel = {level}}}))()"));
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn fighter_inline_tests() {
+    let m = compile(include_str!("fixtures/fighter.pr")).unwrap();
+    for level in 0..=2 {
+        let script = m.emit(EmitTarget::Tests, Some(level)).unwrap();
+        run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{script}]==], {{optimizationLevel = {level}}}))()"));
+    }
+}

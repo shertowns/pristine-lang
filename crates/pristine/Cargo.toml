@@ -1,0 +1,12 @@
+[package]
+name = "pristine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"
+pristine-packages = { path = "../pristine-packages" }
+
+[dev-dependencies]
+tempfile = "3"

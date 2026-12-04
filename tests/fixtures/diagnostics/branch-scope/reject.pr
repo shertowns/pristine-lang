@@ -1,0 +1,8 @@
+pub fn choose(flag:bool)->int {
+    if flag {
+        let local = 1
+        local
+    } else {
+        local
+    }
+}

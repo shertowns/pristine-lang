@@ -1,0 +1,185 @@
+use pristine::{compile, EmitTarget, Value, MAX_INT};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const SOURCE: &str = r#"
+pub fn product()->u32 { 0xffffffff * 0xffffffff }
+pub fn signed(x:i32)->i32 { x + 1 }
+pub fn twice(x:number)->number { x * 2 }
+pub fn times_three(x:int)->int { x * 3 }
+pub fn ratio(a:int,b:int)->number { if b == 0 { 0.0 } else { a / b } }
+pub fn quotient(a:number,b:number)->number { if b != 0 { a / b } else { 0 } }
+fn identity(x:u32)->u32 { x }
+test "scalar arithmetic" {
+    let a: u32 = 0xffffffff
+    let s: i32 = -2147483648
+    let half = 1 / 2
+    assert a + 1 == 0 && 0 - a == 1
+    assert product() == 1 && -a == identity(1)
+    assert signed(2147483647) == s && -s == s
+    assert s - 1 == 2147483647 && s * -1 == s
+    assert 0 < product() && half == 0.5
+    assert ratio(3, 2) == 1.5 && quotient(0.75, 0.5) == 1.5
+    assert twice(0.25) + 0.125 - 0.125 == half
+}
+"#;
+
+#[test]
+fn typed_literals_calls_and_guards() {
+    let module = compile(SOURCE).unwrap();
+    module.run_tests().unwrap();
+    assert_eq!(module.run("product", &[]).unwrap(), Value::U32(1));
+    assert_eq!(
+        module.run("signed", &[Value::I32(i32::MAX)]).unwrap(),
+        Value::I32(i32::MIN)
+    );
+    assert_eq!(
+        module
+            .run("ratio", &[Value::Int(3), Value::Int(2)])
+            .unwrap(),
+        Value::Number(1.5)
+    );
+    for (name, args, code) in [
+        ("times_three", vec![Value::Int(3002399751580331)], "R0001"),
+        ("twice", vec![Value::Number(f64::MAX)], "R0001"),
+        (
+            "quotient",
+            vec![Value::Number(f64::MAX), Value::Number(0.5)],
+            "R0001",
+        ),
+        ("twice", vec![Value::Number(f64::NAN)], "E0301"),
+        ("times_three", vec![Value::Int(MAX_INT + 1)], "E0301"),
+        ("signed", vec![Value::U32(0)], "E0301"),
+    ] {
+        assert_eq!(module.run(name, &args).unwrap_err().code, code);
+    }
+    for (src, code) in [
+        ("fn f()->i32 { 2147483648 }", "E0101"),
+        ("fn f()->i32 { -2147483649 }", "E0101"),
+        ("fn f()->u32 { 0x100000000 }", "E0101"),
+        ("fn f()->u32 { -1 }", "E0101"),
+        ("fn f()->number { 1e309 }", "E0101"),
+        ("fn f()->int { 0x20000000000000 }", "E0101"),
+        ("fn f(x:int)->number { x }", "E0201"),
+        ("fn f(x:i32,y:u32)->bool { x == y }", "E0201"),
+        (
+            "fn f(x:number)->bool { true } fn g(x:int)->bool { f(x) }",
+            "E0201",
+        ),
+        ("fn f(x:number)->number { 1 / x }", "E0207"),
+        (
+            "fn f(x:number,y:number)->number { if x != 0 { 1 / y } else { 0 } }",
+            "E0207",
+        ),
+        ("fn f()->number { 1 / -0.0 }", "E0207"),
+        ("fn f(x:int)->int { div_floor[x,2] }", "E0001"),
+    ] {
+        assert_eq!(compile(src).err().unwrap().code, code, "{src}");
+    }
+    let guard = compile("fn f(x:number)->bool { x == 0 || 1 / x > 0 }").unwrap();
+    assert_eq!(
+        guard.run("f", &[Value::Number(-0.0)]).unwrap(),
+        Value::Bool(true)
+    );
+    let minimal = compile("pub fn f()->u32 { 1 }")
+        .unwrap()
+        .emit(EmitTarget::Module, None)
+        .unwrap();
+    assert!(!minimal.contains("local numeric"));
+    let product = compile("pub fn f()->u32 { 2*2 }")
+        .unwrap()
+        .emit(EmitTarget::Module, None)
+        .unwrap();
+    assert!(product.contains("function numeric.u32_mul"));
+    assert!(!product.contains("function numeric.u32_add"));
+}
+
+#[test]
+fn exported_numeric_boundaries_at_each_optimization_level() {
+    let module = compile(SOURCE).unwrap();
+    let source = module.emit(EmitTarget::Module, None).unwrap();
+    let tests = module.emit(EmitTarget::Tests, None).unwrap();
+    let runner = format!(
+        r#"
+local luau = require("@lune/luau")
+for level = 0, 2 do
+    local config = {{optimizationLevel = level}}
+    luau.load(luau.compile([==[{tests}]==], config))()
+    local m = luau.load(luau.compile([==[{source}]==], config))()
+    local function rejects(code, f, ...)
+        local ok, err = pcall(f, ...)
+        assert(not ok and string.find(tostring(err), code, 1, true), tostring(err))
+    end
+    rejects("R0001", m.times_three, 3002399751580331)
+    rejects("R0001", m.twice, 1.7976931348623157e308)
+    rejects("R0001", m.quotient, 1.7976931348623157e308, 0.5)
+    rejects("E0301", m.signed, 2147483648)
+    rejects("E0301", m.signed, 1.5)
+    rejects("E0301", m.ratio, 9007199254740992, 1)
+    rejects("E0301", m.twice, 0/0)
+    rejects("E0301", m.twice, math.huge)
+    assert(1/m.quotient(-0.0, 2) == -math.huge)
+    assert(1/m.ratio(-0.0, 2) == math.huge)
+end
+"#
+    );
+    let mut child =
+        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+            .args(["run", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(runner.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cli_arguments_and_literal_rejections_precede_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("numeric.pr");
+    std::fs::write(&fixture, SOURCE).unwrap();
+    let bad = dir.path().join("bad.pr");
+    std::fs::write(&bad, "pub fn bad()->u32 { 0x100000000 }").unwrap();
+    for level in [None, Some("0"), Some("1"), Some("2")] {
+        for (src, args, expected) in [
+            (&fixture, vec!["quotient", "3e0", "2"], Ok("1.5")),
+            (&fixture, vec!["identity", "0xffffffff"], Ok("4294967295")),
+            (&fixture, vec!["identity", "4294967296"], Err("E0301")),
+            (&fixture, vec!["twice", "NaN"], Err("E0301")),
+            (&bad, vec!["bad"], Err("E0101")),
+        ] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
+            cmd.arg("run").arg(src).args(args);
+            if let Some(level) = level {
+                cmd.args(["--backend", "lune", "--optimize", level]);
+            }
+            let out = cmd.output().unwrap();
+            match expected {
+                Ok(value) => {
+                    assert!(
+                        out.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), value);
+                }
+                Err(code) => {
+                    assert!(!out.status.success());
+                    assert!(String::from_utf8_lossy(&out.stderr).contains(code));
+                }
+            }
+        }
+    }
+}

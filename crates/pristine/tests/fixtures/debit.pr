@@ -1,0 +1,9 @@
+pub fn debit(balance: int, price: int) -> int {
+    if affordable(balance, price) {
+        let left: int = balance - price
+        left
+    } else { -1 }
+}
+fn affordable(balance: int, price: int) -> bool { balance >= price }
+test "exact balance" { assert debit(10, 10) == 0 }
+test "one over" { assert debit(10, 11) == -1 }

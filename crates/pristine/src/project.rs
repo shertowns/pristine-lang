@@ -1,0 +1,152 @@
+//! Compile one source module per resolved package. Aliases belong to the
+//! declaring package. Internal symbols are allocated in dependency order.
+use super::*;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub struct SourceFile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+impl SourceFile {
+    fn load(path: PathBuf) -> std::result::Result<Arc<Self>, InputError> {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| InputError::Load(format!("{}: {e}", path.display())))?;
+        Ok(Arc::new(Self { path, text }))
+    }
+}
+
+impl Diagnostic {
+    pub(super) fn at(mut self, source: &Option<Arc<SourceFile>>) -> Self {
+        if self.source.is_none() {
+            self.source.clone_from(source);
+        }
+        self
+    }
+}
+
+pub enum InputError {
+    Load(String),
+    Source(Diagnostic),
+}
+
+type BuildResult<T> = std::result::Result<T, InputError>;
+type Exports = HashMap<String, Option<check::Signature>>;
+
+struct Build<'a> {
+    graph: &'a packages::Resolution,
+    exports: BTreeMap<PathBuf, Exports>,
+    output: Module,
+}
+
+impl Build<'_> {
+    fn package(&mut self, directory: &Path) -> BuildResult<()> {
+        if self.exports.contains_key(directory) {
+            return Ok(());
+        }
+        let package = &self.graph.packages[directory];
+        for dep in package.dependencies.values() {
+            self.package(dep)?;
+        }
+        let source = SourceFile::load(directory.join("src/lib.pr"))?;
+        let located = |d: Diagnostic| InputError::Source(d.at(&Some(source.clone())));
+        let (mut module, declarations) =
+            parse::module_at(&source.text, self.output.declarations.len()).map_err(located)?;
+        let mut imports = HashMap::new();
+        for (alias, name) in declarations {
+            let path = package.dependencies.get(&alias.text).ok_or_else(|| {
+                located(error(
+                    "E0401",
+                    alias.span,
+                    format!("unknown dependency '{}'", alias.text),
+                ))
+            })?;
+            let signature = self.exports[path]
+                .get(&name.text)
+                .ok_or_else(|| {
+                    located(error(
+                        "E0401",
+                        name.span,
+                        format!("unknown function '{}' in '{}'", name.text, alias.text),
+                    ))
+                })?
+                .as_ref()
+                .ok_or_else(|| {
+                    located(error(
+                        "E0402",
+                        name.span,
+                        format!("function '{}' in '{}' is private", name.text, alias.text),
+                    ))
+                })?;
+            if imports.insert(name.text, signature.clone()).is_some() {
+                return Err(located(error(
+                    "E0202",
+                    name.span,
+                    "duplicate imported function",
+                )));
+            }
+        }
+        let root = directory == self.graph.root;
+        // A source identifier cannot start with a digit. Root symbols keep
+        // their API spelling and can never collide with dependency symbols.
+        let prefix = if root {
+            String::new()
+        } else {
+            format!("{}_", self.exports.len())
+        };
+        check::module(&mut module, imports, &prefix).map_err(located)?;
+        let mut exports = HashMap::new();
+        for f in &mut module.functions {
+            exports.insert(
+                f.name.text[prefix.len()..].to_owned(),
+                f.public.then(|| check::Signature::imported(f)),
+            );
+            f.public &= root;
+            f.source = Some(source.clone());
+        }
+        for t in &mut module.tests {
+            t.source = Some(source.clone());
+        }
+        if package.verify {
+            module.verify_package().map_err(located)?;
+        }
+        let offset = self.output.functions.len();
+        self.output
+            .order
+            .extend(module.order.into_iter().map(|idx| idx + offset));
+        self.output.functions.extend(module.functions);
+        self.output.declarations.extend(module.declarations);
+        self.output.tests.extend(module.tests);
+        self.exports.insert(directory.to_owned(), exports);
+        Ok(())
+    }
+}
+
+/// A file is standalone. A directory explicitly selects its resolved graph.
+pub fn compile_input(path: &Path) -> BuildResult<Module> {
+    if !path.is_dir() {
+        let source = SourceFile::load(path.to_owned())?;
+        let mut module =
+            compile(&source.text).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
+        for f in &mut module.functions {
+            f.source = Some(source.clone());
+        }
+        for t in &mut module.tests {
+            t.source = Some(source.clone());
+        }
+        return Ok(module);
+    }
+    let graph = packages::resolve(path, false).map_err(InputError::Load)?;
+    let mut build = Build {
+        graph: &graph,
+        exports: BTreeMap::new(),
+        output: Module {
+            project: true,
+            ..Default::default()
+        },
+    };
+    build.package(&graph.root)?;
+    Ok(build.output)
+}

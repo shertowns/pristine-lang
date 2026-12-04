@@ -1,0 +1,21 @@
+use super::*;
+
+pub(super) type Fields = Vec<(Name, Type)>;
+#[derive(Clone, Debug)]
+pub(super) enum Shape {
+    Record(Fields),
+    Enum(Vec<(Name, Fields)>),
+}
+#[derive(Clone, Debug)]
+pub(super) struct Declaration {
+    pub id: Type,
+    pub name: Name,
+    pub shape: Shape,
+}
+#[derive(Debug)]
+pub(super) struct Arm {
+    pub owner: Option<Type>,
+    pub variant: Name,
+    pub bindings: Vec<Name>,
+    pub body: Block,
+}

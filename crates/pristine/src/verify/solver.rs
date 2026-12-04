@@ -1,0 +1,159 @@
+use super::*;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
+    let executable = "z3";
+    // Z3's process-wide deadline also bounds parsing and model generation.
+    let mut child = Command::new(executable)
+        .args(["-in", "-smt2", "-T:5"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| unknown(format!("starting Z3: {e}")))?;
+    let written = write!(
+        child.stdin.take().unwrap(),
+        "(set-option :timeout 3000)\n{script}(assert {assertion})\n(check-sat)\n{commands}\n"
+    );
+    let output = child
+        .wait_with_output()
+        .map_err(|e| unknown(format!("waiting for Z3: {e}")))?;
+    let stdout = String::from_utf8(output.stdout).map_err(|_| unknown("invalid Z3 output"))?;
+    if stdout.lines().any(|line| line.trim() == "timeout") {
+        return Err(Outcome::Timeout);
+    }
+    written.map_err(|e| unknown(format!("writing to Z3: {e}")))?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(unknown(format!(
+            "Z3 failed: {} {}",
+            stdout.trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(stdout)
+}
+
+pub(super) fn sat(script: &str, assertion: &str) -> Check<bool> {
+    let out = query(script, assertion, "(get-info :reason-unknown)")?;
+    parse_status(&out)
+}
+
+fn parse_status(out: &str) -> Check<bool> {
+    let (status, info) = out
+        .trim()
+        .split_once('\n')
+        .ok_or_else(|| unknown("incomplete solver status"))?;
+    match (status, info) {
+        ("sat", r#"(:reason-unknown "")"#) => Ok(true),
+        ("unsat", r#"(:reason-unknown "")"#) => Ok(false),
+        ("unknown", r#"(:reason-unknown "timeout")"#) => Err(Outcome::Timeout),
+        _ => Err(unknown(format!("Z3: {status} {info}"))),
+    }
+}
+
+pub(super) fn model(script: &str, assertion: &str, types: &[Type]) -> Check<Vec<Value>> {
+    if types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = (0..types.len())
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let out = query(script, assertion, &format!("(get-value ({names}))"))?;
+    parse_model(&out, types)
+}
+
+// Parse only the precise get-value response requested above, including the
+// standard SMT-LIB unary-minus representation. Reject extra or missing values.
+fn parse_model(out: &str, types: &[Type]) -> Check<Vec<Value>> {
+    let spaced = out.replace('(', " ( ").replace(')', " ) ");
+    let mut tokens = spaced.split_whitespace();
+    let invalid = || unknown("invalid scalar counterexample model");
+    let take = |tokens: &mut std::str::SplitWhitespace<'_>, want: &str| {
+        if tokens.next() == Some(want) {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    };
+    take(&mut tokens, "sat")?;
+    take(&mut tokens, "(")?;
+    let mut values = Vec::new();
+    for (i, ty) in types.iter().enumerate() {
+        take(&mut tokens, "(")?;
+        take(&mut tokens, &format!("p{i}"))?;
+        let token = tokens.next().ok_or_else(invalid)?;
+        let value = match (ty, token) {
+            (Type::Bool, "true") => Value::Bool(true),
+            (Type::Bool, "false") => Value::Bool(false),
+            (Type::Int, s) => {
+                let negative = s == "(";
+                let digits = if negative {
+                    take(&mut tokens, "-")?;
+                    tokens.next().ok_or_else(invalid)?
+                } else {
+                    s
+                };
+                if !digits.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(invalid());
+                }
+                let n: i64 = digits.parse().map_err(|_| invalid())?;
+                if n > MAX_INT {
+                    return Err(invalid());
+                }
+                if negative {
+                    take(&mut tokens, ")")?;
+                }
+                Value::Int(if negative { -n } else { n })
+            }
+            _ => return Err(invalid()),
+        };
+        take(&mut tokens, ")")?;
+        values.push(value);
+    }
+    take(&mut tokens, ")")?;
+    if tokens.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_timeout_and_malformed_status_never_prove() {
+        assert_eq!(
+            parse_status("unknown\n(:reason-unknown \"timeout\")"),
+            Err(Outcome::Timeout)
+        );
+        for out in [
+            "unknown\n(:reason-unknown \"incomplete\")",
+            "unsat",
+            "unsat\n(error \"failure\")",
+            "sat\n(:reason-unknown \"\")\nunsat",
+        ] {
+            assert!(matches!(parse_status(out), Err(Outcome::Unknown(_))));
+        }
+    }
+
+    #[test]
+    fn model_requires_complete_typed_safe_values() {
+        let types = [Type::Int, Type::Bool];
+        assert_eq!(
+            parse_model("sat ((p0 (- 9))(p1 true))", &types).unwrap(),
+            [Value::Int(-9), Value::Bool(true)]
+        );
+        for bad in [
+            "sat ((p0 1))",
+            "sat ((p0 0)(p0 true))",
+            "sat ((p0 9007199254740992)(p1 true))",
+            "sat ((p0 1)(p1 0))",
+            "unknown",
+            "sat ((p0 1)(p1 true)) error",
+        ] {
+            assert!(parse_model(bad, &types).is_err());
+        }
+    }
+}

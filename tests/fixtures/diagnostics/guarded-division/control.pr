@@ -1,0 +1,5 @@
+pub fn ratio(top:int, bottom:int)->number {
+    if bottom != 0 {
+        top / bottom
+    } else { 0.0 }
+}

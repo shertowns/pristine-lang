@@ -1,0 +1,134 @@
+--!strict
+-- Each section names its helper and its earlier dependencies for emission.
+local numeric = {}
+--@helper MAX_INT
+local MAX_INT = 9007199254740991
+--@helper WORD
+local WORD = 4294967296
+--@helper HALF
+local HALF = 65536
+
+--@helper finite
+function numeric.finite(x: number): number?
+    if x > -math.huge and x < math.huge then return x end
+    return nil
+end
+
+--@helper number_add finite
+function numeric.number_add(a: number, b: number): number?
+    return numeric.finite(a + b)
+end
+
+--@helper number_sub finite
+function numeric.number_sub(a: number, b: number): number?
+    return numeric.finite(a - b)
+end
+
+--@helper number_mul finite
+function numeric.number_mul(a: number, b: number): number?
+    return numeric.finite(a * b)
+end
+
+--@helper number_div finite
+function numeric.number_div(a: number, b: number): number?
+    if b == 0 or numeric.finite(b) == nil then return nil end
+    return numeric.finite(a / b)
+end
+
+--@helper checkedInt MAX_INT
+-- All callers supply an integral result. Pristine int has only one zero.
+local function checkedInt(n: number): number?
+    if n == 0 then return 0 end
+    if n >= -MAX_INT and n <= MAX_INT then return n end
+    return nil
+end
+
+--@helper floor checkedInt
+function numeric.floor(x: number): number?
+    return checkedInt(math.floor(x))
+end
+
+--@helper round checkedInt
+function numeric.round(x: number): number?
+    return checkedInt(math.round(x))
+end
+
+--@helper trunc checkedInt
+function numeric.trunc(x: number): number?
+    return checkedInt(if x < 0 then math.ceil(x) else math.floor(x))
+end
+
+--@helper int_add checkedInt
+function numeric.int_add(a: number, b: number): number?
+    return checkedInt(a + b)
+end
+
+--@helper int_sub checkedInt
+function numeric.int_sub(a: number, b: number): number?
+    return checkedInt(a - b)
+end
+
+--@helper int_mul checkedInt
+function numeric.int_mul(a: number, b: number): number?
+    return checkedInt(a * b)
+end
+
+--@helper div_floor
+-- Subtracting the truncating remainder before division makes the quotient
+-- exactly representable, including at the safe-integer limits.
+function numeric.div_floor(a: number, b: number): number?
+    if b == 0 then return nil end
+    local r = math.fmod(a, b)
+    local q = (a - r) / b
+    if r ~= 0 and (r < 0) ~= (b < 0) then return q - 1 end
+    return if q == 0 then 0 else q
+end
+
+--@helper modulo
+function numeric.modulo(a: number, b: number): number?
+    if b == 0 then return nil end
+    local r = math.fmod(a, b)
+    if r == 0 then return 0 end
+    return if (r < 0) ~= (b < 0) then r + b else r
+end
+
+--@helper u32_add WORD
+function numeric.u32_add(a: number, b: number): number
+    return (a + b) % WORD
+end
+
+--@helper u32_sub WORD
+function numeric.u32_sub(a: number, b: number): number
+    return (a - b) % WORD
+end
+
+--@helper u32_mul WORD HALF
+function numeric.u32_mul(a: number, b: number): number
+    local loA, loB = a % HALF, b % HALF
+    local hiA, hiB = math.floor(a / HALF), math.floor(b / HALF)
+    local cross = (loA * hiB + hiA * loB) % HALF
+    return (loA * loB + cross * HALF) % WORD
+end
+
+--@helper signed WORD
+local function signed(bits: number): number
+    return if bits >= 2147483648 then bits - WORD else bits
+end
+
+--@helper i32_add signed u32_add
+function numeric.i32_add(a: number, b: number): number
+    return signed(numeric.u32_add(a, b))
+end
+
+--@helper i32_sub signed u32_sub
+function numeric.i32_sub(a: number, b: number): number
+    return signed(numeric.u32_sub(a, b))
+end
+
+--@helper i32_mul signed u32_mul
+function numeric.i32_mul(a: number, b: number): number
+    return signed(numeric.u32_mul(a, b))
+end
+
+--@end
+return numeric

@@ -1,0 +1,6 @@
+record Fighter { hp:i32, armor:i32 }
+record Other { hp:i32, armor:i32 }
+enum Hit { Kill, Damage(amount:i32) }
+test "case" {
+    let value = -1
+}

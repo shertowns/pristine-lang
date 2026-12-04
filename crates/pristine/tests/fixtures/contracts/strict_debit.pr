@@ -1,0 +1,7 @@
+pub fn debit(balance: int, price: int) -> int
+    requires 0 <= balance && balance <= 100
+    requires 1 <= price && price <= 100
+    ensures if balance >= price { result == balance - price } else { result == -1 }
+{
+    if balance > price { balance - price } else { -1 }
+}

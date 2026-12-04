@@ -1,0 +1,12 @@
+pub fn guarded(x: int) -> int
+    ensures if x < 9007199254740991 { result == x + 1 } else { result == x }
+{
+    if x < 9007199254740991 { x + 1 } else { x }
+}
+
+pub fn advisory(x: int) -> int
+    requires x < 9007199254740991
+    ensures result == x + 1
+{
+    x + 1
+}

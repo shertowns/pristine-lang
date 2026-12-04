@@ -1,0 +1,190 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn package(dir: &Path, name: &str, dependencies: &str, src: &str) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("pristine.toml"),
+        format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{dependencies}"),
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.pr"), src).unwrap();
+}
+
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    package(&dir.path().join("leaf"), "arithmetic", "",
+        "pub fn value()->int { helper() } fn helper()->int {3} test \"same\" {assert helper() == 3}");
+    package(
+        &dir.path().join("middle"),
+        "middle",
+        "math-utils={path='../leaf'}",
+        "use \"math-utils\"::value; pub fn sum()->int { value() + helper() } fn helper()->int {4}",
+    );
+    package(dir.path(), "app", "math={path='middle'}\nshared={path='leaf'}",
+        "use math::sum; pub fn result()->int { sum() + helper() } fn helper()->int {5} test \"same\" {assert result() == 12}");
+    dir
+}
+
+fn cli(dir: &Path, cmd: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .arg(cmd)
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(out: Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn transitively_linked_packages_and_visibility() {
+    let dir = fixture();
+    let dir = dir.path();
+    success(cli(dir, "check", &[]));
+    assert_eq!(success(cli(dir, "run", &["result"])), "12\n");
+    assert_eq!(success(cli(dir, "test", &[])), "2 tests passed\n");
+    let module = success(cli(dir, "emit", &[]));
+    assert!(module.ends_with("return {\n    [\"result\"] = functions.f_result,\n}\n"));
+    for entry in ["helper", "sum", "0_helper"] {
+        assert!(!cli(dir, "run", &[entry]).status.success());
+    }
+}
+
+#[test]
+fn dependency_diagnostics_use_the_owning_file_and_span() {
+    let dir = fixture();
+    let file = dir.path().join("middle/src/lib.pr").canonicalize().unwrap();
+    for (source, token, code) in [
+        ("// é\nuse unknown::helper;", "unknown", "E0401"),
+        ("use \"math-utils\"::missing;", "missing", "E0401"),
+        ("use \"math-utils\"::helper;", "helper", "E0402"),
+        ("pub fn sum()->bool { 123 }", "123", "E0201"),
+        ("pub fn sum()->int { value() }", "value", "E0204"),
+        (
+            "use \"math-utils\"::value; pub fn sum(value:int)->int { value() }",
+            "value()",
+            "E0205",
+        ),
+    ] {
+        fs::write(&file, source).unwrap();
+        let out = cli(dir.path(), "check", &["--json"]);
+        assert!(!out.status.success());
+        let d: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(d["file"], file.to_str().unwrap());
+        assert_eq!(d["code"], code);
+        let start = d["span"]["start"].as_u64().unwrap() as usize;
+        let end = d["span"]["end"].as_u64().unwrap() as usize;
+        let expected = source.rfind(token).unwrap();
+        assert_eq!(
+            (start, end),
+            (expected, expected + token.trim_end_matches("()").len())
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn large_project_exports_and_calls_at_all_optimization_levels() {
+    let dir = fixture();
+    let dir = dir.path();
+    let path = dir.join("src/lib.pr");
+    let mut source = fs::read_to_string(&path).unwrap();
+    for i in 0..200 {
+        source.push_str(&format!("\npub fn item{i}()->int {{ {i} }}"));
+    }
+    fs::write(path, source).unwrap();
+    let lune = std::env::var_os("PRISTINE_LUNE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+    for level in ["0", "1", "2"] {
+        assert_eq!(
+            success(cli(
+                dir,
+                "run",
+                &["result", "--backend", "lune", "--optimize", level]
+            )),
+            "12\n"
+        );
+        assert_eq!(
+            success(cli(
+                dir,
+                "test",
+                &["--backend", "lune", "--optimize", level]
+            )),
+            "2 tests passed\n"
+        );
+        let module = success(cli(dir, "emit", &["--optimize", level]));
+        fs::write(dir.join("api.luau"), module).unwrap();
+        let driver = format!(
+            r#"
+local luau = require('@lune/luau')
+local fs = require('@lune/fs')
+local bytecode = luau.compile(fs.readFile('api.luau'), {{optimizationLevel = {level}}})
+local api = luau.load(bytecode)()
+local count = 0
+for _ in api do count += 1 end
+assert(count == 201 and api.result() == 12 and api.helper == nil and api.sum == nil)
+for i = 0,199 do assert(api['item' .. i]() == i) end
+"#
+        );
+        fs::write(dir.join("driver.luau"), driver).unwrap();
+        success(
+            Command::new(&lune)
+                .current_dir(dir)
+                .args(["run", "driver.luau"])
+                .output()
+                .unwrap(),
+        );
+    }
+}
+
+fn assert_runtime_location(backend: &str) {
+    let dir = fixture();
+    let file = dir.path().join("leaf/src/lib.pr").canonicalize().unwrap();
+    fs::write(&file, "pub fn value()->int { assert false 0 }").unwrap();
+    let out = cli(dir.path(), "run", &["result", "--backend", backend]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success()
+            && stderr.contains(file.to_str().unwrap())
+            && stderr.contains("R0002"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn runtime_error_identifies_the_callee_file() {
+    assert_runtime_location("reference");
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn lune_error_identifies_the_callee_file() {
+    assert_runtime_location("lune");
+}
+
+#[test]
+fn same_named_records_belong_to_their_package() {
+    let dir = tempfile::tempdir().unwrap();
+    package(&dir.path().join("dep"), "dep", "", "record Fighter { hp:int } pub fn hp(f:Fighter)->int { f.hp } pub fn spawn()->Fighter { Fighter { hp:2 } }");
+    let prefix="use dep::hp; use dep::spawn; record Fighter { hp:int } pub fn control()->int { hp(spawn()) }";
+    package(dir.path(), "app", "dep={path='dep'}", prefix);
+    assert_eq!(success(cli(dir.path(), "run", &["control"])), "2\n");
+    let source = format!("{prefix} fn wrong()->int {{ hp(Fighter {{ hp:2 }}) }}");
+    fs::write(dir.path().join("src/lib.pr"), &source).unwrap();
+    let out = cli(dir.path(), "check", &["--json"]);
+    let d: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    let start = source.rfind("Fighter").unwrap();
+    assert_eq!(d["code"], "E0201");
+    assert_eq!(d["span"]["start"], start);
+    assert_eq!(d["span"]["end"], start + "Fighter { hp:2 }".len());
+}

@@ -1,0 +1,5 @@
+pub fn floating(x: number) -> number
+    ensures result == x
+{
+    x
+}

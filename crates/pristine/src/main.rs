@@ -1,0 +1,253 @@
+use pristine::project::{compile_input, InputError};
+use pristine::{Diagnostic, EmitTarget};
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+const HELP: &str = "pristine resolve PROJECT [--offline]
+pristine check FILE_OR_PROJECT [--json]
+pristine verify FILE [--json]
+pristine emit FILE_OR_PROJECT [-o OUTPUT] [--optimize 0|1|2]
+pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--backend reference|lune] [--optimize 0|1|2]
+
+run and test default to the reference interpreter. Lune uses PRISTINE_LUNE,
+tools/.bin/lune in this checkout, or lune on PATH.";
+
+fn diagnostic_location<'a>(input: &'a Path, d: &'a Diagnostic) -> (&'a Path, usize, usize) {
+    let (path, src) = d
+        .source
+        .as_ref()
+        .map_or((input, ""), |s| (s.path.as_path(), s.text.as_str()));
+    let before = &src[..d.span.start];
+    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap().chars().count() + 1;
+    (path, line, col)
+}
+
+fn diagnostic_json(input: &Path, d: &Diagnostic) -> serde_json::Value {
+    let (path, line, col) = diagnostic_location(input, d);
+    serde_json::json!({
+        "code": d.code, "message": d.message, "file": path.to_string_lossy(),
+        "span": {"start": d.span.start, "end": d.span.end, "line": line, "column": col}
+    })
+}
+
+fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
+    if json {
+        return diagnostic_json(input, &d).to_string();
+    }
+    let (path, line, col) = diagnostic_location(input, &d);
+    format!(
+        "{}:{line}:{col}: {}: {} (bytes {}..{})",
+        path.display(),
+        d.code,
+        d.message,
+        d.span.start,
+        d.span.end
+    )
+}
+
+fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
+    let mut row = diagnostic_json(path, &report.diagnostic);
+    row["function"] = report.function.into();
+    row["status"] = report.status.into();
+    if report.status == "refuted" {
+        row["model"] = serde_json::Value::Object(
+            report
+                .model
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        pristine::Value::Bool(b) => b.into(),
+                        pristine::Value::Int(i) => i.into(),
+                        _ => unreachable!("only int and bool solver inputs"),
+                    };
+                    (name, value)
+                })
+                .collect(),
+        );
+    }
+    row
+}
+
+fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let runner = env::var_os("PRISTINE_LUNE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if local.is_file() {
+                local
+            } else {
+                "lune".into()
+            }
+        });
+    let mut child = Command::new(&runner)
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", runner.display()))?;
+    let mut input = child.stdin.take().unwrap();
+    // Lune's bytecode compiler accepts an explicit level. Keep the source
+    // literal intact, even if a test name contains a Luau string delimiter.
+    let result = if let Some(level) = optimize {
+        let mut equals = String::new();
+        while script.contains(&format!("]{equals}]")) {
+            equals.push('=');
+        }
+        writeln!(input, "local luau = require('@lune/luau')\nluau.load(luau.compile([{equals}[{script}]{equals}], {{optimizationLevel = {level}}}))()")
+    } else {
+        input.write_all(script.as_bytes())
+    };
+    drop(input);
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("Lune exited with {status}"));
+    }
+    result.map_err(|e| format!("cannot write Lune script: {e}"))
+}
+fn execute() -> std::result::Result<(), String> {
+    let mut args = env::args().skip(1);
+    let command = args.next().ok_or(HELP)?;
+    if command == "--help" || command == "-h" {
+        println!("{HELP}");
+        return Ok(());
+    }
+    if command == "resolve" {
+        let project = PathBuf::from(args.next().ok_or(HELP)?);
+        let offline = match args.next().as_deref() {
+            None => false,
+            Some("--offline") if args.next().is_none() => true,
+            _ => return Err(HELP.into()),
+        };
+        let graph = pristine::packages::resolve(&project, offline)?;
+        println!("resolved {} packages", graph.packages.len());
+        return Ok(());
+    }
+    if !matches!(
+        command.as_str(),
+        "run" | "check" | "verify" | "emit" | "test"
+    ) {
+        return Err(format!("unknown command {command:?}\n{HELP}"));
+    }
+    let path = PathBuf::from(args.next().ok_or(HELP)?);
+    let mut json = false;
+    let mut backend = None;
+    let mut optimize = None;
+    let mut output = None;
+    let mut positionals = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" if matches!(command.as_str(), "check" | "verify") && !json => json = true,
+            "--backend" if matches!(command.as_str(), "run" | "test") && backend.is_none() => {
+                let b = args.next().ok_or("missing backend")?;
+                if !matches!(b.as_str(), "lune" | "reference") {
+                    return Err(format!("unknown backend {b:?}"));
+                }
+                backend = Some(b);
+            }
+            "--optimize" if command != "check" && optimize.is_none() => {
+                optimize = Some(match args.next().as_deref() {
+                    Some("0") => 0,
+                    Some("1") => 1,
+                    Some("2") => 2,
+                    _ => return Err("optimization level must be 0, 1 or 2".into()),
+                })
+            }
+            "-o" | "--output" if command == "emit" && output.is_none() => {
+                output = Some(args.next().ok_or("missing output file")?)
+            }
+            _ if command == "run" && !arg.starts_with("--") => positionals.push(arg),
+            _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
+        }
+    }
+    let use_lune = backend.as_deref() == Some("lune");
+    if optimize.is_some() && command != "emit" && !use_lune {
+        return Err("--optimize requires emitted Luau (use --backend lune)".into());
+    }
+    let diag = |d| diagnostic(&path, d, json);
+    let m = compile_input(&path).map_err(|e| match e {
+        InputError::Source(d) => diag(d),
+        InputError::Load(message) => message,
+    })?;
+    match command.as_str() {
+        "verify" => {
+            let reports = m.verify_contracts();
+            if reports.is_empty() {
+                return Err(diag(Diagnostic {
+                    code: "V0004",
+                    source: None,
+                    span: pristine::Span { start: 0, end: 0 },
+                    message: "no declared contracts to verify".into(),
+                }));
+            }
+            let success = reports.iter().all(|r| r.status == "proved");
+            let output = if json {
+                serde_json::Value::Array(
+                    reports
+                        .into_iter()
+                        .map(|r| verification_json(&path, r))
+                        .collect(),
+                )
+                .to_string()
+            } else {
+                reports
+                    .into_iter()
+                    .map(|r| diag(r.diagnostic))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            if !success {
+                return Err(output);
+            }
+            println!("{output}");
+        }
+        "emit" => {
+            let code = m.emit(EmitTarget::Module, optimize).map_err(diag)?;
+            if let Some(p) = output {
+                fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
+            } else {
+                print!("{code}");
+            }
+        }
+        "test" => {
+            if use_lune {
+                lune(
+                    &m.emit(EmitTarget::Tests, optimize).map_err(diag)?,
+                    optimize,
+                )?;
+            } else {
+                m.run_tests().map_err(diag)?;
+            }
+            println!("{} tests passed", m.test_count());
+        }
+        "run" => {
+            let (name, rest) = positionals
+                .split_first()
+                .ok_or("run requires a function name")?;
+            let values = m.parse_args(name, rest).map_err(diag)?;
+            if use_lune {
+                lune(
+                    &m.emit(EmitTarget::Call(name, &values), optimize)
+                        .map_err(diag)?,
+                    optimize,
+                )?;
+            } else {
+                println!("{}", m.run(name, &values).map_err(diag)?);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn main() -> ExitCode {
+    match execute() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
