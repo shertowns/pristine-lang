@@ -185,10 +185,10 @@ impl Checker {
             .copied()
             .ok_or_else(|| error("E0232", n.span, "expected a local capture owner"))?;
         if kind.close_only()
-            || !kind
+            || kind
                 .contract()
-                .authority
-                .is_subset(&OwnerKind::Connection.contract().authority)
+                .fits(&OwnerKind::Connection.contract())
+                .is_err()
         {
             return Err(error(
                 "E0232",

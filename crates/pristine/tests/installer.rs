@@ -138,6 +138,60 @@ fn narrowing_callable_assignment_generic_bound_and_trait_slot_fails() {
     }
 }
 #[test]
+fn connection_capture_preserves_cleanup_contract_across_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    package(
+        path,
+        "app",
+        "use provider::install;
+         fn stop(c: Connection) uses writes in no_yield { dispose(c) }
+         pub fn entry() -> int uses reads, writes, yields in serial { let c = install() stop(c) 1 }",
+        "'reads','writes','yields'",
+        "provider={path='provider'}",
+    );
+    for (cleanup, accepted) in [
+        ("deinit in serial", false),
+        ("deinit uses reads in no_yield", false),
+        ("async close", false),
+        ("deinit uses writes in no_yield", true),
+        ("deinit in frame", true),
+    ] {
+        let source = format!(
+            "resource Token {{ {cleanup} {{}} }}
+             signal event: fn(int) in no_yield;
+             pub fn install() -> Connection uses reads, writes, yields in serial {{
+                 let token = Token.new()
+                 event.connect(|n| {{}}, token)
+             }}"
+        );
+        package(
+            &path.join("provider"),
+            "provider",
+            &source,
+            "'reads','writes','yields'",
+            "",
+        );
+        if accepted {
+            for backend in ["reference", "lune"] {
+                assert_eq!(
+                    success(cli(path, "run", &["entry", "--backend", backend])),
+                    "1\n"
+                );
+            }
+        } else {
+            rejection(
+                path,
+                &source,
+                "token",
+                "E0232",
+                "capture cleanup exceeds Connection bound",
+            );
+        }
+    }
+}
+
+#[test]
 fn ordinary_events_and_indirect_calls_enforce_context() {
     let dir = fixture();
     let path = dir.path();
