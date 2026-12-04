@@ -8,7 +8,14 @@ type Report = (Panic) -> ()
 -- the root owner. The client supplies no native shutdown registrar.
 local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step) -> ())?, report: Report)
     local root = runtime.newScope(enqueue)
-    local submit = root.spawner().submit
+    local spawner = root.spawner()
+    local completions: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+    local handling: {[thread]: boolean} = {}
+    local function submit(work: any): any
+        local admission = spawner.submit(work)
+        if admission.tag == "Ok" then completions[admission.completion] = true end
+        return admission
+    end
     local handlers: {Step} = {}
     local resources: {Step} = {}
     local sealed = false
@@ -53,7 +60,10 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
             local native = coroutine.running()
             for _, handler in handlers do
                 enqueue(function()
+                    local thread = coroutine.running()
+                    handling[thread] = true
                     local ok, fault = protect(handler)
+                    handling[thread] = nil
                     if not ok then report(fault) end
                     remaining -= 1
                     if remaining == 0 then
@@ -72,7 +82,12 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
     end
 
     if bindNative then bindNative(shutdown) end
-    return table.freeze({app = app, bindToClose = bind})
+    return table.freeze({
+        app = app,
+        bindToClose = bind,
+        isCompletion = function(value: any) return completions[value] == true end,
+        inShutdownHandler = function() return handling[coroutine.running()] == true end,
+    })
 end
 
 local function formatPanic(first: Panic): string

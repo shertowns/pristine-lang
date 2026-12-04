@@ -1,0 +1,2 @@
+resource Token { deinit { assert true } }
+fn lose(payload: Option<Result<int,Token>>) {}

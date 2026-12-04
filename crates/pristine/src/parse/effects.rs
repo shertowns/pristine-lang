@@ -144,7 +144,7 @@ impl Parser<'_> {
             explicit,
         ))
     }
-    fn effect_list(&mut self, in_type: bool) -> Result<Effects> {
+    pub(super) fn effect_list(&mut self, in_type: bool) -> Result<Effects> {
         let mut effects = Effects::new();
 
         loop {

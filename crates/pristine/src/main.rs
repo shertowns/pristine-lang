@@ -33,10 +33,14 @@ fn diagnostic_location<'a>(input: &'a Path, d: &'a Diagnostic) -> (&'a Path, usi
 
 fn diagnostic_json(input: &Path, d: &Diagnostic) -> serde_json::Value {
     let (path, line, col) = diagnostic_location(input, d);
-    serde_json::json!({
+    let mut result = serde_json::json!({
         "code": d.code, "message": d.message, "file": path.to_string_lossy(),
         "span": {"start": d.span.start, "end": d.span.end, "line": line, "column": col}
-    })
+    });
+    if !d.attached.is_empty() {
+        result["attached"] = d.attached.iter().map(|cause| diagnostic_json(input, cause)).collect();
+    }
+    result
 }
 
 fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
@@ -205,7 +209,7 @@ fn execute() -> std::result::Result<(), String> {
             let reports = m.verify_contracts();
             if reports.is_empty() {
                 return Err(diag(Diagnostic {
-                    code: "V0004",
+                    code: "V0004", attached: Vec::new(),
                     source: None,
                     span: pristine::Span { start: 0, end: 0 },
                     message: "no declared contracts to verify".into(),

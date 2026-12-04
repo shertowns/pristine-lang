@@ -8,7 +8,7 @@ local function ordinary(raw: any): boolean
 end
 
 local function wrap(raw: any): EngineHandle?
-    if not ordinary(raw) then return nil end
+    if not ordinary(raw) and not (typeof(raw) == nativeType and raw.ClassName == "Player") then return nil end
     local handle = handleByRaw[raw]
     if not handle then
         handle = newproxy(false)
@@ -20,6 +20,7 @@ end
 
 local function valid(handle: any, class: string): boolean
     local raw = rawByHandle[handle]
+    if class == "Player" then return typeof(raw) == nativeType and raw.ClassName == "Player" end
     return ordinary(raw) and not owners[handle] and (class == "Instance" or raw.ClassName == class)
 end
 
@@ -35,7 +36,18 @@ local function text(value: any): string
     return value
 end
 
+local players = playerBindings(playersService, wrap, function(h: any): any
+    assert(valid(h, "Player"), "invalid Player handle")
+    return rawByHandle[h]
+end, text)
+
 return table.freeze({
+    getPlayers = players.getPlayers,
+    playerAdded = players.playerAdded,
+    playerRemoving = players.playerRemoving,
+    userId = players.userId,
+    kick = players.kick,
+    underPlayers = players.underPlayers,
     wrap = wrap, valid = valid,
     name = function(h) return text(access(h, "Instance", "readName").Name) end,
     className = function(h) return text(access(h, "Instance", "readClassName").ClassName) end,

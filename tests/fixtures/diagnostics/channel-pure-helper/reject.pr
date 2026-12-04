@@ -1,0 +1,2 @@
+fn publish(tx: Sender<int>) uses writes in no_yield { tx.send(7); }
+fn wrap(tx: Sender<int>) { publish(tx) }

@@ -196,9 +196,19 @@ Install the pinned Lune runtime before running the full suite. The default tests
 
 Set `[crate].realm` to `server`, `client`, `shared`, or `plugin`. Omission defaults to `shared`. Every dependency must be shared or match its importer's realm, including plugin dependencies. A place build takes one server or client root and its transitive dependencies.
 
-Use normal Rojo mapping to place a source file containing exactly `-- pristine:module PACKAGE_NAME` for each crate, and one containing exactly `-- pristine:bootstrap` for the startup script. An inline Rojo `$properties.Source` works too. Names refer to declared crate names. The linker replaces these markers in Rojo's resolved place. Each package gets a separate ModuleScript containing its checked functions, with direct dependency loads targeting the resolved service and child names. The bootstrap requires the root module. On first load the root installs the graph and calls its optional `pub fn start()` with no arguments. This entry currently accepts a non-generic, non-failing function and discards its result. The root creates one realm coordinator and shares the task runtime with every dependency.
+Use normal Rojo mapping to place a source file containing exactly `-- pristine:module PACKAGE_NAME` for each crate, and one containing exactly `-- pristine:bootstrap` for the startup script. An inline Rojo `$properties.Source` works too. Names refer to declared crate names. The linker replaces these markers in Rojo's resolved place. Each package gets a separate ModuleScript containing its checked functions, with direct dependency loads targeting the resolved service and child names. The bootstrap requires the root module. On first load each package installs its functions after its dependencies and calls its optional `fn init(app: AppScope)` once. The root then calls its existing optional `pub fn start()` with no arguments and discards the result. Both entries must be non-generic and cannot fail or await. An initializer takes its handle by value and returns unit. The root creates one realm coordinator and shares the task runtime with every dependency.
 
-Trusted Luau adapters can require the generated root ModuleScript and read `module["$realm"]`. Its copyable `app` exposes `spawn(work)`, `detach(work)` and `own(dispose)`. Work follows the task ABI below. Rejection returns `{tag = "Err", work = work}` with the original captures. Pass a disposer closure to transfer a resource to the root. On the server, `realm.bindToClose(handler)` registers a yieldable callback and returns `{tag = "Ok"}`. Once shutdown begins, registration returns `{tag = "Err", handler = handler}`. The server bootstrap registers one native callback, waits for all handlers, closes the root, and reports task and cleanup failures. The client keeps its root for the realm lifetime and rejects shutdown registration. Pristine source still uses the optional root `start()` entry. Per-crate `init(app: AppScope)`, app submission and ownership, shutdown callbacks and completion awaits still require source lowering.
+Trusted Luau adapters can require the generated root ModuleScript and read `module["$realm"]`. Its copyable `app` exposes `spawn(work)`, `detach(work)` and `own(dispose)`. Work follows the task ABI below. Rejection returns `{tag = "Err", work = work}` with the original captures. Pass a disposer closure to transfer a resource to the root. On the server, `realm.bindToClose(handler)` registers a yieldable callback and returns `{tag = "Ok"}`. Once shutdown begins, registration returns `{tag = "Err", handler = handler}`. The server bootstrap registers one native callback, waits for all handlers, closes the root, and reports task and cleanup failures. The client keeps its root for the realm lifetime and rejects shutdown registration.
+
+The place target supports these source forms. The ordinary source checker verifies their types, effects and crate realm. Runtime execution of realm operations requires the linked place.
+
+- Pass or copy an `AppScope` by value, including into a task or shutdown closure. `app.own(local_owner)` transfers a lexical scope or resource's cleanup to the root. Root cleanup cannot await. Only the bootstrap can drain the root.
+- Submit unit work with an immediate exhaustive `match spawn(app) { ... } { Ok(finished) => { ... }, Err(work) => dispose(work) }`. `detach(app)` has the same admission contract. Submission requires `writes`. A successful arm may copy the completion into the shutdown closure. The rejection arm must dispose the returned work immediately.
+- A server crate can call `game.bind_to_close(|| { ... })` with `writes`. The source result is `Result<(), ()>` with `Err` indicating that registration has sealed. The handler may yield or await. Its calls charge latent authority to the registering function and must fit the crate capability manifest.
+- `finished.await()` produces an exhaustive match with `Done(value)`, `Cancelled`, and `Panicked(panic)`. The current completion type is `Completion<()>`. Helpers, including generic callable helpers, declare `uses awaits`. Calls from a spawned task are rejected. The panic payload is opaque in source.
+
+An immediate app admission match in the endpoint's declaring block can move a receiver or a oneshot sender into the task. For example, `match detach(app) { run_sessions(rx) } { Ok(_) => (), Err(work) => dispose(work) }` transfers `rx` at work construction. Its separate copyable sender remains available to setup and callbacks. The task must consume the captured endpoint on its normal path. Rejection, cancellation before entry and panic all release any remaining captured handles through the same work disposer. Both submission forms enforce the same restrictions through a copied AppScope. Close-only payload captures, mutable places and captured TaskScope owners are rejected. The reference interpreter has no realm host. Standalone execution of realm operations, non-unit completions, arbitrary escaping closures and owning signal connection IDs through `app` remain outside this place target.
+
 
 The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The place artifact contains the linked sources. The Rojo source tree retains its markers. See the [custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json), [Rojo project format](https://rojo.space/docs/v7/project-format/), and [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations).
 
@@ -231,3 +241,89 @@ already waiting at a join checks cancellation after the joined scope drains.
 Task defers run in reverse registration order before the task releases its
 still-open owners. Reference diagnostics expose the first panic after draining.
 Luau also retains attached cleanup panics and tracebacks.
+
+### Source resources and cleanup
+
+Declare a fieldless token before its use. A synchronous finalizer may read or
+write. An async finalizer carries its cleanup effects, including an implicit
+`yields`. Its declared authority must cover the helpers it calls.
+
+```rust
+resource Token { deinit { assert true } }
+resource Lease { async close uses io(datastore) { assert true } }
+
+fn finish(tasks: TaskScope<io(datastore)>) uses yields, io(datastore) {
+    join(tasks)
+}
+
+fn run() uses yields, io(datastore) {
+    let tasks = TaskScope<io(datastore)>.new()
+    let fresh = Lease.new()
+    let lease = move fresh
+    tasks.own(lease)
+    finish(tasks)
+}
+```
+
+A token moves through `let other = move owner`, `scope.own(owner)`, or a
+direct call to a concrete, unit-returning helper with one by-value owner
+parameter. Use `dispose` for a synchronous token or ordinary `Scope`, and
+`close` for an async token. A TaskScope accepts either `join` or `close`.
+The checker charges the cleanup bound on acquisition and on entry to the
+receiving helper, including when a scope has zero tasks. A plain TaskScope
+allows `yields`. An ordinary Scope allows `reads, writes` and accepts
+synchronous resources. Both kinds of scope release their resources in reverse
+order of transfer. An unconsumed local, a second move, or a copy
+is a compile error. Transfer the owner in its declaring block.
+
+Finalizers run on panic, cancellation and `try` propagation. If cleanup
+panics, later releases still run. Reference diagnostics retain later panics
+in `attached`, available in JSON and through the Rust API. Generated Luau
+retains the panic tree and traceback. `Module::resource_counts()` exposes
+acquisitions and finalizer attempts by generated symbol in the reference
+backend. A Luau host can observe the same events with the optional second
+argument to `Tasks.host(enqueue, observe)`. It receives the symbol and
+either `"acquired"` or `"released"`.
+
+General resource fields, returning tokens from functions, and moving an
+outer owner in alternative branches require further lowering. The checker
+preserves ownership through nested types and rejects unsupported moves.
+A synchronous finalizer rejects registration through a direct helper as
+well as indirect calls whose registration behavior is unknown.
+
+The resource fixture includes a Rojo place whose owner and cleanup helper
+compile into separate ModuleScripts. Run its reference, strict Luau and
+optimized split-module checks with `cargo test -p pristine --test resources`.
+
+### Channels and oneshots
+
+`let (tx, rx) = channel<T>()` creates a copyable sender and a single receiver.
+`oneshot<T>()` creates a sender that must be sent or disposed exactly once.
+Send, receive, finish, and abandonment require `writes`. A send runs
+synchronously, including when a waiting reader wakes. A callback declared
+`uses writes in no_yield` can send. A receive also requires `yields`, checks
+cancellation, and shares its 64-ready-receive budget with the task's helper
+calls and other receivers. A suspended receive takes its item after resumption.
+
+A successful `tx.send(value)` returns `Ok(())`. A sealed receiver returns
+`Err(value)` with ownership intact. `rx.finish()` consumes the receiver.
+For a channel, bind its result and use `for item in drained { ... }` to consume
+the counted queue in FIFO order. A oneshot finish or a receive returns
+`Option<T>`, preserving the difference between abandonment and a sent `None`.
+
+Direct helpers accept `Sender<T>`, `Receiver<T>`, `OneshotSender<T>`, and
+`OneshotReceiver<T>`. The checker tracks consuming operations in the owner's
+declaring block. For a leaf resource token or `Option<Token>`, match send and
+receive results, consume the drained queue, and close or dispose every token.
+The owner's cleanup effects apply to exceptional exits as well. A scope or
+receiver nested in a payload is rejected. Copyable senders can cross callback and helper boundaries. Transfers of
+arbitrary resource-bearing records still require further ownership support.
+
+`let next = move rx` transfers an endpoint's cleanup obligation. Dropping
+the old binding leaves the moved handle usable. A copied ordinary sender can
+outlive its receiver and return a rejected payload. In the Luau task ABI,
+`host.captureWork(handles, function(ctx, moved) ... end)` moves the listed
+handles before submission and passes their replacement handles to the task.
+The same `work.drop()` releases remaining captures on rejection, pre-entry
+cancellation, or task exit. Receiver cleanup releases queued tokens. After a
+receive or finish, the recipient owns the transferred payloads independently.

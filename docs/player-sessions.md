@@ -1,5 +1,7 @@
 # Player sessions
 
+The server binding portion runs offline today. The tested source connects player callbacks to an app or ordinary scope, sends opaque players through a channel, enumerates the initial roster, reads a checked integer user ID, checks membership and calls Kick. In the generated place, a join during enumeration produced two deliveries of the same handle. Immediate removal observed the player under Players and deferred removal observed the player after unparenting. A new ancestry check observed changes across a write, a callback and a suspended engine call. Disposing an ordinary scope suppressed already queued delivery. Closing the app during an active callback let that callback finish and disconnected each remaining connection once. Session deduplication and the complete loader/save workflow below remain application work. [Executable binding fixture](../crates/pristine/tests/fixtures/bindings/players.pr) and [supported operations and limits](../crates/pristine/bindings/README.md#server-players-adapter)
+
 This example uses the [ownership and cleanup rules](language-design.md#resources-and-cleanup). The [concurrency rules](language-design.md#concurrency-and-failure) define cancellation during a join. Stage 2 of the [acceptance tests](acceptance-tests.md) exercises the lease schedules.
 
 This is the add, load, remove and shutdown cycle a data service needs, including a player leaving while their profile loads and the same account rejoining before the old save finishes. Callbacks only send events; one long-running task owns every session.

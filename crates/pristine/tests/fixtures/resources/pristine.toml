@@ -1,0 +1,7 @@
+[crate]
+name = "owner"
+version = "1.0.0"
+realm = "server"
+capabilities = ["yields", "datastore", "reads", "writes"]
+[dependencies]
+closer = { path = "closer" }

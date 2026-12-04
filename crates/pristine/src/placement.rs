@@ -44,6 +44,9 @@ impl Part<'_> {
             };
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end)").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none}\n");
+            if self.realm == Realm::Server {
+                code.push_str("state.playersService = function() return game:GetService('Players') end\n");
+            }
             code.push_str("state.task_state = task_state\nstate.realm = realm\n");
         } else {
             code.push_str("return function(state: any)\n");
@@ -302,10 +305,11 @@ pub fn build(
                 .effects
                 .invocation
                 .contains(&packages::effects::Effect::Fails)
+            || start.effects.invocation.contains(&packages::effects::Effect::Awaits)
             || start.generic
         {
             return Err(err(
-                "bootstrap start must be a non-failing, non-generic function with no arguments"
+                "bootstrap start must be a non-failing, non-generic function with no arguments and cannot await"
                     .into(),
             ));
         }

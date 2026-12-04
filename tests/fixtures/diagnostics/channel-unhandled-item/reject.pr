@@ -1,0 +1,8 @@
+resource record Lease { async close() uses yields {} }
+fn f() uses writes, yields {
+    let (tx, rx) = channel<Option<Lease>>()
+    let drained = rx.finish()
+    for item in drained {
+        match item { None => {}, Some(unhandled) => {} };
+    }
+}

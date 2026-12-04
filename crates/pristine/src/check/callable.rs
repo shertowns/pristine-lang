@@ -26,7 +26,7 @@ impl Checker {
 
     pub(super) fn function_value(&mut self, n: &mut Name, hint: Option<Type>) -> Result<Type> {
         let sig = self.ready_signature(n)?;
-        if sig.generic
+        if sig.params.iter().any(|t| matches!(t,Type::Owner(_))) || sig.generic
             || sig.inout.contains(&true)
             || sig.effects.invocation.contains(&Effect::Fails)
         {
@@ -75,6 +75,7 @@ impl Checker {
         args: &mut [Expr],
         locals: &Locals,
     ) -> Result<Type> {
+        self.acquires = true; // An erased callable may register a callback.
         let ty = self.expr(base, locals, None)?;
         let (bound, callable) = self
             .callable_type(ty)
@@ -116,6 +117,7 @@ impl Checker {
         };
         let result = match op {
             SignalOp::Connect => {
+                self.acquires = true;
                 let [handler] = args else {
                     return Err(error("E0205", name.span, "connect requires one callback"));
                 };
@@ -129,6 +131,7 @@ impl Checker {
                 Type::Int
             }
             SignalOp::Emit => {
+                self.acquires = true; // An event handler can acquire or register resources.
                 self.arguments(args, &sig.params, locals, name.span)?;
                 operation.invocation.extend(sig.effects.invocation);
                 operation.authority.extend(sig.effects.authority);

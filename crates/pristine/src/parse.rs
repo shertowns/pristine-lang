@@ -3,6 +3,7 @@ mod nominal;
 #[path = "parse/generic.rs"]
 mod schemes;
 mod task_scope;
+mod realm;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -76,7 +77,7 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
         .any(|op| src[start..].starts_with(op))
         {
             i += 1;
-        } else if !b".{}[]():,;+-*/!<=>".contains(&b) {
+        } else if !b".{}[]():,;+-*/!<=>|".contains(&b) {
             let end = start + src[start..].chars().next().unwrap().len_utf8();
             return Err(error("E0001", Span { start, end }, "unexpected character"));
         }
@@ -93,10 +94,13 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
 }
 
 struct Parser<'a> {
+    module_id: usize,
     signals: std::collections::HashMap<String, Type>,
     has_engine: bool,
+    has_realm: bool,
     has_scopes: bool,
     scope_names: Vec<String>,
+    resources: std::collections::HashMap<String, (OwnerKind, Name)>,
     map_keys: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
@@ -134,7 +138,7 @@ impl<'a> Parser<'a> {
     }
     fn name(&mut self) -> Result<Name> {
         let t = self.peek();
-        if !t
+        if t.s.starts_with("__release_") || !t
             .s
             .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             || matches!(
@@ -173,6 +177,26 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
+        if matches!(self.peek().s, "Scope" | "TaskScope") { return Ok(Type::Owner(self.owner_type()?)); }
+        if let Some((kind, _)) = self.resources.get(self.peek().s) { let ty = Type::Owner(*kind); self.at += 1; return Ok(ty); }
+        if matches!(self.peek().s,"Sender"|"Receiver"|"OneshotSender"|"OneshotReceiver") {
+            let constructor=self.peek().s;
+            self.at+=1;
+            self.expect("<")?;
+            let payload=self.ty()?;
+            self.close_angle()?;
+            let kind=if constructor.ends_with("Sender"){channels::Kind::Sender}else{channels::Kind::Receiver};
+            self.has_scopes=true;
+            return Ok(Applied::intern(&mut self.applied,Applied::Endpoint(kind,payload,constructor.starts_with("Oneshot"))));
+        }
+        if self.take("Completion") {
+            self.expect("<")?;
+            self.expect("(")?;
+            self.expect(")")?;
+            self.close_angle()?;
+            self.has_realm = true;
+            return Ok(Type::Realm(RealmType::Completion));
+        }
         if self.take("fn") {
             return self.callable_type(None);
         }
@@ -182,6 +206,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("(") {
             let fields = self.list(")", |p| p.ty())?;
+            if fields.is_empty() { return Ok(Type::Unit); }
             if fields.len() < 2 {
                 return Err(self.expected("at least two tuple components"));
             }
@@ -227,6 +252,9 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             Ok(Applied::intern(&mut self.applied, shape))
+        } else if self.take("AppScope") {
+            self.has_realm = true;
+            Ok(Type::Realm(RealmType::AppScope))
         } else if let Some(class) = HandleClass::named(self.peek().s) {
             self.at += 1;
             self.has_engine = true;
@@ -293,6 +321,24 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().s, "let" | "var") {
                 let mutable = self.peek().s == "var";
                 self.at += 1;
+                if self.take("(") {
+                    let sender = self.name()?;
+                    self.expect(",")?;
+                    let receiver = self.name()?;
+                    self.expect(")")?;
+                    self.expect("=")?;
+                    let one = self.take("oneshot");
+                    if !one { self.expect("channel")?; }
+                    self.expect("<")?;
+                    let item = self.ty()?;
+                    self.close_angle()?;
+                    self.expect("(")?;
+                    self.expect(")")?;
+                    self.has_scopes = true;
+                    statements.push(Statement::Channel(sender, receiver, item, one));
+                    self.take(";");
+                    continue;
+                }
                 let name = self.name()?;
                 let ty = if self.take(":") {
                     Some(self.ty()?)
@@ -300,14 +346,21 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
-                if self.scope_constructor() {
-                    if ty.is_some() {
+                if self.take("move") {
+                    if ty.is_some() {return Err(self.expected("inferred owner move"));}
+                    let old = self.name()?;
+                    if self.scope_names.contains(&old.text) {self.scope_names.push(name.text.clone());}
+                    statements.push(Statement::MoveOwner(name, old));
+                    self.take(";"); continue;
+                }
+                if let Some((mut kind, cleanup)) = self.owner_constructor()? {
+                    if let (OwnerKind::Task(0), Some(Type::Owner(wanted @ OwnerKind::Task(_)))) = (kind, ty) { kind = wanted; }
+                    if ty.is_some_and(|ty| ty != Type::Owner(kind)) {
                         return Err(self.expected("inferred TaskScope binding"));
                     }
                     self.has_scopes = true;
                     self.scope_names.push(name.text.clone());
-                    self.at += 5;
-                    statements.push(Statement::OpenScope(name));
+                    statements.push(Statement::OpenScope(name, kind, cleanup));
                     self.take(";");
                     continue;
                 }
@@ -317,6 +370,19 @@ impl<'a> Parser<'a> {
                 } else {
                     Statement::Let(name, ty, e)
                 });
+            } else if let Some(stmt) = self.owner_operation()? { statements.push(stmt);
+            } else if self.take("for") {
+                let item = self.name()?;
+                self.expect("in")?;
+                if self.peek().s == "Engine" {
+                    let roster = self.expr(0)?;
+                    if !matches!(&roster.kind, ExprKind::Engine(engine::Operation::GetPlayers, _)) {return Err(self.expected("Engine.getPlayers()"));}
+                    statements.push(Statement::ForPlayers(item, roster, self.block()?));
+                    self.take(";");
+                    continue;
+                }
+                let drained = self.name()?;
+                statements.push(Statement::ForDrained(item, drained, self.block()?));
             } else if self.task_operation() {
                 statements.push(self.task_submission_or_drain()?);
             } else if self.peek().s == "defer"
@@ -333,9 +399,9 @@ impl<'a> Parser<'a> {
                     let place = Place::from_expr(&e)
                         .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
                     statements.push(Statement::Assign(place, self.expr(0)?));
-                } else if matches!(
+                } else if matches!(e.kind,ExprKind::Match(..)) && self.peek().s == ";" || matches!(
                     e.kind,
-                    ExprKind::Engine(..)
+                    ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
                         | ExprKind::Call(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
@@ -438,6 +504,9 @@ impl<'a> Parser<'a> {
             ExprKind::Not(Box::new(self.expr(7)?))
         } else if self.take("-") {
             ExprKind::Neg(Box::new(self.expr(7)?))
+        } else if self.peek().s == "(" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == ")") {
+            self.at += 2;
+            ExprKind::Unit
         } else if self.take("(") {
             let e = self.expr(0)?;
             if self.take(",") {
@@ -489,12 +558,21 @@ impl<'a> Parser<'a> {
             self.implementation()?
         } else {
             let name = self.name()?;
-            if name.text == "Engine" && self.take(".") {
+            if let Some(realm) = self.realm_expression(&name)? {
+                ExprKind::Realm(realm)
+            } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
                 self.has_engine = true;
                 self.expect("(")?;
-                ExprKind::Engine(op, self.list(")", |p| p.expr(0))?)
+                ExprKind::Engine(op, self.list(")", |p| {
+                    if matches!(op, engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving) && p.take("|") {
+                        let param = p.name()?;
+                        p.expect("|")?;
+                        let body = p.block()?;
+                        Ok(Expr { span: body.span, kind: ExprKind::PlayerHandler(param, body), ty: None })
+                    } else {p.expr(0)}
+                })?)
             } else if name.text == "Map" && self.take("(") {
                 self.expect(")")?;
                 ExprKind::EmptyMap
@@ -635,19 +713,18 @@ impl<'a> Parser<'a> {
 }
 
 pub(super) fn module(src: &str) -> Result<(Module, Vec<(Name, Name)>)> {
-    module_at(src, 0, Vec::new(), &Default::default())
+    module_at(src, 0, 0, Vec::new(), &Default::default())
 }
 pub(super) fn module_at(
     src: &str,
     offset: usize,
+    module_id: usize,
     applied: Vec<Applied>,
     available: &std::collections::HashMap<(String, String), generic::Alias>,
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
-    for w in tokens
-        .windows(2)
-        .filter(|w| matches!(w[0].s, "record" | "enum"))
+    for (_,w) in tokens.windows(2).enumerate().filter(|(i,w)| matches!(w[0].s,"record"|"enum") && (*i==0 || tokens[*i-1].s!="resource"))
     {
         let id = Type::Nominal(offset + types.len());
         if types.insert(w[1].s.into(), id).is_some() {
@@ -656,10 +733,13 @@ pub(super) fn module_at(
     }
     let mut declarations = Vec::new();
     let mut p = Parser {
+        module_id,
         signals: Default::default(),
         has_engine: false,
+        has_realm: false,
         has_scopes: false,
         scope_names: Vec::new(),
+        resources: Default::default(),
         map_keys: vec![],
         aliases: Default::default(),
         declared_aliases: Default::default(),
@@ -713,6 +793,7 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if p.take("resource") { functions.push(p.resource_declaration()?); continue; }
             if p.take("trait") {
                 p.trait_declaration(public)?;
                 continue;
@@ -758,11 +839,14 @@ pub(super) fn module_at(
             while p.take("ensures") {
                 ensures.push(p.expr(0)?);
             }
+            for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
             let body = p.block()?;
+            p.scope_names.clear();
             if let Some(param) = &param {
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                deinit: false, acquires: false,
                 explicit_authority,
                 bound,
                 generic: param.is_some(),
@@ -784,8 +868,13 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            player_handlers: Default::default(),
+            model_players: Default::default(),
+            resource_counts: Default::default(),
             signal_handlers: Default::default(),
             has_engine: p.has_engine,
+            has_realm: p.has_realm,
+            initializers: Default::default(),
             has_scopes: p.has_scopes,
             applied: p.applied,
             map_keys: p.map_keys,

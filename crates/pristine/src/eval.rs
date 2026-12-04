@@ -1,12 +1,16 @@
 #[path = "eval/callable.rs"]
 mod callables;
+pub(crate) mod players;
 mod scheduler;
+mod channel;
 use super::*;
 use scheduler::{Actions, Scope, Task};
 use std::collections::HashMap;
 use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    Sender(channel::Sender),
+    ChannelToken(channel::Token),
     Engine(ModelInstance),
     Callable(Arc<FunctionValue>),
     Unit,
@@ -50,6 +54,8 @@ impl PartialEq for Aggregate {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Sender(_) => f.write_str("<endpoint>"),
+            Self::ChannelToken(_) => f.write_str("<resource>"),
             Self::Engine(_) => f.write_str("<Instance>"),
             Self::Unit => f.write_str("()"),
             Self::Callable(_) => f.write_str("<function>"),
@@ -116,7 +122,7 @@ impl fmt::Display for Value {
 impl Value {
     pub(super) fn contains_engine(&self) -> bool {
         match self {
-            Self::Engine(_) => true,
+            Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
             Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
             Self::Array(items) => items.iter().any(Self::contains_engine),
             Self::Map(m) => m.entries.values().any(Self::contains_engine),
@@ -218,7 +224,7 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::Engine(_)
+            Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_)
             | Self::Callable(_)
             | Self::Unit
             | Self::String(_)
@@ -231,6 +237,7 @@ impl Value {
 
     fn valid(&self, ty: Type, module: &Module) -> bool {
         match (self, ty) {
+            (Self::Sender(sender),_)=>sender.ty==ty && Arc::ptr_eq(&sender.module,&module.identity),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
             (Self::Callable(v), _) => {
@@ -342,6 +349,9 @@ impl Value {
 // Block scopes share existing places. New bindings remain local to the clone.
 #[derive(Clone, Default)]
 struct Env {
+    incoming: Vec<Scope>,
+    channels: HashMap<String, channel::Channel>,
+    drained: HashMap<String, Vec<Value>>,
     slots: HashMap<String, Slot>,
     task: Task,
     scopes: HashMap<String, Scope>,
@@ -389,11 +399,22 @@ impl Slot {
     }
 }
 impl Env {
+    fn endpoint(&self, n: &Name) -> channel::Channel {
+        if let Some(channel) = self.channels.get(&n.text) {
+            return channel.clone();
+        }
+        let Value::Sender(sender) = self.slots[&n.text].read() else {
+            unreachable!("checked sender value")
+        };
+        sender.channel
+    }
     fn callee(&self) -> Self {
         Self {
             task: self.task.clone(),
+            incoming: Vec::new(),
             scopes: HashMap::new(),
             slots: HashMap::new(),
+            channels: HashMap::new(), drained: HashMap::new(),
             source: None,
         }
     }
@@ -577,6 +598,14 @@ impl Module {
     }
     async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
         env.source.clone_from(&f.source);
+        for (name, ty) in &f.params {
+            if matches!(Applied::of(*ty,&self.applied),Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
+            {
+                let moved = env.endpoint(name).move_owner();
+                env.incoming.push(Scope::endpoint(moved.clone()));
+                env.channels.insert(name.text.clone(), moved);
+            }
+        }
         if f.checked_entry {
             for clause in &f.requires {
                 if self
@@ -647,14 +676,74 @@ impl Module {
                     let v = self.eval(e, env).await?;
                     env.insert(n.text.clone(), v);
                 }
-                Statement::OpenScope(n) => {
-                    let scope = Scope::default();
+                Statement::MoveOwner(new,old) => { env.scopes.insert(new.text.clone(), env.scopes[&old.text].clone()); }
+                Statement::Own(parent, child) => env.scopes[&parent.text].own(&env.scopes[&child.text]),
+                Statement::PassOwner(op,n) => {
+                    let owner = &env.scopes[&n.text];
+                    if op.text == "dispose" { owner.drain(self, &env.task,true).await?; }
+                    else {
+                        let f = self.functions.iter().find(|f| f.name.text == op.text).unwrap();
+                        let mut frame = env.callee();
+                        frame.incoming.push(owner.clone());
+                        frame.scopes.insert(f.params[0].0.text.clone(), owner.clone());
+                        self.call_env(f,frame).await?;
+                    }
+                }
+                Statement::Channel(tx, rx, _, one) => {
+                    let (sender, receiver) = channel::Channel::pair(*one);
+                    if *one {
+                        actions.owners.push(Scope::endpoint(sender.clone()));
+                    }
+                    actions.owners.push(Scope::endpoint(receiver.clone()));
+                    env.channels.insert(tx.text.clone(), sender);
+                    env.channels.insert(rx.text.clone(), receiver);
+                }
+                Statement::MoveEndpoint(n, src) => {
+                    let moved = env.endpoint(src).move_owner();
+                    actions.owners.push(Scope::endpoint(moved.clone()));
+                    env.channels.insert(n.text.clone(), moved);
+                }
+                Statement::SenderCopy(n, src) => {
+                    env.channels.insert(n.text.clone(), env.endpoint(src));
+                }
+                Statement::PayloadLet(n, e) => {
+                    let value = self.eval(e, env).await?;
+                    channel::track_payload(&value, &mut actions.owners);
+                    env.insert(n.text.clone(), value);
+                }
+                Statement::FinishQueue(n, src, resource) => {
+                    let values = env.endpoint(src).finish();
+                    if *resource {
+                        for value in &values {
+                            channel::track_payload(value, &mut actions.owners);
+                        }
+                    }
+                    env.drained.insert(n.text.clone(), values);
+                }
+                Statement::ForPlayers(n, roster, body) => {
+                    let Value::Array(players)=self.eval(roster,env).await? else {unreachable!()};
+                    for player in players {
+                        let mut inner=env.clone();
+                        inner.insert(n.text.clone(),player);
+                        self.eval_block(body,inner).await?;
+                    }
+                }
+                Statement::ForDrained(n, src, body) => {
+                    for item in env.drained.remove(&src.text).unwrap() {
+                        let mut inner = env.clone();
+                        inner.insert(n.text.clone(), item);
+                        self.eval_block(body, inner).await?;
+                    }
+                }
+                Statement::OpenScope(n, _, cleanup) => {
+                    if let Some(cleanup) = cleanup { self.resource_counts.borrow_mut().entry(cleanup.text.clone()).or_default().acquired += 1; }
+                    let scope = Scope::token(cleanup.as_ref());
                     env.scopes.insert(n.text.clone(), scope.clone());
                     actions.owners.push(scope);
                 }
                 Statement::Spawn(n, body) => env.scopes[&n.text].spawn(n, body, env)?,
                 Statement::Drain(n, cancel) => {
-                    env.scopes[&n.text].drain(&env.task, *cancel).await?
+                    env.scopes[&n.text].drain(self, &env.task, *cancel).await?
                 }
                 Statement::Defer(_, body) => actions.defers.push((body, env.clone())),
                 Statement::MapSet(place, key, value, paths) => {
@@ -735,6 +824,44 @@ impl Module {
     async fn eval_expr(&self, e: &Expr, env: &Env) -> Eval<Value> {
         use Value::{Bool, Int};
         Ok(match &e.kind {
+            ExprKind::CheckedPayload(inner) => self.eval(inner, env).await?,
+            ExprKind::TransferredToken(tx,n) => {
+                let owner=if let Some(source)=env.scopes.get(&n.text){source.clone()} else{
+                    let Value::ChannelToken(token)=env.slots[&n.text].read() else{unreachable!()};
+                    token.0
+                };
+                env.endpoint(tx).transfer(&owner)
+            }
+            ExprKind::ClosePayload(n) => {
+                let Value::ChannelToken(token) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                token.0.drain(self, &env.task, true).await?;
+                Value::Unit
+            }
+            ExprKind::ChannelArg(n) => Value::Sender(channel::Sender {
+                channel: env.endpoint(n),
+                module: self.identity.clone(),
+                ty: e.ty.unwrap(),
+            }),
+            ExprKind::ChannelOp(n, op, args) => {
+                let channel = env.endpoint(n);
+                let ty = e.ty.unwrap();
+                match op {
+                    channels::Op::Dispose => {
+                        channel.dispose();
+                        Value::Unit
+                    }
+                    channels::Op::Finish => self.option_value(ty, channel.finish().pop()),
+                    channels::Op::Receive => {
+                        self.option_value(ty, channel.receive(&env.task).await?)
+                    }
+                    channels::Op::Send => match channel.send(self.eval(&args[0], env).await?) {
+                        Ok(()) => self.variant_value(ty, "Ok", Some(Value::Unit)),
+                        Err(value) => self.variant_value(ty, "Err", Some(value)),
+                    },
+                }
+            }
             ExprKind::Unit => Value::Unit,
             ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
                 module: self.identity.clone(),
@@ -819,7 +946,7 @@ impl Module {
                 Type::Number => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
-                Type::Engine(_)
+                Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
                 | Type::String
                 | Type::Param
@@ -905,8 +1032,13 @@ impl Module {
                     .await?
                     .unwrap()
             }
+            ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
+            ExprKind::PlayerHandler(..) => unreachable!("checked only as a Player event handler"),
+            ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) =>
+                self.register_player_handler(*op, args, env, e.span).await?,
             ExprKind::Engine(op, args) => {
                 let args = self.eval_args(args, env).await?;
+                if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}
                 self.model_operation(*op, &args, e.ty.unwrap(), e.span)?
             }
             ExprKind::Primitive(op, args) => {
@@ -923,6 +1055,10 @@ impl Module {
                     .unwrap();
                 let mut frame = env.callee();
                 for ((param, _), arg) in f.params.iter().zip(args) {
+                    if let ExprKind::ChannelArg(n)=&arg.kind {
+                        frame.channels.insert(param.text.clone(),env.endpoint(n));
+                        continue;
+                    }
                     let slot = if let ExprKind::Inout(place) = &arg.kind {
                         env.slot(place)
                     } else {
@@ -953,7 +1089,7 @@ impl Module {
                 | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
-                | Value::Engine(_)
+                | Value::Sender(_) | Value::ChannelToken(_) | Value::Engine(_)
                 | Value::Unit
                 | Value::Aggregate(_) => unreachable!(),
             },

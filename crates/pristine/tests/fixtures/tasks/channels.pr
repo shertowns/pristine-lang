@@ -1,0 +1,178 @@
+pub fn channel_order() -> int uses writes, yields {
+    let (tx, rx) = channel<Option<int>>()
+    let alias = tx
+    let owner = TaskScope.new()
+    spawn(owner) { alias.send(Some(1)); }
+    let head = rx.receive()
+    assert match head { Some(inner) => match inner { Some(v) => v == 1, None => false }, None => false }
+    join(owner)
+    tx.send(None);
+    tx.send(Some(7));
+    let drained = rx.finish()
+    var total = 0
+    for item in drained {
+        total = total * 10 + match item { None => 3, Some(x) => x }
+    }
+    let rejected = tx.send(Some(9))
+    match rejected { Ok(_) => 0, Err(x) => total + match x { None => 0, Some(v) => v } }
+}
+
+pub fn delivered() -> Option<Option<int>> uses writes in no_yield {
+    let (tx, rx) = oneshot<Option<int>>()
+    tx.send(None);
+    rx.finish()
+}
+
+pub fn abandoned() -> Option<Option<int>> uses writes in no_yield {
+    let (tx, rx) = oneshot<Option<int>>()
+    dispose(tx);
+    rx.finish()
+}
+
+fn publish(tx: Sender<int>) uses writes in no_yield { tx.send(18); tx.send(23); }
+fn collect(rx: Receiver<int>) -> int uses writes, yields {
+    let a = rx.receive()
+    let leftovers = rx.finish()
+    var total = match a { Some(v) => v, None => 0 }
+    for value in leftovers { total = total + value }
+    total
+}
+
+pub fn helpers() -> int uses writes, yields {
+    let (tx, rx) = channel<int>()
+    let scope = TaskScope.new()
+    spawn(scope) { publish(tx) }
+    let count = collect(rx)
+    join(scope)
+    count
+}
+
+fn fresh() uses writes, yields {
+    let (tx, rx) = channel<int>()
+    tx.send(1);
+    let value = rx.receive()
+    let empty = rx.finish()
+    assert match value { Some(n) => n == 1, None => false }
+}
+
+fn fresh1() uses writes, yields { fresh(); }
+fn fresh2() uses writes, yields { fresh1(); fresh1();  }
+fn fresh4() uses writes, yields { fresh2(); fresh2();  }
+fn fresh8() uses writes, yields { fresh4(); fresh4();  }
+fn fresh16() uses writes, yields { fresh8(); fresh8();  }
+fn fresh32() uses writes, yields { fresh16(); fresh16();  }
+pub fn fairness(n: int) -> int uses writes, yields {
+    let (tx, rx) = channel<int>()
+    let scope = TaskScope.new()
+    spawn(scope) { tx.send(1); }
+    fresh32(); fresh16(); fresh8(); fresh4(); fresh2(); fresh1();
+    if n == 64 { fresh(); } else {}
+    let observed = rx.finish()
+    join(scope)
+    var count = 0
+    for item in observed { count = count + item }
+    count
+}
+
+resource record Lease { async close() uses yields {} }
+
+pub fn drain_leases() -> int uses writes, yields {
+    let (tx, rx) = channel<Option<Lease>>()
+    let first = tx.send(None)
+    match first {
+        Ok(_) => {},
+        Err(back) => { match back { None => {}, Some(t) => { close(t); } }; }
+    };
+    let original = Lease.new()
+    let second = tx.send(Some(original))
+    match second {
+        Ok(_) => {},
+        Err(back) => { match back { None => {}, Some(t) => { close(t); } }; }
+    };
+    let drained = rx.finish()
+    var order = 0
+    for item in drained {
+        match item {
+            None => { order = order * 10 + 3 },
+            Some(t) => { close(t); order = order * 10 + 7 }
+        };
+    }
+    let late = Lease.new()
+    let rejected = tx.send(Some(late))
+    match rejected {
+        Ok(_) => {},
+        Err(back) => {
+            match back { None => {}, Some(t) => { close(t); order = order * 10 + 9 } };
+        }
+    };
+    order
+}
+
+pub fn unwind_leases() uses writes, yields {
+    let (tx, rx) = channel<Lease>()
+    let a = Lease.new()
+    match tx.send(a) { Ok(_) => {}, Err(back) => { close(back); } };
+    let b = Lease.new()
+    match tx.send(b) { Ok(_) => {}, Err(back) => { close(back); } };
+    let drained = rx.finish()
+    for item in drained { assert false; close(item); }
+}
+
+signal notify: fn() uses writes in no_yield;
+fn on_event() uses writes in no_yield {
+    let (tx, rx) = channel<int>()
+    publish(tx)
+    let values = rx.finish()
+    var total = 0
+    for value in values { total = total + value }
+    assert total == 41
+}
+pub fn callback() uses writes {
+    let id = notify.connect(on_event)
+    notify.emit()
+    notify.disconnect(id);
+}
+
+fn sealed_sender() -> Sender<int> uses writes in no_yield {
+    let (tx, rx) = channel<int>()
+    let empty = rx.finish()
+    tx
+}
+signal publish_event: fn(Sender<int>) uses writes in no_yield;
+pub fn sender_callback() -> int uses writes in no_yield {
+    let (tx, rx) = channel<int>()
+    let id = publish_event.connect(publish)
+    publish_event.emit(tx)
+    publish_event.disconnect(id)
+    let values = rx.finish()
+    var total = 0
+    for value in values { total = total + value }
+    let sealed = sealed_sender()
+    let back = sealed.send(1)
+    match back { Ok(_) => 0, Err(x) => total + x }
+}
+
+pub fn moved_endpoints() -> Option<int> uses writes {
+    let (tx, rx) = oneshot<int>()
+    let destination = move rx
+    let publisher = move tx
+    publisher.send(13);
+    destination.finish()
+}
+
+pub fn retry_lease() uses writes, yields {
+    let (closed, gone) = channel<Lease>()
+    let empty = gone.finish()
+    for item in empty { close(item); }
+    let (retry, read) = channel<Lease>()
+    let lease = Lease.new()
+    let refusal = closed.send(lease)
+    match refusal {
+        Ok(_) => { assert false },
+        Err(back) => {
+            match retry.send(back) { Ok(_) => {}, Err(failed) => { close(failed); } };
+        }
+    };
+    let rest = read.finish()
+    for item in rest { close(item); }
+}

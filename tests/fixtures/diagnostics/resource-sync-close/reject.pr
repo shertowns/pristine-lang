@@ -1,0 +1,7 @@
+resource Lease { async close uses io(datastore) {} }
+fn run() uses io(datastore), yields, reads, writes {
+    let group = Scope.new()
+    let lease = Lease.new()
+    group.own(lease)
+    dispose(group)
+}

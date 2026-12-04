@@ -1,0 +1,11 @@
+{
+  "name": "Cleanup across packages",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "Owner": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module owner" } },
+      "Closer": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module closer" } },
+      "Boot": { "$className": "Script", "$properties": { "Source": "-- pristine:bootstrap" } }
+    }
+  }
+}

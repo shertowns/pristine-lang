@@ -65,6 +65,26 @@
         },
         {
           "MemberType": "Function",
+          "Name": "IsDescendantOf",
+          "Parameters": [
+            {
+              "Name": "ancestor",
+              "Type": {
+                "Category": "Class",
+                "Name": "Instance"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "bool"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        },
+        {
+          "MemberType": "Function",
           "Name": "WaitForChild",
           "Parameters": [
             {
@@ -173,6 +193,122 @@
       "Members": [],
       "Name": "DataStore",
       "Superclass": "GlobalDataStore"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": {
+            "Read": [
+              "Players"
+            ]
+          },
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "UserId",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": false,
+            "CanSave": false
+          },
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Primitive",
+            "Name": "int64"
+          }
+        },
+        {
+          "Capabilities": [
+            "Players",
+            "Consequences"
+          ],
+          "MemberType": "Function",
+          "Name": "Kick",
+          "Parameters": [
+            {
+              "Default": "",
+              "Name": "message",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "null"
+          },
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "Player",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": [
+            "Players"
+          ],
+          "MemberType": "Function",
+          "Name": "GetPlayers",
+          "Parameters": [],
+          "ReturnType": {
+            "Category": "DataType",
+            "Name": "Instances"
+          },
+          "Security": "None",
+          "ThreadSafety": "Safe"
+        },
+        {
+          "Capabilities": [
+            "Players"
+          ],
+          "MemberType": "Event",
+          "Name": "PlayerAdded",
+          "Parameters": [
+            {
+              "Name": "player",
+              "Type": {
+                "Category": "Class",
+                "Name": "Player"
+              }
+            }
+          ],
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        },
+        {
+          "Capabilities": [
+            "Players"
+          ],
+          "MemberType": "Event",
+          "Name": "PlayerRemoving",
+          "Parameters": [
+            {
+              "Name": "player",
+              "Type": {
+                "Category": "Class",
+                "Name": "Player"
+              }
+            },
+            {
+              "Name": "reason",
+              "Type": {
+                "Category": "Enum",
+                "Name": "PlayerExitReason"
+              }
+            }
+          ],
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "Players",
+      "Superclass": "Instance"
     }
   ],
   "Version": 1

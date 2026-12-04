@@ -1,0 +1,6 @@
+fn f() uses writes {
+    let (tx, rx) = oneshot<int>()
+    tx.send(7);
+    dispose(tx);
+    let value = rx.finish()
+}

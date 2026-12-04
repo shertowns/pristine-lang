@@ -1,0 +1,4 @@
+signal clicks: fn() in no_yield;
+fn cb() in no_yield {}
+fn install() uses writes { let id = clicks.connect(cb) }
+resource Token { deinit uses writes { assert true } }

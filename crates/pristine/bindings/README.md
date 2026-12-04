@@ -18,7 +18,7 @@ AudioPlayer.IsPlaying has public read security and engine-only write security. T
 
 ## Pin and reproduction
 
-Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds six class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
+Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds eight class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
 
 ```sh
 curl -fsSL https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json -o /tmp/pristine-api.json
@@ -29,7 +29,7 @@ To review a new deployment, update the upstream identity in the extractor, repro
 
 ## Compiler interface and native admission
 
-`pristine::bindings::lookup(receiver, member, access)` returns a reviewed description. Access is one of `call`, `read`, or `write`. Unknown classes and members fail lookup. `Binding::contract()` and `Callback::contract()` return the compiler's shared effect and context types. Callback authority contributes to the call's authority bound. `Binding::check_ordinary(realm)` checks static wrapper eligibility, including property security and the adapter requirement inherited by every operation on a protected receiver.
+`pristine::bindings::lookup(receiver, member, access)` returns a reviewed description. Access is one of `call`, `read`, `write`, or `connect`. Unknown classes and members fail lookup. `Binding::contract()` and `Callback::contract()` return the compiler's shared effect and context types. Callback authority contributes to the call's authority bound. `Binding::check_ordinary(realm)` checks static wrapper eligibility, including property security and the adapter requirement inherited by every operation on a protected receiver.
 
 Raw members are internal to native implementations. A package name, an effect annotation, or a scalar Luau extern signature supplies no native authority. Using a datastore row requires a separately reviewed and pinned native store adapter. The catalog does not implement native dependency admission or expose raw calls as Pristine source functions.
 
@@ -62,3 +62,13 @@ A successful clone arm must consist of the disposal call. General ownership tran
 The offline Lune suite calls mock Instances and a mock store through the generated catalog. It covers timeout and clone nils, successful handles, input arity, rejected writes, successful scalar reads and writes, retried transforms and cancellation. The Rust suite checks metadata integrity, unknown members, inheritance, contexts and protected receivers.
 
 Targeted Studio Edit-mode probes on temporary, unparented Folders found the existing child with a positive 0.02-second timeout, returned nil on timeout, and raised an error for zero even with an existing child. Clone returned nil with Archivable disabled and a distinct tree with it enabled. Play-mode client/server coverage and property-security validation under ordinary script identity remain separate. For UpdateAsync, use an explicitly authorized test universe and isolated key, exercise contention from independent servers, and capture the callback arguments and returned tuple. The offline suite makes no Studio or live DataStore calls.
+
+## Server Players adapter
+
+Server source can enumerate a snapshot with `for p in Engine.getPlayers() { ... }` or receive the snapshot as `Array<Player>`. `Engine.userId(p)` checks that the native int64 fits Pristine's exact integer range. `Engine.underPlayers(p)` calls `IsDescendantOf` with the server's Players service on every evaluation. Its boolean records the observation at that instant. `Engine.kick(p, message)` requires `writes`. These operations run in `no_yield` and the three queries require `reads`.
+
+`Engine.playerAdded(owner, handler)` and `Engine.playerRemoving(owner, handler)` take an open `Scope` or the realm's `AppScope`. Registration requires `writes`. A named function or `|p| { ... }` handler can read and write in `no_yield`. Its authority is charged to the registering crate. Inline handlers can capture a copyable channel sender. The binding catalog retains both raw removal parameters, including `reason: PlayerExitReason`. Source receives the opaque player handle. Closing the owner disconnects the native connection once and blocks later callback entry. A callback already on the stack runs to completion.
+
+The realm's linked server host resolves Players. Ordinary child traversal and upcasts cannot turn these handles into general Instance authority. The model accepts a host-provided roster, records kicks and can deliver a scripted host notification during enumeration. App-owned delivery uses the linked place. The source API currently has no first-class connection handle, exit reason argument, persistent ancestry proof or automatic join deduplication.
+
+Run `cargo test --locked --offline -p pristine --test players` to build the fixture place, check every generated script with the pinned strict analyzer and run the offline host schedules. [Server source](../tests/fixtures/bindings/players.pr) and [fake host](../tests/fixtures/bindings/players.luau)

@@ -1,0 +1,7 @@
+resource Token { deinit { assert true } }
+fn run() uses writes {
+    let live = Token.new()
+    let next = move live
+    dispose(live)
+    dispose(next)
+}

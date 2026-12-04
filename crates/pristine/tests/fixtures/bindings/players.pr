@@ -1,0 +1,53 @@
+fn added(p: Player) uses reads, writes in no_yield {
+    if Engine.underPlayers(p) { Engine.kick(p, "joined") } else { () }
+}
+fn removing(p: Player) uses reads, writes in no_yield {
+    if Engine.underPlayers(p) { Engine.kick(p, "leaving") }
+    else { Engine.kick(p, "left") }
+}
+pub fn snapshot() uses reads, writes in no_yield {
+    for p in Engine.getPlayers() { added(p) }
+}
+fn init(app: AppScope) uses reads, writes {
+    Engine.playerRemoving(app, removing)
+    Engine.playerAdded(app, added)
+    snapshot()
+}
+pub fn scoped() uses reads, writes {
+    let owner = Scope.new()
+    Engine.playerAdded(owner, added)
+    snapshot()
+    dispose(owner)
+}
+pub fn id(p: Player) -> int uses reads in no_yield { Engine.userId(p) }
+pub fn present(p: Player) -> bool uses reads in no_yield { Engine.underPlayers(p) }
+pub fn roster() -> Array<Player> uses reads in no_yield { Engine.getPlayers() }
+pub fn recheck(p: Player, folder: Folder) -> bool uses reads, writes, yields {
+    if Engine.underPlayers(p) {
+        Engine.kick(p, "recheck")
+        let child = Engine.waitForChild(folder, "child", 1)
+        Engine.underPlayers(p)
+    } else { false }
+}
+pub fn recheck_write(p: Player) -> bool uses reads, writes in no_yield {
+    if Engine.underPlayers(p) {
+        Engine.kick(p, "write")
+        Engine.underPlayers(p)
+    } else { false }
+}
+
+pub fn queued_joins() -> int uses reads, writes {
+    let (tx, rx) = channel<Player>()
+    let owner = Scope.new()
+    Engine.playerAdded(owner, |p| { tx.send(p); })
+    for p in Engine.getPlayers() { tx.send(p); }
+    dispose(owner)
+    let pending = rx.finish()
+    var total = 0
+    for p in pending { total = total + Engine.userId(p) }
+    total
+}
+
+pub fn child(root: Folder) -> Option<Instance> uses reads, yields {
+    Engine.waitForChild(root, "protected", 1)
+}

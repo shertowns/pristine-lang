@@ -1,0 +1,7 @@
+resource Lease { async close uses io(datastore) {} }
+fn run() uses io(datastore), yields {
+    let group = TaskScope.new()
+    let lease = Lease.new()
+    group.own(lease)
+    join(group)
+}

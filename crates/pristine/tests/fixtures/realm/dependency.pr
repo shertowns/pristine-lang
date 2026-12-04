@@ -1,0 +1,4 @@
+signal observed: fn() in no_yield;
+fn noop() in no_yield {}
+pub fn tick() -> int uses writes { observed.connect(noop) }
+fn init(app: AppScope) uses writes { assert tick() == 1 }

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandleClass {
     Instance,
+    Player,
     Folder,
     AudioPlayer,
     OwnedInstance,
@@ -12,6 +13,7 @@ impl HandleClass {
     pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "Instance" => Self::Instance,
+            "Player" => Self::Player,
             "Folder" => Self::Folder,
             "AudioPlayer" => Self::AudioPlayer,
             _ => return None,
@@ -21,6 +23,7 @@ impl HandleClass {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Instance => "Instance",
+            Self::Player => "Player",
             Self::Folder => "Folder",
             Self::AudioPlayer => "AudioPlayer",
             Self::OwnedInstance => "OwnedInstance",
@@ -30,6 +33,12 @@ impl HandleClass {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Operation {
+    GetPlayers,
+    UserId,
+    UnderPlayers,
+    Kick,
+    PlayerAdded,
+    PlayerRemoving,
     WaitForChild,
     Clone,
     Dispose,
@@ -47,6 +56,12 @@ impl Operation {
     pub(crate) fn name(self) -> &'static str {
         use Operation::*;
         match self {
+            GetPlayers => "getPlayers",
+            UserId => "userId",
+            UnderPlayers => "underPlayers",
+            Kick => "kick",
+            PlayerAdded => "playerAdded",
+            PlayerRemoving => "playerRemoving",
             WaitForChild => "waitForChild",
             Clone => "clone",
             Dispose => "dispose",
@@ -61,9 +76,28 @@ impl Operation {
         }
     }
 
+    pub(crate) fn player_binding(self) -> Option<(&'static str, &'static str, &'static str)> {
+        use Operation::*;
+        Some(match self {
+            GetPlayers => ("Players", "GetPlayers", "call"),
+            UserId => ("Player", "UserId", "read"),
+            UnderPlayers => ("Player", "IsDescendantOf", "call"),
+            Kick => ("Player", "Kick", "call"),
+            PlayerAdded => ("Players", "PlayerAdded", "connect"),
+            PlayerRemoving => ("Players", "PlayerRemoving", "connect"),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn named(n: &Name) -> Result<Self> {
         use Operation::*;
         [
+            GetPlayers,
+            UserId,
+            UnderPlayers,
+            Kick,
+            PlayerAdded,
+            PlayerRemoving,
             WaitForChild,
             Clone,
             Dispose,
@@ -112,6 +146,12 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool) {
         code.push_str(" },\n");
     }
     code.push_str("}\n");
+    code.push_str(if linked {
+        "local playersService: (() -> any)? = state.playersService\n"
+    } else {
+        "local playersService: (() -> any)? = nil\n"
+    });
+    code.push_str(include_str!("players.luau"));
     code.push_str(include_str!("engine.luau"));
     code.push_str("\nend\n");
     if linked {

@@ -67,6 +67,7 @@ impl Build<'_> {
         let (mut module, declarations) = parse::module_at(
             &source.text,
             self.output.declarations.len(),
+            self.exports.len(),
             std::mem::take(&mut self.output.applied),
             &aliases,
         )
@@ -124,6 +125,9 @@ impl Build<'_> {
         .map_err(located)?;
         let mut exports = HashMap::new();
         for f in &mut module.functions {
+            if &f.name.text[prefix.len()..] == "init" {
+                self.output.initializers.insert(source.path.clone(), f.name.text.clone());
+            }
             exports.insert(
                 f.name.text[prefix.len()..].to_owned(),
                 f.public.then(|| check::Signature::imported(f)),
@@ -141,6 +145,7 @@ impl Build<'_> {
         self.output
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
+        self.output.has_realm |= module.has_realm;
         self.output.has_engine |= module.has_engine;
         self.output.has_scopes |= module.has_scopes;
         self.output.functions.extend(module.functions);

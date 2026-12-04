@@ -1,0 +1,403 @@
+use super::*;
+use channels::{Endpoint, Kind, Op};
+
+pub(super) fn endpoint_call(e: &Expr) -> Option<(&Name, Op)> {
+    match &e.kind {
+        ExprKind::Method(base, method, _) => {
+            let ExprKind::Name(n) = &base.kind else {
+                return None;
+            };
+            let op = match method.text.as_str() {
+                "send" => Op::Send,
+                "receive" => Op::Receive,
+                "finish" => Op::Finish,
+                "dispose" => Op::Dispose,
+                _ => return None,
+            };
+            Some((n, op))
+        }
+        ExprKind::Call(method, args) if method.text == "dispose" && args.len() == 1 => {
+            let ExprKind::Name(n) = &args[0].kind else {
+                return None;
+            };
+            Some((n, Op::Dispose))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn introduce(
+    locals: &mut Locals,
+    owners: &mut Vec<Name>,
+    name: &Name,
+    ep: Endpoint,
+) -> Result<()> {
+    bind(locals, name, Type::Unit)?;
+    locals.types.remove(&name.text);
+    locals.endpoints.insert(name.text.clone(), ep);
+    owners.push(name.clone());
+    Ok(())
+}
+
+impl Checker {
+    pub(super) fn check_channel_payload(&self, item: Type, span: Span) -> Result<()> {
+        if generic::open(item, &self.applied) {
+            return Err(error(
+                "E0230",
+                span,
+                "channel payload requires a concrete ownership shape",
+            ));
+        }
+        match resource::ownership(item, &self.applied, &self.declarations) {
+            resource::Ownership::Copyable => Ok(()),
+            resource::Ownership::Token if self.token_kind(item).is_some() => Ok(()),
+            resource::Ownership::Token => Err(error(
+                "E0230",
+                span,
+                "channel supports a token or Option<Token> as an owned payload",
+            )),
+            resource::Ownership::OtherOwner => Err(error(
+                "E0230",
+                span,
+                "channel payload can own a scope, receiver, or unsupported resource",
+            )),
+        }
+    }
+
+    fn channel_arguments(&self, e: &mut Expr, locals: &mut Locals, owners: &[Name]) -> Result<()> {
+        let ExprKind::Call(callee, args) = &mut e.kind else {
+            return Ok(());
+        };
+        if locals.types.contains_key(&callee.text) {
+            return Ok(());
+        }
+        let Some(sig) = self.functions.get(&callee.text) else {
+            return Ok(());
+        };
+        for (arg, param) in args.iter_mut().zip(&sig.params) {
+            let Some(Applied::Endpoint(kind, item, one)) = Applied::of(*param, &self.applied)
+            else {
+                continue;
+            };
+            let ExprKind::Name(n) = &arg.kind else {
+                continue;
+            };
+            let Some(ep) = locals.endpoints.get_mut(&n.text) else {
+                continue;
+            };
+            if (kind, item, one) != (ep.kind, ep.item, ep.one)
+                || ep.consumed
+                || (!ep.copyable() && !owners.iter().any(|o| o.text == n.text))
+                || locals.failure_depth != 0
+            {
+                return Err(error(
+                    "E0230",
+                    n.span,
+                    "endpoint parameter requires a matching available owner",
+                ));
+            }
+            ep.consumed = !ep.copyable();
+            arg.ty = Some(*param);
+            arg.kind = ExprKind::ChannelArg(n.clone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn endpoint_shape(&self, locals: &Locals, name: &Name) -> Result<Option<Endpoint>> {
+        let endpoint = locals.endpoints.get(&name.text).copied().or_else(|| {
+            match Applied::of(*locals.types.get(&name.text)?, &self.applied)? {
+                Applied::Endpoint(Kind::Sender, item, false) => Some(Endpoint {
+                    kind: Kind::Sender,
+                    item,
+                    one: false,
+                    consumed: false,
+                }),
+                _ => None,
+            }
+        });
+        if endpoint.is_some() && locals.captured_places.contains(&name.text) {
+            return Err(error("E0230", name.span, "task cannot capture a mutable place"));
+        }
+        Ok(endpoint)
+    }
+
+    fn lower_channel(
+        &mut self,
+        e: &mut Expr,
+        locals: &Locals,
+        consume: bool,
+    ) -> Result<Option<Type>> {
+        let Some((name, op)) = endpoint_call(e) else {
+            return Ok(None);
+        };
+        let Some(ep) = self.endpoint_shape(locals, name)? else {
+            return Ok(None);
+        };
+        if let Some(used) = locals.capture_uses.get(&name.text) {
+            used.set(true);
+        }
+        let name = name.clone();
+        if self.token_kind(ep.item).is_some() && op != Op::Dispose {
+            return Err(error(
+                "E0230",
+                name.span,
+                "bind the owned channel result and handle its payload",
+            ));
+        }
+        if ep.consumed {
+            return Err(error(
+                "E0230",
+                name.span,
+                "channel endpoint already consumed",
+            ));
+        }
+        if locals.failure_depth != 0 {
+            return Err(error(
+                "E0222",
+                e.span,
+                "channel operation in failure context",
+            ));
+        }
+        let args = match &mut e.kind {
+            ExprKind::Method(_, _, args) => std::mem::take(args),
+            _ => Vec::new(),
+        };
+        self.charge(&channels::mutation_contract(), locals, name.span)?;
+        let mut args = args;
+        let ty = match (op, ep.kind, args.len()) {
+            (Op::Send, Kind::Sender, 1) => {
+                matches_type(
+                    self.expr(&mut args[0], locals, Some(ep.item))?,
+                    ep.item,
+                    args[0].span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Result(Type::Unit, ep.item))
+            }
+            (Op::Receive, Kind::Receiver, 0) => {
+                self.charge(&tasks::scope_contract(), locals, e.span)?;
+                Applied::intern(&mut self.applied, Applied::Option(ep.item))
+            }
+            (Op::Finish, Kind::Receiver, 0) if ep.one => {
+                Applied::intern(&mut self.applied, Applied::Option(ep.item))
+            }
+            (Op::Dispose, Kind::Sender, 0) if ep.one => Type::Unit,
+            _ => {
+                return Err(error(
+                    "E0230",
+                    name.span,
+                    "invalid channel operation or argument count",
+                ))
+            }
+        };
+        if (op == Op::Finish || ep.one && matches!(op, Op::Dispose | Op::Send)) && !consume {
+            return Err(error(
+                "E0230",
+                name.span,
+                "consume endpoint directly in its declaring block",
+            ));
+        }
+        e.kind = ExprKind::ChannelOp(name, op, args);
+        e.ty = Some(ty);
+        Ok(Some(ty))
+    }
+
+    pub(super) fn channel_expr(&mut self, e: &mut Expr, locals: &Locals) -> Result<Option<Type>> {
+        if matches!(
+            e.kind,
+            ExprKind::CheckedPayload(..)
+                | ExprKind::ClosePayload(..)
+                | ExprKind::ChannelOp(..)
+                | ExprKind::ChannelArg(..)
+        ) {
+            return Ok(e.ty);
+        }
+        if let ExprKind::Name(n) = &e.kind {
+            if let Some(ep) = locals.endpoints.get(&n.text).filter(|ep| ep.copyable()) {
+                let ty = Applied::intern(
+                    &mut self.applied,
+                    Applied::Endpoint(ep.kind, ep.item, ep.one),
+                );
+                e.kind = ExprKind::ChannelArg(n.clone());
+                return Ok(Some(ty));
+            }
+        }
+        self.lower_channel(e, locals, false)
+    }
+
+    pub(super) fn channel_consume(
+        &mut self,
+        e: &mut Expr,
+        locals: &mut Locals,
+        owners: &[Name],
+        scopes: &[Name],
+    ) -> Result<()> {
+        if let ExprKind::Match(subject, arms) = &mut e.kind {
+            if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut subject.kind {
+                self.submission(owner, body, arms, locals, owners, moved)?;
+                for name in moved {
+                    locals.endpoints.get_mut(&name.text).unwrap().consumed = true;
+                }
+                subject.ty = Some(Type::Realm(RealmType::Admission));
+                return Ok(());
+            }
+        }
+        if self.channel_match(e, locals, owners, scopes)? {
+            return Ok(());
+        }
+        if self.consume_payload(e, locals, owners)? {
+            return Ok(());
+        }
+        self.channel_arguments(e, locals, owners)?;
+        let Some((n, op)) = endpoint_call(e) else {
+            return Ok(());
+        };
+        let name = n.text.clone();
+        let Some(ep) = locals.endpoints.get(&name) else {
+            return Ok(());
+        };
+        if op == Op::Finish || ep.one && matches!(op, Op::Dispose | Op::Send) {
+            self.lower_channel(e, locals, owners.iter().any(|o| o.text == name))?;
+            locals.endpoints.get_mut(&name).unwrap().consumed = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn channel_statement(
+        &mut self,
+        s: &mut Statement,
+        locals: &mut Locals,
+        owners: &mut Vec<Name>,
+        scope_owners: &[Name],
+    ) -> Result<bool> {
+        if let Statement::Let(n, None, e) = s {
+            if self.bind_channel_result(n, e, locals, owners, scope_owners)? {
+                *s = Statement::PayloadLet(n.clone(), e.clone());
+                return Ok(true);
+            }
+        }
+        match s {
+            Statement::MoveOwner(new, old) if locals.endpoints.contains_key(&old.text) => {
+                let ep = locals.endpoints[&old.text];
+                if ep.consumed
+                    || !owners.iter().any(|o| o.text == old.text)
+                    || ep.copyable()
+                    || !matches!(ep.kind, Kind::Receiver | Kind::Sender)
+                    || locals.failure_depth != 0
+                {
+                    return Err(error(
+                        "E0230",
+                        old.span,
+                        "move requires an available endpoint owner",
+                    ));
+                }
+                locals.endpoints.get_mut(&old.text).unwrap().consumed = true;
+                introduce(locals, owners, new, ep)?;
+                *s = Statement::MoveEndpoint(new.clone(), old.clone());
+            }
+            Statement::Channel(tx, rx, item, one) => {
+                self.check_channel_payload(*item, rx.span)?;
+                self.charge(&channels::mutation_contract(), locals, rx.span)?;
+                if let Some(kind) = self.token_kind(*item) {
+                    self.charge(&kind.contract(), locals, rx.span)?;
+                }
+                self.acquires = true;
+                for kind in [Kind::Sender, Kind::Receiver] {
+                    Applied::intern(&mut self.applied, Applied::Endpoint(kind, *item, *one));
+                }
+                let ep = Endpoint {
+                    kind: Kind::Sender,
+                    item: *item,
+                    one: *one,
+                    consumed: false,
+                };
+                introduce(locals, owners, tx, ep)?;
+                introduce(
+                    locals,
+                    owners,
+                    rx,
+                    Endpoint {
+                        kind: Kind::Receiver,
+                        ..ep
+                    },
+                )?;
+            }
+            Statement::Let(n, None, e) if matches!(&e.kind, ExprKind::Name(src) if locals.endpoints.get(&src.text).is_some_and(|ep| ep.copyable())) =>
+            {
+                let ExprKind::Name(src) = &e.kind else {
+                    unreachable!()
+                };
+                introduce(locals, owners, n, locals.endpoints[&src.text])?;
+                *s = Statement::SenderCopy(n.clone(), src.clone());
+            }
+            Statement::Let(n, None, e)
+                if endpoint_call(e).is_some_and(|(r, op)| {
+                    op == Op::Finish
+                        && locals
+                            .endpoints
+                            .get(&r.text)
+                            .is_some_and(|ep| ep.kind == Kind::Receiver && !ep.one)
+                }) =>
+            {
+                let (r, _) = endpoint_call(e).unwrap();
+                let ep = locals.endpoints[&r.text];
+                self.charge(&channels::mutation_contract(), locals, r.span)?;
+                if ep.consumed {
+                    return Err(error("E0230", r.span, "channel endpoint already consumed"));
+                }
+                if !owners.iter().any(|o| o.text == r.text)
+                    || !matches!(&e.kind,ExprKind::Method(_,_,args) if args.is_empty())
+                    || locals.failure_depth != 0
+                {
+                    return Err(error(
+                        "E0230",
+                        r.span,
+                        "finish requires an open local receiver",
+                    ));
+                }
+                locals.endpoints.get_mut(&r.text).unwrap().consumed = true;
+                introduce(
+                    locals,
+                    owners,
+                    n,
+                    Endpoint {
+                        kind: Kind::Drained,
+                        ..ep
+                    },
+                )?;
+                *s = Statement::FinishQueue(
+                    n.clone(),
+                    r.clone(),
+                    self.token_kind(ep.item).is_some(),
+                );
+            }
+            Statement::ForDrained(item, queue, body) => {
+                let ep = locals
+                    .endpoints
+                    .get_mut(&queue.text)
+                    .filter(|e| e.kind == Kind::Drained && !e.consumed)
+                    .ok_or_else(|| error("E0230", queue.span, "expected an unconsumed Drained"))?;
+                if !owners.iter().any(|o| o.text == queue.text) {
+                    return Err(error(
+                        "E0230",
+                        queue.span,
+                        "iterate Drained in its declaring block",
+                    ));
+                }
+                ep.consumed = true;
+                let ty = ep.item;
+                let mut inner = locals.clone();
+                self.bind_payload(&mut inner, item, ty)?;
+
+                if self.block(body, inner, None)?.is_some() {
+                    return Err(error("E0201", body.span, "loop body requires statements"));
+                }
+            }
+            Statement::Let(_, _, e) | Statement::Var(_, _, e) | Statement::Discard(e) => {
+                self.channel_consume(e, locals, owners, scope_owners)?;
+                return Ok(false);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}

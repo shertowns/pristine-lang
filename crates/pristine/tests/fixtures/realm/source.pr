@@ -1,0 +1,103 @@
+use math::tick;
+
+pub fn wait_done(finished: Completion<()>) -> bool uses awaits {
+    match finished.await() { Done(_) => true, Cancelled => false, Panicked(_) => false }
+}
+type Observer = fn(Completion<()>) -> bool uses awaits;
+fn invoke<F: Observer>(observe: F, finished: Completion<()>) -> bool uses awaits {
+    observe(finished)
+}
+resource Marker { deinit { assert 90 == 91 } }
+
+fn start_worker(app: AppScope) uses writes, yields {
+    let submission = match detach(app) {
+        let nested = TaskScope.new()
+        spawn(nested) { assert tick() == 4 }
+        join(nested)
+    } {
+        Ok(finished) => {
+            let registered = game.bind_to_close(|| {
+                let late = game.bind_to_close(|| { assert false })
+                assert match late { Ok(_) => false, Err(_) => true }
+                assert invoke(wait_done, finished)
+                let marker = Marker.new()
+                app.own(marker)
+                assert tick() == 5
+            })
+            assert match registered { Ok(_) => true, Err(_) => false }
+        },
+        Err(work) => dispose(work),
+    }
+}
+enum SessionEvent { Joined(user: int), Left }
+
+fn run_sessions(rx: Receiver<SessionEvent>) uses writes, yields {
+    let first = rx.receive()
+    assert match first {
+        Some(event) => match event { Joined(user) => user == 42, Left => false },
+        None => false,
+    }
+    let rest = rx.finish()
+    for extra in rest { assert false }
+}
+
+fn init(app: AppScope) uses writes, yields {
+    assert tick() == 2
+    let copy = app
+    start_worker(copy);
+    let (events, rx) = channel<SessionEvent>()
+    match detach(app) { run_sessions(rx) } {
+        Ok(finished) => {
+            let handler = game.bind_to_close(|| { assert wait_done(finished) })
+            assert match handler { Ok(_) => true, Err(_) => false }
+        },
+        Err(work) => dispose(work),
+    };
+    match spawn(copy) {
+        let sent = events.send(SessionEvent.Joined(42))
+        assert match sent { Ok(_) => true, Err(_) => false }
+    } { Ok(_) => (), Err(work) => dispose(work) }
+}
+pub fn probe() -> int uses writes { tick() }
+
+pub fn submit_after_close(app: AppScope) uses writes {
+    match spawn(app) { assert false } {
+        Ok(_) => { assert false },
+        Err(work) => dispose(work),
+    }
+}
+
+pub fn start() uses writes { assert tick() == 3 }
+
+resource Token { deinit { assert 70 == 71 } }
+
+// A queued token observes the captured receiver's cleanup before or after entry.
+pub fn submit_token(app: AppScope, panic: bool) uses writes {
+    let (tx, rx) = channel<Token>()
+    let token = Token.new()
+    let sent = tx.send(token)
+    match sent { Ok(_) => {}, Err(back) => { dispose(back); } };
+    match detach(app) {
+        assert !panic
+        let items = rx.finish()
+        for item in items { dispose(item); }
+    } { Ok(_) => (), Err(work) => dispose(work) }
+}
+
+pub fn reject_both(app: AppScope) uses writes, yields {
+    let copy = app
+    let (gate, rx) = oneshot<int>()
+    match spawn(copy) { gate.send(1); } {
+        Ok(_) => { assert false }, Err(work) => dispose(work),
+    };
+    let closed = rx.receive()
+    assert match closed { Some(_) => false, None => true }
+    rx.finish();
+    let (gate2, rx2) = oneshot<int>()
+    match detach(copy) { gate2.send(2); } {
+        Ok(_) => { assert false }, Err(work) => dispose(work),
+    };
+    let closed2 = rx2.receive()
+    assert match closed2 { Some(_) => false, None => true }
+    rx2.finish();
+}

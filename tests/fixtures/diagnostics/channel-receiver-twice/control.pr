@@ -1,0 +1,4 @@
+fn f() uses writes {
+    let (tx, rx) = channel<int>()
+    let rest = rx.finish()
+}

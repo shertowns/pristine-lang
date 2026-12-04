@@ -23,7 +23,7 @@ pub(super) fn element(ty: Type, types: &[Applied], span: Span) -> Result<()> {
 
 pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
     match Applied::of(ty, types) {
-        Some(Applied::Array(t) | Applied::Option(t)) => open(t, types),
+        Some(Applied::Endpoint(_, t, _) | Applied::Array(t) | Applied::Option(t)) => open(t, types),
         Some(Applied::Tuple(items)) => items.iter().any(|t| open(*t, types)),
         Some(Applied::Map(a, b) | Applied::Result(a, b)) => open(a, types) || open(b, types),
         Some(Applied::Callable(c)) => c.params.iter().chain([&c.result]).any(|t| open(*t, types)),
@@ -44,6 +44,7 @@ pub(super) fn substitute(
         return Ok(ty);
     };
     let shape = match shape {
+        Applied::Endpoint(kind,t,one) => Applied::Endpoint(kind, substitute(t,arg,types,span)?,one),
         Applied::Callable(mut callable) => {
             for param in &mut callable.params {
                 *param = substitute(*param, arg, types, span)?;

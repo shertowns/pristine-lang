@@ -1,5 +1,7 @@
 use super::*;
 use engine::Operation;
+#[path = "engine/players.rs"]
+mod players;
 
 // Facts in sibling scopes have separate guards. A possible write in a nested
 // scope invalidates earlier guards in enclosing scopes as well.
@@ -83,6 +85,10 @@ impl Checker {
         consuming: bool,
     ) -> Result<Type> {
         use Operation::*;
+        if let Some(review) = op.player_binding() {
+            return self.player_operation(op, review, args, locals, span);
+        }
+        self.acquires |= op == Clone;
         let (receiver, rest) = args
             .split_first_mut()
             .ok_or_else(|| error("E0205", span, "missing engine receiver"))?;
@@ -103,6 +109,9 @@ impl Checker {
         if class == HandleClass::OwnedInstance {
             return Err(error("E0231", span, "consume the clone owner"));
         }
+        if class == HandleClass::Player {
+            return Err(error("E0231", span, "expected a reviewed Player operation"));
+        }
         if op == AsInstance {
             self.arguments(rest, &[], locals, span)?;
             return Ok(Type::Engine(HandleClass::Instance));
@@ -116,7 +125,7 @@ impl Checker {
             SetClassName => ("ClassName", "write"),
             IsPlaying => ("IsPlaying", "read"),
             SetIsPlaying => ("IsPlaying", "write"),
-            Dispose | AsInstance => unreachable!(),
+            _ => unreachable!(),
         };
         let class = if matches!(op, IsPlaying | SetIsPlaying)
             && locals.instance_facts.proves_audio(receiver)

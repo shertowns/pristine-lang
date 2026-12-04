@@ -1,0 +1,7 @@
+pub fn settle(tasks: TaskScope<io(datastore)>) uses yields, io(datastore) {
+    join(tasks)
+}
+
+pub fn release(scope: Scope) uses reads, writes {
+    dispose(scope)
+}

@@ -1,3 +1,5 @@
+#[path = "support/luau_analyze.rs"]
+mod luau_analyze;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -313,4 +315,155 @@ fn server_bootstrap_coordinates_shutdown_on_the_linked_task_runtime() {
         String::from_utf8_lossy(&out.stderr),
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+#[test]
+fn source_initializers_and_shutdown_run_on_the_linked_realm() {
+    let f = Fixture::new();
+    fs::write(
+        f.path("src/lib.pr"),
+        include_str!("fixtures/realm/source.pr"),
+    )
+    .unwrap();
+    fs::write(
+        f.path("math/src/lib.pr"),
+        include_str!("fixtures/realm/dependency.pr"),
+    )
+    .unwrap();
+    for file in ["pristine.toml", "math/pristine.toml"] {
+        let path = f.path(file);
+        fs::write(
+            &path,
+            fs::read_to_string(&path)
+                .unwrap()
+                .replace("client", "server")
+                .replace("\"fails\"", "\"writes\", \"awaits\""),
+        )
+        .unwrap();
+    }
+    f.rojo(|p| {
+        let tree = &mut p["tree"];
+        tree["ServerScriptService"]["Boot"] =
+            json!({"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}});
+        tree["ServerStorage"]["App"] = tree["ReplicatedFirst"]["Loading UI"]["App"].take();
+        tree.as_object_mut().unwrap().remove("ReplicatedFirst");
+    });
+    let build = f.cli("build");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let xml = fs::read_to_string(f.path("output.rbxlx")).unwrap();
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    for (index, node) in document
+        .descendants()
+        .filter(|n| n.attribute("name") == Some("Source"))
+        .enumerate()
+    {
+        let code = node.text().unwrap();
+        let host = "local game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n";
+        luau_analyze::check(
+            &format!("realm_{index}"),
+            &code.replacen("--!strict\n", &format!("--!strict\n{host}"), 1),
+        );
+    }
+    fs::write(
+        f.path("source.luau"),
+        include_str!("fixtures/realm/source.luau"),
+    )
+    .unwrap();
+    let lune = std::env::var_os("PRISTINE_LUNE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+    let out = Command::new(lune)
+        .current_dir(f.0.path())
+        .args(["run", "source.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn rejects_invalid_realm_source_before_linking() {
+    fn rejected(realm: &str, capabilities: &str, source: &str, want: &str) {
+        let f = Fixture::new();
+        fs::write(f.path("pristine.toml"), format!("[crate]\nname='game'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[{capabilities}]\n")).unwrap();
+        fs::write(f.path("src/lib.pr"), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .current_dir(f.0.path())
+            .args(["check", "."])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(want),
+            "{source}\n{err}"
+        );
+    }
+    for source in [
+        "fn init() {}",
+        "fn init(app: inout AppScope) {}",
+        "fn init(app: AppScope) -> bool { true }",
+        "fn init<T>(app: AppScope) {}",
+        "fn init(app: AppScope) uses awaits {}",
+        "fn init(app: AppScope) uses fails {}",
+    ] {
+        rejected("server", "", source, "init requires");
+    }
+
+    let registration = "fn init(app: AppScope) uses writes { let r = game.bind_to_close(|| {}) }";
+    for realm in ["shared", "client"] {
+        rejected(realm, "'writes'", registration, "requires a server crate");
+    }
+    rejected("server", "", registration, "lacks capability 'writes'");
+    let latent = "fn wait() uses awaits {} fn init(app: AppScope) uses writes { let r = game.bind_to_close(|| { wait() }) }";
+    rejected("server", "'writes'", latent, "lacks capability 'awaits'");
+    for drain in ["close", "join"] {
+        rejected(
+            "server",
+            "",
+            &format!("fn init(app: AppScope) {{ {drain}(app) }}"),
+            "only the bootstrap can drain AppScope",
+        );
+    }
+
+    let submission = "fn init(app: AppScope) uses writes { let result = match spawn(app) { } { Ok(_) => (), Err(work) => () } }";
+    rejected("server", "'writes'", submission, "immediate dispose(work)");
+    rejected(
+        "server",
+        "'writes'",
+        "fn init(app: AppScope) uses writes { let r = detach(app) {} }",
+        "immediately match submission",
+    );
+    let worker = "type Observer = fn(Completion<()>) uses awaits; fn invoke<F: Observer>(f: F, c: Completion<()>) uses awaits { f(c) } fn wait(c: Completion<()>) uses awaits { let outcome = c.await() } fn bad(app: AppScope, c: Completion<()>) uses writes, awaits { match detach(app) { invoke(wait, c) } { Ok(_) => (), Err(work) => dispose(work) } }";
+    rejected(
+        "server",
+        "'writes','awaits'",
+        worker,
+        "undeclared effect 'awaits'",
+    );
+    rejected("server", "'writes'", "fn init(app: AppScope) uses writes { var n = 1 let r = game.bind_to_close(|| { assert n == 1 }) }", "capture a mutable place");
+    let capture_receiver = "fn worker(rx: Receiver<int>) uses writes { let items = rx.finish() } fn init(app: AppScope) uses writes { let (tx, rx) = channel<int>() let r = match detach(app) { worker(rx) } { Ok(_) => (), Err(work) => dispose(work) } let remaining = rx.finish() }";
+
+    let capture_gate = "fn init(app: AppScope) uses writes { let (gate, rx) = oneshot<int>() let r = match spawn(app) { let sent = gate.send(1) } { Ok(_) => (), Err(work) => dispose(work) } dispose(gate); rx.finish(); }";
+    for (source, site, name) in [
+        (capture_receiver, "rx.finish()", "rx"),
+        (capture_gate, "gate);", "gate"),
+    ] {
+        let start = source.rfind(site).unwrap();
+        let end = start + name.len();
+        rejected("server", "'writes'", source, &format!("E0230: channel endpoint already consumed (bytes {start}..{end})"));
+    }
+    let repeat = "fn init(app: AppScope) uses writes { let (gate, rx) = oneshot<int>() match detach(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; match spawn(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; rx.finish(); }";
+    rejected("server", "'writes'", repeat, "channel endpoint already consumed");
+    let branch = "fn init(app: AppScope) uses writes { let (gate, rx) = oneshot<int>() match spawn(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; if true { let retry = gate.send(1) } else {} rx.finish(); }";
+    rejected("server", "'writes'", branch, "channel endpoint already consumed");
+    let close_only = "resource Lease { async close {} } fn init(app: AppScope) uses writes, yields { let copy = app let (tx, rx) = channel<Lease>() match detach(copy) { let items = rx.finish() for item in items { close(item); } } { Ok(_) => (), Err(w) => dispose(w) } }";
+    rejected("server", "'writes','yields'", close_only, "cannot capture a close-only endpoint");
 }

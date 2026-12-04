@@ -11,7 +11,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "cfaf2e37f1a586dea60038a2f5498ad98ca57546595f4c6c719ddb845ad5f6c8";
+const REVIEW_SHA256: &str = "f2ee7291a729b43a6486b1133f4998b31dbd769bb0f93b40671da14f1f51d376";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -21,6 +21,7 @@ struct Review {
     api_sha256: String,
     excerpt_sha256: String,
     classes: BTreeMap<String, String>,
+    events: BTreeMap<String, Correction>,
     methods: BTreeMap<String, Correction>,
     properties: BTreeMap<String, Property>,
 }
@@ -64,6 +65,8 @@ struct Property {
     realm: String,
     #[serde(rename = "type")]
     value_type: String,
+    engine_type: Option<String>,
+    result_handling: Option<String>,
     source: String,
 }
 
@@ -195,13 +198,15 @@ impl Binding {
         self.contract()?;
         if !matches!(self.security.as_str(), "None" | "RobloxSecurity")
             || !matches!(self.realm.as_str(), "shared" | "server")
-            || !matches!(self.thread_safety.as_str(), "ReadSafe" | "Unsafe")
+            || !matches!(self.thread_safety.as_str(), "ReadSafe" | "Unsafe" | "Safe")
             || !matches!(
                 self.result_handling.as_str(),
                 "scalar"
                     | "filter_protected_handle"
                     | "owned_clone_with_protected_filter"
                     | "native_store_tuple"
+                    | "players_adapter"
+                    | "checked_safe_integer"
             )
             || self.overloads.is_empty()
         {
@@ -215,7 +220,18 @@ impl Binding {
             types.extend(signature.arguments.iter().chain(&signature.returns));
         }
         if let Some(callback) = &self.callback {
-            if callback.context != "no_yield"
+            if self.access == "connect" {
+                if callback.context != "no_yield"
+                    || callback.argument != 0
+                    || callback.effects != ["reads", "writes"]
+                    || callback.nil != "unit"
+                    || callback.invocation != "signal"
+                    || callback.arguments != ["Player"]
+                    || callback.returns != [Vec::<String>::new()]
+                {
+                    return Err("unreviewed player event callback".into());
+                }
+            } else if callback.context != "no_yield"
                 || callback.invocation != "retry_on_conflict"
                 || !callback.effects.is_empty()
                 || callback.nil != "cancel_without_write"
@@ -241,6 +257,12 @@ impl Binding {
                     | "StoreValue"
                     | "Option<Array<UserId>>"
                     | "Metadata"
+                    | "int"
+                    | "Players"
+                    | "Player"
+                    | "Array<Player>"
+                    | "handler"
+                    | "Connection"
             ) {
                 return Err(format!("unknown binding type {ty}"));
             }
@@ -251,6 +273,9 @@ impl Binding {
     /// Metadata eligibility for a checked ordinary wrapper. An adapter still has to
     /// validate the dynamic receiver and enforce the indicated result handling.
     pub fn check_ordinary(&self, realm: pristine_packages::Realm) -> Result<()> {
+        if self.result_handling == "players_adapter" {
+            return Err("requires the pinned native players adapter".into());
+        }
         if let Some(adapter) = &self.adapter {
             return Err(format!("requires the pinned native {adapter} adapter"));
         }
@@ -290,7 +315,10 @@ fn property_contract(property: &Property, read: bool) -> Correction {
         effects: vec![if read { "reads" } else { "writes" }.into()],
         overloads: vec![Signature { arguments, returns }],
         callback: None,
-        result_handling: "scalar".into(),
+        result_handling: property
+            .result_handling
+            .clone()
+            .unwrap_or_else(|| "scalar".into()),
         source: property.source.clone(),
     }
 }
@@ -317,7 +345,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
-            "store" => Some(route.clone()),
+            "store" | "players" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -342,10 +370,15 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                     continue;
                 }
                 let key = format!("{ancestor}.{}", member.name);
+                let signal_type = EngineType {
+                    category: "DataType".into(),
+                    name: "RBXScriptSignal".into(),
+                };
                 let engine_type = member
                     .return_type
                     .as_ref()
                     .or(member.value_type.as_ref())
+                    .or_else(|| (member.member_type == "Event").then_some(&signal_type))
                     .ok_or_else(|| format!("missing engine type for {key}"))?;
                 let accessors = match (&*member.member_type, &member.security) {
                     ("Function", Security::Method(security)) => {
@@ -361,7 +394,10 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             if parameters.len() != overload.arguments.len() {
                                 return Err(format!("unreviewed argument count for {key}"));
                             }
-                            if overload.returns.len() != 1 && engine_type.name != "Tuple" {
+                            if overload.returns.len() != 1
+                                && !(engine_type.name == "null" && overload.returns.is_empty())
+                                && engine_type.name != "Tuple"
+                            {
                                 return Err(format!("non-tuple dump return for {key}"));
                             }
                         }
@@ -377,12 +413,43 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         }
                         vec![("call", security, method.clone())]
                     }
+                    ("Event", Security::Method(security)) => {
+                        let event = review
+                            .events
+                            .get(&key)
+                            .ok_or_else(|| format!("unreviewed event {key}"))?;
+                        let expected = match key.as_str() {
+                            "Players.PlayerAdded" => vec![("player", "Player")],
+                            "Players.PlayerRemoving" => {
+                                vec![("player", "Player"), ("reason", "PlayerExitReason")]
+                            }
+                            _ => return Err(format!("unknown event {key}")),
+                        };
+                        if !member
+                            .parameters
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|p| (p.name.as_str(), p.ty.name.as_str()))
+                            .eq(expected)
+                            || event.callback.is_none()
+                        {
+                            return Err(format!("event signature mismatch for {key}"));
+                        }
+                        vec![("connect", security, event.clone())]
+                    }
                     ("Property", Security::Property { read, write }) => {
                         let property = review
                             .properties
                             .get(&key)
                             .ok_or_else(|| format!("missing property review for {key}"))?;
-                        if engine_type.name != property.value_type {
+                        if engine_type.name
+                            != property
+                                .engine_type
+                                .as_ref()
+                                .unwrap_or(&property.value_type)
+                                .as_str()
+                        {
                             return Err(format!("unreviewed property type for {key}"));
                         }
                         vec![
@@ -393,7 +460,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                     _ => return Err(format!("unreviewed member or security shape for {key}")),
                 };
                 for (access, security, contract) in accessors {
-                    let realm = if adapter.as_deref() == Some("store") {
+                    let realm = if adapter.is_some() {
                         "server".into()
                     } else {
                         contract.realm
@@ -464,12 +531,10 @@ pub fn cli(args: Vec<String>) -> Result<()> {
         [op, receiver, member, access] if op == "inspect" => {
             serde_json::to_string_pretty(lookup(receiver, member, access)?)
         }
-        _ => {
-            return Err(
-                "expected bindings generate or bindings inspect CLASS MEMBER call|read|write"
-                    .into(),
-            )
-        }
+        _ => return Err(
+            "expected bindings generate or bindings inspect CLASS MEMBER call|read|write|connect"
+                .into(),
+        ),
     };
     println!("{}", output.map_err(|e| e.to_string())?);
     Ok(())

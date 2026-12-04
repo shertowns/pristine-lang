@@ -1,0 +1,2 @@
+resource Token { deinit { assert true } }
+fn read(payload: Option<Result<int,int>>) {}

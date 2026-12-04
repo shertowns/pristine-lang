@@ -1,12 +1,21 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
 use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
 pub mod bindings;
+mod resource;
+pub use resource::{OwnerKind, Counts as ResourceCounts};
 mod callable;
 use callable::{Callable, SignalOp};
 mod engine;
 mod engine_model;
 pub use engine::HandleClass;
 pub use engine_model::ModelInstance;
+
+#[derive(Clone, Copy, Debug)]
+pub enum ModelPlayerEvent {
+    Added,
+    Removing,
+}
+mod channels;
 mod check;
 mod emit;
 mod eval;
@@ -39,10 +48,11 @@ pub struct Diagnostic {
     pub source: Option<Arc<SourceFile>>,
     pub span: Span,
     pub message: String,
+    pub attached: Vec<Diagnostic>,
 }
 fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
-        source: None,
+        source: None, attached: Vec::new(),
         code,
         span,
         message: message.into(),
@@ -51,6 +61,8 @@ fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnost
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
+    Realm(RealmType),
+    Owner(OwnerKind),
     Engine(HandleClass),
     Unit,
     Param,
@@ -65,6 +77,7 @@ pub enum Type {
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Applied {
+    Endpoint(channels::Kind, Type, bool),
     Callable(Callable),
     Array(Type),
     Map(Type, Type),
@@ -91,9 +104,29 @@ impl Applied {
         matches!(self, Self::Option(inner) if matches!(Self::of(*inner, types), Some(Self::Option(_))))
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RealmType {
+    AppScope,
+    Admission,
+    Completion,
+    Work,
+    Outcome,
+    Panic,
+}
+
+#[derive(Clone, Debug)]
+enum RealmExpr {
+    Submit(Box<Expr>, Block, bool, Vec<Name>),
+    Register(Block),
+    Await(Box<Expr>),
+    Dispose(Box<Expr>),
+}
+
 impl Type {
     fn luau(self) -> String {
         match self {
+            Self::Owner(_) => "any",
+            Self::Realm(_) => "any",
             Self::Engine(_) => "EngineHandle",
             Self::Unit => "true",
             Self::Param => "P",
@@ -128,8 +161,15 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
+    PlayerHandler(Name, Block),
+    TransferredToken(Name, Name),
+    ClosePayload(Name),
+    CheckedPayload(Box<Expr>),
+    ChannelArg(Name),
+    ChannelOp(Name, channels::Op, Vec<Expr>),
     FunctionValue(Name),
     Rebind(Box<Expr>),
     Invoke(Box<Expr>, Vec<Expr>),
@@ -207,7 +247,17 @@ impl Place {
 }
 #[derive(Debug, Clone)]
 enum Statement {
-    OpenScope(Name),
+    Channel(Name, Name, Type, bool),
+    SenderCopy(Name, Name),
+    MoveEndpoint(Name, Name),
+    PayloadLet(Name, Expr),
+    FinishQueue(Name, Name, bool),
+    ForPlayers(Name, Expr, Block),
+    ForDrained(Name, Name, Block),
+    OpenScope(Name, OwnerKind, Option<Name>),
+    Own(Name, Name),
+    MoveOwner(Name, Name),
+    PassOwner(Name, Name),
     Spawn(Name, Block),
     Drain(Name, bool), // true for close, false for join
     Defer(Span, Block),
@@ -227,6 +277,8 @@ struct Block {
 }
 #[derive(Debug, Clone)]
 struct Function {
+    deinit: bool,
+    acquires: bool,
     explicit_authority: bool,
     bound: Option<Type>,
     generic: bool,
@@ -252,6 +304,11 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    player_handlers: std::cell::RefCell<eval::players::Handlers>,
+    model_players: std::cell::RefCell<Vec<ModelInstance>>,
+    resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
+    initializers: std::collections::BTreeMap<std::path::PathBuf, String>,
+    has_realm: bool,
     has_engine: bool,
     signal_handlers: std::cell::RefCell<std::collections::HashMap<String, callable::SignalState>>,
     has_scopes: bool,

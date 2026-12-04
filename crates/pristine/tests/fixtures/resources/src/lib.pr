@@ -1,0 +1,80 @@
+use closer::settle;
+use closer::release;
+
+resource Lease { async close uses io(datastore) { assert true } }
+resource Token { deinit { assert true } }
+resource Fault { deinit { assert 101 == 102 } }
+
+pub fn empty_join() uses yields, io(datastore) {
+    let owner: TaskScope<io(datastore)> = TaskScope.new()
+    let fresh = Lease.new()
+    let lease = move fresh
+    owner.own(lease)
+    settle(owner)
+}
+
+pub fn sync() uses reads, writes {
+    let scope = Scope.new()
+    let token = Token.new()
+    scope.own(token)
+    release(scope)
+}
+
+pub fn exceptional() uses reads, writes {
+    let scope = Scope.new()
+    let token = Token.new()
+    let first = Fault.new()
+    let second = Fault.new()
+    scope.own(token)
+    scope.own(first)
+    scope.own(second)
+    assert 201 == 202
+    release(scope)
+}
+
+pub fn direct() uses yields, io(datastore) {
+    let lease = Lease.new()
+    close(lease)
+}
+
+pub fn propagated() -> Result<int, bool> uses yields, io(datastore) {
+    let lease = Lease.new()
+    let failed: Result<int, bool> = Err(false)
+    let value = try failed
+    close(lease)
+    Ok(value)
+}
+
+pub fn cancelled() uses yields, io(datastore) {
+    let workers = TaskScope.new()
+    spawn(workers) {
+        let lease = Lease.new()
+        let nested = TaskScope.new()
+        spawn(nested) { assert true }
+        join(nested)
+        assert 301 == 302
+        close(lease)
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert true }
+    join(turn)
+    close(workers)
+}
+
+resource Witness { async close uses io(datastore) { assert 401 == 402 } }
+
+pub fn witness() uses yields, io(datastore) {
+    let owner = TaskScope<io(datastore)>.new()
+    let lease = Witness.new()
+    owner.own(lease)
+    settle(owner)
+}
+
+fn consume_token(token: Token) uses reads {
+    dispose(token)
+}
+
+pub fn pass_token() uses reads {
+    let owner = Token.new()
+    consume_token(owner)
+}

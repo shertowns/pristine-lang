@@ -1,0 +1,140 @@
+#[path = "support/luau_analyze.rs"]
+mod luau_analyze;
+
+use pristine::{bindings, project::compile_input, ModelInstance, ModelPlayerEvent, Value, MAX_INT};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const SOURCE: &str = include_str!("fixtures/bindings/players.pr");
+
+fn project(realm: &str, source: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.pr"), source).unwrap();
+    fs::write(dir.path().join("pristine.toml"), format!("[crate]\nname='game'\nversion='0.1.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n")).unwrap();
+    dir
+}
+
+#[test]
+fn metadata_and_checker_enforce_the_server_adapter_boundary() {
+    let row = bindings::lookup("Players", "PlayerRemoving", "connect").unwrap();
+    assert_eq!(
+        row.engine_parameters
+            .iter()
+            .map(|p| (p.name.as_str(), p.ty.name.as_str()))
+            .collect::<Vec<_>>(),
+        [("player", "Player"), ("reason", "PlayerExitReason")]
+    );
+    assert_eq!(row.callback.as_ref().unwrap().arguments, ["Player"]);
+    for (realm,source,message) in [
+        ("server","fn f(a: AppScope, h: Folder) uses writes { Engine.playerAdded(a, |p| { let child = Engine.waitForChild(h, \"x\", 1) }) }","yields"),
+        ("server","fn f(a: AppScope, h: Instance) uses reads, writes { if Engine.isAudioPlayer(h) { Engine.playerAdded(a, |p| { assert Engine.isPlaying(h) }) } else { () } }","no reviewed binding"),
+        ("server","fn f(a: AppScope) uses reads, writes { var n = 1 Engine.playerAdded(a, |p| { assert n == Engine.userId(p) }) }","mutable place"),
+        ("client", "fn f() -> Array<Player> uses reads { Engine.getPlayers() }", "server crate"),
+        ("shared", "fn f(p: Player) -> int uses reads { Engine.userId(p) }", "server crate"),
+        ("server", "fn f(p: Player) { Engine.kick(p, \"x\") }", "writes"),
+        ("server", "fn f(p: Player) -> Instance { Engine.asInstance(p) }", "reviewed Player"),
+        ("server", "fn h(p: Player) uses yields {} fn f(a: AppScope) uses writes { Engine.playerAdded(a, h) }", "yields"),
+        ("server", "fn h(p: Player) in no_yield {} fn f() uses reads, writes { let a = Scope.new() dispose(a) Engine.playerAdded(a,h) }", "consumed"),
+    ] {
+        let dir = project(realm,source);
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(message), "{source}: {err}");
+    }
+}
+
+#[test]
+fn reference_snapshot_identity_ancestry_and_kick() {
+    let dir = project("server", SOURCE);
+    let module = compile_input(dir.path()).ok().unwrap();
+    let p = ModelInstance::player("one", MAX_INT);
+    let h = Value::Engine(p.clone());
+    module.set_model_players(vec![
+        p.clone(),
+        ModelInstance::new("DataStore", "secret", vec![], false, false),
+    ]);
+    assert_eq!(
+        module.run("roster", &[]).unwrap(),
+        Value::Array(vec![h.clone()])
+    );
+    assert_eq!(module.run("id", &[h.clone()]).unwrap(), Value::Int(MAX_INT));
+    assert_eq!(
+        module.run("present", &[h.clone()]).unwrap(),
+        Value::Bool(true)
+    );
+    module.run("scoped", &[]).unwrap();
+    module.queue_model_player_at_snapshot(ModelPlayerEvent::Added, p.clone());
+    module.run("roster", &[]).unwrap();
+    assert_eq!(p.kick_messages(), ["joined"]);
+    let joined = ModelInstance::player("overlap", 42);
+    module.set_model_players(vec![joined.clone()]);
+    module.queue_model_player_at_snapshot(ModelPlayerEvent::Added, joined);
+    assert_eq!(module.run("queued_joins", &[]).unwrap(), Value::Int(84));
+    module.set_model_players(vec![]);
+    assert_eq!(module.run("present", &[h]).unwrap(), Value::Bool(false));
+    assert!(module
+        .run(
+            "id",
+            &[Value::Engine(ModelInstance::player("bad", MAX_INT + 1))]
+        )
+        .is_err());
+}
+
+#[test]
+fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
+    let dir = project("server", SOURCE);
+    let root = dir.path();
+    fs::write(root.join("scene.project.json"), r#"{"name":"Players","tree":{"$className":"DataModel","ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},"ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}}}"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .current_dir(root)
+        .args([
+            "build",
+            ".",
+            "--rojo",
+            "scene.project.json",
+            "-o",
+            "output.rbxlx",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let xml = fs::read_to_string(root.join("output.rbxlx")).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    for (i, node) in doc
+        .descendants()
+        .filter(|n| n.attribute("name") == Some("Source"))
+        .enumerate()
+    {
+        let code = node.text().unwrap().replacen(
+            "--!strict\n",
+            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n",
+            1,
+        );
+        luau_analyze::check(&format!("players_{i}"), &code);
+    }
+    fs::write(
+        root.join("run.luau"),
+        include_str!("fixtures/bindings/players.luau"),
+    )
+    .unwrap();
+    let lune = std::env::var_os("PRISTINE_LUNE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+    let out = Command::new(lune)
+        .current_dir(root)
+        .args(["run", "run.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

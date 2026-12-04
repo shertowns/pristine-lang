@@ -1,4 +1,5 @@
 use super::*;
+mod realm;
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -125,7 +126,7 @@ impl Emitter<'_> {
             Type::Number => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::Engine(_)
+            Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
             | Type::String
             | Type::Param
@@ -162,10 +163,15 @@ impl Emitter<'_> {
     }
     fn guard(&mut self, ty: Type, v: &str) -> String {
         match ty {
+            Type::Owner(kind) => format!("task_state.valid({v}, {})",kind.abi_tag()),
+            Type::Realm(RealmType::AppScope) => format!("(realm_host ~= nil and {v} == realm_host.app)"),
+            Type::Realm(RealmType::Completion) => format!("(realm_host ~= nil and realm_host.isCompletion({v}))"),
+            Type::Realm(_) => "false".into(),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
             Type::Param => "true".into(),
             Type::Applied(id) => match self.applied[id] {
+                Applied::Endpoint(..) => format!("nominal_types[{v}] == -{}",id+1),
                 Applied::Callable(_) => format!("callable_body({v}, -{}) ~= nil", id + 1),
                 Applied::Array(t) => format!(
                     "valid_array({v}, function(item: any): boolean return {} end)",
@@ -252,18 +258,96 @@ impl Emitter<'_> {
 
     fn scoped_block(&mut self, b: &Block, indent: &str, task_body: bool) -> String {
         let mut out = String::new();
-        let mut owners = 0;
+        let mut owners = Vec::new();
         for s in &b.statements {
             match s {
-                Statement::OpenScope(n) => {
+                Statement::Channel(tx, rx, item, one) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(out,"{indent}{prefix}task_state.withChannel({one}, function(v_{}: any, v_{}: any)",tx.text,rx.text).unwrap();
+                    owners.push(None);
+                    for (n, kind) in [(tx, channels::Kind::Sender), (rx, channels::Kind::Receiver)]
+                    {
+                        let id = self
+                            .applied
+                            .iter()
+                            .position(|a| *a == Applied::Endpoint(kind, *item, *one))
+                            .unwrap();
+                        writeln!(
+                            out,
+                            "{indent}v_{}.stamp(function(handle: any) seal(-{}, handle) end)",
+                            n.text,
+                            id + 1
+                        )
+                        .unwrap();
+                    }
+                }
+                Statement::MoveEndpoint(n, src) => {
                     let prefix = if b.value.is_some() { "return " } else { "" };
                     writeln!(
                         out,
-                        "{indent}{prefix}task_state.owned(function(v_{}: any)",
+                        "{indent}{prefix}task_state.withEndpoint(v_{}, function(v_{}: any)",
+                        src.text, n.text
+                    )
+                    .unwrap();
+                    owners.push(None);
+                }
+                Statement::SenderCopy(n, src) => {
+                    writeln!(out, "{indent}local v_{} = v_{}", n.text, src.text).unwrap()
+                }
+                Statement::PayloadLet(n, e) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(
+                        out,
+                        "{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",
+                        self.expr(e),
                         n.text
                     )
                     .unwrap();
-                    owners += 1;
+                    owners.push(None);
+                }
+                Statement::FinishQueue(n, src, resource) => {
+                    if *resource {
+                        let prefix = if b.value.is_some() { "return " } else { "" };
+                        writeln!(out,"{indent}{prefix}task_state.withPayload(v_{}.finish(), function(v_{}: any)",src.text,n.text).unwrap();
+                        owners.push(None);
+                    } else {
+                        writeln!(out, "{indent}local v_{} = v_{}.finish()", n.text, src.text)
+                            .unwrap();
+                    }
+                }
+                Statement::ForPlayers(n,roster,body) => {
+                    writeln!(out,"{indent}for _, v_{} in {} do",n.text,self.expr(roster)).unwrap();
+                    out.push_str(&self.block(body,&format!("{indent}    ")));
+                    writeln!(out,"{indent}end").unwrap();
+                }
+                Statement::ForDrained(n, src, body) => {
+                    writeln!(out, "{indent}for index = 1, v_{}.n do", src.text).unwrap();
+                    writeln!(
+                        out,
+                        "{indent}    local v_{} = v_{}[index]",
+                        n.text, src.text
+                    )
+                    .unwrap();
+                    out.push_str(&self.block(body, &format!("{indent}    ")));
+                    writeln!(out, "{indent}    v_{}[index] = nil", src.text).unwrap();
+                    writeln!(out, "{indent}end").unwrap();
+                }
+                Statement::MoveOwner(new, old) => {writeln!(out, "{indent}local v_{} = v_{}",new.text,old.text).unwrap();}
+                Statement::Own(parent, child) => {writeln!(out,"{indent}{}.own(v_{}.take())",self.root(parent),child.text).unwrap();}
+                Statement::PassOwner(op,n) => {
+                    if op.text == "dispose" {writeln!(out,"{indent}v_{}.close()", n.text).unwrap();}
+                    else {writeln!(out,"{indent}functions.f_{}(v_{})", op.text,n.text).unwrap();}
+                }
+                Statement::OpenScope(n, kind, cleanup) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(
+                        out,
+                        "{indent}{prefix}task_state.owned(function(v_{}: any){}",
+                        n.text, if b.value.is_none() { ": ()" } else { "" }
+                    )
+                    .unwrap();
+                    if let Some(op) = cleanup {writeln!(out,"{indent}v_{}.token('{}', function() functions.f_{}() end)",n.text, op.text, op.text).unwrap();}
+                    owners.push(Some(kind.abi_tag()));
                 }
                 Statement::Spawn(n, task) => {
                     let body = self.scoped_block(task, &format!("{indent}    "), true);
@@ -367,9 +451,12 @@ impl Emitter<'_> {
         if let Some(e) = &b.value {
             writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
         }
-        let context = if task_body { ", task_ctx" } else { "" };
-        for _ in 0..owners {
-            writeln!(out, "{indent}end{context})").unwrap();
+        let context = if task_body { "task_ctx" } else { "nil" };
+        for kind in owners.into_iter().rev() {
+            if kind.is_none() && b.value.is_none() {
+                writeln!(out, "{indent}return true").unwrap();
+            }
+            match kind { Some(tag) => writeln!(out,"{indent}end, {context}, {tag})"), None => writeln!(out,"{indent}end)") }.unwrap();
         }
         out
     }
@@ -415,6 +502,33 @@ impl Emitter<'_> {
             return raw;
         }
         match &e.kind {
+            ExprKind::TransferredToken(tx, n) => format!("v_{}.transfer(v_{})", tx.text, n.text),
+            ExprKind::ClosePayload(n) => format!("v_{}.close()", n.text),
+            ExprKind::CheckedPayload(inner) => self.expr(inner),
+            ExprKind::ChannelArg(n) => format!("v_{}", n.text),
+            ExprKind::ChannelOp(n, op, args) => {
+                let name = &n.text;
+                let ty = e.ty.unwrap();
+                match op {
+                    channels::Op::Dispose => format!("v_{name}.dispose()"),
+                    channels::Op::Send => {
+                        let Type::Applied(id) = ty else {
+                            unreachable!()
+                        };
+                        let payload = self.expr(&args[0]);
+                        format!("(function(): G_{id} local ok, value = v_{name}.send({payload}); if ok then return seal(-{}, {{tag = 'Ok', p_0 = true}} :: G_{id}) else return seal(-{}, {{tag = 'Err', p_0 = value}} :: G_{id}) end end)()",id+1,id+1)
+                    }
+                    channels::Op::Finish | channels::Op::Receive => {
+                        let read = if *op == channels::Op::Finish {
+                            format!("local box = v_{name}.finish(); local present, value = box.present, box.value")
+                        } else {
+                            format!("local present, value = v_{name}.receive()")
+                        };
+                        let some = self.some(ty, "value".into());
+                        format!("(function(): {} {read}; if present then return {some} end; return nil end)()",ty.annotation(self.applied))
+                    }
+                }
+            }
             ExprKind::Unit => "true".into(),
             ExprKind::FunctionValue(n) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
@@ -585,7 +699,11 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                     for (i, n) in a.bindings.iter().enumerate() {
-                        let payload = if option && !shape.as_ref().unwrap().boxed(self.applied) {
+                        let payload = if let Type::Realm(_) = value.ty.unwrap() {
+                            match a.variant.text.as_str() {
+                                "Done" => "subject.value", "Panicked" => "subject.panic", "Ok" => "subject.completion", "Err" => "subject.work", _ => unreachable!(),
+                            }.into()
+                        } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
                             "subject".into()
                         } else {
                             format!("subject.p_{i}")
@@ -653,6 +771,17 @@ impl Emitter<'_> {
             ExprKind::String(s) => strings::luau_literal(s),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
+            ExprKind::Realm(op) => self.realm_expr(op, e.ty.unwrap()),
+            ExprKind::PlayerHandler(param,body) => {
+                let mut emitted = self.block(body,"    ");
+                if body.value.is_none() {emitted.push_str("    return true\n");}
+                format!("function(v_{}: EngineHandle)\n{emitted}end", param.text)
+            }
+            ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) => {
+                let owner = self.expr(&args[0]);
+                let handler = if matches!(args[1].kind,ExprKind::PlayerHandler(..)) {self.expr(&args[1])} else {self.checked_callable(&args[1])};
+                format!("engine.{}({owner}, {handler})",op.name())
+            }
             ExprKind::Engine(op, args) => format!(
                 "engine.{}({})",
                 op.name(),
@@ -736,7 +865,8 @@ impl Module {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
                 Type::String => value.to_owned(),
-                Type::Engine(_) => "'<Instance>'".into(),
+                Type::Realm(_) => "'<realm value>'".into(),
+                Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
                 Type::Unit => "'()'".into(),
                 Type::Bool | Type::Param => format!("tostring({value})"),
             }
@@ -744,6 +874,7 @@ impl Module {
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
         for (i, shape) in self.applied.iter().enumerate() {
             let body = match *shape {
+                Applied::Endpoint(..) => "return '<endpoint>'".into(),
                 Applied::Callable(_) => "return '<function>'".into(),
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
@@ -854,6 +985,7 @@ impl Module {
         if let Some(part) = part {
             part.write_prelude(&mut out);
         }
+        if self.has_realm { out.push_str(if part.is_some() { "local realm_host: any = state.realm\n" } else { "local realm_host: any = nil\n" }); }
         if self.has_scopes || self.has_engine {
             if part.is_some() {
                 out.push_str("local task_state = state.task_state\n");
@@ -915,6 +1047,7 @@ impl Module {
                     continue;
                 }
                 let body = match shape {
+                    Applied::Endpoint(..) => "any".into(),
                     Applied::Callable(c) => format!(
                         "{{invoke: ({}) -> {}}}",
                         c.params
@@ -1040,6 +1173,9 @@ impl Module {
             } else {
                 String::new()
             };
+            if f.effects.invocation.contains(&Effect::Awaits) && part.is_some() {
+                guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222: awaits requires a BindToClose handler')\n");
+            }
             if f.checked_entry {
                 for pre in &f.requires {
                     writeln!(
@@ -1055,6 +1191,20 @@ impl Module {
             let mut body = emitter.block(&f.body, "    ");
             if f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
+            }
+            for (name, ty) in f.params.iter().rev() {
+                if matches!(Applied::of(*ty,&self.applied), Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
+                {
+                    body = format!(
+                        "    return task_state.withEndpoint(v_{0}, function(v_{0}: any)
+{body}    end)
+",
+                        name.text
+                    );
+                }
+            }
+            if let Some((n,Type::Owner(_))) = f.params.first() {
+                body = format!("    return v_{}.withOwner(function()\n{body}    end)\n",n.text);
             }
             if f.propagates {
                 let Type::Applied(id) = f.result else {
@@ -1083,6 +1233,9 @@ impl Module {
             .unwrap();
         }
         emitter.inout.clear();
+        if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
+            writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
+        }
         let task_entry = self.has_scopes && !matches!(target, Target::Module);
         if task_entry {
             out.push_str("task_runtime.entry(function()\n");
@@ -1183,7 +1336,8 @@ impl Module {
                     }
                     Type::Param => unreachable!(),
                     Type::String => out.push_str("print(result)\n"),
-                    Type::Engine(_) => out.push_str("print('<Instance>')\n"),
+                    Type::Realm(_) => out.push_str("print('<realm value>')\n"),
+                    Type::Owner(_) | Type::Engine(_) => out.push_str("print('<Instance>')\n"),
                     Type::Unit => out.push_str("print('()')\n"),
                     Type::Bool => out.push_str("print(tostring(result))\n"),
                 }

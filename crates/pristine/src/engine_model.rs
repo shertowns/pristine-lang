@@ -14,6 +14,8 @@ struct Node {
     children: Vec<ModelInstance>,
     playing: bool,
     archivable: bool,
+    user_id: Option<i64>,
+    kicks: RwLock<Vec<String>>,
     disposed: AtomicBool,
     owned: bool,
 }
@@ -38,12 +40,27 @@ impl ModelInstance {
             children,
             playing,
             archivable,
+            user_id: None,
+            kicks: Default::default(),
             disposed: AtomicBool::new(false),
             owned: false,
         }))
     }
 
+    pub fn player(name: &str, user_id: i64) -> Self {
+        let mut player = Self::new("Player", name, vec![], false, false);
+        Arc::get_mut(&mut player.0).unwrap().user_id = Some(user_id);
+        player
+    }
+
+    pub fn kick_messages(&self) -> Vec<String> {
+        self.0.kicks.read().unwrap().clone()
+    }
+
     pub(crate) fn valid(&self, class: HandleClass) -> bool {
+        if class == HandleClass::Player {
+            return self.0.class == "Player" && self.0.user_id.is_some();
+        }
         !self.0.disposed.load(Ordering::Relaxed)
             && !self.0.owned
             && matches!(self.0.class.as_str(), "Folder" | "AudioPlayer")
@@ -58,6 +75,8 @@ impl ModelInstance {
             playing: self.0.playing,
             archivable: self.0.archivable,
             owned: true,
+            user_id: None,
+            kicks: Default::default(),
             disposed: AtomicBool::new(false),
         };
         Self(Arc::new(copy))
@@ -65,6 +84,10 @@ impl ModelInstance {
 }
 
 impl Module {
+    pub fn set_model_players(&self, players: Vec<ModelInstance>) {
+        self.model_players.replace(players);
+    }
+
     pub(crate) fn model_operation(
         &self,
         op: engine::Operation,
@@ -73,10 +96,42 @@ impl Module {
         span: Span,
     ) -> Result<Value> {
         use engine::Operation::*;
+        if op == GetPlayers {
+            return Ok(Value::Array(
+                self.model_players
+                    .borrow()
+                    .iter()
+                    .filter(|p| p.valid(HandleClass::Player))
+                    .cloned()
+                    .map(Value::Engine)
+                    .collect(),
+            ));
+        }
         let [Value::Engine(receiver), rest @ ..] = args else {
             return Err(error("E0301", span, "expected an engine handle"));
         };
         let node = &receiver.0;
+        if matches!(op, UserId | UnderPlayers | Kick) {
+            if !receiver.valid(HandleClass::Player) {
+                return Err(error("E0301", span, "invalid Player handle"));
+            }
+            return Ok(match op {
+                UserId => Value::Int(
+                    node.user_id
+                        .filter(|n| (-MAX_INT..=MAX_INT).contains(n))
+                        .ok_or_else(|| error("E0301", span, "invalid Player.UserId"))?,
+                ),
+                UnderPlayers => Value::Bool(self.model_players.borrow().contains(receiver)),
+                Kick => {
+                    let [Value::String(message)] = rest else {
+                        unreachable!()
+                    };
+                    node.kicks.write().unwrap().push(message.clone());
+                    Value::Unit
+                }
+                _ => unreachable!(),
+            });
+        }
         if op == Dispose {
             if !node.owned || node.disposed.swap(true, Ordering::Relaxed) {
                 return Err(error("E0301", span, "invalid clone owner"));
@@ -123,7 +178,7 @@ impl Module {
             ClassName => Value::String(node.class.clone()),
             IsAudioPlayer => Value::Bool(node.class == "AudioPlayer"),
             IsPlaying => Value::Bool(node.playing),
-            SetIsPlaying | SetClassName | Dispose => unreachable!(),
+            _ => unreachable!(),
         })
     }
 }

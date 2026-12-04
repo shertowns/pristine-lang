@@ -1,0 +1,16 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "owner"
+version = "1.0.0"
+
+[packages.".".dependencies]
+closer = "closer"
+
+[packages.closer]
+name = "closer"
+version = "1.0.0"
+
+[packages.closer.dependencies]

@@ -1,0 +1,2 @@
+resource Lease { async close uses io(datastore) {} }
+fn run() uses io(datastore), yields { let lease = Lease.new() close(lease) }

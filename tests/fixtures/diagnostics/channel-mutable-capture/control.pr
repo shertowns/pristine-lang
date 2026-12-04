@@ -1,0 +1,7 @@
+fn emit(tx: Sender<int>) uses writes, yields {
+    var target = tx
+    let saved = target
+    let tasks = TaskScope.new()
+    spawn(tasks) { saved.send(7); }
+    join(tasks)
+}

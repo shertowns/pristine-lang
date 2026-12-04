@@ -1,0 +1,7 @@
+resource A { deinit {} }
+resource B { deinit {} }
+fn finish(arg: A) uses reads { dispose(arg) }
+fn run() uses reads {
+    let token = B.new()
+    finish(token)
+}
