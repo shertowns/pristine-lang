@@ -22,6 +22,21 @@ fn inheritance_security_and_effects_are_checked_separately() {
     );
     assert!(wait.check_ordinary(Realm::Client).is_ok());
 
+    let parent = lookup("Folder", "Parent", "write").unwrap();
+    assert_eq!(parent.declared_on, "Instance");
+    assert_eq!(parent.result_handling, "owned_parent_transfer");
+    assert_eq!(parent.overloads[0].arguments, ["Instance"]);
+    assert_eq!(
+        parent.contract().unwrap().invocation,
+        Effects::from([Effect::Writes])
+    );
+    assert!(parent.check_ordinary(Realm::Client).is_ok());
+    assert!(lookup("DataStore", "Parent", "write")
+        .unwrap()
+        .check_ordinary(Realm::Server)
+        .is_err());
+    assert!(lookup("Folder", "Parent", "read").is_err());
+
     let update = lookup("DataStore", "UpdateAsync", "call").unwrap();
     assert_eq!(update.declared_on, "GlobalDataStore");
     assert_eq!(update.realm, "server");

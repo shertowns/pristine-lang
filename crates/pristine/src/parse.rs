@@ -560,6 +560,9 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             if let Some(realm) = self.realm_expression(&name)? {
                 ExprKind::Realm(realm)
+            } else if name.text == "parent_to" && self.take("(") {
+                self.has_engine = true;
+                ExprKind::Engine(engine::Operation::ParentTo, self.list(")", |p| p.expr(0))?)
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;

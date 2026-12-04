@@ -41,6 +41,8 @@ impl InstanceFacts {
         }
     }
 
+    pub(super) fn forget_guards(&mut self) { self.guards.clear(); }
+
     pub(super) fn invalidate(&self, n: &Name) {
         *self
             .versions
@@ -62,13 +64,13 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
             return Err(error("E0231", span, "bind the clone owner"));
         };
         let consumes = matches!(arm.body.value.as_deref().map(|e| &e.kind),
-            Some(ExprKind::Engine(Operation::Dispose, args))
-            if matches!(args.as_slice(), [Expr { kind: ExprKind::Name(n), .. }] if n.text == owner.text));
+            Some(ExprKind::Engine(Operation::Dispose | Operation::ParentTo, args))
+            if matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Name(n)) if n.text == owner.text));
         if !consumes || !arm.body.statements.is_empty() {
             return Err(error(
                 "E0231",
                 span,
-                "clone owner requires immediate explicit disposal",
+                "clone owner requires immediate disposal or parent_to with a local parent",
             ));
         }
     }
@@ -99,6 +101,42 @@ impl Checker {
                 "expected a nominal engine handle",
             ));
         };
+        if op == ParentTo {
+            let [parent] = rest else {
+                return Err(error(
+                    "E0205",
+                    span,
+                    "parent_to requires an owner and parent",
+                ));
+            };
+            if class != HandleClass::OwnedInstance {
+                return Err(error("E0231", span, "parent_to requires an owned clone"));
+            }
+            if !matches!(&parent.kind, ExprKind::Name(n) if !locals.instance_facts.external.contains(&n.text))
+                || !matches!(
+                    self.expr(parent, locals, None)?,
+                    Type::Engine(
+                        HandleClass::Instance | HandleClass::Folder | HandleClass::AudioPlayer
+                    )
+                )
+            {
+                return Err(error(
+                    "E0231",
+                    parent.span,
+                    "bind the ordinary parent handle to a local before cloning",
+                ));
+            }
+            let row = bindings::lookup("Instance", "Parent", "write")
+                .map_err(|why| error("E0231", span, why))?;
+            row.check_ordinary(self.realm)
+                .map_err(|why| error("E0231", span, why))?;
+            self.charge(
+                &row.contract().map_err(|why| error("E0231", span, why))?,
+                locals,
+                span,
+            )?;
+            return Ok(Type::Engine(HandleClass::Instance));
+        }
         if op == Dispose {
             if class != HandleClass::OwnedInstance || !rest.is_empty() {
                 return Err(error("E0231", span, "dispose requires one owned clone"));
@@ -182,7 +220,7 @@ impl Checker {
             Some("Option<OwnedInstance>") => Err(error(
                 "E0231",
                 span,
-                "match the optional clone and dispose its owner",
+                "match the optional clone and dispose or parent its owner",
             )),
             _ => Err(error("E0231", span, "unsupported engine result")),
         }

@@ -2,6 +2,8 @@ local rawByHandle: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
 local handleByRaw: {[any]: any} = setmetatable({}, {__mode = "kv"}) :: any
 local owners: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 
+local counts = { acquired = 0, released = 0, transferred = 0 }
+
 local nativeType: string = "Instance"
 local function ordinary(raw: any): boolean
     return typeof(raw) == nativeType and grants[raw.ClassName] ~= nil
@@ -41,7 +43,21 @@ local players = playerBindings(playersService, wrap, function(h: any): any
     return rawByHandle[h]
 end, text)
 
+local function takeOwner(owner: EngineHandle): any
+    assert(owners[owner], "invalid clone owner")
+    local raw = rawByHandle[owner]
+    rawByHandle[owner] = nil
+    owners[owner] = nil
+    return raw
+end
+
+local function destroy(raw: any)
+    counts.released += 1
+    raw:Destroy()
+end
+
 return table.freeze({
+    counts = function() return table.clone(counts) end,
     getPlayers = players.getPlayers,
     playerAdded = players.playerAdded,
     playerRemoving = players.playerRemoving,
@@ -79,14 +95,27 @@ return table.freeze({
         local owner = newproxy(false)
         rawByHandle[owner] = copy
         owners[owner] = true
+        counts.acquired += 1
         return owner
     end,
-    dispose = function(owner)
-        local raw = rawByHandle[owner]
-        assert(owners[owner] and ordinary(raw), "invalid clone owner")
-        rawByHandle[owner] = nil
-        owners[owner] = nil
-        raw:Destroy()
+    dispose = function(owner: EngineHandle)
+        destroy(takeOwner(owner))
         return true
+    end,
+    parent_to = function(owner: EngineHandle, parent: EngineHandle): EngineHandle
+        local raw = takeOwner(owner)
+        local ok, handle = pcall(function(): EngineHandle
+            assert(ordinary(raw) and grants[raw.ClassName].writeParent, "unreviewed Parent write")
+            assert(valid(parent, "Instance"), "invalid or protected engine parent")
+            local borrowed = assert(wrap(raw))
+            raw.Parent = rawByHandle[parent]
+            return borrowed
+        end)
+        if not ok then
+            destroy(raw)
+            error(handle, 0)
+        end
+        counts.transferred += 1
+        return handle
     end,
 })

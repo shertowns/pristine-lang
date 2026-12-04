@@ -17,6 +17,10 @@ fn source_calls_check_catalog_and_ownership() {
         ("fn f(h: Folder) uses writes { Engine.setClassName(h, \"DataStore\") }", "access denied"),
         ("fn f(h: Instance) uses reads, writes { let ignored = Engine.clone(h) }", "dispose"),
         ("fn f(h: Instance) -> bool uses reads, writes { match Engine.clone(h) { Some(o) => true, None => false } }", "disposal"),
+        ("fn f(h: Folder) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => { let first = parent_to(o, h) parent_to(o, h) }, None => Engine.asInstance(h) } }", "immediate"),
+        ("fn f(h: Folder) -> Instance uses reads, writes { parent_to(h, h) }", "owned clone"),
+        ("fn f(h: Folder, p: Player) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => parent_to(o, p), None => Engine.asInstance(h) } }", "ordinary parent"),
+        ("fn f(h: Folder) -> Instance uses reads { match Engine.clone(h) { Some(o) => parent_to(o, h), None => Engine.asInstance(h) } }", "writes"),
         ("fn f(h: Instance) -> bool uses reads { Engine.isPlaying(h) }", "no reviewed binding"),
         ("fn f(h: Instance, next: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { x = next Engine.isPlaying(x) } else { false } }", "no reviewed binding"),
         ("fn replace(x: inout Instance, next: Instance) { x = next } fn f(h: Instance, next: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { replace(inout x, next) Engine.isPlaying(x) } else { false } }", "no reviewed binding"),
@@ -73,6 +77,29 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
         Value::String("renamed".into())
     );
     assert!(m.run("title", &[Value::Engine(protected)]).is_err());
+    let template = Value::Engine(ModelInstance::new("Folder", "copy", vec![], false, true));
+    let copied = m.run("cloneTo", &[template.clone(), root.clone()]).unwrap();
+    assert_ne!(copied, template);
+    assert_eq!(
+        m.run("title", &[copied.clone()]).unwrap(),
+        Value::String("copy".into())
+    );
+    assert_eq!(
+        m.run("cloneTo", &[root.clone(), root.clone()]).unwrap(),
+        root
+    );
+    let found = m
+        .run(
+            "lookupOrRoot",
+            &[root.clone(), Value::String("copy".into())],
+        )
+        .unwrap();
+    assert_eq!(found, copied);
+    let counts = m.resource_counts()["OwnedInstance"];
+    assert_eq!(
+        (counts.acquired, counts.released, counts.transferred),
+        (2, 1, 1)
+    );
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("handles.luau");
     let emitted = m.emit(EmitTarget::Module, None).unwrap();

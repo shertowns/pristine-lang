@@ -1257,6 +1257,7 @@ impl Module {
                 }
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");
+                    out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
                 }
                 if (self.has_scopes || self.has_engine) && part.is_none() {
                     out.push_str(

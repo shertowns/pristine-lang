@@ -19,3 +19,14 @@ pub fn generalize(handle: AudioPlayer) -> Instance {
 pub fn cloneAndDispose(handle: Instance) -> bool uses reads, writes in no_yield {
     match Engine.clone(handle) { Some(owner) => Engine.dispose(owner), None => false }
 }
+pub fn cloneTo(handle: Folder, parent: Folder) -> Instance uses reads, writes in no_yield {
+    match Engine.clone(handle) {
+        Some(owner) => parent_to(owner, parent),
+        None => Engine.asInstance(parent)
+    }
+}
+pub fn lookupOrRoot(root: Folder, child: string) -> Instance uses reads, yields {
+    match Engine.waitForChild(root, child, 1) {
+        Some(found) => found, None => Engine.asInstance(root)
+    }
+}

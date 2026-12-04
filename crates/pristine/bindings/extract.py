@@ -8,7 +8,7 @@ BUILD = "version-7f4fdf0456f844a4"
 URL = f"https://setup.rbxcdn.com/{BUILD}-API-Dump.json"
 DIGEST = "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d"
 MEMBERS = {
-    "Object": {"ClassName"}, "Instance": {"Clone", "WaitForChild", "Name", "IsDescendantOf"},
+    "Object": {"ClassName"}, "Instance": {"Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
     "Player": {"Kick", "UserId"}, "Folder": set(), "AudioPlayer": {"IsPlaying"},
     "GlobalDataStore": {"UpdateAsync"}, "DataStore": set(),

@@ -11,13 +11,13 @@ pub struct ModelInstance(Arc<Node>);
 struct Node {
     class: String,
     name: RwLock<String>,
-    children: Vec<ModelInstance>,
+    children: RwLock<Vec<ModelInstance>>,
     playing: bool,
     archivable: bool,
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
     disposed: AtomicBool,
-    owned: bool,
+    owned: AtomicBool,
 }
 
 impl PartialEq for ModelInstance {
@@ -37,13 +37,13 @@ impl ModelInstance {
         Self(Arc::new(Node {
             class: class.into(),
             name: RwLock::new(name.into()),
-            children,
+            children: RwLock::new(children),
             playing,
             archivable,
             user_id: None,
             kicks: Default::default(),
             disposed: AtomicBool::new(false),
-            owned: false,
+            owned: AtomicBool::new(false),
         }))
     }
 
@@ -62,19 +62,28 @@ impl ModelInstance {
             return self.0.class == "Player" && self.0.user_id.is_some();
         }
         !self.0.disposed.load(Ordering::Relaxed)
-            && !self.0.owned
+            && !self.0.owned.load(Ordering::Relaxed)
             && matches!(self.0.class.as_str(), "Folder" | "AudioPlayer")
             && (class == HandleClass::Instance || self.0.class == class.name())
     }
 
-    fn clone_owned(&self) -> Self {
+    fn clone_tree(&self, owned: bool) -> Self {
         let copy = Node {
             class: self.0.class.clone(),
             name: RwLock::new(self.0.name.read().unwrap().clone()),
-            children: self.0.children.clone(),
+            children: RwLock::new(
+                self.0
+                    .children
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .filter(|child| child.0.archivable)
+                    .map(|child| child.clone_tree(false))
+                    .collect(),
+            ),
             playing: self.0.playing,
             archivable: self.0.archivable,
-            owned: true,
+            owned: AtomicBool::new(owned),
             user_id: None,
             kicks: Default::default(),
             disposed: AtomicBool::new(false),
@@ -133,10 +142,35 @@ impl Module {
             });
         }
         if op == Dispose {
-            if !node.owned || node.disposed.swap(true, Ordering::Relaxed) {
+            if !node.owned.swap(false, Ordering::Relaxed) {
                 return Err(error("E0301", span, "invalid clone owner"));
             }
+            node.disposed.store(true, Ordering::Relaxed);
+            self.resource_counts
+                .borrow_mut()
+                .entry("OwnedInstance".into())
+                .or_default()
+                .released += 1;
             return Ok(Value::Bool(true));
+        }
+        if op == ParentTo {
+            let [Value::Engine(parent)] = rest else {
+                unreachable!()
+            };
+            if !parent.valid(HandleClass::Instance) {
+                self.model_operation(Dispose, &args[..1], Type::Bool, span)?;
+                return Err(error("E0301", span, "invalid or protected engine parent"));
+            }
+            if !node.owned.swap(false, Ordering::Relaxed) {
+                return Err(error("E0301", span, "invalid clone owner"));
+            }
+            parent.0.children.write().unwrap().push(receiver.clone());
+            self.resource_counts
+                .borrow_mut()
+                .entry("OwnedInstance".into())
+                .or_default()
+                .transferred += 1;
+            return Ok(Value::Engine(receiver.clone()));
         }
         let class = if op == IsPlaying {
             HandleClass::AudioPlayer
@@ -154,8 +188,8 @@ impl Module {
                 if !timeout.is_finite() || *timeout <= 0.0 {
                     return Err(error("E0301", span, "timeout must be finite and positive"));
                 }
-                let child = node
-                    .children
+                let children = node.children.read().unwrap();
+                let child = children
                     .iter()
                     .find(|child| *child.0.name.read().unwrap() == *name)
                     .filter(|child| child.valid(HandleClass::Instance));
@@ -163,8 +197,15 @@ impl Module {
             }
             Clone => self.option_value(
                 ty,
-                node.archivable
-                    .then(|| Value::Engine(receiver.clone_owned())),
+                node.archivable.then(|| {
+                    let copy = receiver.clone_tree(true);
+                    self.resource_counts
+                        .borrow_mut()
+                        .entry("OwnedInstance".into())
+                        .or_default()
+                        .acquired += 1;
+                    Value::Engine(copy)
+                }),
             ),
             AsInstance => args[0].clone(),
             Name => Value::String(node.name.read().unwrap().clone()),

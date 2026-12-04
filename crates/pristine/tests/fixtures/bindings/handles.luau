@@ -18,7 +18,13 @@ local function instance(class, name)
         if not self.Archivable then return nil end
         local copy = instance(self.ClassName, self.Name)
         function copy:Destroy() destroyed += 1 end
-        return copy
+        return setmetatable(copy, {__newindex = function(t, key, value)
+            if key == "Parent" then
+                assert(not value.rejectChildren, "parent rejected child")
+                value.children[t.Name] = t
+            end
+            rawset(t, key, value)
+        end})
     end
     return obj
 end
@@ -43,6 +49,25 @@ audio.Archivable = false
 assert(not api.cloneAndDispose(child) and destroyed == 1)
 audio.Clone = function() return protected end
 assert(not api.cloneAndDispose(child) and destroyed == 1)
+local function checkCounts(acquired, released, transferred)
+    local counts = api["$engineCounts"]()
+    assert(counts.acquired == acquired and counts.released == released and counts.transferred == transferred)
+end
+local template = instance("Folder", "copy")
+local source = wrap(template)
+local borrowed = api.cloneTo(source, r)
+assert(borrowed ~= source and api.title(borrowed) == "copy")
+assert(root.children.copy.Parent == root and api.lookup(r, "copy", 1) == borrowed)
+checkCounts(2, 1, 1)
+template.Archivable = false
+assert(api.cloneTo(source, r) == r)
+checkCounts(2, 1, 1)
+template.Archivable = true
+root.rejectChildren = true
+local ok, failure = pcall(api.cloneTo, source, r)
+assert(not ok and string.find(tostring(failure), "parent rejected child", 1, true))
+assert(destroyed == 2 and wrap(root.children.copy) == borrowed)
+checkCounts(3, 2, 1)
 audio.IsPlaying = 1
 assert(not pcall(api.playing, child))
 audio.ClassName = "DataStore"

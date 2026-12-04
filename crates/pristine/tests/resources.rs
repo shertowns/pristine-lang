@@ -38,7 +38,8 @@ fn reference_drains_all_tokens_after_a_panic_and_an_empty_join() {
             m.resource_counts()[&format!("__release_{name}")],
             ResourceCounts {
                 acquired: count,
-                released: count
+                released: count,
+                transferred: 0
             }
         );
     }

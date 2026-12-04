@@ -143,10 +143,11 @@ pub(crate) fn is_affine(
 pub struct Counts {
     pub acquired: usize,
     pub released: usize,
+    pub transferred: usize,
 }
 
 impl Module {
-    /// Counts only source token acquisitions and attempted finalizers.
+    /// Counts acquisitions, attempted finalizers and successful ownership transfers.
     pub fn resource_counts(&self) -> std::collections::BTreeMap<String, Counts> {
         self.resource_counts.borrow().clone()
     }

@@ -1,7 +1,7 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "fb5055a73b68a01596be026ac4ff3f6a3210c92b8960d6f3514bed3060cef2ea",
+  "excerpt_sha256": "5e6585117f7798b1a132ea457136d3940d5dd286925ddd818ba676d2e4eb6f4c",
   "classes": {
     "Object": "unprotected",
     "Player": "players",
@@ -78,6 +78,7 @@
   "properties": {
     "Player.UserId": {"realm":"server","type":"int","engine_type":"int64","result_handling":"checked_safe_integer","source":"https://create.roblox.com/docs/reference/engine/classes/Player#UserId"},
     "Object.ClassName": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Object#ClassName"},
+    "Instance.Parent": {"realm":"shared","type":"Instance","result_handling":"owned_parent_transfer","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Parent"},
     "Instance.Name": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Name"},
     "AudioPlayer.IsPlaying": {"realm":"shared","type":"bool","source":"https://create.roblox.com/docs/reference/engine/classes/AudioPlayer#IsPlaying"}
   }

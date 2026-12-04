@@ -49,6 +49,27 @@
           }
         },
         {
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "Parent",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": false
+          },
+          "Tags": [
+            "NotReplicated"
+          ],
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Class",
+            "Name": "Instance"
+          }
+        },
+        {
           "Capabilities": [
             "CreateInstances"
           ],

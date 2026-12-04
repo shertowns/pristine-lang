@@ -11,7 +11,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "f2ee7291a729b43a6486b1133f4998b31dbd769bb0f93b40671da14f1f51d376";
+const REVIEW_SHA256: &str = "65823025b481fa3585da04c315c0fa20d3ba03143e6f3b6c4a06c64002aaa07f";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -204,6 +204,7 @@ impl Binding {
                 "scalar"
                     | "filter_protected_handle"
                     | "owned_clone_with_protected_filter"
+                    | "owned_parent_transfer"
                     | "native_store_tuple"
                     | "players_adapter"
                     | "checked_safe_integer"
@@ -249,6 +250,7 @@ impl Binding {
                     | "string"
                     | "finite_positive_seconds"
                     | "transform"
+                    | "Instance"
                     | "Option<Instance>"
                     | "Option<OwnedInstance>"
                     | "Option<StoreValue>"
@@ -452,10 +454,14 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         {
                             return Err(format!("unreviewed property type for {key}"));
                         }
-                        vec![
-                            ("read", read, property_contract(property, true)),
-                            ("write", write, property_contract(property, false)),
-                        ]
+                        if property.result_handling.as_deref() == Some("owned_parent_transfer") {
+                            vec![("write", write, property_contract(property, false))]
+                        } else {
+                            vec![
+                                ("read", read, property_contract(property, true)),
+                                ("write", write, property_contract(property, false)),
+                            ]
+                        }
                     }
                     _ => return Err(format!("unreviewed member or security shape for {key}")),
                 };

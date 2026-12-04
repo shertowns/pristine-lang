@@ -55,7 +55,18 @@ pub fn copyAndDispose(h: Instance) -> bool uses reads, writes in no_yield {
 
 In a generated place, a yielding binding consults the realm scheduler for the running coroutine, including calls through imported functions. During a task's `WaitForChild`, only the engine can resume the coroutine. A pending cancellation takes effect when the engine returns, before source execution continues. Standalone native modules participating in a managed scheduler receive its host through `["$setTaskHost"]`.
 
-A successful clone arm must consist of the disposal call. General ownership transfer would require an admitted destination owner or a reviewed parent operation. The reference interpreter uses an in-memory engine tree with immediate lookup and timeout outcomes. Run `cargo test --locked --offline -p pristine --test engine_source` for the source diagnostics, package capability checks, reference execution, strict Luau analysis and emitted mock-host execution.
+A successful clone arm must immediately consume the owner with `Engine.dispose(owner)` or `parent_to(owner, parent)`. Bind the destination to an ordinary local handle before cloning. The reviewed `Instance.Parent` write accepts a Folder or AudioPlayer destination, including one held as an Instance. Success returns a borrowed Instance with the same identity seen by child lookup. If the setter throws, the wrapper attempts to destroy the clone before propagating the error. A nil clone acquires nothing. For example:
+
+```rust
+pub fn copyTo(src: Folder, parent: Folder) -> Instance uses reads, writes in no_yield {
+    match Engine.clone(src) {
+        Some(owner) => parent_to(owner, parent),
+        None => Engine.asInstance(parent)
+    }
+}
+```
+
+The reference module's `resource_counts()["OwnedInstance"]` and generated module's `["$engineCounts"]()` expose acquired clones, attempted disposals (`released`) and successful transfers (`transferred`) separately. The reference interpreter uses an in-memory engine tree with immediate lookup and timeout outcomes. Run `cargo test --locked --offline -p pristine --test engine_source` for the source diagnostics, package capability checks, reference execution, strict Luau analysis and emitted mock-host execution.
 
 ## Validation scope
 
