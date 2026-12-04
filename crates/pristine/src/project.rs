@@ -112,7 +112,14 @@ impl Build<'_> {
         } else {
             format!("{}_", self.exports.len())
         };
-        check::module(&mut module, imports, &prefix, &self.output.declarations).map_err(located)?;
+        check::module(
+            &mut module,
+            imports,
+            &prefix,
+            &self.output.declarations,
+            Some(&package.capabilities),
+        )
+        .map_err(located)?;
         let mut exports = HashMap::new();
         for f in &mut module.functions {
             exports.insert(

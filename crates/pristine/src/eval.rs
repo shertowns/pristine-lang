@@ -464,6 +464,14 @@ impl Module {
     }
     fn entry(&self, name: &str, args: &[Value]) -> Result<&Function> {
         let f = self.function(name, args.len())?;
+        if f.effects.invocation.contains(&Effect::Awaits) {
+            return Err(error(
+                "E0222",
+                f.name.span,
+                "awaits requires a BindToClose handler",
+            )
+            .at(&f.source));
+        }
         if f.generic {
             return Err(
                 error("E0301", f.name.span, "entry requires a concrete function").at(&f.source),

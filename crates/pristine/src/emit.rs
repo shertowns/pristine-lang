@@ -869,7 +869,7 @@ impl Module {
                 );
             }
             let mut result = f.result.annotation(&self.applied);
-            if f.fails {
+            if f.effects.invocation.contains(&Effect::Fails) {
                 emitter.failure_runtime = true;
                 body = format!("    return attempt(function()\n{body}    end)\n");
                 result = format!("(boolean, {result}?)");
@@ -923,7 +923,7 @@ impl Module {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                if f.fails {
+                if f.effects.invocation.contains(&Effect::Fails) {
                     writeln!(out, "local ok, payload = functions.f_{name}({args})").unwrap();
                     out.push_str("assert(ok, 'R0004: operation failed')\n");
                     writeln!(

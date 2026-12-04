@@ -1,3 +1,4 @@
+mod effects;
 mod nominal;
 #[path = "parse/generic.rs"]
 mod schemes;
@@ -647,10 +648,7 @@ pub(super) fn module_at(
             p.expect(")")?;
             p.expect("->")?;
             let result = p.ty()?;
-            let fails = p.take("uses");
-            if fails {
-                p.expect("fails")?;
-            }
+            let effects = p.effect_contract()?;
             let mut requires = Vec::new();
             while p.take("requires") {
                 requires.push(p.expr(0)?);
@@ -670,7 +668,7 @@ pub(super) fn module_at(
                 ensures,
                 propagates: false,
                 checked_entry: false,
-                fails,
+                effects,
                 source: None,
                 public,
                 name,

@@ -173,8 +173,11 @@ impl Encoding {
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
-        if f.fails {
+        if f.effects.invocation.contains(&Effect::Fails) {
             return Err(unknown("unsupported failable function"));
+        }
+        if !f.effects.invocation.is_empty() {
+            return Err(unknown("unsupported effectful function"));
         }
         let env = f
             .params

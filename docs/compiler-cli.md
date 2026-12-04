@@ -62,6 +62,16 @@ A `string` is a sequence of Unicode scalar values encoded as UTF-8. Both backend
 
 Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run strings.pr echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
 
+### Effects on named functions
+
+An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.
+
+Use `in no_yield` or `in frame` after the effects to publish a stronger context guarantee. An ordinary effectful signature defaults to `serial`. Pure signatures and signatures with only `fails` default to `frame`. Both restricted contexts exclude `yields` and `awaits`. A frame function can call other frame functions. The current source subset rejects recursion and has no loop syntax.
+
+Set `capabilities = ["reads", "datastore"]` under `[crate]` to bound the authority of each function and inline test. Imported calls charge the callee's transitive authority. For example, a pure wrapper that handles a failable call still requires the manifest capability `fails` when invoked. Importing the wrapper alone incurs no charge. An omitted capability list permits `fails` for compatibility with existing projects. Standalone source files have no manifest bound.
+
+These declarations currently describe named source functions. An `io` annotation does not bind a native service. Callable values, event registration and trait dispatch remain Stage 2 work.
+
 ### Mutable records and inout
 
 ```pristine

@@ -109,7 +109,7 @@ pub(super) struct Signature {
     generic: bool,
     dense: bool,
     symbol: String,
-    fails: bool,
+    effects: EffectContract,
     local_index: Option<usize>,
     params: Vec<Type>,
     inout: Vec<bool>,
@@ -125,6 +125,8 @@ struct Checker {
     declarations: HashMap<usize, Declaration>,
     functions: HashMap<String, Signature>,
     calls: Vec<(usize, Span)>,
+    context: EffectContract,
+    authority: Effects,
 }
 
 fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
@@ -714,17 +716,26 @@ impl Checker {
                 let mut sig = self.functions.get(&n.text).cloned().ok_or_else(|| {
                     error("E0204", n.span, format!("unknown function '{}'", n.text))
                 })?;
-                if bracket != sig.fails {
+                if bracket != sig.effects.invocation.contains(&Effect::Fails) {
                     return Err(error(
                         "E0209",
                         e.span,
-                        if sig.fails {
+                        if sig.effects.invocation.contains(&Effect::Fails) {
                             "failable function requires a bracket call"
                         } else {
                             "ordinary function requires a parenthesized call"
                         },
                     ));
                 }
+                if locals.failure_depth != 0 {
+                    sig.effects
+                        .check_speculation()
+                        .map_err(|why| error("E0222", n.span, why))?;
+                }
+                self.context
+                    .check_call(&sig.effects)
+                    .map_err(|why| error("E0222", n.span, why))?;
+                self.authority.extend(&sig.effects.authority);
                 if sig.params.len() != args.len() {
                     return Err(error(
                         "E0205",
@@ -839,7 +850,7 @@ impl Signature {
             generic: f.generic,
             dense: f.dense,
             inout: f.inout.clone(),
-            fails: f.fails,
+            effects: f.effects.clone(),
             symbol: f.name.text.clone(),
             local_index: None,
             params: f.params.iter().map(|p| p.1).collect(),
@@ -853,6 +864,7 @@ pub(super) fn module(
     imports: HashMap<String, Signature>,
     prefix: &str,
     linked: &[Declaration],
+    capabilities: Option<&Effects>,
 ) -> Result<()> {
     let mut c = Checker {
         dense: false,
@@ -872,6 +884,8 @@ pub(super) fn module(
             .collect(),
         functions: imports,
         calls: Vec::new(),
+        context: EffectContract::default(),
+        authority: Effects::new(),
     };
     for d in &m.declarations {
         fn unique<'a>(names: impl Iterator<Item = &'a Name>) -> Result<()> {
@@ -929,6 +943,7 @@ pub(super) fn module(
                 locals.places.insert(p.text.clone(), 0);
             }
         }
+        c.context = EffectContract::default();
         for pre in &mut f.requires {
             matches_type(
                 c.expr(pre, &locals, Some(Type::Bool))?,
@@ -954,13 +969,14 @@ pub(super) fn module(
                 )?;
             }
         }
-        if f.fails {
+        if f.effects.invocation.contains(&Effect::Fails) {
             locals = locals.speculative();
             // The caller has already checked that each loan is fresh in its failure context.
             for depth in locals.places.values_mut() {
                 *depth = locals.failure_depth;
             }
         }
+        c.context = f.effects.clone();
         c.enclosing_result = Some(f.result);
         let ty = c.value_block(&mut f.body, locals, Some(f.result))?;
         matches_type(ty, f.result, f.body.value.as_ref().unwrap().span)?;
@@ -969,6 +985,7 @@ pub(super) fn module(
         f.dense |= std::mem::take(&mut c.dense);
         instances.push(std::mem::take(&mut c.instances));
         edges.push(std::mem::take(&mut c.calls));
+        f.effects.authority.append(&mut c.authority);
     }
     // Postorder also gives the emitter lexically visible forward callees.
     fn visit(
@@ -1002,6 +1019,17 @@ pub(super) fn module(
         }
     }
     for &caller in &m.order {
+        for &(callee, _) in &edges[caller] {
+            let authority = m.functions[callee].effects.authority.clone();
+            m.functions[caller].effects.authority.extend(authority);
+        }
+        let function = &m.functions[caller];
+        check_capabilities(
+            &function.effects.authority,
+            capabilities,
+            function.name.span,
+        )?;
+
         for &(callee, arg, span) in &instances[caller] {
             if m.functions[callee].dense {
                 generic::element(arg, &c.applied, span)?;
@@ -1012,9 +1040,18 @@ pub(super) fn module(
     for sig in c.functions.values_mut() {
         if let Some(i) = sig.local_index {
             sig.dense = m.functions[i].dense;
+            sig.effects = m.functions[i].effects.clone();
         }
     }
     let mut names = HashSet::new();
+    // Tests have ordinary serial entry points and no BindToClose handler.
+    c.context.context = Context::Serial;
+    c.context.invocation = c
+        .functions
+        .values()
+        .flat_map(|s| s.effects.invocation.iter().copied())
+        .filter(|e| *e != Effect::Awaits)
+        .collect();
     for t in &mut m.tests {
         if !names.insert(&t.name.text) {
             return Err(error("E0202", t.name.span, "duplicate test name"));
@@ -1026,7 +1063,24 @@ pub(super) fn module(
                 "a test must finish with a statement",
             ));
         }
+        check_capabilities(&c.authority, capabilities, t.name.span)?;
+        c.authority.clear();
     }
     m.applied = c.applied;
+    Ok(())
+}
+
+fn check_capabilities(
+    authority: &Effects,
+    capabilities: Option<&Effects>,
+    span: Span,
+) -> Result<()> {
+    if let Some(missing) = capabilities.and_then(|caps| authority.difference(caps).next()) {
+        return Err(error(
+            "E0223",
+            span,
+            format!("crate lacks capability '{}'", missing.capability_name()),
+        ));
+    }
     Ok(())
 }

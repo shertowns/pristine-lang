@@ -1,4 +1,5 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
+use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
 mod check;
 mod emit;
 mod eval;
@@ -213,7 +214,7 @@ struct Function {
     ensures: Vec<Expr>,
     propagates: bool,
     checked_entry: bool,
-    fails: bool,
+    effects: EffectContract,
     body: Block,
 }
 #[derive(Debug)]
@@ -244,7 +245,7 @@ pub fn compile(source: &str) -> Result<Module> {
             "imports require a project directory",
         ));
     }
-    check::module(&mut module, Default::default(), "", &[])?;
+    check::module(&mut module, Default::default(), "", &[], None)?;
     Ok(module)
 }
 pub use emit::EmitTarget;

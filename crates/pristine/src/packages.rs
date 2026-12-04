@@ -1,4 +1,6 @@
 //! Stage 1 package graph. Each dependency alias resolves relative to its declaring crate.
+pub mod effects;
+use effects::Effects;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -14,12 +16,24 @@ pub struct Resolution {
     pub packages: BTreeMap<PathBuf, Package>,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Realm {
+    Server,
+    Client,
+    #[default]
+    Shared,
+    Plugin,
+}
+
 #[derive(Debug)]
 pub struct Package {
+    pub realm: Realm,
     pub directory: PathBuf,
     pub name: String,
     pub version: String,
     pub verify: bool,
+    pub capabilities: Effects,
     pub dependencies: BTreeMap<String, PathBuf>,
 }
 
@@ -33,6 +47,10 @@ struct Manifest {
 
 #[derive(Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    realm: Realm,
+    #[serde(default)]
+    capabilities: Option<Vec<String>>,
     #[serde(default)]
     verify: bool,
     name: String,
@@ -204,6 +222,8 @@ impl Resolver<'_> {
             metadata,
             dependencies,
         } = read(&manifest)?;
+        let capabilities = effects::parse_capabilities(metadata.capabilities)
+            .map_err(|why| format!("{}: {why}", manifest.display()))?;
         check_name(&metadata.name)?;
         semver::Version::parse(&metadata.version)
             .map_err(|e| format!("{}: invalid crate version: {e}", manifest.display()))?;
@@ -222,6 +242,13 @@ impl Resolver<'_> {
             let child = self
                 .dependency(dir, boundary, &alias, dep)
                 .map_err(|e| format!("{} dependency {alias}: {e}", metadata.name))?;
+            let dependency = &self.packages[&child];
+            if dependency.realm != Realm::Shared && dependency.realm != metadata.realm {
+                return Err(format!(
+                    "invalid realm dependency: {} ({:?}) -> {} ({:?})",
+                    metadata.name, metadata.realm, dependency.name, dependency.realm
+                ));
+            }
             locked_aliases.insert(alias.clone(), location(self.root, &child)?);
             aliases.insert(alias, child);
         }
@@ -236,11 +263,13 @@ impl Resolver<'_> {
         self.packages.insert(
             dir.to_owned(),
             Package {
+                realm: metadata.realm,
                 directory: dir.to_owned(),
                 name: metadata.name,
                 version: metadata.version,
                 dependencies: aliases,
                 verify: metadata.verify,
+                capabilities,
             },
         );
         self.active.remove(dir);
