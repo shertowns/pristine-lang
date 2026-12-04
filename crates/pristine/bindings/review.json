@@ -1,0 +1,44 @@
+{
+  "build": "version-7f4fdf0456f844a4",
+  "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
+  "excerpt_sha256": "4467802abeca816b64ea108c330cc045cc29bed8fed3f3211919d92ef42425c6",
+  "classes": {
+    "Object": "unprotected",
+    "Instance": "unprotected",
+    "Folder": "unprotected",
+    "AudioPlayer": "unprotected",
+    "GlobalDataStore": "store",
+    "DataStore": "store"
+  },
+  "methods": {
+    "Instance.WaitForChild": {
+      "realm": "shared", "context": "serial", "effects": ["reads","yields"],
+      "overloads": [{"arguments":["string","finite_positive_seconds"],"returns":["Option<Instance>"]}],
+      "callback": null, "result_handling": "filter_protected_handle",
+      "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#WaitForChild"
+    },
+    "Instance.Clone": {
+      "realm": "shared", "context": "no_yield", "effects": ["reads","writes"],
+      "overloads": [{"arguments":[],"returns":["Option<OwnedInstance>"]}],
+      "callback": null, "result_handling": "owned_clone_with_protected_filter",
+      "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#Clone"
+    },
+    "GlobalDataStore.UpdateAsync": {
+      "realm": "server", "context": "serial", "effects": ["io(datastore)","yields"],
+      "overloads": [{"arguments":["string","transform"],"returns":["Option<StoreValue>","Option<DataStoreKeyInfo>"]}],
+      "callback": {
+        "argument": 1, "context":"no_yield", "effects":[], "invocation":"retry_on_conflict",
+        "arguments":["Option<StoreValue>","Option<DataStoreKeyInfo>"],
+        "returns":[["nil"],["StoreValue"],["StoreValue","Option<Array<UserId>>"],["StoreValue","Option<Array<UserId>>","Metadata"]],
+        "nil":"cancel_without_write"
+      },
+      "result_handling":"native_store_tuple",
+      "source":"https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#UpdateAsync"
+    }
+  },
+  "properties": {
+    "Object.ClassName": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Object#ClassName"},
+    "Instance.Name": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Name"},
+    "AudioPlayer.IsPlaying": {"realm":"shared","type":"bool","source":"https://create.roblox.com/docs/reference/engine/classes/AudioPlayer#IsPlaying"}
+  }
+}

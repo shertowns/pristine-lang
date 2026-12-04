@@ -1,5 +1,6 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
 use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
+pub mod bindings;
 mod check;
 mod emit;
 mod eval;

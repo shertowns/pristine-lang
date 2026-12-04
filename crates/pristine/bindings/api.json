@@ -1,0 +1,179 @@
+{
+  "Classes": [
+    {
+      "Members": [
+        {
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "ClassName",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": false,
+            "CanSave": false
+          },
+          "Tags": [
+            "ReadOnly",
+            "NotReplicated"
+          ],
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Primitive",
+            "Name": "string"
+          }
+        }
+      ],
+      "Name": "Object",
+      "Superclass": "<<<ROOT>>>"
+    },
+    {
+      "Members": [
+        {
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "Name",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Primitive",
+            "Name": "string"
+          }
+        },
+        {
+          "Capabilities": [
+            "CreateInstances"
+          ],
+          "MemberType": "Function",
+          "Name": "Clone",
+          "Parameters": [],
+          "ReturnType": {
+            "Category": "Class",
+            "Name": "Instance"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Unsafe"
+        },
+        {
+          "MemberType": "Function",
+          "Name": "WaitForChild",
+          "Parameters": [
+            {
+              "Name": "childName",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            },
+            {
+              "Name": "timeOut",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "double"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Class",
+            "Name": "Instance"
+          },
+          "Security": "None",
+          "Tags": [
+            "CustomLuaState",
+            "CanYield"
+          ],
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "Instance",
+      "Superclass": "Object"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": {
+            "Read": [
+              "Audio"
+            ]
+          },
+          "Category": "Playback",
+          "MemberType": "Property",
+          "Name": "IsPlaying",
+          "Security": {
+            "Read": "None",
+            "Write": "RobloxSecurity"
+          },
+          "Serialization": {
+            "CanLoad": false,
+            "CanSave": false
+          },
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Primitive",
+            "Name": "bool"
+          }
+        }
+      ],
+      "Name": "AudioPlayer",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [],
+      "Name": "Folder",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": [
+            "DataStore"
+          ],
+          "MemberType": "Function",
+          "Name": "UpdateAsync",
+          "Parameters": [
+            {
+              "Name": "key",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            },
+            {
+              "Name": "transformFunction",
+              "Type": {
+                "Category": "DataType",
+                "Name": "Function"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Group",
+            "Name": "Tuple"
+          },
+          "Security": "None",
+          "Tags": [
+            "Yields"
+          ],
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "GlobalDataStore",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [],
+      "Name": "DataStore",
+      "Superclass": "GlobalDataStore"
+    }
+  ],
+  "Version": 1
+}

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const HELP: &str = "pristine resolve PROJECT [--offline]
+pristine bindings generate
+pristine bindings inspect CLASS MEMBER call|read|write
 pristine check FILE_OR_PROJECT [--json]
 pristine verify FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
@@ -114,6 +116,9 @@ fn execute() -> std::result::Result<(), String> {
     if command == "--help" || command == "-h" {
         println!("{HELP}");
         return Ok(());
+    }
+    if command == "bindings" {
+        return pristine::bindings::cli(args.collect());
     }
     if command == "resolve" {
         let project = PathBuf::from(args.next().ok_or(HELP)?);
