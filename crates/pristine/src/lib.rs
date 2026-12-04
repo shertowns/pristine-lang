@@ -46,6 +46,7 @@ use project::SourceFile;
 use std::sync::Arc;
 pub mod verify;
 pub mod guarantees;
+pub mod host_abi;
 
 mod property;
 pub use property::DEFAULT_PROPERTY_SEED;

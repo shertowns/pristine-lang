@@ -32,6 +32,7 @@ pristine verify "$fixtures/contracts/debit.pr"
 | Receive task messages | `pristine run "$fixtures/tasks/receiver_loop.pr" cycle` prints `121`. Follow the receiver through its loop and cleanup. [Source](../crates/pristine/tests/fixtures/tasks/receiver_loop.pr) · [Channels and oneshots](#channels-and-oneshots) |
 | Run a property with a reproducible seed | `pristine test "$fixtures/properties/pass.pr" --seed 42` runs an inline test and a property over generated values. [Property fixture](../crates/pristine/tests/fixtures/properties/pass.pr) |
 | Inspect exported guarantees | `pristine guarantees "$fixtures/contracts/debit.pr"` lists the ordinary export's clauses as advisory. Use `guarantee-diff` to compare snapshots or projects. [Report fields and comparison commands](#public-guarantee-summaries-and-version-comparisons) |
+| Check a Luau or roblox-ts binding for drift | `pristine host-abi "$fixtures/host_abi/hold.pr"` lists the module exports, field keys and runtime brands. [Snapshot workflow](#checking-the-public-luau-abi) |
 | Mount keyed UI or profile a function | Build the [keyed UI project](../examples/keyed-ui/src/lib.pr) with `pristine build examples/keyed-ui --rojo examples/keyed-ui/scores.project.json -o scores.rbxlx`. Run the [profiling example](../examples/profile/scoreboard.pr) with `pristine test examples/profile/scoreboard.pr`. |
 
 ## Module commands and runtimes
@@ -810,6 +811,33 @@ dive.stop(following)
 Each standalone module owns its handle registry. Import the raw instance through the module receiving it. In a linked client realm, packages share the registry. `child(node,name)` returns an optional unique, reviewed child. Use `asPart`, `asHumanoid`, `asGui` or `asButton` for class checks. Authored GUI operations check that the target still belongs to the local PlayerGui. `onChildrenChanged`, `onCameraChanged`, `onActivated` and `onInputBegan` return disposable connections. An input callback receives the input type name, key code name and processed flag.
 
 The compiler checks every `native client fn` against its built-in catalog and executes the embedded implementation in Roblox client Luau. Project authors can add ordinary Pristine wrappers. Extending the set of native members requires a compiler change. [Client catalog](../std/client/src/lib.pr) · [Cross-package example](../crates/pristine/tests/fixtures/client_adapter/consumer.pr) · [Roblox camera reference](https://create.roblox.com/docs/reference/engine/classes/Camera#CameraSubject)
+
+### Checking the public Luau ABI
+
+`pristine host-abi FILE_OR_PROJECT` prints a versioned JSON description of the root module’s authored public functions, constants, factories and decoders. Use it when maintaining a Luau wrapper or a roblox-ts declaration. For example, compare the first manifest with the wrapper, check it into your project, and run the second command in CI.
+
+```sh
+module=crates/pristine/tests/fixtures/host_abi/hold.pr
+pristine host-abi "$module" > hold.abi.json
+pristine host-abi "$module" --check hold.abi.json
+```
+
+`--check` exits zero on a match. It exits nonzero and names the changed exports or definitions on drift, including additions. Whitespace and JSON object-key order are ignored. Project type names use the realm, root package and dependency route. Standalone files use their basename. Moving a checkout preserves its manifest.
+
+Look up a name in `exports`, then follow each `ref` into `definitions`. For `held(hold: Hold) -> Array<Find>`, the row definition is at `definitions[exports.held.result.item.ref]`. Each field gives its Pristine `name`, actual Luau `key` and `type`. The definition’s suffix identifies which boundary produced it.
+
+| Boundary | What the host sees |
+| --- | --- |
+| Ordinary function | A checked `Find` row has frozen fields such as `f_asset` and a runtime brand. An ordinary array result is dense and one-based. Its producer may return a frozen snapshot or an unfrozen table. A read-only array type works for consumers of either. |
+| Mutable factory | Each call creates fresh, writable tables with keys such as `asset`. An absent optional field is omitted. Supported Roblox datatypes materialize as native values. |
+| Decoder | The parameter describes the accepted raw shape, with source field names. Invalid input returns `nil`. Successful record and collection results are checked snapshots. |
+| Record constant | The exported value is a frozen table with source field names. The manifest tracks its type and layout. |
+
+`brand: "module-instance"` requires the relevant runtime registry. Loading a standalone module twice creates separate registries. A JSON definition identifies a type for tooling and cannot manufacture a branded value. For a linked root that expects injected libraries, `binding` names the required inputs to `$bindHost`. The `exports` inventory covers authored names. The runtime supplies its own reserved `$` helpers.
+
+A function with `returns: "failure-pair"` returns two Luau values, `true, payload` on success or `false, nil` on ordinary failure. An optional result instead uses `nil` for `None`. Nested options can wrap the payload to distinguish `Some(None)` from `None`.
+
+The comparison reads compiler manifests. A handwritten `.d.ts` still needs its initial review, and edits made solely in TypeScript require a TypeScript-side check. A declaration generator can consume the same JSON. [Executable boundary fixture](../crates/pristine/tests/fixtures/host_abi/hold.pr) · [Luau consumer](../crates/pristine/tests/fixtures/host_abi/driver.luau)
 
 ### Exporting mutable Luau config tables
 

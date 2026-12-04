@@ -39,6 +39,19 @@ pub struct Package {
     pub dependencies: BTreeMap<String, PathBuf>,
 }
 
+impl Package {
+    /// Checkout-independent root identifier in generated Luau and host ABI reports.
+    pub fn logical_id(&self) -> String {
+        let realm = match self.realm {
+            Realm::Server => "server",
+            Realm::Client => "client",
+            Realm::Plugin => "plugin",
+            Realm::Shared => "shared",
+        };
+        format!("{realm}/{}", self.name)
+    }
+}
+
 #[derive(Deserialize)]
 struct Manifest {
     #[serde(rename = "crate")]

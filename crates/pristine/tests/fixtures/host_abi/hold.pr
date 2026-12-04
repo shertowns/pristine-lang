@@ -1,0 +1,15 @@
+record Find { asset: string, tier: int, displayName: string, rarity: string }
+record Hold { finds: Array<Find>, flagged: Option<bool> }
+
+fn defaults() -> Hold {
+    Hold { finds: [Find { asset: "coin", tier: 2, displayName: "Coin", rarity: "rare" }], flagged: Some(false) }
+}
+
+pub const CAPACITY: int = 2;
+pub fn fresh() -> Hold { defaults() }
+pub fn held(hold: Hold) -> Array<Find> { hold.finds }
+pub factory newHold = defaults;
+pub fn flag(hold: Hold) -> Option<bool> { hold.flagged }
+pub fn absent() -> Option<bool> { None }
+pub fn asset(row: Find) -> string { row.asset }
+pub decoder decodeFind: Find;

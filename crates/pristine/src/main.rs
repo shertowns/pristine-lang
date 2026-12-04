@@ -19,6 +19,7 @@ pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLA
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
 pristine guarantees FILE_OR_PROJECT [--json]
+pristine host-abi FILE_OR_PROJECT [--json] [--check SNAPSHOT]
 pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
@@ -163,12 +164,13 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build" | "emit-tree"
+        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build" | "emit-tree" | "host-abi"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
     let path = PathBuf::from(args.next().ok_or(HELP)?);
     let mut json = false;
+    let mut abi_snapshot = None;
     let mut seed = None;
     let mut backend = None;
     let mut optimize = None;
@@ -181,7 +183,10 @@ fn execute() -> std::result::Result<(), String> {
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report") && !json => json = true,
+            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "host-abi") && !json => json = true,
+            "--check" if command == "host-abi" && abi_snapshot.is_none() => {
+                abi_snapshot = Some(PathBuf::from(args.next().ok_or("--check requires a saved ABI snapshot")?));
+            }
             "--seed" if command == "test" && seed.is_none() => {
                 seed = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seed requires an unsigned 64-bit integer")?);
             }
@@ -254,6 +259,14 @@ fn execute() -> std::result::Result<(), String> {
             dev_blocked_wait_ms,
         )
         .map_err(input_error);
+    }
+    if command == "host-abi" {
+        let manifest = pristine::host_abi::generate(&path).map_err(input_error)?;
+        if let Some(snapshot) = abi_snapshot {
+            return pristine::host_abi::check_snapshot(&manifest, &snapshot);
+        }
+        println!("{}", serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?);
+        return Ok(());
     }
     let mut m = compile_input(&path).map_err(input_error)?;
     if let Some(schema) = store_schema {

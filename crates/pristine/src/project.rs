@@ -278,14 +278,8 @@ pub(crate) fn compile_graph(
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     let root = &graph.packages[&graph.root];
-    let realm = match root.realm {
-        packages::Realm::Server => "server",
-        packages::Realm::Client => "client",
-        packages::Realm::Plugin => "plugin",
-        packages::Realm::Shared => "shared",
-    };
     guarantees::source_names(graph, &graph.root, String::new(), &mut build.output.source_routes, &mut Vec::new());
-    build.package(&graph.root, &format!("{realm}/{}", root.name))?;
+    build.package(&graph.root, &root.logical_id())?;
     if !build.output.serves.is_empty() {
         for (dir, ids) in &build.declaration_ranges {
             let file = &build.output.source_routes[&dir.join("src/lib.pr")];
