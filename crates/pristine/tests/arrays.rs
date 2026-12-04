@@ -132,10 +132,45 @@ fn aliases_check_nested_substitution_and_verified_packages_fail_closed() {
 }
 
 #[test]
+fn finite_loop_exit_lowering() {
+    let plain = pristine::compile(include_str!("fixtures/arrays/iteration.pr"))
+        .unwrap()
+        .emit(EmitTarget::Module, None)
+        .unwrap();
+    assert!(
+        !plain.contains("finite_iteration"),
+        "plain loops emitted the guarded wrapper"
+    );
+    assert!(
+        !plain.contains("finite_exit"),
+        "plain loops emitted the exit sentinel"
+    );
+    let weighted = plain
+        .split_once("function functions.f_weighted_index(")
+        .unwrap()
+        .1;
+    let weighted = weighted.split_once("\nend\n").unwrap().0;
+    assert!(
+        weighted.split_whitespace().any(|word| word == "break"),
+        "{weighted}"
+    );
+    assert!(plain.split_whitespace().any(|word| word == "continue"));
+
+    let closure = pristine::compile(include_str!("fixtures/arrays/expression_exit.pr"))
+        .unwrap()
+        .emit(EmitTarget::Module, None)
+        .unwrap();
+    assert!(closure.contains("finite_iteration(function()"), "{closure}");
+    assert!(closure.contains("finite_exit(true)"), "{closure}");
+    assert!(closure.contains("finite_exit(false)"), "{closure}");
+}
+
+#[test]
 fn finite_iteration_and_replayable_gameplay_randomness() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for path in [
         root.join("crates/pristine/tests/fixtures/arrays/iteration.pr"),
+        root.join("crates/pristine/tests/fixtures/arrays/expression_exit.pr"),
         root.join("std/random"),
     ] {
         let m = checked(&path);

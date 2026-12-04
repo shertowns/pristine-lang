@@ -1,4 +1,15 @@
 record Sample { distance: int }
+fn weighted_index(weights: Array<int>, draw: int) -> int {
+    var index = 0
+    var cutoff = 0
+    for weight in weights {
+        cutoff = cutoff + weight
+        if draw < cutoff { break }
+        index = index + 1
+    }
+    index
+}
+
 fn trail(samples: Array<Sample>) -> int {
     var sum = 0
     for sample in samples {
@@ -21,6 +32,8 @@ fn trim(xs: inout Array<int>) -> int {
 pub fn bounded(first: int, end: int) -> int {
     var count = 0
     for i in range(first, end) {
+        if i == 1 { continue }
+        if i == 3 { break }
         for j in [1, 2, 3] {
             if j == 2 { break }
             count = count + j
@@ -29,12 +42,26 @@ pub fn bounded(first: int, end: int) -> int {
     count
 }
 
+fn until_zero(values: Array<int>) -> int {
+    var visited = 0
+    for value in values {
+        visited = visited + 1
+        if value == 0 { break } else { continue }
+    }
+    visited
+}
+
 test "bounded traversal" {
+    assert weighted_index([0, 3, 0, 2], 0) == 1
+    assert weighted_index([0, 3, 0, 2], 3) == 3
     assert trail([Sample { distance: 3 }, Sample { distance: -1 }, Sample { distance: 4 }, Sample { distance: 99 }, Sample { distance: 8 }]) == 7
     var xs = [1, 2, 3]
     assert trim(inout xs) == 123
     assert xs == [9]
     assert bounded(5, 3) == 0
     assert bounded(-2, 1) == 3
+    assert bounded(0, 5) == 2
     assert bounded(9007199254740990, 9007199254740991) == 1
+    assert until_zero([4, 0, 8]) == 2
+    assert until_zero([4, 8]) == 2
 }

@@ -1,6 +1,7 @@
 use super::*;
 mod realm;
 mod decoder;
+mod iteration;
 mod profile;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -12,6 +13,13 @@ pub enum Target<'a> {
     Call(&'a str, &'a [Value]),
 }
 pub use Target as EmitTarget;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockMode {
+    Ordinary,
+    Task,
+    NativeLoop,
+}
 
 #[derive(Default)]
 struct Emitter<'a> {
@@ -375,11 +383,11 @@ impl Emitter<'_> {
     }
 
     fn block(&mut self, b: &Block, indent: &str) -> String {
-        self.scoped_block(b, indent, false)
+        self.scoped_block(b, indent, BlockMode::Ordinary)
     }
 
     fn work(&mut self, task: &Block, moved: &[Name], indent: &str) -> String {
-        let mut body = self.scoped_block(task, &format!("{indent}    "), true);
+        let mut body = self.scoped_block(task, &format!("{indent}    "), BlockMode::Task);
         if task.value.is_none() {
             writeln!(body, "{indent}    return true").unwrap();
         }
@@ -394,7 +402,7 @@ impl Emitter<'_> {
         format!("task_state.captureWork({{{}}}, function(task_ctx: any, moved: {{any}})\n{bindings}{body}{indent}end)", names.join(", "))
     }
 
-    fn scoped_block(&mut self, b: &Block, indent: &str, task_body: bool) -> String {
+    fn scoped_block(&mut self, b: &Block, indent: &str, mode: BlockMode) -> String {
         let mut out = String::new();
         let mut owners = Vec::new();
         for s in &b.statements {
@@ -625,33 +633,7 @@ impl Emitter<'_> {
                     .unwrap();
                 }
                 Statement::If(binding, c, a, b) => {
-                    writeln!(out, "{indent}do").unwrap();
-                    let condition = if binding.is_some() {
-                        self.failure_runtime = true;
-                        writeln!(
-                            out,
-                            "{indent}    local ok, value = attempt(function() return {} end)",
-                            self.expr(c)
-                        )
-                        .unwrap();
-                        "ok".to_owned()
-                    } else {
-                        self.expr(c)
-                    };
-                    writeln!(out, "{indent}    if {condition} then").unwrap();
-                    if let Some(n) = binding {
-                        writeln!(
-                            out,
-                            "{indent}        local v_{} = value :: {}",
-                            n.text,
-                            c.ty.unwrap().annotation(self.applied)
-                        )
-                        .unwrap();
-                    }
-                    out.push_str(&self.block(a, &format!("{indent}        ")));
-                    writeln!(out, "{indent}    else").unwrap();
-                    out.push_str(&self.block(b, &format!("{indent}        ")));
-                    writeln!(out, "{indent}    end\n{indent}end").unwrap();
+                    self.write_if(&mut out, indent, binding.as_ref(), c, a, b, mode);
                 }
                 Statement::Assign(n, e) => {
                     let rhs = self.owned_expr(e);
@@ -664,7 +646,7 @@ impl Emitter<'_> {
                     .unwrap()
                 }
                 Statement::Discard(e) => {
-                    writeln!(out, "{indent}do local _ = {} end", self.expr(e)).unwrap()
+                    self.discard(&mut out, indent, e, mode);
                 }
                 Statement::Assert(e) => writeln!(
                     out,
@@ -677,9 +659,13 @@ impl Emitter<'_> {
             }
         }
         if let Some(e) = &b.value {
-            writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+            if mode == BlockMode::NativeLoop {
+                self.discard(&mut out, indent, e, mode);
+            } else {
+                writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+            }
         }
-        let context = if task_body { "task_ctx" } else { "nil" };
+        let context = if mode == BlockMode::Task { "task_ctx" } else { "nil" };
         for kind in owners.into_iter().rev() {
             if kind.is_none() && b.value.is_none() {
                 writeln!(out, "{indent}return true").unwrap();
@@ -688,9 +674,81 @@ impl Emitter<'_> {
         }
         out
     }
+
+    fn discard(&mut self, out: &mut String, indent: &str, e: &Expr, mode: BlockMode) {
+        if mode == BlockMode::NativeLoop {
+            match &e.kind {
+                ExprKind::LoopExit(stop) => {
+                    let keyword = if *stop { "break" } else { "continue" };
+                    writeln!(out, "{indent}do {keyword} end").unwrap();
+                    return;
+                }
+                ExprKind::If(c, yes, no) => {
+                    self.write_if(out, indent, None, c, yes, no, mode);
+                    return;
+                }
+                ExprKind::IfLet(n, c, yes, no) => {
+                    self.write_if(out, indent, Some(n), c, yes, no, mode);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        writeln!(out, "{indent}do local _ = {} end", self.expr(e)).unwrap();
+    }
+
+    fn write_if(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        binding: Option<&Name>,
+        c: &Expr,
+        a: &Block,
+        b: &Block,
+        mode: BlockMode,
+    ) {
+        let branch_mode = if mode == BlockMode::NativeLoop {
+            mode
+        } else {
+            BlockMode::Ordinary
+        };
+        writeln!(out, "{indent}do").unwrap();
+        let condition = if binding.is_some() {
+            self.failure_runtime = true;
+            writeln!(
+                out,
+                "{indent}    local ok, value = attempt(function() return {} end)",
+                self.expr(c)
+            )
+            .unwrap();
+            "ok".to_owned()
+        } else {
+            self.expr(c)
+        };
+        writeln!(out, "{indent}    if {condition} then").unwrap();
+        if let Some(n) = binding {
+            writeln!(
+                out,
+                "{indent}        local v_{} = value :: {}",
+                n.text,
+                c.ty.unwrap().annotation(self.applied)
+            )
+            .unwrap();
+        }
+        out.push_str(&self.scoped_block(a, &format!("{indent}        "), branch_mode));
+        writeln!(out, "{indent}    else").unwrap();
+        out.push_str(&self.scoped_block(b, &format!("{indent}        "), branch_mode));
+        writeln!(out, "{indent}    end\n{indent}end").unwrap();
+    }
+
     fn iteration(&mut self, body: &Block, indent: &str) -> String {
         let parent = self.finite_loop.replace(false);
-        let code = self.block(body, &format!("{indent}    "));
+        let mode = if iteration::plain_body(body) {
+            BlockMode::NativeLoop
+        } else {
+            BlockMode::Ordinary
+        };
+        let code = self.scoped_block(body, &format!("{indent}    "), mode);
         let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
         if exits {
             self.loop_runtime = true;

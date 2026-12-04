@@ -1,0 +1,32 @@
+fn prefix(values: Array<int>) -> int {
+    var sum = 0
+    for value in values {
+        let allowed = if value <= 0 {
+            sum = sum + 1
+            if value == 0 { break } else { continue }
+        } else { () }
+        sum = sum + value
+    }
+    sum
+}
+
+test "expression exits reach the enclosing iteration" {
+    assert prefix([2, -1, 3, 0, 8]) == 7
+}
+
+fn nested(rows: Array<Array<int>>) -> int {
+    var code = 0
+    for row in rows {
+        for value in row {
+            if value < 0 { continue }
+            let checked = if value == 0 { break } else { () }
+            code = code * 10 + value
+        }
+        if code > 9 { break }
+    }
+    code
+}
+
+test "a guarded inner exit and a native outer exit keep their targets" {
+    assert nested([[-1, 2, 0, 7], [3], [8]]) == 23
+}
