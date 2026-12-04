@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod accounts;
+mod collections;
 pub(crate) mod cache;
 mod aggregate;
 mod float;
 mod report;
 mod solver;
-pub use report::{Report, ReturnAssumption};
+pub use report::{model_json, Report, ReturnAssumption};
 
 #[derive(Clone, Copy, Default)]
 pub struct Contract<'a> {
@@ -320,6 +321,9 @@ impl Predicate<'_> {
 
 fn declared(module: &Module, f: &Function) -> Outcome {
     if f.inout.contains(&true) {
+        if collections::applies(module, f) {
+            return collections::prove(module, f).unwrap_or_else(|o| o);
+        }
         return accounts::prove(module, f).unwrap_or_else(|o| o);
     }
     let requires: Vec<_> = f.requires.iter().map(Predicate::Clause).collect();

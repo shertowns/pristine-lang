@@ -28,7 +28,28 @@ fn commit_buy(shop: inout Shop, p: Purchase) {
     shop.receipts = shop.receipts.insert((req.buyer, req.request_id))
 }
 
-fn transition(shop: inout Shop, req: Request) -> Result<bool, Deny> {
+fn updated_balance(entry: Map<int,int>, key: int, value: int) -> Map<int,int> {
+    var next = entry
+    next.set(key, value)
+    next
+}
+fn updated_count(entry: Map<(int,int),int>, key: (int,int), value: int) -> Map<(int,int),int> {
+    var next = entry
+    next.set(key, value)
+    next
+}
+
+fn transition(shop: inout Shop, req: Request) -> Result<bool, Deny>
+    requires !shop.receipts.contains((req.buyer, req.request_id))
+    requires if let price = shop.prices[req.item] { price >= 0 && price <= (shop.coins[req.buyer] ?? 0) } else { false }
+    requires (shop.inventory[(req.buyer, req.item)] ?? 0) < 9007199254740991
+    ensures result == Ok(true)
+    ensures shop.coins == updated_balance(old(shop.coins), req.buyer, (old(shop.coins)[req.buyer] ?? 0) - (old(shop.prices)[req.item] ?? 0))
+    ensures shop.inventory == updated_count(old(shop.inventory), (req.buyer, req.item), (old(shop.inventory)[(req.buyer, req.item)] ?? 0) + 1)
+    ensures shop.receipts == old(shop.receipts).insert((req.buyer, req.request_id))
+    ensures shop.prices == old(shop.prices)
+    ensures shop.season == old(shop.season)
+{
     let purchase = try authorize_buy(shop, req)
     commit_buy(inout shop, purchase)
     Ok(true)

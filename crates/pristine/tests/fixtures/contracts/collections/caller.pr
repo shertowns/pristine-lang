@@ -1,0 +1,16 @@
+use ledger::Ledger;
+use ledger::empty;
+use ledger::apply;
+use ledger::recorded;
+pub fn record_receipt(s: inout Ledger, k:int, id:int) -> bool
+    ensures result
+{
+    apply(inout s, k, id)
+    recorded(s,k,id)
+}
+test "structural receipt keys and zero entry" {
+    var s = empty()
+    assert record_receipt(inout s, 5, 6)
+    assert record_receipt(inout s, 5, 7)
+    assert recorded(s,5,6) && recorded(s,5,7)
+}

@@ -48,6 +48,7 @@ pub struct Aggregate {
     fields: Vec<(String, Value)>,
 }
 impl Aggregate {
+    pub(super) fn is_tuple(&self) -> bool { matches!(self.ty, Type::Applied(_)) && self.name == "tuple" }
     pub(super) fn name(&self) -> &str { &self.name }
     pub fn fields(&self) -> &[(String, Value)] { &self.fields }
 }
@@ -671,12 +672,24 @@ impl Module {
         post.insert("result".into(), result.clone());
         Ok((result, post))
     }
+    pub(super) fn tuple_value(&self, ty: Type, items: Vec<Value>) -> Value {
+        Value::Aggregate(Arc::new(Aggregate {
+            module: self.identity.clone(),
+            ty,
+            name: "tuple".into(),
+            tag: None,
+            fields: items.into_iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
+        }))
+    }
     pub(super) fn model_record(&self, decl: &Declaration, fields: Vec<(String, Value)>) -> Value {
+        self.model_nominal(decl, None, fields)
+    }
+    pub(super) fn model_nominal(&self, decl: &Declaration, tag: Option<String>, fields: Vec<(String, Value)>) -> Value {
         Value::Aggregate(Arc::new(Aggregate {
             module: self.identity.clone(),
             name: decl.name.text.clone(),
             ty: decl.id,
-            tag: None,
+            tag,
             fields,
         }))
     }
@@ -1220,19 +1233,7 @@ impl Module {
                     Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
                 })?
             }
-            ExprKind::Tuple(items) => Value::Aggregate(Arc::new(Aggregate {
-                module: self.identity.clone(),
-                ty: e.ty.unwrap(),
-                name: "tuple".into(),
-                tag: None,
-                fields: self
-                    .eval_args(items, env)
-                    .await?
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| (i.to_string(), v))
-                    .collect(),
-            })),
+            ExprKind::Tuple(items) => self.tuple_value(e.ty.unwrap(), self.eval_args(items, env).await?),
             ExprKind::Variant(n, args) => {
                 let payload = match args.first() {
                     Some(arg) => Some(self.eval(arg, env).await?),

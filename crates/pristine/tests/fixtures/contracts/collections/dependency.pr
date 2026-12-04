@@ -1,0 +1,20 @@
+record State { coins: Map<int,int>, receipts: Set<(int,int)> }
+pub type Ledger = State
+pub fn empty() -> Ledger { State { coins: Map(), receipts: Set.new() } }
+
+pub fn point(entry: Map<int,int>, key: int, value: int) -> Map<int,int> {
+    var next = entry
+    next.set(key, value)
+    next
+}
+pub fn apply(s: inout Ledger, k: int, id: int)
+    ensures s.coins == point(old(s.coins), k, old(s.coins)[k] ?? 0)
+    ensures s.receipts == old(s.receipts).insert((k,id))
+{
+    let value = s.coins[k] ?? 0
+    s.coins.set(k, value)
+    s.receipts = s.receipts.insert((k,id))
+}
+pub fn recorded(s: Ledger, k: int, id: int) -> bool {
+    if let value = s.coins[k] { s.receipts.contains((k,id)) } else { false }
+}

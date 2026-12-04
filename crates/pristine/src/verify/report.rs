@@ -18,6 +18,31 @@ pub struct Report {
     pub normal_return_assumptions: Vec<ReturnAssumption>,
 }
 
+/// Machine-readable entry values from a reproduced counterexample.
+pub fn model_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Bool(b) => (*b).into(),
+        Value::Int(i) => (*i).into(),
+        Value::Number(x) => (*x).into(),
+        Value::Aggregate(tuple) if tuple.is_tuple() => {
+            tuple.fields().iter().map(|(_, v)| model_json(v)).collect()
+        }
+        Value::Aggregate(record) => record.fields().iter()
+            .map(|(name, field)| (name.clone(), model_json(field)))
+            .collect::<serde_json::Map<_,_>>().into(),
+        Value::Map(map) => map.entries.iter().map(|(key, value)| {
+            let parts: Vec<_> = key.iter().map(|component| match component {
+                maps::Component::Integer(n) => serde_json::json!(n),
+                _ => unreachable!("unsupported solver key"),
+            }).collect();
+            let key = if parts.len() == 1 { parts[0].clone() } else { parts.into() };
+            serde_json::json!({"key": key, "value": model_json(value)})
+        }).collect(),
+        Value::Set(set) => set.members().iter().map(model_json).collect(),
+        _ => unreachable!("unsupported solver model value"),
+    }
+}
+
 fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report {
     let name = f.source.as_ref().map_or(f.name.text.as_str(), |s| {
         &s.text[f.name.span.start..f.name.span.end]

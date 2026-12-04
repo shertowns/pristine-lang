@@ -70,18 +70,6 @@ fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
     message
 }
 
-fn model_json(value: &pristine::Value) -> serde_json::Value {
-    match value {
-        pristine::Value::Bool(b) => (*b).into(),
-        pristine::Value::Int(i) => (*i).into(),
-        pristine::Value::Number(x) => (*x).into(),
-        pristine::Value::Aggregate(record) => record.fields().iter()
-            .map(|(name, field)| (name.clone(), model_json(field)))
-            .collect::<serde_json::Map<_,_>>().into(),
-        _ => unreachable!("unsupported solver model value"),
-    }
-}
-
 fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
     let mut row = diagnostic_json(path, &report.diagnostic);
     if !report.normal_return_assumptions.is_empty() {
@@ -94,7 +82,7 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
             report
                 .model
                 .into_iter()
-                .map(|(name, value)| (name, model_json(&value)))
+                .map(|(name, value)| (name, pristine::verify::model_json(&value)))
                 .collect(),
         );
     }

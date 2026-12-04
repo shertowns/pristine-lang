@@ -30,6 +30,7 @@ pub struct Set {
     items: Rc<Vec<Value>>,
 }
 impl Set {
+    pub(crate) fn members(&self) -> &[Value] { &self.items }
     pub(super) fn len(&self) -> usize {
         self.items.len()
     }
@@ -55,10 +56,14 @@ impl Module {
     }
 
     pub(super) fn empty_set(&self, ty: Type) -> Value {
+        self.set_value(ty, Vec::new())
+    }
+
+    pub(crate) fn set_value(&self, ty: Type, items: Vec<Value>) -> Value {
         Value::Set(Set {
             ty,
             module: self.identity.clone(),
-            items: Rc::default(),
+            items: Rc::new(items),
         })
     }
 

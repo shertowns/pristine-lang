@@ -1546,8 +1546,17 @@ impl Module {
                         emitter.raw(place)
                     )
                     .unwrap();
+                    let ty = f.params.iter().find(|(n, _)| n.text == place.root.text)
+                        .and_then(|(_, t)| match t {
+                            Type::Nominal(id) => match &self.declarations[*id].shape {
+                                Shape::Record(fields) => fields.iter().find(|(n, _)| n.text == place.fields[0].text).map(|(_, t)| *t),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                    let kind = if matches!(ty, Some(Type::Applied(_))) { "collection" } else { "scalar" };
                     emitter.copies.push(format!(
-                        "{}byte {} {}.{}: capture one scalar at contract entry",
+                        "{}byte {} {}.{}: capture one {kind} at contract entry",
                         emitter.location,
                         place.root.span.start,
                         place.root.text,

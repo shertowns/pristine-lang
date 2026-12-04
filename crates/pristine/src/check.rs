@@ -996,7 +996,7 @@ impl Checker {
                     error(
                         "E0241",
                         e.span,
-                        "old requires a direct scalar field of an inout parameter in ensures",
+                        "old requires a direct scalar, map or set field of an inout parameter in ensures",
                     )
                 };
                 let snapshots = locals.post_snapshots.as_ref().ok_or_else(invalid)?;
@@ -1011,7 +1011,7 @@ impl Checker {
                 if !matches!(
                     ty,
                     Type::Int | Type::Bool | Type::Number | Type::String | Type::I32 | Type::U32
-                ) {
+                ) && !matches!(Applied::of(ty, &self.applied), Some(Applied::Map(..) | Applied::Set(_))) {
                     return Err(invalid());
                 }
                 let mut captures = snapshots.places.borrow_mut();
