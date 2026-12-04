@@ -175,7 +175,17 @@ struct Name {
     span: Span,
 }
 #[derive(Debug, Clone, Copy)]
+enum WordOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
+#[derive(Debug, Clone, Copy)]
 enum Op {
+    Word(WordOp),
     Add,
     Sub,
     Mul,
@@ -195,7 +205,7 @@ enum ExprKind {
     Scene(contracts::Scene),
     Asset(AssetKind, String, String),
     ConstructionBound(Bounds, String, Box<Expr>),
-    Sin(Box<Expr>),
+    NumericUnary(numeric::Unary, Box<Expr>),
     Sleep(Box<Expr>),
     UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),
@@ -264,6 +274,7 @@ enum ExprKind {
     Default(Box<Expr>, Box<Expr>),
     OptionBlock(Box<Expr>),
     Block(Block),
+    BitNot(Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
@@ -382,6 +393,7 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    right_shifts: std::collections::BTreeMap<std::path::PathBuf, Vec<usize>>,
     constants: Vec<constants::Constant>,
     serve_type_sources: std::collections::BTreeMap<usize, String>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -433,7 +445,11 @@ pub struct Module {
 }
 
 pub fn compile(source: &str) -> Result<Module> {
-    let (mut module, imports) = parse::module(source)?;
+    compile_source(source, None)
+}
+
+fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module> {
+    let (mut module, imports) = parse::module_at(source, 0, 0, Vec::new(), &Default::default(), path)?;
     if let Some((alias, _)) = imports.first() {
         return Err(error(
             "E0401",

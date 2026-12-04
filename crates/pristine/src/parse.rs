@@ -73,13 +73,13 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
         } else if b == b'"' {
             i = strings::literal(src, start)?.1;
         } else if [
-            "??", "..", "=>", "::", "->", "==", "!=", "<=", ">=", "&&", "||",
+            "??", "..", "=>", "::", "->", "==", "!=", "<=", ">=", "&&", "||", "<<",
         ]
         .iter()
         .any(|op| src[start..].starts_with(op))
         {
             i += 1;
-        } else if !b".{}[]():,;+-*/!<=>|".contains(&b) {
+        } else if !b".{}[]():,;+-*/!<=>|&^~".contains(&b) {
             let end = start + src[start..].chars().next().unwrap().len_utf8();
             return Err(error("E0001", Span { start, end }, "unexpected character"));
         }
@@ -96,10 +96,21 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
 }
 
 /// Normalize checked source for location-independent diagnostic snapshots.
-pub(crate) fn contract_tokens(src: &str) -> Result<Vec<&str>> {
-    Ok(lex(src)?.into_iter()
-        .filter_map(|token| (!token.s.is_empty()).then_some(token.s)).collect())
+pub(crate) fn contract_tokens<'a>(src: &'a str, base: usize, right_shifts: &[usize]) -> Result<Vec<&'a str>> {
+    let mut tokens = lex(src)?.into_iter();
+    let mut words = Vec::new();
+    while let Some(t) = tokens.next() {
+        if t.s == ">" && right_shifts.binary_search(&(base + t.span.start)).is_ok() {
+            tokens.next();
+            words.push(">>");
+        } else if !t.s.is_empty() {
+            words.push(t.s);
+        }
+    }
+    Ok(words)
 }
+
+const PREFIX_PRECEDENCE: u8 = 11;
 
 struct Parser<'a> {
     declaration_types: Vec<(Type, Span)>,
@@ -122,6 +133,7 @@ struct Parser<'a> {
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     dense: bool,
+    right_shifts: Vec<usize>,
     tokens: Vec<Token<'a>>,
     at: usize,
     applied: Vec<Applied>,
@@ -590,7 +602,7 @@ impl<'a> Parser<'a> {
             }
             ExprKind::Inout(Place { root, fields })
         } else if self.take("try") {
-            ExprKind::Try(Box::new(self.expr(7)?))
+            ExprKind::Try(Box::new(self.expr(PREFIX_PRECEDENCE)?))
         } else if matches!(t.s, "Some" | "None" | "Ok" | "Err") {
             self.at += 1;
             let name = Name {
@@ -633,10 +645,12 @@ impl<'a> Parser<'a> {
             }))
         } else if self.peek().s == "{" {
             ExprKind::Block(self.block()?)
+        } else if self.take("~") {
+            ExprKind::BitNot(Box::new(self.expr(PREFIX_PRECEDENCE)?))
         } else if self.take("!") {
-            ExprKind::Not(Box::new(self.expr(7)?))
+            ExprKind::Not(Box::new(self.expr(PREFIX_PRECEDENCE)?))
         } else if self.take("-") {
-            ExprKind::Neg(Box::new(self.expr(7)?))
+            ExprKind::Neg(Box::new(self.expr(PREFIX_PRECEDENCE)?))
         } else if self.peek().s == "(" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == ")") {
             self.at += 2;
             ExprKind::Unit
@@ -822,7 +836,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expression_continues(&self) -> bool {
-        matches!(self.peek().s, "." | "[" | "(" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
+        matches!(self.peek().s, "." | "[" | "(" | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
     }
 
     fn transform_argument(&mut self) -> Result<Expr> {
@@ -910,7 +924,13 @@ impl<'a> Parser<'a> {
             };
         }
         loop {
-            let (prec, op) = match self.peek().s {
+            // Keep each '>' as a type delimiter with its own span. Only a
+            // pair of adjacent tokens in infix position forms a right shift.
+            let token = self.peek();
+            let right_shift = token.s == ">" && self.tokens.get(self.at + 1).is_some_and(|next| {
+                next.s == ">" && token.span.end == next.span.start
+            });
+            let (prec, op) = match if right_shift { ">>" } else { token.s } {
                 "||" => (1, Op::Or),
                 "&&" => (2, Op::And),
                 "==" => (3, Op::Eq),
@@ -919,14 +939,25 @@ impl<'a> Parser<'a> {
                 "<=" => (4, Op::Le),
                 ">" => (4, Op::Gt),
                 ">=" => (4, Op::Ge),
-                "+" => (5, Op::Add),
-                "-" => (5, Op::Sub),
-                "*" => (6, Op::Mul),
-                "/" => (6, Op::Div),
+                // From loose to tight: comparisons, OR, XOR, AND, shifts, sums,
+                // products, then prefix operators. Infix operators associate left.
+                "|" => (5, Op::Word(WordOp::Or)),
+                "^" => (6, Op::Word(WordOp::Xor)),
+                "&" => (7, Op::Word(WordOp::And)),
+                "<<" => (8, Op::Word(WordOp::Shl)),
+                ">>" => (8, Op::Word(WordOp::Shr)),
+                "+" => (9, Op::Add),
+                "-" => (9, Op::Sub),
+                "*" => (10, Op::Mul),
+                "/" => (10, Op::Div),
                 _ => break,
             };
             if prec < min {
                 break;
+            }
+            if right_shift {
+                self.right_shifts.push(token.span.start);
+                self.at += 1;
             }
             self.at += 1;
             let right = self.expr(prec + 1)?;
@@ -956,15 +987,13 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub(super) fn module(src: &str) -> Result<(Module, Vec<(Name, Name)>)> {
-    module_at(src, 0, 0, Vec::new(), &Default::default())
-}
 pub(super) fn module_at(
     src: &str,
     offset: usize,
     module_id: usize,
     applied: Vec<Applied>,
     available: &std::collections::HashMap<(String, String), generic::Alias>,
+    source_path: Option<&std::path::Path>,
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
@@ -1004,6 +1033,7 @@ pub(super) fn module_at(
         dense: false,
         applied,
         types,
+        right_shifts: Vec::new(),
         tokens,
         at: 0,
     };
@@ -1227,8 +1257,15 @@ pub(super) fn module_at(
             });
         }
     }
+    // Reports reprint checked source. Preserve actual shifts while keeping
+    // nested generic delimiters in their existing canonical spelling.
+    let mut right_shifts = std::collections::BTreeMap::new();
+    if let Some(path) = source_path.filter(|_| !p.right_shifts.is_empty()) {
+        right_shifts.insert(path.to_owned(), p.right_shifts);
+    }
     Ok((
         Module {
+            right_shifts,
             constants,
             has_asset_types: p.has_asset_types,
             assets: Default::default(),

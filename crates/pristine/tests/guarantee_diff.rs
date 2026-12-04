@@ -26,6 +26,25 @@ fn diff(a: &Path, b: &Path) -> Value {
     serde_json::from_str(&run("guarantee-diff", &[a, b], true)).unwrap()
 }
 
+#[test]
+fn guarantee_text_preserves_shifts_and_normalizes_nested_type_delimiters() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("words.pr");
+    let check = |nested: &str| {
+        fs::write(&source, format!(
+            "pub fn half(x:u32)->u32 ensures result == x >> 1 {{ x >> 1 }}
+             pub fn keep(xs:{nested})->{nested} {{ xs }}"
+        )).unwrap();
+        serde_json::from_str::<Value>(&run("guarantees", &[&source], true)).unwrap()
+    };
+    let compact = check("Option<Option<u32>>");
+    let spaced = check("Option<Option<u32> >");
+    assert_eq!(compact["functions"]["half"]["ensures"][0]["text"], "result == x >> 1");
+    let signature = &compact["functions"]["keep"]["signature"];
+    assert_eq!(signature, &spaced["functions"]["keep"]["signature"]);
+    assert!(signature.as_str().unwrap().contains("u32 > >"));
+}
+
 fn copy_package(from: &Path, to: &Path) {
     fs::create_dir_all(to.join("src")).unwrap();
     for file in ["pristine.toml", "src/lib.pr"] {

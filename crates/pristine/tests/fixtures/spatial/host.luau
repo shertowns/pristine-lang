@@ -122,3 +122,11 @@ assert(unbound==2 and disconnected==1 and next(bindings)==nil and next(signals)=
 for _,queued in renders do queued(.125) end
 tick()
 assert(coroutine.status(worker)=="dead" and result==132)
+local fromV, toV = api["$fromVector3"], api["$toVector3"]
+local fromP, toP = api["$fromCFrame"], api["$toCFrame"]
+assert(toV(fromV(rbx.Vector3.yAxis)) == rbx.Vector3.yAxis)
+assert(api.originX(fromP(expected)) == expected.X and toP(fromP(expected)) == expected)
+local precise = 1 + 2^-40
+assert(api.originX(api.makeFrame(precise)) == precise)
+assert(toP(api.makeFrame(precise)).X == 1 and toV(api.makeVector(precise)).X == 1)
+assert(toP(api.makeFrame(1e100)) == nil and toV(api.makeVector(-1e100)) == nil)

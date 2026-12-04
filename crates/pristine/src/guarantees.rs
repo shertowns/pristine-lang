@@ -82,8 +82,10 @@ pub struct Summary {
 
 const FORMAT: &str = "pristine-public-guarantees-v1";
 
-fn canonical(src: &str) -> String {
-    let words = parse::contract_tokens(src).expect("checked source fragment");
+fn canonical(module: &Module, src: &SourceFile, span: Span) -> String {
+    let shifts = module.right_shifts.get(&src.path).map(Vec::as_slice).unwrap_or_default();
+    let words = parse::contract_tokens(&src.text[span.start..span.end], span.start, shifts)
+        .expect("checked source fragment");
     let mut out = String::new();
     let mut previous: &str = "";
     for word in words {
@@ -110,9 +112,9 @@ fn location(file: &str, span: Span) -> Source {
     }
 }
 
-fn clause(src: &SourceFile, file: &str, span: Span, evidence: &str) -> Clause {
+fn clause(module: &Module, src: &SourceFile, file: &str, span: Span, evidence: &str) -> Clause {
     Clause {
-        text: canonical(&src.text[span.start..span.end]),
+        text: canonical(module, src, span),
         evidence: evidence.into(),
         source: location(file, span),
     }
@@ -152,7 +154,7 @@ fn helper_definitions(
         };
         clause_helpers.insert(
             key,
-            clause(src, file, span, "source definition used by clause"),
+            clause(m, src, file, span, "source definition used by clause"),
         );
         work.extend(helper.references.iter().map(|(_, name)| name));
     }
@@ -249,7 +251,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
         let src = f.source.as_ref().unwrap();
         let file = &files[&src.path];
         let name = &src.text[f.name.span.start..f.name.span.end];
-        let header = &src.text[f.name.span.start..f.signature_end];
+        let header = Span { start: f.name.span.start, end: f.signature_end };
         let signature = format!(
             "{}fn {}",
             if f.native_client {
@@ -261,7 +263,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
             } else {
                 ""
             },
-            canonical(header)
+            canonical(&module, src, header)
         );
         if f.native {
             summary.trusted_native.insert(
@@ -302,6 +304,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                     .iter()
                     .map(|&s| {
                         clause(
+                            &module,
                             dep,
                             &files[&dep.path],
                             s,
@@ -334,14 +337,14 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                         let p = s.proof.as_ref()?;
                         Some(Elision {
                             operation: s.operation.into(),
-                            expression: canonical(&src.text[s.span.start..s.span.end]),
+                            expression: canonical(&module, src, s.span),
                             source: location(file, s.span),
                             input_range: p.input_range,
                             result_range: p.result_range,
                             premises: p
                                 .premises
                                 .iter()
-                                .map(|prem| clause(src, file, prem.span, prem.kind))
+                                .map(|prem| clause(&module, src, file, prem.span, prem.kind))
                                 .collect(),
                         })
                     })
@@ -366,6 +369,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                     .iter()
                     .map(|e| {
                         clause(
+                            &module,
                             src,
                             file,
                             e.span,
@@ -380,7 +384,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                 ensures: f
                     .ensures
                     .iter()
-                    .map(|e| clause(src, file, e.span, post))
+                    .map(|e| clause(&module, src, file, e.span, post))
                     .collect(),
                 normal_return_assumptions: assumptions,
                 scalar_parameters: (!f.generic && !f.inout.contains(&true))

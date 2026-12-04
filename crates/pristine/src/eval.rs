@@ -327,6 +327,39 @@ impl Value {
         }
     }
 
+    fn word_bits(&self) -> u32 {
+        match self {
+            Self::U32(x) => *x,
+            Self::I32(x) => *x as u32,
+            _ => unreachable!(),
+        }
+    }
+
+    fn word(self, op: WordOp, rhs: Value) -> Value {
+        let bits = self.word_bits();
+        let result = match op {
+            WordOp::And => bits & rhs.word_bits(),
+            WordOp::Or => bits | rhs.word_bits(),
+            WordOp::Xor => bits ^ rhs.word_bits(),
+            WordOp::Shl | WordOp::Shr => {
+                let Self::Int(n) = rhs else { unreachable!() };
+                let count = n.unsigned_abs().min(32) as u32;
+                match op {
+                    WordOp::Shr if n >= 0 && matches!(self, Self::I32(_)) => {
+                        ((bits as i32) >> count.min(31)) as u32
+                    }
+                    WordOp::Shl if n < 0 => bits.checked_shr(count).unwrap_or(0),
+                    WordOp::Shr if n >= 0 => bits.checked_shr(count).unwrap_or(0),
+                    _ => bits.checked_shl(count).unwrap_or(0),
+                }
+            }
+        };
+        match self {
+            Self::I32(_) => Self::I32(result as i32),
+            _ => Self::U32(result),
+        }
+    }
+
     fn arithmetic(self, op: Op, rhs: Value, span: Span) -> Result<Value> {
         use numeric::*;
         use Value::*;
@@ -1395,7 +1428,12 @@ impl Module {
                 }
                 self.eval_block(&arm.body, scope).await?.unwrap()
             }
-            ExprKind::Sin(x) => Value::Number(self.eval(x, env).await?.as_number().sin()),
+            ExprKind::NumericUnary(op, x) => match (op, self.eval(x, env).await?) {
+                (numeric::Unary::Sin, Value::Number(n)) => Value::Number(n.sin()),
+                (numeric::Unary::LowU32, Value::Int(n)) => Value::U32(n as u32),
+                (numeric::Unary::U32ToInt, Value::U32(n)) => Value::Int(n.into()),
+                _ => unreachable!("checked numeric argument"),
+            },
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
@@ -1523,6 +1561,11 @@ impl Module {
                 | Value::Unit
                 | Value::Aggregate(_) => unreachable!(),
             },
+            ExprKind::BitNot(a) => match self.eval(a, env).await? {
+                Value::I32(x) => Value::I32(!x),
+                Value::U32(x) => Value::U32(!x),
+                _ => unreachable!(),
+            },
             ExprKind::Not(a) => Bool(self.eval(a, env).await? == Bool(false)),
             ExprKind::Bin(op, a, b) => {
                 let x = self.eval(a, env).await?;
@@ -1533,6 +1576,7 @@ impl Module {
                 }
                 let y = self.eval(b, env).await?;
                 match op {
+                    Op::Word(op) => x.word(*op, y),
                     Op::And | Op::Or => y,
                     Op::Eq => Bool(x == y),
                     Op::Ne => Bool(x != y),

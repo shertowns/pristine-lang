@@ -32,7 +32,7 @@ impl Endpoint {
             .expect("linked remote schema");
         let schema_src = remote.source.as_ref().expect("server imports its remote");
         let schema = clause(
-            schema_src,
+            m, schema_src,
             &m.source_routes[&schema_src.path],
             remote.declaration,
             "linked remote request schema",
@@ -94,7 +94,7 @@ impl Endpoint {
             requires.extend(
                 f.requires
                     .iter()
-                    .map(|e| clause(src, file, e.span, "transition proof precondition")),
+                    .map(|e| clause(m, src, file, e.span, "transition proof precondition")),
             );
             let post_evidence = if status == "proved" {
                 "proved"
@@ -104,7 +104,7 @@ impl Endpoint {
             ensures.extend(
                 f.ensures
                     .iter()
-                    .map(|e| clause(src, file, e.span, post_evidence)),
+                    .map(|e| clause(m, src, file, e.span, post_evidence)),
             );
         }
         Self {

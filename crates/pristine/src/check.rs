@@ -968,7 +968,8 @@ impl Checker {
                 }
             }
             ExprKind::Int(_) => None,
-            ExprKind::Number(_) | ExprKind::Sin(_) => Some(Type::Number),
+            ExprKind::Number(_) => Some(Type::Number),
+            ExprKind::NumericUnary(op, _) => Some(op.types().1),
             ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
@@ -990,9 +991,12 @@ impl Checker {
                 .get(&n.text)
                 .filter(|s| !s.generic)
                 .map(|s| s.result)
-                .or_else(|| (n.text == "sin" && !self.functions.contains_key("sin") && !locals.types.contains_key("sin")).then_some(Type::Number)),
+                .or_else(|| numeric::Unary::named(&n.text)
+                    .filter(|_| !self.functions.contains_key(&n.text) && !locals.types.contains_key(&n.text))
+                    .map(|op| op.types().1)),
+            ExprKind::BitNot(a) | ExprKind::Bin(Op::Word(WordOp::Shl | WordOp::Shr), a, _) => self.anchor(a, locals),
             ExprKind::Neg(a) => self.anchor(a, locals).map(Type::unrefined),
-            ExprKind::Bin(Op::Add | Op::Sub, a, b) => {
+            ExprKind::Bin(Op::Add | Op::Sub | Op::Word(_), a, b) => {
                 self.operand_anchor(a, b, locals).map(Type::unrefined)
             }
             ExprKind::Bin(op @ (Op::Mul | Op::Div), a, b) => {
@@ -1164,13 +1168,15 @@ impl Checker {
             None
         };
         if let ExprKind::Call(name, args) = &mut e.kind {
-            if name.text == "sin" && explicit.is_none()
-                && !self.functions.contains_key("sin") && !locals.types.contains_key("sin")
-            {
+            if let Some(op) = numeric::Unary::named(&name.text).filter(|_| {
+                explicit.is_none()
+                    && !self.functions.contains_key(&name.text)
+                    && !locals.types.contains_key(&name.text)
+            }) {
                 if args.len() != 1 {
-                    return Err(error("E0205", e.span, "sin expects one number"));
+                    return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
                 }
-                e.kind = ExprKind::Sin(Box::new(args.pop().unwrap()));
+                e.kind = ExprKind::NumericUnary(op, Box::new(args.pop().unwrap()));
             }
         }
         let bracket = matches!(e.kind, ExprKind::Bracket(..));
@@ -1648,9 +1654,10 @@ impl Checker {
                 }
                 result.ok_or_else(|| error("E0208", e.span, "empty match"))?
             }
-            ExprKind::Sin(arg) => {
-                matches_type(self.expr(arg, locals, Some(Type::Number))?, Type::Number, arg.span)?;
-                Type::Number
+            ExprKind::NumericUnary(op, arg) => {
+                let (input, result) = op.types();
+                matches_type(self.expr(arg, locals, Some(input))?, input, arg.span)?;
+                result
             }
             ExprKind::Number(n) => {
                 let ty = hint.filter(|t| t.dimension().is_some()).unwrap_or(Type::Number);
@@ -1731,6 +1738,7 @@ impl Checker {
                 }
                 ty.unrefined()
             }
+            ExprKind::BitNot(a) => self.word_operand(a, locals, hint)?,
             ExprKind::Not(a) => {
                 matches_type(self.expr(a, locals, None)?, Type::Bool, a.span)?;
                 Type::Bool

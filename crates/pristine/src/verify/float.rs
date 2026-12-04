@@ -99,7 +99,7 @@ pub(super) fn expression(
             let b = enc.block(no, env.clone(), &no_path)?;
             enc.bind(ty, format!("(ite {inside} {a} {b})"))?
         }
-        ExprKind::Sin(x) => {
+        ExprKind::NumericUnary(numeric::Unary::Sin, x) => {
             let input = enc.expr(x, env, path)?;
             if enc.sin_terms.is_empty() {
                 writeln!(enc.script, "(declare-fun sine ({SORT}) {SORT})").unwrap();

@@ -1,0 +1,41 @@
+// Chris Wellons' lowbias32 mixer. Each multiplication wraps at 32 bits.
+fn mix32(word: u32) -> u32 {
+    let a = (word ^ (word >> 16)) * 0x7feb352d
+    let b = (a ^ (a >> 15)) * 0x846ca68b
+    b ^ (b >> 16)
+}
+
+// Lane 0 selects a rarity ticket. Lane 1 selects a slot within the rarity.
+pub fn scannerHash(seed: int, step: int, lane: u32) -> u32 {
+    assert lane <= 1
+    let sequence = mix32(low_u32(step) * 0x9e3779b9)
+    let salt = mix32(lane * 0x85ebca6b)
+    mix32(mix32(low_u32(seed)) ^ sequence ^ salt)
+}
+
+test "Lucky Roll scanner hashes for steps 1 through 8" {
+    let vectors: Array<(int, u32, Array<u32>)> = [
+        (12345, 0, [2378990682, 4009063655, 1959793077, 4184373799,
+                    2131545912, 1642821343, 2666006291, 3297520469]),
+        (4000000000, 0, [1041131692, 3919161222, 4044450937, 3886419822,
+                         3150699696, 1479377934, 2136660792, 3623057771]),
+        (12345, 1, [3197292427, 1792918124, 1557136941, 3414228308,
+                    3860677256, 3734662743, 1718348385, 2899224789]),
+        (4000000000, 1, [4216493203, 1651277098, 3402830492, 2829406781,
+                         2803432550, 2114221320, 4175604878, 905488758])
+    ]
+    for row in vectors {
+        var step = 1
+        for expected in row.2 {
+            assert scannerHash(row.0, step, row.1) == expected
+            step = step + 1
+        }
+    }
+}
+
+test "exact counter conversion and rollover" {
+    assert scannerHash(12345, 4294967297, 0) == scannerHash(12345, 1, 0)
+    assert u32_to_int(low_u32(9007199254740991)) == 4294967295
+    assert u32_to_int(low_u32(-9007199254740991)) == 1
+    assert low_u32(-1) == 0xffffffff && low_u32(-4294967296) == 0
+}

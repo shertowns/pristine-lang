@@ -228,3 +228,23 @@ fn linked_client_calls_roblox_spatial_and_frame_apis() {
         );
     }
 }
+
+#[test]
+fn standalone_geometry_signatures_enable_host_conversions() {
+    // All geometry comes from signatures. No Engine operations enable the runtime here.
+    let source = "fn identity(v: Vector3) -> Vector3 { v }
+        pub fn callback() -> fn(Vector3) -> Vector3 { identity }
+        pub fn poses(values: Array<CFrame>) -> Array<CFrame> { values }";
+    let module = pristine::compile(source).unwrap();
+    let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    luau_analyze::check("geometry_bridge", &code);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.luau"), code).unwrap();
+    fs::write(dir.path().join("run.luau"), include_str!("fixtures/spatial/bridge.luau")).unwrap();
+    let output = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+        .current_dir(dir.path())
+        .args(["run", "run.luau"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

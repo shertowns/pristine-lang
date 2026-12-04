@@ -229,6 +229,12 @@ pub fn ratio(a: int, b: int) -> number {
 
 Unary minus follows the operand type. Each literal must fit its inferred type before arithmetic starts. Dimensionless arithmetic requires compatible numeric operands. Calls and returns also require matching types. For example, an `int` binding cannot be passed to a `number` parameter, while the literal `2` can.
 
+**32-bit words.** For two `u32` values or two `i32` values, use `a & b` for AND, `a | b` for OR, `a ^ b` for XOR, and `~a` for the complement. The result has the operand's word type. For exponentiation use `pow[x, y]`. From highest to lowest, precedence is prefix operators, multiplication and division, addition and subtraction, shifts, `&`, `^`, `|`, then comparisons.
+
+Both shifts take an `int` count. For positive counts, `<<` fills with zeros, `u32 >>` fills with zeros, and `i32 >>` extends the sign bit. Negative counts reverse direction. In particular, a negative count on `<<` shifts right **with zeros** for both word types. A count of zero preserves the word. A magnitude of 32 or more shifts out every original bit, giving zero or the extended sign.
+
+`low_u32(counter)` takes the low 32 bits of any exact `int`, including a negative one. `u32_to_int(word)` widens the unsigned result exactly. For example, `u32_to_int(low_u32(-1))` returns `4294967295`. Run the [scanner hash example](../examples/scanner-hash.pr) with `pristine run examples/scanner-hash.pr scannerHash 12345 1 0` to obtain `2378990682`. Its inline tests check both lanes against the game's 32 recorded hashes and exercise counter rollover.
+
 A divisor must be a nonzero literal, have a checked interval excluding zero, or be an immutable binding guarded by a comparison with zero, as in `ratio`. The checker also follows the opposite branch of `b == 0` and short-circuit conditions such as `b != 0 && a / b > 1`. An unguarded divisor is a compile error (`E0207`). Runtime division checks the denominator and the finiteness of the quotient.
 
 Checked numeric functions use bracket calls in a failure context. For example, `format_fixed[parse_number[".125"], 2] ?? "invalid"` produces `"0.12"`.

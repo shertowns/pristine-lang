@@ -9,6 +9,19 @@ impl Checker {
         }
     }
 
+    pub(super) fn word_operand(
+        &mut self,
+        e: &mut Expr,
+        locals: &Locals,
+        hint: Option<Type>,
+    ) -> Result<Type> {
+        let ty = self.expr(e, locals, hint.filter(|t| matches!(t, Type::I32 | Type::U32)))?;
+        match ty {
+            Type::I32 | Type::U32 => Ok(ty),
+            _ => Err(error("E0201", e.span, "expected i32 or u32 operand")),
+        }
+    }
+
     pub(super) fn binary(
         &mut self,
         op: Op,
@@ -18,6 +31,18 @@ impl Checker {
         hint: Option<Type>,
         span: Span,
     ) -> Result<Type> {
+        if let Op::Word(op) = op {
+            let shift = matches!(op, WordOp::Shl | WordOp::Shr);
+            let word_hint = if shift {
+                hint
+            } else {
+                self.operand_anchor(a, b, locals).or(hint)
+            };
+            let word = self.word_operand(a, locals, word_hint)?;
+            let expected = if shift { Type::Int } else { word };
+            matches_type(self.expr(b, locals, Some(expected))?, expected, b.span)?;
+            return Ok(word);
+        }
         let arithmetic = matches!(op, Op::Add | Op::Sub | Op::Mul);
         let compose = matches!(op, Op::Mul | Op::Div);
         let anchor = self.operand_anchor(a, b, locals);

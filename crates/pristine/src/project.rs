@@ -74,6 +74,7 @@ impl Build<'_> {
             self.exports.len(),
             std::mem::take(&mut self.output.applied),
             &aliases,
+            Some(&source.path),
         )
         .map_err(located)?;
         if module.functions.iter().any(|f| f.native) {
@@ -174,6 +175,7 @@ impl Build<'_> {
         self.output.has_ui |= module.has_ui;
         self.output.has_analytics |= module.has_analytics;
         self.output.has_asset_types |= module.has_asset_types;
+        self.output.right_shifts.append(&mut module.right_shifts);
         self.output.has_spatial |= module.has_spatial;
         self.output.has_engine |= module.has_engine;
         self.output.remote_uses.append(&mut module.remote_uses);
@@ -220,7 +222,7 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
     if !path.is_dir() {
         let source = SourceFile::load(path.to_owned())?;
         let mut module =
-            compile(&source.text).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
+            compile_source(&source.text, Some(&source.path)).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
         for f in &mut module.functions {
             f.source = Some(source.clone());
         }

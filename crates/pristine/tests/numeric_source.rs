@@ -191,3 +191,69 @@ fn cli_arguments_and_literal_rejections_precede_execution() {
         }
     }
 }
+
+#[test]
+fn word_operator_types_and_grammar() {
+    compile(
+        "fn keep<T>(x:T)->T { x }
+         fn nested()->Option<Option<u32>> { let x:Option<Option<u32>>=None
+             keep<Option<Option<u32>>>(x) }
+         fn update(a:atom<u32>) uses writes { a.update(|n| n | 1) }",
+    )
+    .unwrap();
+    for (source, code, token) in [
+        ("fn f(a:i32,b:u32)->i32 { a ^ b }", "E0201", "b"),
+        ("fn f(a:u32,b:i32)->u32 { a & b }", "E0201", "b"),
+        ("fn f(a:int)->int { a | 1 }", "E0201", "a"),
+        ("fn f(a:bool)->bool { ~a }", "E0201", "a"),
+        ("fn f(a:number)->number { a >> 1 }", "E0201", "a"),
+        ("fn f(a:u32,b:u32)->u32 { a << b }", "E0201", "b"),
+        ("fn f(a:i32)->i32 { a >> 1.5 }", "E0201", "1.5"),
+        ("fn f(a:u32)->u32 { a > > 1 }", "E0002", ">"),
+        ("fn f(a:u32)->u32 { a << }", "E0002", "}"),
+    ] {
+        let diagnostic = compile(source).err().unwrap();
+        assert_eq!(diagnostic.code, code, "{source}");
+        assert_eq!(
+            &source[diagnostic.span.start..diagnostic.span.end],
+            token,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn verifier_reports_unsupported_word_operations() {
+    use pristine::verify::{verify, Contract, Outcome};
+    let module = compile("fn bits()->bool { let x:u32 = 1; ~x << 1 == 0 }").unwrap();
+    assert!(matches!(
+        verify(&module, "bits", Contract::default()),
+        Outcome::Unknown(_)
+    ));
+}
+
+#[test]
+fn scanner_matches_game_hashes_and_wraps_safe_integer_counters() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scanner-hash.pr");
+    let source = include_str!("../../../examples/scanner-hash.pr");
+    let module = compile(source).unwrap();
+    module.run_tests().unwrap();
+    for level in ["0", "1", "2"] {
+        let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("test")
+            .arg(&path)
+            .args(["--backend", "lune", "--optimize", level])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "Lune at O{level}: {run:?}");
+        assert!(String::from_utf8_lossy(&run.stdout).contains("2 tests passed"));
+    }
+    let api = module.emit(EmitTarget::Module, None).unwrap();
+    luau_analyze::check("scanner-hash", &api);
+    for source in [
+        "fn f(x:number)->u32 { low_u32(x) }",
+        "fn f(x:i32)->int { u32_to_int(x) }",
+    ] {
+        assert_eq!(compile(source).err().unwrap().code, "E0201");
+    }
+}

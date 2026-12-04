@@ -158,3 +158,46 @@ A game can receive numeric pose samples, convert them into a local rigid transfo
 Source arithmetic uses finite binary64 components. Roblox geometry uses engine precision at the call boundary. Box dimensions are positive and at most 512 studs per axis. The direction is a displacement of at most 1,024 studs. Zero displacement produces `None`. Rust public arguments and engine-returned CFrames require finite components and a right-handed orthonormal rotation, with tolerance 1e-4 for engine rounding.
 
 The Rust reference host accepts scripted collision results through `Module::set_model_blockcast`, with an empty world by default. `queue_model_frame(render,dt)` scripts one pulse per successful source sleep. The linked-place regression runs native Lune CFrame/Vector3 conversions, with simulated collision, streaming, and render services at three optimization levels. [Regression](../tests/spatial.rs)
+
+### Converting geometry in a Luau host
+
+Standalone modules and linked root ModuleScripts that use spatial operations or types export four conversion functions. A geometry type in a callback or aggregate signature also enables the exports. Use the same module API to convert arguments for its functions and callbacks.
+
+| Luau call | Result |
+|---|---|
+| `api["$fromVector3"](native)` | A frozen Pristine `Vector3` for a native Vector3 with finite components. |
+| `api["$fromCFrame"](native)` | A frozen Pristine `CFrame` for a native CFrame with finite components and a right-handed orthonormal rotation within the tolerance above. |
+| `api["$toVector3"](value)` | A native Vector3 constructed from a Pristine `Vector3` belonging to this runtime. |
+| `api["$toCFrame"](value)` | A native CFrame constructed from a Pristine `CFrame` belonging to this runtime. |
+
+Each helper returns `nil` for the wrong kind. Inbound conversion also returns `nil` for invalid components or rotation. Outbound conversion returns `nil` if any component exceeds the finite binary32 range. Conversion to native precision leaves the original Pristine value intact. Public entries check the runtime brand, including when a host passes geometry inside an array.
+
+For example, given a Pristine function `move(p: CFrame) -> CFrame`, a Roblox host can pass a model pivot through it:
+
+```luau
+local pose = assert(api["$fromCFrame"](model:GetPivot()))
+model:PivotTo(assert(api["$toCFrame"](api.move(pose))))
+```
+
+In an ordinary Luau signal handler, convert the native argument before calling a Pristine export. For a returned Pristine callable, call its `invoke` field with the converted argument. For example, if `api.callback()` returns a function from `Vector3` to `Vector3`:
+
+```luau
+local transform = api.callback()
+local function onDirection(nativeDirection)
+    local v = api["$fromVector3"](nativeDirection)
+    if v == nil then return nil end
+    return api["$toVector3"](transform.invoke(v))
+end
+```
+
+In standalone Lune, inbound conversion works with values from `@lune/roblox` through the built-in `typeof`. For outbound conversion, provide the constructors in the generated module's environment when loading it:
+
+```luau
+local rbx = require("@lune/roblox")
+local luau = require("@lune/luau")
+local fs = require("@lune/fs")
+local api = luau.load(fs.readFile("api.luau"), {
+    environment = {Vector3 = rbx.Vector3, CFrame = rbx.CFrame},
+    injectGlobals = true,
+})()
+```

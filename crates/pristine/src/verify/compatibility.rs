@@ -42,7 +42,7 @@ fn predicate(params: &[(String, String)], c: &Clause) -> Check<Module> {
         return Err(unknown("outside linear int/bool contract fragment"));
     }
     let tokens =
-        parse::contract_tokens(&c.text).map_err(|_| unknown("invalid predicate tokens"))?;
+        parse::contract_tokens(&c.text, 0, &[]).map_err(|_| unknown("invalid predicate tokens"))?;
     if tokens.len() > 128 {
         return Err(unknown("predicate token budget exceeded"));
     }

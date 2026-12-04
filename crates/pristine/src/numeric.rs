@@ -3,6 +3,33 @@
 pub const LUAU: &str = include_str!("numeric.luau");
 pub const MAX_INT: i64 = (1 << 53) - 1;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Unary {
+    Sin,
+    LowU32,
+    U32ToInt,
+}
+
+impl Unary {
+    pub(super) fn named(name: &str) -> Option<Self> {
+        match name {
+            "sin" => Some(Self::Sin),
+            "low_u32" => Some(Self::LowU32),
+            "u32_to_int" => Some(Self::U32ToInt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn types(self) -> (super::Type, super::Type) {
+        use super::Type::*;
+        match self {
+            Self::Sin => (Number, Number),
+            Self::LowU32 => (Int, U32),
+            Self::U32ToInt => (U32, Int),
+        }
+    }
+}
+
 pub fn finite(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }

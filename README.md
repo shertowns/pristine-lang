@@ -34,7 +34,7 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
-The client adapter, public constants, host decoders, and binary64 formatting were added after the `0.1.0` binary. Build the current checkout to use them. [Client integration](docs/compiler-cli.md#native-camera-subjects-and-authored-client-objects) · [Typed constants](docs/language-design.md#typed-constants) · [Host decoders](docs/compiler-cli.md#decoding-ordinary-luau-data) · [Numeric operations](docs/compiler-cli.md#numeric-expressions)
+Build the current checkout for features added after the `0.1.0` binary, including the client adapter, native geometry conversion, public constants, host decoders, binary64 formatting, and fixed-width bitwise operators. [Client integration](docs/compiler-cli.md#native-camera-subjects-and-authored-client-objects) · [Native geometry](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host) · [Typed constants](docs/language-design.md#typed-constants) · [Host decoders](docs/compiler-cli.md#decoding-ordinary-luau-data) · [Numeric operations](docs/compiler-cli.md#numeric-expressions)
 
 ## Language and tools
 

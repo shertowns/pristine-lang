@@ -145,6 +145,15 @@ impl Emitter<'_> {
         out
     }
 
+    fn word_result(&mut self, ty: Type, bits: String) -> String {
+        if ty == Type::I32 {
+            self.helpers.insert("signed".into());
+            format!("signed({bits})")
+        } else {
+            bits
+        }
+    }
+
     fn arithmetic(&mut self, ty: Type, op: &'static str, a: &str, b: &str, e: &Expr) -> String {
         let at = e.span.start;
         if ty == Type::Int {
@@ -1114,7 +1123,16 @@ impl Emitter<'_> {
                         .join(", ")
                 )
             }
-            ExprKind::Sin(x) => format!("math.sin({})", self.expr(x)),
+            ExprKind::NumericUnary(op, x) => {
+                let value = self.expr(x);
+                match op {
+                    numeric::Unary::Sin => format!("math.sin({value})"),
+                    // Modulo a power of two is exact throughout the safe integer
+                    // domain. Normalize a possible negative zero to the word zero.
+                    numeric::Unary::LowU32 => format!("(({value} % 4294967296) + 0)"),
+                    numeric::Unary::U32ToInt => value,
+                }
+            }
             ExprKind::Number(n) => format!("{n:e}"),
             ExprKind::Int(n) => n.to_string(),
             ExprKind::Instantiate(..) => unreachable!(),
@@ -1171,6 +1189,10 @@ impl Emitter<'_> {
                     self.arithmetic(ty, "sub", "0", &a, e)
                 }
             }
+            ExprKind::BitNot(a) => {
+                let bits = format!("bit32.bnot({})", self.expr(a));
+                self.word_result(e.ty.unwrap(), bits)
+            }
             ExprKind::Not(a) => format!("(not {})", self.expr(a)),
             ExprKind::If(c, a, b) => format!(
                 "(if {} then {} else {})",
@@ -1195,6 +1217,23 @@ impl Emitter<'_> {
                 let a = self.expr(a);
                 let b = self.expr(b);
                 let symbol = match op {
+                    Op::Word(op) => {
+                        let ty = e.ty.unwrap();
+                        let name = match op {
+                            WordOp::And => "band",
+                            WordOp::Or => "bor",
+                            WordOp::Xor => "bxor",
+                            WordOp::Shl => "lshift",
+                            WordOp::Shr if ty == Type::I32 => "arshift",
+                            WordOp::Shr => "rshift",
+                        };
+                        let rhs = if matches!(op, WordOp::Shl | WordOp::Shr) {
+                            format!("math.clamp({b}, -32, 32)")
+                        } else {
+                            b
+                        };
+                        return self.word_result(ty, format!("bit32.{name}({a}, {rhs})"));
+                    }
                     Op::Add | Op::Sub | Op::Mul | Op::Div => {
                         let name = match op {
                             Op::Add => "add",
@@ -1833,6 +1872,11 @@ impl Module {
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");
                     out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
+                }
+                if self.has_spatial {
+                    for helper in ["fromVector3", "fromCFrame", "toVector3", "toCFrame"] {
+                        writeln!(out, "    [\"${helper}\"] = engine.spatial.{helper},").unwrap();
+                    }
                 }
                 if (self.has_scopes || self.has_engine) && part.is_none() {
                     out.push_str(

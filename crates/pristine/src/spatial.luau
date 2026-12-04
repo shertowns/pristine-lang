@@ -67,6 +67,26 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local env: any = getfenv()
         return env.Vector3.new(v[1],v[2],v[3])
     end
+    local function fromVector(v: any): Components
+        return vector(v.X, v.Y, v.Z)
+    end
+    local function importNative(kind: string, read: (any) -> Components)
+        return function(value: any): Components?
+            if type(value) == "table" or typeof(value) ~= kind then return nil end
+            local ok, components = pcall(read, value)
+            return if ok then components else nil
+        end
+    end
+    local function exportNative(kind: string, construct: (Components) -> any)
+        return function(value: any): any
+            if kinds[value] ~= kind then return nil end
+            -- Largest finite binary32. Check before the constructor can round or overflow.
+            for _, component in value :: Components do
+                if math.abs(component) > 3.4028234663852886e38 then return nil end
+            end
+            return construct(value)
+        end
+    end
     local function sessionRaw(root: EngineHandle): any
         return if validHandle(root,"Folder") then rawHandle(root,"Folder") else rawHandle(root,"Model")
     end
@@ -139,6 +159,10 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             return nativeFrame(p)
         end),
         valid = function(v: any,k: string): boolean return kinds[v] == k end,
+        fromVector3 = importNative("Vector3", fromVector),
+        fromCFrame = importNative("CFrame", fromFrame),
+        toVector3 = exportNative("Vector3", nativeVector),
+        toCFrame = exportNative("CFrame", nativeFrame),
         vector = vector, pose = pose, position = position,
         literal = seal, fromFrame = fromFrame, nativeFrame = nativeFrame,
         delta = function(a: Components,b: Components) return vector(a[1]-b[1],a[2]-b[2],a[3]-b[3]) end,
