@@ -46,3 +46,18 @@ test "checked binary64 primitives" {
     assert fixed(0.1, 17) == "0.10000000000000001"
     assert fixed(1, -1) == "invalid" && fixed(1, 18) == "invalid"
 }
+
+fn payout(base:number, multiplier:number, capacity:number)->number {
+    let product = checked_mul[base, multiplier] ?? capacity
+    if product > capacity { capacity } else { product }
+}
+
+test "checked multiply and payout capacity" {
+    assert payout(2.5, 1.5, 100) == 3.75
+    assert payout(80, 2, 100) == 100
+    assert payout(1.7976931348623157e308, 2, 100) == 100
+    assert scientific(checked_mul[1.7976931348623157e308, 1] ?? 42) == "1.7976931348623157e308"
+    assert scientific(checked_mul[-0.0, 3] ?? 42) == "-0.0000000000000000e0"
+    assert scientific(checked_mul[1e-323, 0.5] ?? 42) == "4.9406564584124654e-324"
+    assert scientific(checked_mul[-5e-324, 0.5] ?? 42) == "-0.0000000000000000e0"
+}

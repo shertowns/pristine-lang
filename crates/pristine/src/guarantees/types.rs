@@ -61,6 +61,7 @@ impl TypeSources {
                     Applied::Completion(t) => json!(["Completion", render(*t)]),
                     Applied::Admission(t) => json!(["Admission", render(*t)]),
                     Applied::Outcome(t) => json!(["Outcome", render(*t)]),
+                    Applied::Deque(t) => json!(["Deque", render(*t)]),
                     Applied::Atom(t) => json!(["Atom", render(*t)]),
                     Applied::Set(t) => json!(["Set", render(*t)]),
                     Applied::Array(t) => json!(["Array", render(*t)]),

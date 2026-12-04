@@ -241,7 +241,7 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
-        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom" | "Completion") {
+        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Deque" | "Set" | "atom" | "Completion") {
             let constructor = self.peek().s;
             self.at += 1;
             self.expect("<")?;
@@ -263,6 +263,7 @@ impl<'a> Parser<'a> {
                     Applied::Completion(first)
                 }
                 "atom" => Applied::Atom(first),
+                "Deque" => Applied::Deque(first),
                 "Set" => Applied::Set(first),
                 "Option" => Applied::Option(first),
                 "Map" => {
@@ -277,7 +278,7 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             let ty = Applied::intern(&mut self.applied, shape);
-            if matches!(constructor, "atom" | "Set" | "Completion") {
+            if matches!(constructor, "Deque" | "atom" | "Set" | "Completion") {
                 self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
             }
             Ok(ty)
@@ -770,6 +771,11 @@ impl<'a> Parser<'a> {
                 let value = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::Atom(item, Box::new(value))
+            } else if name.text == "Deque" && self.take(".") {
+                self.expect("new")?;
+                self.expect("(")?;
+                self.expect(")")?;
+                ExprKind::EmptyDeque
             } else if name.text == "Set" && self.take(".") {
                 self.expect("new")?;
                 self.expect("(")?;

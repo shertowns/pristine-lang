@@ -209,6 +209,7 @@ impl Checker {
                     | Applied::Admission(t)
                     | Applied::Outcome(t)
                     | Applied::Endpoint(_, t, _)
+                    | Applied::Deque(t)
                     | Applied::Atom(t)
                     | Applied::Set(t)
                     | Applied::Array(t)

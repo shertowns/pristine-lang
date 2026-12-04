@@ -491,7 +491,7 @@ impl Checker {
                 Applied::Outcome(t) => vec![variant("Done", Some(t)), variant("Cancelled", None), variant("Panicked", Some(Type::Realm(RealmType::Panic)))],
                 Applied::Completion(_) => return None,
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
-                Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
+                Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
                     return None
                 }
                 Applied::Result(t, e) => vec![variant("Ok", Some(t)), variant("Err", Some(e))],
@@ -954,7 +954,7 @@ impl Checker {
                 _ => None,
             },
             ExprKind::ConstructionBound(b, ..) => Some(Type::Refined(*b)),
-            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
+            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptyDeque | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
             ExprKind::ExtractOption(base) => {
                 match Applied::of(self.anchor(base, locals)?, &self.applied)? {
                     Applied::Option(v) => Some(v),
@@ -1335,6 +1335,7 @@ impl Checker {
             ExprKind::Invoke(base, args) => self.indirect(base, None, args, locals)?,
             ExprKind::Atom(item, value) => self.new_atom(*item, value, locals, hint)?,
             ExprKind::InoutTransform(_) | ExprKind::Transform(..) => return Err(error("E0201", e.span, "unexpected transformation")),
+            ExprKind::EmptyDeque => self.new_deque(hint, locals, e.span)?,
             ExprKind::EmptySet => hint.filter(|t| matches!(Applied::of(*t,&self.applied), Some(Applied::Set(_))))
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {

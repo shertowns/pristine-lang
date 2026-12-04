@@ -97,6 +97,7 @@ assert(coroutine.resume(waiting) and coroutine.status(waiting) == "suspended")
 p.Character = nextAvatar
 assert(coroutine.resume(waiting) and resumed == false and old.Name == "first")
 assert(api.renameAvatar(h, api.avatar(h), "second") and nextAvatar.Name == "second")
+assert(api.linkedPlayer(h, avatar) == h)
 local roster = api.roster()
 assert(#roster == 1 and roster[1] == h)
 for _, value in {0/0, math.huge, 1.5, 9007199254740992, -9007199254740992} do

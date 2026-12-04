@@ -1,41 +1,65 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    Atom,
+    Transaction,
+    Deque,
+}
+
 impl Checker {
     pub(super) fn check_data(&self, item: Type, span: Span, transaction: bool) -> Result<()> {
-        fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>, transaction: bool) -> bool {
+        self.check_payload(
+            item,
+            span,
+            if transaction {
+                Payload::Transaction
+            } else {
+                Payload::Atom
+            },
+        )
+    }
+
+    fn check_payload(&self, item: Type, span: Span, kind: Payload) -> Result<()> {
+        fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>, kind: Payload) -> bool {
             if seen.contains(&t) {
                 return true;
             }
             seen.push(t);
             match t {
-                Type::Engine(_) if transaction => false,
-                Type::Ui(_) | Type::Realm(_)
+                Type::Engine(class)
+                    if kind == Payload::Transaction
+                        || (kind == Payload::Deque && class != HandleClass::Player) =>
+                {
+                    false
+                }
+                Type::Ui(_)
+                | Type::Realm(_)
                 | Type::Param
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,
                 Type::Nominal(id)
                     if c.declarations[&id].resource
-                        || (transaction && c.declarations[&id].opaque) =>
+                        || ((kind != Payload::Atom) && c.declarations[&id].opaque) =>
                 {
                     false
                 }
                 Type::Nominal(id) => match &c.declarations[&id].shape {
-                    Shape::Record(fields) => {
-                        fields.iter().all(|(_, t)| safe(c, *t, seen, transaction))
-                    }
+                    Shape::Record(fields) => fields.iter().all(|(_, t)| safe(c, *t, seen, kind)),
                     Shape::Enum(variants) => variants
                         .iter()
                         .flat_map(|(_, fields)| fields)
-                        .all(|(_, t)| safe(c, *t, seen, transaction)),
+                        .all(|(_, t)| safe(c, *t, seen, kind)),
                 },
                 Type::Applied(id) => match &c.applied[id] {
-                    Applied::Atom(_) if transaction => false,
+                    Applied::Deque(_) => false,
+                    Applied::Atom(_) if kind != Payload::Atom => false,
                     Applied::Atom(t) | Applied::Set(t) | Applied::Array(t) | Applied::Option(t) => {
-                        safe(c, *t, seen, transaction)
+                        safe(c, *t, seen, kind)
                     }
-                    Applied::Tuple(ts) => ts.iter().all(|t| safe(c, *t, seen, transaction)),
+                    Applied::Tuple(ts) => ts.iter().all(|t| safe(c, *t, seen, kind)),
                     Applied::Map(k, v) | Applied::Result(k, v) => {
-                        safe(c, *k, seen, transaction) && safe(c, *v, seen, transaction)
+                        safe(c, *k, seen, kind) && safe(c, *v, seen, kind)
                     }
                     Applied::Completion(_)
                     | Applied::Admission(_)
@@ -46,16 +70,18 @@ impl Checker {
                 _ => true,
             }
         }
-        if safe(self, item, &mut Vec::new(), transaction) {
+        if safe(self, item, &mut Vec::new(), kind) {
             Ok(())
         } else {
             Err(error(
                 "E0232",
                 span,
-                if transaction {
-                    "transaction requires immutable data"
-                } else {
-                    "atom requires a concrete, copyable data payload"
+                match kind {
+                    Payload::Deque => {
+                        "Deque requires concrete copyable value data or borrowed Player handles"
+                    }
+                    Payload::Transaction => "transaction requires immutable data",
+                    Payload::Atom => "atom requires a concrete, copyable data payload",
                 },
             ))
         }
@@ -68,6 +94,7 @@ impl Checker {
             };
             let shape = &self.applied[id];
             match shape {
+                Applied::Deque(t) => self.check_payload(*t, span, Payload::Deque)?,
                 Applied::Completion(t) => self.copyable_task_result(*t, span)?,
                 Applied::Atom(t) => self.check_data(*t, span, false)?,
                 Applied::Set(t) if matches!(t, Type::Nominal(_) | Type::Applied(_)) => {
@@ -110,6 +137,31 @@ impl Checker {
             locals,
             span,
         )
+    }
+
+    pub(super) fn new_deque(
+        &mut self,
+        hint: Option<Type>,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<Type> {
+        let Some(ty @ Type::Applied(id)) = hint else {
+            return Err(error(
+                "E0201",
+                span,
+                "Deque.new() needs an expected Deque type",
+            ));
+        };
+        let Applied::Deque(item) = self.applied[id] else {
+            return Err(error(
+                "E0201",
+                span,
+                "Deque.new() needs an expected Deque type",
+            ));
+        };
+        self.check_payload(item, span, Payload::Deque)?;
+        self.state_effect(Effect::Writes, locals, span)?;
+        Ok(ty)
     }
 
     pub(super) fn new_atom(
@@ -167,6 +219,27 @@ impl Checker {
         args: &mut [Expr],
         locals: &Locals,
     ) -> Result<Option<Type>> {
+        if let Some(Applied::Deque(item)) = Applied::of(ty, &self.applied) {
+            let (params, result, effect) = match op.text.as_str() {
+                "len" => (vec![], Type::Int, Effect::Reads),
+                "append" => (vec![item], Type::Unit, Effect::Writes),
+                "replace" => (vec![Type::Int, item], Type::Bool, Effect::Writes),
+                "get" => (
+                    vec![Type::Int],
+                    Applied::intern(&mut self.applied, Applied::Option(item)),
+                    Effect::Reads,
+                ),
+                "popFront" => (
+                    vec![],
+                    Applied::intern(&mut self.applied, Applied::Option(item)),
+                    Effect::Writes,
+                ),
+                _ => return Err(error("E0205", op.span, "unknown Deque method")),
+            };
+            self.arguments(args, &params, locals, op.span)?;
+            self.state_effect(effect, locals, op.span)?;
+            return Ok(Some(result));
+        }
         let (atom, item) = match Applied::of(ty, &self.applied) {
             Some(Applied::Atom(t)) => (true, t),
             Some(Applied::Set(t)) => (false, t),

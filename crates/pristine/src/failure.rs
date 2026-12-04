@@ -5,6 +5,7 @@ pub(super) const FAILED: &str = "R0004";
 #[derive(Debug, Copy, Clone)]
 pub(super) enum Primitive {
     Refine(super::Bounds),
+    CheckedMul,
     Pow,
     Log10,
     ParseNumber,
@@ -20,6 +21,7 @@ pub(super) enum Primitive {
 impl Primitive {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "checked_mul" => Self::CheckedMul,
             "pow" => Self::Pow,
             "log10" => Self::Log10,
             "parse_number" => Self::ParseNumber,
@@ -37,7 +39,7 @@ impl Primitive {
     pub fn params(self) -> &'static [Type] {
         match self {
             Self::DivFloor | Self::Mod => &[Type::Int, Type::Int],
-            Self::Pow => &[Type::Number, Type::Number],
+            Self::CheckedMul | Self::Pow => &[Type::Number, Type::Number],
             Self::FormatFixed => &[Type::Number, Type::Int],
             Self::ParseNumber => &[Type::String],
             _ => &[Type::Number],
@@ -47,6 +49,7 @@ impl Primitive {
     pub fn luau(self) -> &'static str {
         match self {
             Self::Refine(_) => "refine",
+            Self::CheckedMul => "number_mul",
             Self::Pow => "pow",
             Self::Log10 => "log10",
             Self::ParseNumber => "parse_number",
@@ -63,7 +66,7 @@ impl Primitive {
     pub fn result(self) -> Type {
         match self {
             Self::Refine(bounds) => Type::Refined(bounds),
-            Self::Pow | Self::Log10 | Self::ParseNumber => Type::Number,
+            Self::CheckedMul | Self::Pow | Self::Log10 | Self::ParseNumber => Type::Number,
             Self::FormatFixed | Self::NumberText => Type::String,
             _ => Type::Int,
         }
@@ -73,6 +76,9 @@ impl Primitive {
         match (self, args) {
             (Self::Refine(bounds), [Value::Number(x)]) => {
                 bounds.contains(*x).then_some(Value::Number(*x))
+            }
+            (Self::CheckedMul, [Value::Number(x), Value::Number(y)]) => {
+                numeric::number_mul(*x, *y).map(Value::Number)
             }
             (Self::Pow, [Value::Number(x), Value::Number(y)]) => {
                 numeric::finite(x.powf(*y)).map(Value::Number)

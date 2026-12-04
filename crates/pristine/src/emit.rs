@@ -240,7 +240,7 @@ impl Emitter<'_> {
                     "({v} == nil or (type({v}) == 'table' and nominal_types[{v}] == -{}))",
                     id + 1
                 ),
-                Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
+                Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
                     format!("type({v}) == 'table' and nominal_types[{v}] == -{}", id + 1)
                 }
             },
@@ -823,10 +823,18 @@ impl Emitter<'_> {
             }
             ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
             ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
+            ExprKind::EmptyDeque => format!("deque.new(-{})", applied_id(e)),
             ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
                 format!("map_new(-{})", applied_id(e)),
             ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
             ExprKind::Transform(param, body) => format!("function(v_{}: any): any return {} end", param.text, self.expr(body)),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Deque(_))) => {
+                let mut values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>();
+                if matches!(op.text.as_str(), "get" | "popFront") && self.applied[applied_id(e)-1].boxed(self.applied) {
+                    values.push(format!("-{}", applied_id(e)));
+                }
+                format!("deque.{}({})", op.text, values.join(", "))
+            }
             ExprKind::Method(base, op, args) if op.text == "transact" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_))) => {
                 let ExprKind::InoutTransform(name) = &args[0].kind else { unreachable!() };
                 let request = args.get(1).map(|arg| format!(", {}", self.expr(arg))).unwrap_or_default();
@@ -1194,6 +1202,7 @@ impl Module {
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
                 Applied::Set(_) if composite_set(shape).is_some() => "return 'Set(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
+                Applied::Deque(_) => "return '<deque>'".into(),
                 Applied::Atom(_) => "return '<atom>'".into(),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
@@ -1430,7 +1439,7 @@ impl Module {
                         c.result.luau()
                     ),
                     Applied::Array(t) => format!("{{{}}}", t.luau()),
-                    Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) => "{[any]: any}".into(),
+                    Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) => "{[any]: any}".into(),
                     Applied::Tuple(ts) => format!(
                         "{{{}}}",
                         ts.iter()
@@ -1511,7 +1520,7 @@ impl Module {
         } else if !self.remotes.is_empty() {
             out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\nlocal wire_transport: {[string]: any} = state.wireTransport\n");
         }
-        if self.applied.iter().any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_))) {
+        if self.applied.iter().any(|t| matches!(t, Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_))) {
             if part.is_some() {
                 out.push_str("local atom_values = state.atom_values\n");
             } else {
@@ -1530,6 +1539,9 @@ impl Module {
                 out.push_str("local atom_map_sizes: {[any]: number}? = nil\n");
             }
             out.push_str(include_str!("shared.luau"));
+            if self.applied.iter().any(|ty| matches!(ty, Applied::Deque(_))) {
+                out.push_str(include_str!("deque.luau"));
+            }
         }
         if !composite_sets.is_empty() {
             out.push_str(include_str!("value_set.luau"));

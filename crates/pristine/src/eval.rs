@@ -12,6 +12,7 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     SourceTask(scheduler::SourceTaskValue),
+    Deque(shared::Deque),
     Atom(shared::Atom),
     Set(shared::Set),
     Sender(channel::Sender),
@@ -73,6 +74,7 @@ impl fmt::Display for Value {
             Self::Engine(_) => f.write_str("<Instance>"),
             Self::Unit => f.write_str("()"),
             Self::Callable(_) => f.write_str("<function>"),
+            Self::Deque(_) => f.write_str("<deque>"),
             Self::Atom(_) => f.write_str("<atom>"),
             Self::Set(v) => write!(f, "Set(len = {})", v.len()),
             Self::Map(v) => write!(f, "Map(len = {})", v.entries.len()),
@@ -138,7 +140,7 @@ impl fmt::Display for Value {
 impl Value {
     pub(super) fn contains_engine(&self) -> bool {
         match self {
-            Self::Atom(_) | Self::Set(_) | Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
+            Self::Deque(_) | Self::Atom(_) | Self::Set(_) | Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
             Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
             Self::Array(items) => items.iter().any(Self::contains_engine),
             Self::Map(m) => m.entries.iter().any(|(key,v)| key.iter().any(|k|matches!(k,maps::Component::Player(_))) || v.contains_engine()),
@@ -248,7 +250,7 @@ impl Value {
             | Self::Array(_)
             | Self::Bool(_)
             | Self::Aggregate(_)
-            | Self::Set(_) | Self::Atom(_) | Self::Map(_) => unreachable!(),
+            | Self::Deque(_) | Self::Set(_) | Self::Atom(_) | Self::Map(_) => unreachable!(),
         }
     }
 
@@ -270,6 +272,7 @@ impl Value {
             (Self::Array(items), Type::Applied(id)) => {
                 matches!(module.applied[id],Applied::Array(t) if items.iter().all(|v|v.valid(t,module)))
             }
+            (Self::Deque(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
             (Self::Atom(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
             (Self::Set(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
             (Self::Map(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
@@ -1255,6 +1258,9 @@ impl Module {
             }
             ExprKind::InoutTransform(_) => unreachable!(),
             ExprKind::Atom(_, value) => self.atom(e.ty.unwrap(), self.eval(value, env).await?),
+            ExprKind::EmptyDeque => Value::Deque(shared::Deque::new(e.ty.unwrap(), self.identity.clone())),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Deque(_))) =>
+                self.deque_method(base, op, args, e.ty.unwrap(), env).await?,
             ExprKind::EmptySet => self.empty_set(e.ty.unwrap()),
             ExprKind::Transform(..) => unreachable!(),
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
@@ -1510,7 +1516,7 @@ impl Module {
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
                 Value::SourceTask(_) | Value::Callable(_)
                 | Value::String(_)
-                | Value::Atom(_) | Value::Set(_) | Value::Map(_)
+                | Value::Deque(_) | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
                 | Value::Sender(_) | Value::ChannelToken(_) | Value::Spatial(_) | Value::Engine(_)

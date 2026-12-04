@@ -134,10 +134,45 @@ fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
 }
 
 #[test]
+fn standalone_host_exchanges_player_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = "record Credit { player: Player, target: Model }
+        pub fn credit(player: Player, target: Model) -> Credit { Credit { player, target } }
+        pub fn recipient(c: Credit) -> Player { c.player }
+        pub fn matches(a: Credit, b: Credit) -> bool {
+            a.player == b.player && a.target == b.target
+        }";
+    let record_only = "record Credit { player: Player }
+        pub fn same(a: Credit, b: Credit) -> bool { a.player == b.player }";
+    for (name, source) in [("ledger", ledger), ("record_only", record_only)] {
+        let module = pristine::compile(source).unwrap();
+        let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+        luau_analyze::check(name, &code);
+        fs::write(dir.path().join(format!("{name}.luau")), code).unwrap();
+    }
+    fs::write(dir.path().join("run.luau"), include_str!("fixtures/bindings/ledger_host.luau")).unwrap();
+    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+        .current_dir(dir.path()).args(["run", "run.luau"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
-    let dir = project("server", SOURCE);
+    let source = format!("use credit::payee;\n{SOURCE}\npub fn linkedPlayer(p: Player, m: Model) -> Player {{ payee(p, m) }}");
+    let dir = project("server", &source);
     let root = dir.path();
-    fs::write(root.join("scene.project.json"), r#"{"name":"Players","tree":{"$className":"DataModel","ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},"ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}}}"#).unwrap();
+    fs::create_dir_all(root.join("credit/src")).unwrap();
+    fs::write(root.join("credit/src/lib.pr"),
+        "record Credit { player: Player, target: Model }
+         pub fn payee(p: Player, m: Model) -> Player {
+             let hit = Credit { player: p, target: m }
+             hit.player
+         }").unwrap();
+    fs::write(root.join("credit/pristine.toml"), "[crate]\nname='credit'\nversion='0.1.0'\nrealm='shared'\ncapabilities=[]\n").unwrap();
+    let manifest = root.join("pristine.toml");
+    let contents = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, format!("{contents}[dependencies]\ncredit={{path='credit'}}\n")).unwrap();
+    fs::write(root.join("scene.project.json"), r#"{"name":"Players","tree":{"$className":"DataModel","ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},"ReplicatedStorage":{"Credit":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module credit"}}},"ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}}}"#).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
         .current_dir(root)
         .args([

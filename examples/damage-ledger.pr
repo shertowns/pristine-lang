@@ -1,0 +1,83 @@
+// One deque per enemy. The host can keep the deque between event callbacks.
+record Contribution { player: Player, amount: number, multiplier: number }
+type Ledger = Deque<Contribution>;
+
+pub fn newLedger() -> Ledger uses writes {
+    let ledger: Ledger = Deque.new()
+    ledger
+}
+pub fn entryCount(ledger: Ledger) -> int uses reads { ledger.len() }
+
+// Returns true if this hit merged with the preceding hit.
+pub fn recordHit(ledger: Ledger, player: Player, amount: number, gain: number) -> bool uses reads,writes {
+    if amount <= 0.0 { false } else {
+        let multiplier = if gain >= 1.0 { gain } else { 1.0 }
+        let last = ledger.len()
+        let merged = match ledger.get(last) {
+            Some(hit) => if hit.player == player && hit.multiplier == multiplier {
+                ledger.replace(last, Contribution { amount: hit.amount + amount, ..hit })
+            } else { false },
+            None => false
+        }
+        if merged { true } else {
+            ledger.append(Contribution { player, amount, multiplier })
+            false
+        }
+    }
+}
+
+pub fn heal(ledger: Ledger, hp: number) uses reads,writes {
+    var remaining = hp
+    for i in range(0, ledger.len()) {
+        if remaining <= 0.0 { break }
+        match ledger.get(1) {
+            Some(hit) => {
+                let cancelled = if remaining < hit.amount { remaining } else { hit.amount }
+                remaining = remaining - cancelled
+                let residual = hit.amount - cancelled
+                if residual <= 1e-9 {
+                    let removed = ledger.popFront()
+                } else {
+                    assert ledger.replace(1, Contribution { amount: residual, ..hit })
+                }
+            },
+            None => { break }
+        };
+    }
+}
+
+pub fn damageFor(ledger: Ledger, player: Player) -> number uses reads {
+    var amount = 0.0
+    for i in range(0, ledger.len()) {
+        let contribution = match ledger.get(i + 1) {
+            Some(hit) => if hit.player == player { hit.amount } else { 0.0 },
+            None => 0.0
+        }
+        amount = amount + contribution
+    }
+    amount
+}
+
+// Inputs are already validated and weighted damage has already been aggregated.
+// Keep reward * weighted before division: the original positive-overflow policy
+// awards the remaining wallet capacity even when dividing first would stay finite.
+pub fn payout(reward: number, weighted: number, denominator: number, room: int) -> int {
+    if reward <= 0.0 || weighted <= 0.0 || denominator <= 0.0 || room <= 0 { 0 } else {
+        if let numerator = checked_mul[reward, weighted] {
+            let cap = room / 1
+            if denominator < 1.0 && numerator > cap * denominator { room } else {
+                let coins = numerator / denominator
+                if coins >= cap { room } else { floor[coins + 1e-6] ?? room }
+            }
+        } else { room }
+    }
+}
+
+test "payout saturation and rounding" {
+    assert payout(100.0, 3.0, 8.0, 1000) == 37
+    assert payout(100.0, 3.0, 8.0, 20) == 20
+    assert payout(1e308, 2.0, 1e308, 40) == 40
+    assert payout(1e308, 1.0, 0.125, 31) == 31
+    assert payout(9.9999999, 1.0, 1.0, 11) == 10
+    assert payout(1e308, 2.0, 1.0, 0) == 0
+}

@@ -84,6 +84,34 @@ The realm's linked server host resolves Players. Ordinary child traversal and up
 
 Run `cargo test --locked --offline -p pristine --test players` to build the fixture place, check every generated script with the pinned strict analyzer and run the offline host schedules. [Server source](../tests/fixtures/bindings/players.pr) and [fake host](../tests/fixtures/bindings/players.luau)
 
+### Player identity in a server-side payout ledger
+
+Use the generated module’s `["$engineHandle"]` hook for both Player and Model inputs. Repeated imports of the same instance yield the same handle while it is retained. A rejoining Player gets a distinct handle even with the same name and UserId. Each standalone ModuleScript owns its registry. Dependencies linked into one realm share the root’s registry. Declaring a Player field in a record is enough to emit the hook.
+
+Keep a reverse association in the server Luau code that admits players. For example, given Pristine exports `credit(player: Player, target: Model) -> Credit` and `recipient(c: Credit) -> Player`:
+
+```luau
+local players = game:GetService("Players")
+local wrap = ledger["$engineHandle"]
+local playerByHandle = {}
+
+local function admit(player)
+    if player.Parent == players then playerByHandle[assert(wrap(player))] = player end
+end
+players.PlayerAdded:Connect(admit)
+players.PlayerRemoving:Connect(function(player)
+    playerByHandle[assert(wrap(player))] = nil
+end)
+for _, player in players:GetPlayers() do admit(player) end
+
+local credit = ledger.credit(assert(wrap(attacker)), assert(wrap(targetModel)))
+-- When settling this credit:
+local payee = playerByHandle[ledger.recipient(credit)]
+if payee and payee.Parent == players then award(payee) end
+```
+
+This example pays only admitted sessions. Removal retires that exact Player’s entry, so a late payout cannot reach a replacement session. Typed Pristine parameters reject raw instances, handles of the wrong class and handles from another registry. [Executable host example](../tests/fixtures/bindings/ledger_host.luau)
+
 ## Relationship guards
 
 `Engine.under(child, ancestor)` checks strict, transitive ancestry between ordinary handles. Both operands can have type `Instance`, `Folder` or `AudioPlayer`. In a server crate, `Engine.character(player)` reads the pinned `Player.Character` property and returns an `Option<Model>`. The adapter accepts exact native Model identities. Nil and other classes produce `None`. Model handles are copyable and stay outside ordinary property access, upcasts, clone and child lookup.

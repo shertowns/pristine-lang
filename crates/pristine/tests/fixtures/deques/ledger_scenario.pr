@@ -1,0 +1,22 @@
+pub fn exercise(ledger: Ledger, old: Player, rejoin: Player, oldAgain: Player) uses reads,writes {
+    assert old == oldAgain && old != rejoin
+    assert !recordHit(ledger, old, 3.0, 1.0)
+    assert recordHit(ledger, oldAgain, 2.0, 1.0)
+    assert !recordHit(ledger, rejoin, 7.0, 1.0)
+    assert !recordHit(ledger, old, 4.0, 1.0)
+    assert !recordHit(ledger, old, 5.0, 2.0)
+    assert entryCount(ledger) == 4
+    assert damageFor(ledger, old) == 14.0
+    assert damageFor(ledger, rejoin) == 7.0
+    heal(ledger, 8.0)
+    assert entryCount(ledger) == 3
+    assert damageFor(ledger, old) == 9.0
+    assert damageFor(ledger, rejoin) == 4.0
+    heal(ledger, 3.9999999995)
+    assert entryCount(ledger) == 2 && damageFor(ledger, rejoin) == 0.0
+    heal(ledger, 100.0)
+    heal(ledger, 1.0)
+    assert entryCount(ledger) == 0
+    assert !recordHit(ledger, rejoin, 1.0, 0.5)
+    assert recordHit(ledger, rejoin, 1.0, 1.0)
+}

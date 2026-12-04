@@ -23,6 +23,7 @@ pristine verify "$fixtures/contracts/debit.pr"
 | --- | --- |
 | Check or build a Roblox place | Set `content=examples/content-contracts`. Run `pristine check "$content" --rojo "$content/content.project.json"` to check placement. Use `pristine build "$content" --rojo "$content/content.project.json" -o map.rbxlx` to write the linked place. [Rojo setup and realm bootstrap](#building-a-local-roblox-place) |
 | Build server steering and client corrections together | The [dive steering example](../examples/dive-steering/README.md) traverses a pose trail, casts the hull against the world, and replies to one authenticated player. |
+| Keep damage contributions in hit order | The [damage ledger](../examples/damage-ledger.pr) merges adjacent hits, consumes the oldest entries when an enemy heals, and handles overflow while computing a payout. Run `cargo test --locked --test damage_ledger` to exercise two Player instances with the same UserId. |
 | Confirm a marketplace grant or recover a promo claim | Run `cargo test --locked --offline --test payments`. [Developer-product receipts](../examples/marketplace-receipts/README.md) · [Two-key promo recovery](../examples/promo-redemption/README.md) |
 | Declare map content | See how `scene lobby`, `asset pin` and `config radius` provide typed accessors. Looking up the scene requires `reads` and returns an option. [Source](../examples/content-contracts/src/lib.pr) · [Manifest and placement details](../examples/content-contracts/README.md) |
 | Update one durable key and review its schema | `pristine check examples/durable-purchase` validates the release baseline and migration fixtures. `pristine store-lock examples/durable-purchase` prints a candidate schema lock to stdout for review. [Durable purchase and release workflow](../examples/durable-purchase/README.md) |
@@ -159,6 +160,21 @@ The [purchase control](../crates/pristine/tests/fixtures/transactions/purchase.p
 
 `Set.new()` creates an empty value set. Set keys include exact integers, strings, bools, borrowed Instance handles, and tuples, records or payload-free enums that implement the map key rules. For example, two separately constructed `(buyer, request_id)` pairs with equal components identify the same receipt. `contains` tests membership. `insert`, `remove`, `remove_all`, and `filter` produce new sets and preserve existing snapshots. A filter predicate may read engine state. Player membership uses instance identity, including when a second Player joins with the same UserId.
 
+### Mutable deques
+
+Create an empty queue with an expected concrete type, for example `let q: Deque<Entry> = Deque.new()`. Copies of the handle refer to the same queue. An item can contain ordinary copyable source data and borrowed `Player` handles, including inside records. Each stored item is a snapshot. Mutating a record returned by `get` or `popFront` updates the local copy. Use `replace` to update the queue.
+
+| Operation | Result | Effect |
+| --- | --- | --- |
+| `Deque.new()` | Fresh empty queue | `writes` |
+| `q.len()` | Element count as `int` | `reads` |
+| `q.append(item)` | `()` | `writes` |
+| `q.get(index)` | `Some(item)` for indices 1 through `len()`, otherwise `None` | `reads` |
+| `q.replace(index, item)` | `true` on replacement, `false` for an out-of-range index | `writes` |
+| `q.popFront()` | First item as `Some(item)`, or `None` when empty | `writes` |
+
+For fixed-size items, `append` takes amortized O(1) time and every other operation takes O(1) time in queue length. Snapshotting or copying a variable-size item can take time proportional to the item size. The Luau runtime uses a growing ring buffer and clears removed slots. The Rust reference backend uses `VecDeque`. Exported arguments require the handle created for the same item type and module instance.
+
 ### Stored options and results
 
 ```pristine
@@ -219,6 +235,7 @@ Checked numeric functions use bracket calls in a failure context. For example, `
 
 | Call | Result | Behavior |
 | --- | --- | --- |
+| `checked_mul[a, b]` | `number` | Multiplies two `number` values with the same binary64 rounding as `*`, including subnormal results and signed zero. Overflow fails. In `checked_mul[base, multiplier] ?? capacity`, only failure selects the fallback. |
 | `pow[x, y]` | `number` | Raises `x` to `y`. A non-finite result fails, including overflow and a negative base with a fractional exponent. `pow[0, 0]` returns one. |
 | `log10[x]` | `number` | Computes the base-ten logarithm. Zero and negative inputs fail. |
 | `parse_number[text]` | `number` | Reads an optionally signed decimal with at least one ASCII digit and an optional signed decimal exponent. Accepts `".5"` and `"2."`. Whitespace, hexadecimal, separators, trailing characters and non-finite results fail. Underflow may yield signed zero. |
