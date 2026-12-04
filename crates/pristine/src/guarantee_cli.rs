@@ -3,7 +3,7 @@ use pristine::guarantees::{compare, generate, Summary};
 use std::fs;
 
 fn read(path: &Path, snapshot: bool) -> Result<Summary, String> {
-    if snapshot && path.extension().is_some_and(|ext| ext == "json") {
+    if snapshot && path.extension().is_some_and(|ext| ext == "json") && !path.is_dir() {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         return Summary::from_json(&bytes).map_err(|e| format!("{}: {e}", path.display()));
     }

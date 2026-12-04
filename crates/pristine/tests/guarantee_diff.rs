@@ -34,6 +34,39 @@ fn copy_package(from: &Path, to: &Path) {
 }
 
 #[test]
+fn json_named_project_and_snapshot_work_in_either_position() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("moved.json");
+    let snapshot = temp.path().join("saved.json");
+    copy_package(&fixtures().join("versions/old"), &project);
+    fs::write(&snapshot, run("guarantees", &[&project], true)).unwrap();
+
+    for (old, new) in [(&project, &snapshot), (&snapshot, &project)] {
+        assert_eq!(diff(old, new)["changes"], json!([]));
+    }
+
+    let missing = temp.path().join("missing.json");
+    let invalid = temp.path().join("invalid.json");
+    fs::write(&invalid, "{").unwrap();
+    let missing_error = fs::read(&missing).unwrap_err().to_string();
+    for (file, error) in [(&missing, missing_error.as_str()), (&invalid, "EOF")] {
+        for paths in [[file, &project], [&project, file]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
+                .arg("guarantee-diff")
+                .args(paths)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(&format!("{}: {error}", file.display())),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn directional_implications_roundtrip_through_a_relocated_snapshot() {
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("v1");
