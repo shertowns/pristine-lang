@@ -12,6 +12,9 @@ pub(super) enum Op {
     AsBytes,
     BytesConcat,
     BytesLen,
+    BytesContains,
+    AsciiLower,
+    BytesTrim,
 }
 
 impl Op {
@@ -20,6 +23,9 @@ impl Op {
             "as_bytes" => Self::AsBytes,
             "bytes_concat" => Self::BytesConcat,
             "bytes_len" => Self::BytesLen,
+            "bytes_contains" => Self::BytesContains,
+            "ascii_lower" => Self::AsciiLower,
+            "bytes_trim" => Self::BytesTrim,
             "concat" => Self::Concat,
             "ascii_upper" => Self::AsciiUpper,
             "ascii_alnum" => Self::AsciiAlnum,
@@ -31,11 +37,13 @@ impl Op {
     }
 
     pub fn signature(self) -> (&'static [Type], Type) {
-        use Type::{Bytes, Int, String};
+        use Type::{Bool, Bytes, Int, String};
         match self {
             Self::AsBytes => (&[String], Bytes),
             Self::BytesConcat => (&[Bytes, Bytes], Bytes),
             Self::BytesLen => (&[Bytes], Int),
+            Self::BytesContains => (&[Bytes, Bytes], Bool),
+            Self::AsciiLower | Self::BytesTrim => (&[Bytes], Bytes),
             Self::Concat => (&[String, String], String),
             Self::AsciiUpper | Self::AsciiAlnum => (&[String], String),
             Self::ByteLen => (&[String], Int),
@@ -67,10 +75,28 @@ impl Op {
                 Value::Bytes([a.as_slice(), b.as_slice()].concat())
             }
             (Self::BytesLen, [Value::Bytes(b)]) => Value::Int(b.len() as i64),
+            (Self::BytesContains, [Value::Bytes(haystack), Value::Bytes(needle)]) => {
+                Value::Bool(memchr::memmem::find(haystack, needle).is_some())
+            }
+            (Self::AsciiLower, [Value::Bytes(s)]) => Value::Bytes(s.to_ascii_lowercase()),
+            (Self::BytesTrim, [Value::Bytes(s)]) => Value::Bytes(trim_bytes(s).to_vec()),
             (Self::IntText, [Value::Int(i)]) => Value::String(i.to_string()),
             _ => unreachable!("checked string operation"),
         }
     }
+}
+
+fn trim_bytes(bytes: &[u8]) -> &[u8] {
+    // Luau %s includes vertical tab (0x0b).
+    let keep = |b: &u8| !matches!(b, b' ' | b'\t'..=b'\r');
+    let Some(first) = bytes.iter().position(keep) else {
+        return &[];
+    };
+    let last = bytes
+        .iter()
+        .rposition(keep)
+        .expect("first retained byte exists");
+    &bytes[first..=last]
 }
 
 /// Decode one double-quoted literal and return the first byte after its closing quote.

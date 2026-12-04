@@ -78,6 +78,7 @@ impl Checker {
                         Type::Bool
                     }
                     Op::Eq | Op::Ne => Type::Bool,
+                    Op::Lt | Op::Le | Op::Gt | Op::Ge if left == Type::Bytes => Type::Bool,
                     _ if left.dimension().is_none()
                         && !matches!(left, Type::Int | Type::I32 | Type::U32) =>
                     {

@@ -1,0 +1,19 @@
+pub fn lower(value: bytes) -> bytes { ascii_lower(value) }
+pub fn trim(value: bytes) -> bytes { bytes_trim(value) }
+pub fn contains(haystack: bytes, needle: bytes) -> bool { bytes_contains(haystack, needle) }
+pub fn lt(left: bytes, right: bytes) -> bool { left < right }
+pub fn le(left: bytes, right: bytes) -> bool { left <= right }
+pub fn gt(left: bytes, right: bytes) -> bool { left > right }
+pub fn ge(left: bytes, right: bytes) -> bool { left >= right }
+
+pub fn matches_query(display_name: bytes, gain: bytes, query: bytes) -> bool {
+    let label = bytes_concat(bytes_concat(display_name, as_bytes(" ")), gain)
+    bytes_contains(ascii_lower(label), ascii_lower(bytes_trim(query)))
+}
+
+// The two stacks already have equal tier and rarity.
+pub fn sorts_before(name_a: bytes, key_a: bytes, name_b: bytes, key_b: bytes) -> bool {
+    let a = ascii_lower(name_a)
+    let b = ascii_lower(name_b)
+    if a == b { key_a < key_b } else { a < b }
+}

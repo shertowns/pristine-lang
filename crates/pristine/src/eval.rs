@@ -9,6 +9,17 @@ use super::*;
 use scheduler::{Actions, Scope, Task};
 use std::collections::HashMap;
 use std::fmt;
+
+fn compare<T: PartialOrd>(op: Op, a: T, b: T) -> bool {
+    match op {
+        Op::Lt => a < b,
+        Op::Le => a <= b,
+        Op::Gt => a > b,
+        Op::Ge => a >= b,
+        _ => unreachable!(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     SourceTask(scheduler::SourceTaskValue),
@@ -1634,10 +1645,10 @@ impl Module {
                     Op::And | Op::Or => y,
                     Op::Eq => Bool(x == y),
                     Op::Ne => Bool(x != y),
-                    Op::Lt => Bool(x.as_number() < y.as_number()),
-                    Op::Le => Bool(x.as_number() <= y.as_number()),
-                    Op::Gt => Bool(x.as_number() > y.as_number()),
-                    Op::Ge => Bool(x.as_number() >= y.as_number()),
+                    Op::Lt | Op::Le | Op::Gt | Op::Ge => Bool(match (x, y) {
+                        (Value::Bytes(a), Value::Bytes(b)) => compare(*op, a, b),
+                        (a, b) => compare(*op, a.as_number(), b.as_number()),
+                    }),
                     Op::Add | Op::Sub | Op::Mul | Op::Div => x.arithmetic(*op, y, e.span)?,
                 }
             }

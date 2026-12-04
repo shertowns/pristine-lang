@@ -110,6 +110,15 @@ For a 20-character ASCII promo code, uppercase and filter before truncating. `tr
 
 Use `bytes` for opaque binary strings such as historical Luau dictionary keys. A Luau parameter of this type accepts any native string, including invalid UTF-8. `as_bytes(text)` preserves a UTF-8 string’s encoding, `bytes_len(value)` counts the original bytes, and `bytes_concat(a, b)` joins two byte sequences. The reference and Lune CLI use hex with a `0x` prefix for byte arguments and results. For example, appending `as_bytes("|0")` to `0xff00` produces `0xff007c30`. [Inventory migration with binary keys](../examples/legacy-inventory/README.md)
 
+| Pure operation on `bytes` | Behavior |
+| --- | --- |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | Compare the first differing bytes as unsigned values from 0 to 255. A proper prefix sorts first, so `0x6100` precedes `0x6100ff`. |
+| `bytes_contains(haystack, needle)` | Finds a literal, contiguous sequence. The empty needle matches every value, including the empty haystack. Characters such as `.` and `%` match themselves. |
+| `ascii_lower(value)` | Maps ASCII `A`–`Z` to `a`–`z`. Every other byte is preserved, including NUL and `0xff`. |
+| `bytes_trim(value)` | Removes space, tab, LF, VT, FF (form feed, `0x0c`), and CR from both ends. Interior bytes are preserved. |
+
+For a case-insensitive inventory search, use `bytes_contains(ascii_lower(label), ascii_lower(bytes_trim(query)))`. An all-whitespace query matches every label. For a stable tiebreak between equal labels, compare the original binary keys. [Runnable inventory example](../crates/pristine/tests/fixtures/inventory_bytes.pr)
+
 ### Effects and authority
 
 An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.

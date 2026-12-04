@@ -31,6 +31,7 @@ struct Emitter<'a> {
     finite_loop: Option<bool>,
     loop_runtime: bool,
     string_runtime: bool,
+    byte_runtime: bool,
     source: Option<&'a project::GeneratedSource>,
     checked_caller: bool,
     checked_returns: HashSet<String>,
@@ -1219,6 +1220,14 @@ impl Emitter<'_> {
                         return format!("({} .. {})", self.expr(&args[0]), self.expr(&args[1]));
                     }
                     strings::Op::ByteLen | strings::Op::BytesLen => return format!("(#({}))", self.expr(&args[0])),
+                    strings::Op::BytesContains => {
+                        return format!("(string.find({}, {}, 1, true) ~= nil)", self.expr(&args[0]), self.expr(&args[1]));
+                    }
+                    strings::Op::AsciiLower | strings::Op::BytesTrim => {
+                        self.byte_runtime = true;
+                        let method = if matches!(op, strings::Op::AsciiLower) { "lower" } else { "trim" };
+                        return format!("byte_ops.{method}({})", self.expr(&args[0]));
+                    }
                     // Parentheses discard gsub's second result, the number of replacements.
                     strings::Op::AsciiAlnum => {
                         return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
@@ -2131,6 +2140,7 @@ impl Module {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
         if emitter.string_runtime { out.insert_str(header_len, include_str!("string_ops.luau")); }
+        if emitter.byte_runtime { out.insert_str(header_len, include_str!("byte_ops.luau")); }
         if emitter.loop_runtime { out.insert_str(header_len, include_str!("finite_iteration.luau")); }
         let control = emitter.loop_runtime || emitter.failure_runtime || self.functions.iter().any(|f| f.propagates);
         let task_host = self.has_scopes || self.has_engine;
