@@ -1,0 +1,9 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "limits"
+version = "2.0.0"
+
+[packages.".".dependencies]

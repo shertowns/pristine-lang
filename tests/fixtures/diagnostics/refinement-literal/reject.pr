@@ -1,0 +1,2 @@
+type Health = number where 0 <= self && self <= 1000
+fn health()->Health { 1000.00001 }

@@ -5,9 +5,9 @@ local function callable_body(value: any, bound: number): any
     return value.invoke
 end
 
--- Package-private signals retain callbacks until disconnection or module teardown.
+-- The registry holds live callbacks in registration order. IDs stay private.
 local signals: {[string]: {next_id: number, firing: boolean, handlers: {[number]: any}}} = {}
-local function signal_connect(name: string, handler: any): number
+local function signal_connect(name: string, handler: any): () -> ()
     local signal = signals[name]
     if not signal then
         signal = {next_id = 1, firing = false, handlers = {}}
@@ -17,12 +17,7 @@ local function signal_connect(name: string, handler: any): number
     assert(id <= 9007199254740991, "signal connection IDs exhausted")
     signal.next_id += 1
     signal.handlers[id] = handler
-    return id
-end
-local function signal_disconnect(name: string, id: number): true
-    local signal = signals[name]
-    if signal then signal.handlers[id] = nil end
-    return true
+    return function() signal.handlers[id] = nil end
 end
 local function signal_emit(name: string, ...: any): true
     local signal = signals[name]

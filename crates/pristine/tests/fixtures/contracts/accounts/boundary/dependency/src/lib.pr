@@ -1,0 +1,11 @@
+record Account { coins: int }
+pub type Wallet = Account
+pub fn open_account() -> Account { Account { coins: 100 } }
+
+pub fn debit(account: inout Account, price: int) -> int
+    ensures account.coins == (if price >= 0 && old(account.coins) >= price { old(account.coins) - price } else { 0 })
+    ensures result == account.coins
+{
+    account.coins = if price >= 0 && account.coins >= price { account.coins - price } else { 0 };
+    account.coins
+}

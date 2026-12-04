@@ -1,0 +1,11 @@
+pub type Health = number where 0 <= self && self <= 1000
+pub enum Hit { Kill, Damage(amount: number where self > 0) }
+pub record Fighter { hp: Health, armor: number where 0 <= self && self <= 1 }
+
+pub fn apply(f: Fighter, dmg: number where self > 0) -> (Fighter, Hit)
+    ensures result.0.hp <= f.hp
+{
+    let taken = dmg * (1 - f.armor)
+    if taken >= f.hp { (Fighter { hp: 0, ..f }, Hit.Kill) }
+    else { (Fighter { hp: f.hp - taken, ..f }, Hit.Damage(taken)) }
+}

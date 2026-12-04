@@ -41,8 +41,10 @@ fn reference_tasks_and_unit() {
         module.run("propagated_unwind", &[]).unwrap().to_string(),
         "Err(false)"
     );
+    let count = module.run("counter", &[]).unwrap();
     for (name, assertion) in PANICS {
-        let diagnostic = module.run(name, &[]).unwrap_err();
+        let args = if uses_counter(name) { std::slice::from_ref(&count) } else { &[] };
+        let diagnostic = module.run(name, args).unwrap_err();
         let start = CONTROL.find(assertion).unwrap();
         assert_eq!(
             (diagnostic.code, diagnostic.span.start, diagnostic.span.end),
@@ -62,7 +64,7 @@ fn reference_tasks_and_unit() {
         ("R0002", "TaskScope sealed", pos, pos + "owner".len())
     );
     // Each panic path runs a nested child and its cancelled parent's defer.
-    assert_eq!(module.run("tick", &[]).unwrap(), Value::Int(5));
+    assert_eq!(module.run("total", &[count]).unwrap(), Value::Int(4));
 }
 
 #[test]
@@ -87,6 +89,7 @@ fn cli_scheduler_parity() {
 }
 
 const CONTROL: &str = include_str!("fixtures/tasks/control.pr");
+fn uses_counter(name: &str) -> bool { matches!(name, "drain_after_panic" | "unwind_started_worker") }
 const PANICS: &[(&str, &str)] = &[
     ("cancel_during_join", "10 == 11"),
     ("cleanup_order", "2 == 3"),
@@ -105,7 +108,8 @@ fn emitted_scheduler_matches_source_observations_at_all_levels() {
         .iter()
         .map(|(name, condition)| {
             let pos = CONTROL.find(condition).unwrap();
-            format!("expect_panic(m.{name}, {pos})\n")
+            let call = if uses_counter(name) { format!("function() m.{name}(counter) end") } else { format!("m.{name}") };
+            format!("expect_panic({call}, {pos})\n")
         })
         .collect();
     let sealed = CONTROL.find("spawn(owner) { assert 52").unwrap() + "spawn(".len();
@@ -132,10 +136,11 @@ for level = 0, 2 do
         local cause = if type(why) == 'table' then why.cause else why
         assert(string.match(cause, 'R0002: assertion failed at byte (%d+)$') == tostring(byte), cause)
     end
+    local counter = m.counter()
     {checks}
     local admitted, rejection = run(m.sealed_submission)
     assert(not admitted and string.match(rejection.cause, 'R0002: TaskScope sealed at byte (%d+)$') == '{sealed}')
-    assert(m.tick() == 5)
+    assert(m.total(counter) == 4)
     assert(run(m.cancelled_writeback))
     local ok, value = run(m.helper_value)
     assert(ok and value == 21)

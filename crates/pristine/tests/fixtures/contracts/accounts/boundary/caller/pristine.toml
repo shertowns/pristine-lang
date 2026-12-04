@@ -1,0 +1,7 @@
+[crate]
+name = "shop"
+version = "1.0.0"
+verify = true
+
+[dependencies]
+ledger = { path = "../dependency" }

@@ -1,16 +1,20 @@
-pub type Installer = fn() -> int uses writes authority(io(datastore));
-pub trait Install { fn install() -> int uses writes authority(io(datastore)); }
+pub type Installer = fn() -> Connection uses writes authority(io(datastore));
+pub trait Install { fn install() -> Connection uses writes authority(io(datastore)); }
 
-signal changed: fn(int) uses io(datastore) in no_yield;
+signal changed: fn(int, Sender<int>) uses writes, io(datastore) in no_yield;
 
-fn store_handler(value: int) uses io(datastore) in no_yield {
+fn store_handler(value: int, seen: Sender<int>) uses writes, io(datastore) in no_yield {
     assert value == 42
+    seen.send(1);
 }
 
 pub fn make() -> Installer {
     let installer = install
     installer
 }
-fn install() -> int uses writes { changed.connect(store_handler) }
-pub fn emit(value: int) uses writes, io(datastore) { changed.emit(value) }
-pub fn disconnect(id: int) uses writes { changed.disconnect(id) }
+pub fn install() -> Connection uses writes {
+    let registration = changed.connect(store_handler)
+    registration
+}
+pub fn emit(value: int, seen: Sender<int>) uses writes, io(datastore) { changed.emit(value, seen) }
+pub fn stop(c: Connection) uses writes { dispose(c) }

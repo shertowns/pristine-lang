@@ -1,0 +1,25 @@
+type Armor = number where 0 <= self && self <= 1
+
+pub fn armor_left(x: Armor) -> number
+    ensures result >= 0.0 && result <= 1.0
+{ 1.0 - x }
+
+pub fn reverse(x: number<studs>) -> number<studs>
+    ensures result == -x
+{ -x }
+
+pub fn halfway() -> number ensures result == 9007199254740992.0
+{ 9007199254740992.0 + 1.0 }
+
+pub fn half(x: number) -> number ensures result == 0.0 || x != 0.0
+{ x / 2.0 }
+
+pub fn sine(x: number) -> number ensures result >= -1.0 && result <= 1.0
+{ sin(x) }
+
+pub fn zero_equal() -> bool ensures result
+{ -0.0 == 0.0 }
+
+pub fn armor_or_zero(x: number) -> Armor
+    ensures result >= 0.0 && result <= 1.0
+{ Armor[x] ?? 0.0 }

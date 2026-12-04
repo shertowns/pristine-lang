@@ -1,5 +1,60 @@
 use super::*;
 
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[derive(Default)]
+pub(crate) struct SignalState {
+    firing: bool,
+    next_id: i64,
+    pub(super) handlers: std::collections::BTreeMap<i64, Rc<Registration>>,
+}
+
+pub(super) struct Registration {
+    handler: RefCell<Option<super::players::Handler>>,
+    entered: Cell<usize>,
+    connected: Cell<bool>,
+    lifetime: RefCell<Option<Scope>>,
+}
+
+impl Registration {
+    async fn release_if_idle(&self, module: &Module, task: &Task) -> Eval<()> {
+        if !self.connected.get() && self.entered.get() == 0 {
+            self.handler.take();
+            let capture = self.lifetime.take();
+            if let Some(owner) = capture {
+                Box::pin(owner.drain(module, task, true)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn disconnect(&self, module: &Module, task: &Task) -> Eval<()> {
+        self.connected.set(false);
+        self.release_if_idle(module, task).await
+    }
+
+    async fn deliver(&self, module: &Module, values: &[Value], env: &Env) -> Eval<()> {
+        if !self.connected.get() {
+            return Ok(());
+        }
+        self.entered.set(self.entered.get() + 1);
+        let handler = self.handler.borrow().as_ref().unwrap().clone();
+        let result = module.deliver_handler(handler, values, env).await;
+        self.entered.set(self.entered.get() - 1);
+        if let Err(cleanup) = self.release_if_idle(module, &env.task).await {
+            if let Err(Exit::Diagnostic(mut first)) = result {
+                first.attached.push(cleanup.diagnostic());
+                return Err(first.into());
+            }
+            return Err(cleanup);
+        }
+        result
+    }
+}
+
 impl Module {
     pub(super) async fn call_value(
         &self,
@@ -25,12 +80,12 @@ impl Module {
         &self,
         name: &Name,
         op: SignalOp,
-        values: Vec<Value>,
+        args: &[Expr],
         env: &Env,
     ) -> Eval<Value> {
-        use Value::Int;
         Ok(match op {
             SignalOp::Connect => {
+                let handler = self.event_handler(&args[0], env).await?;
                 let mut signals = self.signal_handlers.borrow_mut();
                 let sig = signals.entry(name.text.clone()).or_default();
                 let id = sig
@@ -39,17 +94,37 @@ impl Module {
                     .filter(|n| *n <= MAX_INT)
                     .ok_or_else(|| error("R0001", name.span, "signal connection IDs exhausted"))?;
                 sig.next_id = id;
-                sig.handlers.insert(id, values.into_iter().next().unwrap());
-                Int(id)
-            }
-            SignalOp::Disconnect => {
-                let Int(id) = values[0] else { unreachable!() };
-                if let Some(sig) = self.signal_handlers.borrow_mut().get_mut(&name.text) {
-                    sig.handlers.remove(&id);
-                }
-                Value::Unit
+                drop(signals);
+                let lifetime = if let Some(capture) = args.get(1) {
+                    let Value::ChannelToken(token) = self.eval(capture, env).await? else {
+                        unreachable!()
+                    };
+                    Some(token.0)
+                } else {
+                    None
+                };
+                self.signal_handlers
+                    .borrow_mut()
+                    .get_mut(&name.text)
+                    .unwrap()
+                    .handlers
+                    .insert(
+                        id,
+                        Rc::new(Registration {
+                            handler: RefCell::new(Some(handler)),
+                            entered: Cell::new(0),
+                            connected: Cell::new(true),
+                            lifetime: RefCell::new(lifetime),
+                        }),
+                    );
+                Value::ChannelToken(channel::Token(Scope::signal_connection(
+                    name.text.clone(),
+                    id,
+                    self.identity.clone(),
+                )))
             }
             SignalOp::Emit => {
+                let values = self.eval_args(args, env).await?;
                 let ids: Vec<_> = {
                     let mut signals = self.signal_handlers.borrow_mut();
                     let Some(signal) = signals.get_mut(&name.text) else {
@@ -68,7 +143,7 @@ impl Module {
                         .get(&id)
                         .cloned();
                     if let Some(handler) = handler {
-                        self.call_value(handler, &values, env).await?;
+                        handler.deliver(self, &values, env).await?;
                     }
                 }
                 Value::Unit
@@ -87,5 +162,73 @@ impl Drop for Emission<'_> {
             .get_mut(self.1)
             .unwrap()
             .firing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::players::Handler;
+
+    #[test]
+    fn nested_disconnect_keeps_an_entered_callback_and_skips_a_queued_one() {
+        for deferred in [false, true] {
+            for fault in [false, true] {
+                for panic_body in [false, true] {
+                    let module =
+                        crate::compile(include_str!("../../tests/fixtures/installer/lifetime.pr"))
+                            .unwrap();
+                    let state = module.run("state", &[]).unwrap();
+                    let a = module
+                        .run(
+                            if fault { "install_fault" } else { "install_a" },
+                            &[state.clone(), Value::Bool(panic_body)],
+                        )
+                        .unwrap();
+                    let b = module.run("install_b", &[]).unwrap();
+                    let bridge = module.run("install_bridge", &[]).unwrap();
+                    let pending = module.signal_handlers.borrow()["first"].handlers[&1].clone();
+                    let hook = module.signal_handlers.borrow()["bridge"].handlers[&1].clone();
+                    let observed = state.clone();
+                    hook.handler
+                        .replace(Some(Handler::Host(Rc::new(move |module, args| {
+                            assert_eq!(args, &[Value::Int(7)]);
+                            module.run("stop", std::slice::from_ref(&a))?;
+                            assert_eq!(
+                                module.run("read", std::slice::from_ref(&observed))?,
+                                Value::Int(1)
+                            );
+                            assert_eq!(
+                                module.resource_counts().values().next().unwrap().released,
+                                0
+                            );
+                            Ok(())
+                        }))));
+                    let env = Env::default();
+                    let deliver = || {
+                        env.task
+                            .run(&module, pending.deliver(&module, &[Value::Int(7)], &env))
+                            .map_err(Exit::diagnostic)
+                    };
+                    let result = if deferred {
+                        deliver()
+                    } else {
+                        module.run("fire", &[]).map(|_| ())
+                    };
+                    assert_eq!(result.is_err(), fault || panic_body);
+                    if fault && panic_body {
+                        assert_eq!(result.unwrap_err().attached.len(), 1);
+                    }
+                    deliver().unwrap();
+                    module.run("fire", &[]).unwrap();
+                    assert_eq!(module.run("read", &[state]).unwrap(), Value::Int(11));
+                    let counts = module.resource_counts();
+                    assert_eq!(counts.values().next().unwrap().released, 1);
+                    assert!(pending.handler.borrow().is_none());
+                    module.run("stop", &[b]).unwrap();
+                    module.run("stop", &[bridge]).unwrap();
+                }
+            }
+        }
     }
 }

@@ -135,13 +135,12 @@ fn bool_results_do_not_hide_unsupported_numeric_semantics() {
     ",
     )
     .unwrap();
-    for name in ["wrapped", "floating"] {
-        assert!(matches!(
-            verify(&m, name, Contract::default()),
-            Outcome::Unknown(_)
-        ));
-    }
     assert!(matches!(
+        verify(&m, "wrapped", Contract::default()),
+        Outcome::Unknown(_)
+    ));
+    assert_eq!(verify(&m, "floating", Contract::default()), Outcome::Proved);
+    assert_eq!(
         verify(
             &m,
             "id",
@@ -150,8 +149,8 @@ fn bool_results_do_not_hide_unsupported_numeric_semantics() {
                 ensures: &["float_post"]
             }
         ),
-        Outcome::Unknown(_)
-    ));
+        Outcome::Proved
+    );
 }
 
 #[test]
@@ -179,4 +178,58 @@ fn evaluation_debit_contract_catches_exact_balance_mutation() {
     assert!(
         matches!(check(mutant), Outcome::Refuted{args,function,..} if args[0] == args[1] && function == "debit_result")
     );
+}
+
+#[test]
+fn sine_replay_checks_vacuity_and_genuine_failures() {
+    let source = "
+        fn impossible(x:number)->bool { sin(0.0) == 1.0 }
+        fn identity(x:number)->number { x }
+        fn wrong()->bool { assert sin(0.0) > 0.0 true }
+        fn unsupported(x:number,result:number)->bool { let u:u32 = 1 u == 1 }
+    ";
+    let module = compile(source).unwrap();
+    let pre = Contract {
+        requires: &["impossible"],
+        ensures: &[],
+    };
+    assert!(
+        matches!(verify(&module, "identity", pre), Outcome::Unknown(reason)
+        if reason.contains("precondition witness"))
+    );
+    assert!(
+        matches!(verify(&module, "wrong", Contract::default()), Outcome::Refuted {reason, ..}
+        if reason.contains("R0002"))
+    );
+    let post = Contract {
+        requires: &[],
+        ensures: &["unsupported"],
+    };
+    assert!(
+        matches!(verify(&module, "identity", post), Outcome::Unknown(reason)
+        if reason.contains("U32"))
+    );
+}
+
+#[test]
+fn rounding_and_path_guarded_overflow() {
+    let source = "
+        fn rounded(x:number)->number { x + 1.0 }
+        fn tie(x:number)->bool { x == 9007199254740992.0 }
+        fn grew(x:number,result:number)->bool { result > x }
+        fn guard(x:number)->bool { x != 1.7976931348623157e308 || -x < 0.0 }
+        fn dead(x:number)->number { if x != x { x * x } else { x } }
+    ";
+    let module = compile(source).unwrap();
+    let contract = Contract {
+        requires: &["tie"],
+        ensures: &["grew"],
+    };
+    assert!(
+        matches!(verify(&module, "rounded", contract), Outcome::Refuted {args, ..}
+        if args == [Value::Number(9007199254740992.0)])
+    );
+    for name in ["guard", "dead"] {
+        assert_eq!(verify(&module, name, Contract::default()), Outcome::Proved);
+    }
 }

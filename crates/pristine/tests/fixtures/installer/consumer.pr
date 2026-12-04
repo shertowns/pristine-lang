@@ -1,17 +1,24 @@
 use provider::emit;
-use provider::disconnect;
+use provider::install;
+use provider::stop;
 use middle::forward;
 use middle::invoke;
 use middle::object;
 
 pub fn entry() -> int uses writes, io(datastore) {
+    let (seen, log) = channel<int>()
+    let direct = install()
     let a = forward()()
     let b = invoke(forward())
     let c = object().install()
-    emit(42)
-    disconnect(a)
-    disconnect(b)
-    disconnect(c)
-    emit(0)
-    a + b + c
+    emit(42, seen)
+    stop(direct)
+    dispose(a)
+    dispose(b)
+    stop(c)
+    emit(0, seen)
+    let deliveries = log.finish()
+    var count = 0
+    for value in deliveries { count = count + value }
+    count
 }

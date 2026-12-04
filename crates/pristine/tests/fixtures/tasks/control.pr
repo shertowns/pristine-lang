@@ -96,22 +96,21 @@ pub fn propagated_unwind() -> Result<int, bool> uses yields {
     Ok(value)
 }
 
-// Connection IDs make scheduling and post-panic cleanup observable.
-signal observed: fn() in no_yield;
-fn noop() in no_yield {}
-pub fn tick() -> int uses writes { observed.connect(noop) }
+pub fn counter() -> atom<int> uses writes { atom(0) }
+fn tick(count: atom<int>) uses writes { count.update(|n| n + 1) }
+pub fn total(count: atom<int>) -> int uses reads { count.get() }
 
-pub fn drain_after_panic() uses writes, yields {
+pub fn drain_after_panic(count: atom<int>) uses writes, yields {
     let owner = TaskScope.new()
     spawn(owner) {
-        defer { tick(); }
+        defer { tick(count); }
         let nested = TaskScope.new()
-        spawn(nested) { tick(); }
+        spawn(nested) { tick(count); }
         join(nested)
         assert 40 == 41
     }
     spawn(owner) { assert 42 == 43 }
-    spawn(owner) { tick(); }
+    spawn(owner) { tick(count); }
     join(owner)
 }
 
@@ -125,14 +124,14 @@ pub fn sealed_submission() uses yields {
     join(owner)
 }
 
-pub fn unwind_started_worker() uses writes, yields {
+pub fn unwind_started_worker(count: atom<int>) uses writes, yields {
     let owner = TaskScope.new()
     spawn(owner) {
-        defer { tick(); }
+        defer { tick(count); }
         let nested = TaskScope.new()
-        spawn(nested) { tick(); }
+        spawn(nested) { tick(count); }
         join(nested)
-        tick();
+        tick(count);
     }
     let turn = TaskScope.new()
     spawn(turn) { assert false }

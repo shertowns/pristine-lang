@@ -789,6 +789,43 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 			end
 			return true
 		end,
+        subscribe = function(register: (any) -> Step, callback: any, lifetime: any?): Step
+            local connected, running = true, 0
+            local function release()
+                if not connected and running == 0 then
+                    callback = nil
+                    local owner = lifetime
+                    lifetime = nil
+                    if owner then owner.close() end
+                end
+            end
+            local function invoke(...: any)
+                if not connected then return end
+                running += 1
+                local args = table.pack(...)
+                protected(function() return callback(table.unpack(args, 1, args.n)) end, function()
+                    running -= 1
+                    release()
+                end)
+            end
+            local ok, remove = pcall(register, invoke)
+            if not ok then
+                connected = false
+                protected(function() error(remove, 0) end, release)
+            end
+            return function()
+                if connected then
+                    connected = false
+                    protected(remove :: any, release)
+                end
+            end
+        end,
+        connection = function(disconnect: Step)
+            return owned(function(handle)
+                handle.own(disconnect)
+                return handle.move()
+            end, nil, "connection")
+        end,
 		valid = function(handle: any, kind: number | string) return kinds[handle] == kind end,
 		group = function(race: boolean, works: {Work<any>}) return group(enqueue, stepElections, race, works) end,
 		captureWork = captureWork,

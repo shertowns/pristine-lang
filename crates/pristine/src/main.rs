@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+mod guarantee_cli;
+
 const HELP: &str = "pristine resolve PROJECT [--offline]
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write
@@ -13,10 +15,12 @@ pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT --rojo FILE.project.json
 pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
+pristine guarantees FILE_OR_PROJECT [--json]
+pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--backend reference|lune] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--backend reference|lune] [--optimize 0|1|2]
 
 run and test default to the reference interpreter. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
@@ -49,18 +53,40 @@ fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
         return diagnostic_json(input, &d).to_string();
     }
     let (path, line, col) = diagnostic_location(input, &d);
-    format!(
+    let mut message = format!(
         "{}:{line}:{col}: {}: {} (bytes {}..{})",
         path.display(),
         d.code,
         d.message,
         d.span.start,
         d.span.end
-    )
+    );
+    if d.code == "V0001" {
+        for other in d.attached {
+            message.push('\n');
+            message.push_str(&diagnostic(input, other, false));
+        }
+    }
+    message
+}
+
+fn model_json(value: &pristine::Value) -> serde_json::Value {
+    match value {
+        pristine::Value::Bool(b) => (*b).into(),
+        pristine::Value::Int(i) => (*i).into(),
+        pristine::Value::Number(x) => (*x).into(),
+        pristine::Value::Aggregate(record) => record.fields().iter()
+            .map(|(name, field)| (name.clone(), model_json(field)))
+            .collect::<serde_json::Map<_,_>>().into(),
+        _ => unreachable!("unsupported solver model value"),
+    }
 }
 
 fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
     let mut row = diagnostic_json(path, &report.diagnostic);
+    if !report.normal_return_assumptions.is_empty() {
+        row["normal_return_assumptions"] = serde_json::json!(report.normal_return_assumptions);
+    }
     row["function"] = report.function.into();
     row["status"] = report.status.into();
     if report.status == "refuted" {
@@ -68,14 +94,7 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
             report
                 .model
                 .into_iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        pristine::Value::Bool(b) => b.into(),
-                        pristine::Value::Int(i) => i.into(),
-                        _ => unreachable!("only int and bool solver inputs"),
-                    };
-                    (name, value)
-                })
+                .map(|(name, value)| (name, model_json(&value)))
                 .collect(),
         );
     }
@@ -124,6 +143,9 @@ fn execute() -> std::result::Result<(), String> {
         println!("{HELP}");
         return Ok(());
     }
+    if matches!(command.as_str(), "guarantees" | "guarantee-diff") {
+        return guarantee_cli::run(command == "guarantee-diff", args);
+    }
     if command == "bindings" {
         return pristine::bindings::cli(args.collect());
     }
@@ -146,6 +168,7 @@ fn execute() -> std::result::Result<(), String> {
     }
     let path = PathBuf::from(args.next().ok_or(HELP)?);
     let mut json = false;
+    let mut seed = None;
     let mut backend = None;
     let mut optimize = None;
     let mut copy_report = false;
@@ -156,6 +179,9 @@ fn execute() -> std::result::Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" if matches!(command.as_str(), "check" | "verify" | "check-report") && !json => json = true,
+            "--seed" if command == "test" && seed.is_none() => {
+                seed = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seed requires an unsigned 64-bit integer")?);
+            }
             "--backend" if matches!(command.as_str(), "run" | "test") && backend.is_none() => {
                 let b = args.next().ok_or("missing backend")?;
                 if !matches!(b.as_str(), "lune" | "reference") {
@@ -287,14 +313,18 @@ fn execute() -> std::result::Result<(), String> {
             }
         }
         "test" => {
-            if use_lune {
-                lune(
-                    &m.emit(EmitTarget::Tests, optimize).map_err(diag)?,
-                    optimize,
-                )?;
+            let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
+            let backend = if use_lune { "lune" } else { "reference" };
+            let result = if use_lune {
+                lune(&m.emit(EmitTarget::SeededTests(seed), optimize).map_err(diag)?, optimize)
             } else {
-                m.run_tests().map_err(diag)?;
-            }
+                m.run_tests_with_seed(seed).map_err(diag)
+            };
+            result.map_err(|e| {
+                let input = path.to_string_lossy().replace('\'', "'\\''");
+                let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
+                format!("{e}\nReplay: pristine test '{input}' --backend {backend} --seed {seed}{level}")
+            })?;
             println!("{} tests passed", m.test_count());
         }
         "run" => {

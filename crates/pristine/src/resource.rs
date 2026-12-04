@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerKind {
     Scope,
+    Connection,
     Task(u16),
     Token {
         module: usize,
@@ -22,6 +23,7 @@ impl OwnerKind {
 
     pub(crate) fn contract(self) -> EffectContract {
         let effects: Effects = match self {
+            Self::Connection => [Effect::Writes].into(),
             Self::Scope => [Effect::Reads, Effect::Writes].into(),
             Self::Task(mask) | Self::Token { effects: mask, .. } => Effect::ALL
                 .into_iter()
@@ -49,6 +51,7 @@ impl OwnerKind {
 
     pub(crate) fn abi_tag(self) -> String {
         match self {
+            Self::Connection => "'connection'".into(),
             Self::Scope => "-1".into(),
             Self::Token {
                 module,

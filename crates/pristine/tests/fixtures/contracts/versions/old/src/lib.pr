@@ -1,0 +1,6 @@
+pub fn restrict(x: int) -> int requires x >= 0 { x }
+pub fn weaken(x: int) -> int requires x >= 0 ensures result == x { x }
+pub fn equivalent(x: int) -> int requires x >= 0 ensures result >= 0 { x }
+pub fn opaque_change(x: int) -> int requires x >= 0 ensures result >= 0 { x }
+pub fn remove(x: int) -> int requires x >= 0 ensures result >= 0 ensures result == x { x }
+pub fn previously_admitted(x: int) -> int requires x >= 0 ensures result >= 0 { x }

@@ -1,0 +1,4 @@
+pub fn double(x: number) -> number
+    requires x == 1.7976931348623157e308
+    ensures result >= x
+{ x + x }

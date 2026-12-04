@@ -8,18 +8,15 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
     end
 
     local function subscribe(event: string, owner: any, handler: (EngineHandle) -> any): true
-        local active = true
-        local connection = service()[event]:Connect(function(raw: any)
-            if active and typeof(raw) == nativeType and raw.ClassName == "Player" then
+        local disconnect = task_state.subscribe(function(invoke: any)
+            local connection = service()[event]:Connect(invoke)
+            return function() connection:Disconnect() end
+        end, function(raw: any)
+            if typeof(raw) == nativeType and raw.ClassName == "Player" then
                 handler(assert(wrap(raw)))
             end
-        end)
-        owner.own(function()
-            if active then
-                active = false
-                connection:Disconnect()
-            end
-        end)
+        end, nil)
+        owner.own(disconnect)
         return true
     end
 
@@ -42,8 +39,8 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
             model.Name = text(name)
             return true
         end,
-        playerAdded = function(owner, handler) return subscribe("PlayerAdded", owner, handler) end,
-        playerRemoving = function(owner, handler) return subscribe("PlayerRemoving", owner, handler) end,
+        playerAdded = function(owner, handler): true return subscribe("PlayerAdded", owner, handler) end,
+        playerRemoving = function(owner, handler): true return subscribe("PlayerRemoving", owner, handler) end,
         getPlayers = function(): {EngineHandle}
             local result = {}
             for _, raw in service():GetPlayers() do

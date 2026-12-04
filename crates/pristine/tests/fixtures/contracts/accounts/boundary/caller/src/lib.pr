@@ -1,0 +1,15 @@
+use ledger::Wallet;
+use ledger::debit;
+use ledger::open_account;
+
+pub fn purchase(account: inout Wallet, price: int) -> int
+    ensures result >= 0
+{
+    debit(inout account, price)
+}
+
+test "purchase through verified boundary" {
+    var account = open_account()
+    let remaining = purchase(inout account, 10)
+    assert remaining == 90
+}

@@ -1,0 +1,31 @@
+// The host bridge calls stop on A when B asks to disconnect it.
+signal first: fn(int) uses reads, writes in no_yield;
+signal second: fn(int) uses writes in no_yield;
+signal bridge: fn(int) uses writes in no_yield;
+
+resource Capture { deinit {} }
+resource Fault { deinit { assert false } }
+pub fn state() -> atom<int> uses writes { atom(0) }
+pub fn read(state: atom<int>) -> int uses reads { state.get() }
+fn entered(state: atom<int>, n: int, panic_body: bool) uses reads, writes in no_yield {
+    state.update(|v| v + 1)
+    second.emit(n)
+    assert state.get() == 1
+    state.update(|v| v + 10)
+    assert !panic_body
+}
+pub fn install_a(state: atom<int>, panic_body: bool) -> Connection uses writes {
+    let capture = Capture.new()
+    first.connect(|n| { entered(state, n, panic_body) }, capture)
+}
+pub fn install_fault(state: atom<int>, panic_body: bool) -> Connection uses writes {
+    let capture = Fault.new()
+    first.connect(|n| { entered(state, n, panic_body) }, capture)
+}
+pub fn install_b() -> Connection uses writes {
+    second.connect(|n| { assert n == 7 bridge.emit(n) })
+}
+fn native_hook(n: int) in no_yield {}
+pub fn install_bridge() -> Connection uses writes { bridge.connect(native_hook) }
+pub fn stop(connection: Connection) uses writes { dispose(connection) }
+pub fn fire() uses reads, writes { first.emit(7) }

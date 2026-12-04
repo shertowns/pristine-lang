@@ -1,0 +1,4 @@
+pub fn scaled(x: number) -> number
+    requires x == 5e-324
+    ensures result > 0.0
+{ x * 0.5 }

@@ -1,0 +1,21 @@
+pub type Health = number where 0 <= self && self <= 1000
+pub enum Hit { Kill, Blocked, Damage(amount: number where self > 0) }
+pub record Fighter { hp: Health, armor: number where 0 <= self && self <= 1 }
+
+pub fn apply(f: Fighter, dmg: number where self > 0) -> (Fighter, Hit)
+    ensures result.0.hp <= f.hp
+{
+    let taken = dmg * (1 - f.armor)
+    if taken >= f.hp { (Fighter { hp: 0, ..f }, Hit.Kill) }
+    else { if taken == 0 { (f, Hit.Blocked) } else { (Fighter { hp: f.hp - taken, ..f }, Hit.Damage(taken)) } }
+}
+
+test "full armor, partial armor, and lethal damage" {
+    let armored = Fighter { hp: 10, armor: 1 }
+    let blocked = apply(armored, 5)
+    assert blocked.0 == armored && blocked.1 == Hit.Blocked
+    let wounded = apply(Fighter { armor: 0.5, ..armored }, 6)
+    assert wounded.0.hp == 7 && wounded.0.armor == 0.5 && wounded.1 == Hit.Damage(3)
+    let killed = apply(Fighter { armor: 0, ..armored }, 10)
+    assert killed.0.hp == 0 && killed.1 == Hit.Kill
+}

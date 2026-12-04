@@ -69,17 +69,17 @@ fn rejection(path: &Path, source: &str, token: &str, code: &str, why: &str) {
     assert_eq!(d["span"]["end"], at + token.len(), "{d}");
 }
 #[test]
-fn installer_runs_on_three_dispatch_routes_and_delivers_after_registration() {
+fn installer_delivers_once_per_registration_on_every_dispatch_route() {
     let dir = fixture();
     let path = dir.path();
     for backend in ["reference", "lune"] {
         assert_eq!(
             success(cli(path, "run", &["entry", "--backend", backend])),
-            "6\n"
+            "4\n"
         );
     }
     luau_analyze::check("installer", &success(cli(path, "emit", &[])));
-    let source = "use provider::make; use provider::emit; pub fn probe() uses writes, io(datastore) {let id = make()() emit(0)}";
+    let source = "use provider::make; use provider::emit; pub fn probe() uses writes, io(datastore) {let (tx,rx)=channel<int>() let id = make()() emit(0,tx) dispose(id) let unused=rx.finish()}";
     root(path, source, "'writes','datastore'");
     for backend in ["reference", "lune"] {
         let out = cli(path, "run", &["probe", "--backend", backend]);
@@ -102,6 +102,7 @@ fn copying_and_forwarding_preserve_authority_without_charging_it() {
         "<function>\n"
     );
     for (imports, expr) in [
+        ("use provider::install;", "install()"),
         ("use middle::forward;", "forward()()"),
         (
             "use middle::invoke; use middle::forward;",
@@ -109,7 +110,7 @@ fn copying_and_forwarding_preserve_authority_without_charging_it() {
         ),
         ("use middle::object;", "object().install()"),
     ] {
-        let source = format!("{imports} pub fn entry()->int uses writes {{{expr}}}");
+        let source = format!("{imports} pub fn entry()->Connection uses writes {{{expr}}}");
         root(path, &source, "'writes'");
         rejection(
             path,
@@ -124,12 +125,12 @@ fn copying_and_forwarding_preserve_authority_without_charging_it() {
 fn narrowing_callable_assignment_generic_bound_and_trait_slot_fails() {
     let dir = fixture();
     let path = dir.path();
-    let prefix = "use provider::make; type Narrow=fn()->int uses writes; ";
+    let prefix = "use provider::make; type Narrow=fn()->Connection uses writes; ";
     for (program, token) in [
         ("pub fn bad()->Narrow {make()}", "make()"),
-        ("fn harmless()->int uses writes {0} pub fn bad()->Narrow {var f:Narrow=harmless f=make() f}", "make()"),
-        ("trait Bad {fn install()->int uses writes;} pub fn bad()->dyn Bad {impl Bad {install=make()}}", "make()"),
-        ("fn invoke<F:Narrow>(f:F)->int uses writes {f()} pub fn bad()->int uses writes {invoke(make())}", "make()"),
+        ("pub fn bad(f0:Narrow)->Narrow {var f:Narrow=f0 f=make() f}", "make()"),
+        ("trait Bad {fn install()->Connection uses writes;} pub fn bad()->dyn Bad {impl Bad {install=make()}}", "make()"),
+        ("fn invoke<F:Narrow>(f:F)->Connection uses writes {f()} pub fn bad()->Connection uses writes {invoke(make())}", "make()"),
     ] {
         let source = format!("{prefix}{program}");
         root(path,&source,"'writes','datastore'");
@@ -142,7 +143,7 @@ fn ordinary_events_and_indirect_calls_enforce_context() {
     let path = dir.path();
     for (source, token, code, why) in [
         ("signal event:fn() uses yields;","event","E0225","signal requires a no_yield callback returning unit"),
-        ("signal event:fn() uses reads in no_yield; fn cb() uses reads {} pub fn link()->int uses writes {event.connect(cb)}","cb","E0224","callable lacks no_yield context guarantee"),
+        ("signal event:fn() uses reads in no_yield; fn cb() uses reads {} pub fn link()->Connection uses writes {event.connect(cb)}","cb","E0224","callable lacks no_yield context guarantee"),
         ("type Wait=fn()->int uses awaits; fn wait()->int uses awaits {1} pub fn plain()->int {let f:Wait=wait f()}","f()","E0222","call requires undeclared effect 'awaits'"),
         ("fn wait()->int uses awaits {1} pub fn plain()->int {wait()}","wait()","E0222","call requires undeclared effect 'awaits'"),
     ] {
@@ -155,15 +156,18 @@ fn ordinary_events_and_indirect_calls_enforce_context() {
 fn luau_rejects_untrusted_functions_and_underprivileged_slots() {
     let dir = fixture();
     let path = dir.path();
-    let source = "use provider::Installer; use provider::make; type Narrow=fn()->int uses writes; pub fn factory()->Installer {make()} pub fn wide(f:Installer)->int uses writes {f()} pub fn narrow(f:Narrow)->int uses writes {f()} pub fn generic<F:Installer>(f:F)->int uses writes {f()}";
+    let source = "use provider::Installer; use provider::make; type Narrow=fn()->Connection uses writes; pub fn factory()->Installer {make()} pub fn wide(f:Installer)->Connection uses writes {f()} pub fn narrow(f:Narrow)->Connection uses writes {f()} pub fn generic<F:Installer>(f:F)->Connection uses writes {f()}";
     root(path, source, "'writes','datastore'");
     let api = success(cli(path, "emit", &[]));
     luau_analyze::check("callable-boundary", &api);
     fs::write(path.join("api.luau"), api).unwrap();
+    fs::write(path.join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(path.join("drive.luau"), r#"
 local api = require('./api')
+api["$setTaskHost"](require("./tasks").host(function() error("unexpected wait") end))
 local installer = api.factory()
-assert(api.wide(installer) == 1 and api.generic(installer) == 2)
+api.wide(installer).close()
+api.generic(installer).close()
 for _, target in {api.wide, api.generic} do
     for _, fake in {function() error("executed fake") end, {invoke = function() error("executed fake") end}} do
         local ok, err = pcall(target, fake)
@@ -187,7 +191,7 @@ assert(not ok and string.find(tostring(err), 'invalid callable', 1, true))
 fn local_forward_references_use_the_completed_summary_and_check_declared_ceiling() {
     let dir = fixture();
     let path = dir.path();
-    let source = "use provider::make; fn hidden()->int uses writes {make()()} pub fn install()->int uses writes authority() {hidden()}";
+    let source = "use provider::make; fn hidden()->Connection uses writes {make()()} pub fn install()->Connection uses writes authority() {hidden()}";
     root(path, source, "'writes','datastore'");
     rejection(
         path,
@@ -207,7 +211,7 @@ fn local_forward_references_use_the_completed_summary_and_check_declared_ceiling
 
 #[test]
 fn recursive_signal_failure_releases_the_active_emission() {
-    let source = "signal event:fn() uses writes in no_yield; fn again() uses writes in no_yield {event.emit()} pub fn register()->int uses writes {event.connect(again)} pub fn emit() uses writes {event.emit()} pub fn disconnect(id:int) uses writes {event.disconnect(id)}";
+    let source = "signal event:fn() uses writes in no_yield; fn again() uses writes in no_yield {event.emit()} pub fn register()->Connection uses writes {event.connect(again)} pub fn emit() uses writes {event.emit()} pub fn disconnect(id:Connection) uses writes {dispose(id)}";
     let module = pristine::compile(source).unwrap();
     let id = module.run("register", &[]).unwrap();
     assert_eq!(module.run("emit", &[]).unwrap_err().code, "R0005");
@@ -220,7 +224,8 @@ fn recursive_signal_failure_releases_the_active_emission() {
         module.emit(pristine::EmitTarget::Module, None).unwrap(),
     )
     .unwrap();
-    fs::write(dir.path().join("test.luau"), "local api = require('./api')\nlocal id = api.register()\nlocal ok, err = pcall(api.emit)\nassert(not ok and string.find(tostring(err), 'R0005', 1, true))\napi.disconnect(id)\napi.emit()").unwrap();
+    fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
+    fs::write(dir.path().join("test.luau"), "local api = require('./api')\napi[\"$setTaskHost\"](require(\"./tasks\").host(function() error(\"unexpected wait\") end))\nlocal id = api.register()\nlocal ok, err = pcall(api.emit)\nassert(not ok and string.find(tostring(err), 'R0005', 1, true))\napi.disconnect(id)\napi.emit()").unwrap();
     let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     success(
         Command::new(lune)
@@ -260,4 +265,37 @@ fn verified_preconditions_still_run_on_a_returned_function_value() {
             "{out:?}"
         );
     }
+}
+
+#[test]
+fn rejects_unowned_and_integer_connections_at_the_operation() {
+    let dir = fixture();
+    let prefix = "signal event:fn() in no_yield; fn cb() in no_yield {} ";
+    for (body, token, code, message) in [
+        ("event.connect(cb);", "event.connect(cb)", "E0232", "resource value requires a consuming operation"),
+        ("let unused = event.connect(cb)", "unused", "E0232", "resource must be consumed"),
+        ("let c: int = event.connect(cb)", "event.connect(cb)", "E0201", "expected Int, found Owner(Connection)"),
+        ("let c = event.connect(cb) dispose(c) dispose(c)", "c", "E0230", "resource already consumed"),
+        ("event.disconnect(1);", "disconnect", "E0225", "unknown signal operation"),
+    ] {
+        let source = format!("{prefix}pub fn bad() uses writes {{{body}}}");
+        root(dir.path(), &source, "'writes'");
+        rejection(dir.path(), &source, token, code, message);
+    }
+    let control = format!("{prefix}pub fn good() uses reads, writes {{let s=Scope.new() let c=event.connect(cb) s.own(c) dispose(s)}}");
+    root(dir.path(), &control, "'reads','writes'");
+    success(cli(dir.path(), "check", &[]));
+}
+
+#[test]
+fn entered_handler_outlives_disconnection_on_both_delivery_schedules() {
+    let module = pristine::compile(include_str!("fixtures/installer/lifetime.pr")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
+    let api = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    luau_analyze::check("connection-lifetime", &api);
+    fs::write(dir.path().join("api.luau"), api).unwrap();
+    fs::write(dir.path().join("drive.luau"), include_str!("fixtures/installer/lifetime.luau")).unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    success(Command::new(lune).current_dir(dir.path()).args(["run", "drive.luau"]).output().unwrap());
 }

@@ -1,0 +1,2 @@
+record Packet { data: int }
+property "fields" (packet: Packet) { assert packet.data == packet.data }

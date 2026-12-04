@@ -1,0 +1,16 @@
+record Account { coins: int }
+pub fn debit(buyer: inout Account, bystander: inout Account, price: int) -> int
+    requires 0 <= price && price <= buyer.coins
+    ensures buyer.coins == old(buyer.coins) - price
+    ensures bystander.coins == old(bystander.coins)
+{
+    buyer.coins = buyer.coins - price;
+    buyer.coins
+}
+
+test "observe write-back" {
+    var buyer = Account { coins: 100 }
+    var bystander = Account { coins: 80 }
+    let balance = debit(inout buyer, inout bystander, 10)
+    assert balance == 90 && buyer.coins == 90 && bystander.coins == 80
+}

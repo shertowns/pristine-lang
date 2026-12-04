@@ -19,7 +19,8 @@ impl Parser<'_> {
         self.list(end, |p| {
             let n = p.name()?;
             p.expect(":")?;
-            Ok((n, p.ty()?))
+            let ty = p.ty()?;
+            Ok((n, p.inline_refinement(ty)?))
         })
     }
     pub(super) fn declaration(&mut self) -> Result<Declaration> {

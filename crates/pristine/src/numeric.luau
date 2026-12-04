@@ -14,6 +14,11 @@ function numeric.finite(x: number): number?
     return nil
 end
 
+--@helper refine
+function numeric.refine(x: number, lower: number, upper: number): number?
+    return if lower <= x and x <= upper then x else nil
+end
+
 --@helper number_add finite
 function numeric.number_add(a: number, b: number): number?
     return numeric.finite(a + b)

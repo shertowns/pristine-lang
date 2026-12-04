@@ -80,7 +80,9 @@ fn as_object(f: Installer) -> dyn Install { impl Install { install = f } }
 
 A bounded generic call charges its static bound. `as_object(f).install()` dispatches through the checked method slot. This subset supports single-method trait objects backed by concrete by-value functions. Callable parameters at exported Luau entry points accept compiler-issued values with compatible signatures.
 
-A package-private `signal changed: fn(int) uses io(datastore) in no_yield;` declares a synchronous event. `changed.connect(handler)` writes the registration and returns an integer connection ID. The registering function incurs the handler's authority. `changed.emit(value)` calls the connected handlers in registration order and charges the declared callback bound. New handlers join the next emission. Synchronous recursive emission of an active signal raises `R0005`. Disconnecting an ID before its turn skips that handler. Under the current lifetime rule, a connection lasts until `changed.disconnect(id)` or until its module instance is discarded. IDs are local to the signal. The installer fixture models a DataStore-authorized callback with a deterministic assertion. A native DataStore adapter is a separate binding.
+A package-private `signal changed: fn(int) uses io(datastore) in no_yield;` declares a synchronous event. `changed.connect(handler)` returns an affine `Connection` and charges the handler's latent authority. Bind the result and consume it with `dispose(c)`, `scope.own(c)`, or `app.own(c)`. Installers can return `Connection` through direct, generic, and trait calls. Migrate integer subscription parameters to consuming `Connection` parameters and replace `changed.disconnect(id)` with `dispose(c)`. Return a local connection by name or return the installer call directly. The caller takes over cleanup. A CLI entry or automatically invoked place `start` must consume any connection it acquires.
+
+`changed.emit(value)` invokes live handlers in registration order and charges the event's invocation and authority bounds. New registrations participate in the next emission. Synchronous recursive emission of the same active signal raises `R0005`. For single-argument events, `changed.connect(|value| { ... }, guard)` moves an optional local resource into the registration. The callback can capture immutable copyable bindings. The guard's synchronous cleanup may use `writes`. Disposing the connection prevents queued callbacks from starting. Any entered callback retains its captures until the last invocation exits, including on panic. Native Players registrations use the same delivery rule and accept a scope directly.
 
 ### Mutable records and inout
 
@@ -171,9 +173,46 @@ pub fn ratio(a: int, b: int) -> number {
 | `u32` | 0 through 4,294,967,295 | `+`, `-` and `*` wrap modulo 2³². |
 | `i32` | −2,147,483,648 through 2,147,483,647 | `+`, `-` and `*` wrap as signed two’s-complement values. |
 
-Unary minus follows the operand type. Each literal must fit its inferred type before arithmetic starts. Two typed operands must agree for arithmetic, equality and ordering. Calls and returns also require matching types. For example, an `int` binding cannot be passed to a `number` parameter, while the literal `2` can.
+Unary minus follows the operand type. Each literal must fit its inferred type before arithmetic starts. Dimensionless arithmetic requires compatible numeric operands. Calls and returns also require matching types. For example, an `int` binding cannot be passed to a `number` parameter, while the literal `2` can.
 
-A divisor must be a nonzero literal or an immutable binding guarded by a comparison with zero, as in `ratio`. The checker also follows the opposite branch of `b == 0` and short-circuit conditions such as `b != 0 && a / b > 1`. An unguarded divisor is a compile error (`E0207`). Runtime division checks the denominator and the finiteness of the quotient.
+A divisor must be a nonzero literal, have a checked interval excluding zero, or be an immutable binding guarded by a comparison with zero, as in `ratio`. The checker also follows the opposite branch of `b == 0` and short-circuit conditions such as `b != 0 && a / b > 1`. An unguarded divisor is a compile error (`E0207`). Runtime division checks the denominator and the finiteness of the quotient.
+
+### Bounded numbers and units
+
+```pristine
+pub type Health = number where 0 <= self && self <= 1000
+type TravelTime = number<s>
+type Distance = number<studs>
+type Speed = number<studs / s>
+
+pub fn read_health(x: number) -> Health uses fails { Health[x] }
+pub fn distance(v: Speed, elapsed: TravelTime) -> Distance { v * elapsed }
+```
+
+A bounded alias accepts a finite decimal endpoint on each side of `self`.
+Use `<` or `<=` independently at each end. Endpoints and comparisons use
+binary64. For example, `0 < self` excludes both signed zeros and includes
+the smallest positive subnormal. Empty intervals and out-of-range literals
+are compile errors. A checked cast evaluates its argument once and fails
+through the ordinary failure context. For example, `Health[x] ?? 0` yields
+zero for an out-of-range finite input.
+
+Arithmetic on a bounded number yields the base numeric type. Use a cast
+to re-establish bounds on a computed value. The compiler checks refined
+scalar arguments at public and callable entries, and checks declared
+scalar results of reviewed native functions as soon as they return.
+Reviewed native code runs in the linked server Luau build.
+
+The five base units are `studs`, `s`, `rad`, `px`, and `scale`. Unit
+expressions accept products and quotients evaluated left to right, including
+reciprocal units such as `number<1 / s>`. Addition,
+subtraction, equality, and ordering require equal dimensions. Multiplication
+adds exponents and division subtracts them. Complete cancellation produces
+`number`. A contextual literal can initialize a measured value, as in
+`let d: Distance = 3.5`. A scalar factor such as `2` in `d * 2` is
+dimensionless. Public type aliases retain their normalized dimensions across
+packages and callable signatures. Luau represents each quantity as a finite
+number, so native interfaces specify units through their reviewed signatures.
 
 ### Failure contexts
 
@@ -229,7 +268,7 @@ The place target supports these source forms. The ordinary source checker verifi
 - A server crate can call `game.bind_to_close(|| { ... })` with `writes`. The source result is `Result<(), ()>` with `Err` indicating that registration has sealed. The handler may yield or await. Its calls charge latent authority to the registering function and must fit the crate capability manifest.
 - `finished.await()` produces an exhaustive match with `Done(value)`, `Cancelled`, and `Panicked(panic)`. A task returning a concrete, copyable `T` produces `Completion<T>`. A statement-only body produces `Completion<()>`. Resource owners, including owners nested in records or options, cannot be task results. Copies observe the same settled outcome on every await. Observing `Panicked` leaves the failure for the owner’s join or close. Helpers, including generic callable helpers, declare `uses awaits`. Calls from a spawned task are rejected. The panic payload is opaque in source.
 
-An immediate app admission match in the endpoint's declaring block can move a receiver or a oneshot sender into the task. For example, `match detach(app) { run_sessions(rx) } { Ok(_) => (), Err(work) => dispose(work) }` transfers `rx` at work construction. Its separate copyable sender remains available to setup and callbacks. The task must consume the captured endpoint on its normal path. Rejection, cancellation before entry and panic all release any remaining captured handles through the same work disposer. Both submission forms enforce the same restrictions through a copied AppScope. Receivers of close-only payloads, mutable places and captured TaskScope owners are rejected. Dropping an unsent oneshot sender is synchronous regardless of its payload type. Sending a resource still requires its cleanup effects. The reference interpreter has no realm host. Standalone execution of realm operations, arbitrary escaping closures and owning signal connection IDs through `app` remain outside this place target.
+An immediate app admission match in the endpoint's declaring block can move a receiver or a oneshot sender into the task. For example, `match detach(app) { run_sessions(rx) } { Ok(_) => (), Err(work) => dispose(work) }` transfers `rx` at work construction. Its separate copyable sender remains available to setup and callbacks. The task must consume the captured endpoint on its normal path. Rejection, cancellation before entry and panic all release any remaining captured handles through the same work disposer. Both submission forms enforce the same restrictions through a copied AppScope. Receivers of close-only payloads, mutable places and captured TaskScope owners are rejected. Dropping an unsent oneshot sender is synchronous regardless of its payload type. Sending a resource still requires its cleanup effects. The reference interpreter has no realm host. Realm operations require a linked place. Inline event handlers are supported in callback position.
 
 For a local `TaskScope`, `let handle = tasks.spawner()` borrows the open owner long enough to obtain a copyable handle. A helper can take or return `Spawner`, or `Spawner<reads, writes>` for a scope with that cleanup bound. The bound travels with every copy and must match the helper signature. As with owned tasks, the checker charges submitted work and its cleanup at the submission site. Both the reference interpreter and emitted Luau accept an immediate admission match using `spawn(handle) { ... }` or `detach(handle) { ... }`. The successful arm receives a completion for the work body’s result. The `Err(work)` arm must call `dispose(work)` immediately. A handle remains usable after the owner leaves its block and returns rejected work once join or close starts.
 
@@ -422,3 +461,34 @@ join. The reference interpreter continues to evaluate checked arithmetic.
 Library users can call `Module::emit_with_check_report(target, optimize)` to
 receive the generated source and its `Vec<release_checks::CheckSite>` in
 one pass. In-memory compilation leaves the optional file path empty.
+
+### Binary64 contract verification
+
+`pristine verify FILE --json` checks finite `number` inputs, measured numbers and interval aliases with Z3's IEEE-754 binary64 theory. Addition, subtraction, multiplication and division round to nearest with ties to even. Every reached arithmetic result must remain finite. Comparisons follow IEEE rules for signed zero. Direct interval constructors in `if let` and `??` select the success or fallback path using their inclusive representable endpoints.
+
+A refutation includes the input model and the failing source span. The verifier decodes the solver's 64-bit input patterns and replays them in the reference interpreter. For example, the smallest positive subnormal, `5e-324`, multiplied by `0.5` rounds to zero. [Numeric fixtures](../crates/pristine/tests/fixtures/contracts/binary64)
+
+Pure functions can accept plain records with scalar leaves and return records, nominal enum constructors and tuples. The verifier follows immutable bindings, record updates, projections and conditional returns. A computed number used in a refined constructor field must satisfy the field interval on every path reaching that constructor. An explicit interval cast in a failure context can instead take its fallback path. For finite operand intervals, the verifier can bound a binary64 product by its rounded corner products. A refutation must still replay in the reference interpreter. In the fighting example, full armor yields zero damage, and the diagnostic points to `Hit.Damage(taken)` with `f.hp` and `f.armor` in the input model. Returning `Hit.Blocked` for zero damage proves the control. [Fighting fixtures](../crates/pristine/tests/fixtures/contracts/aggregate)
+
+Source `sin(x)` uses Rust's binary64 sine during replay and `math.sin` in emitted Luau. Its solver model is a deterministic function bounded by −1 and 1. If a candidate counterexample fails replay, the verifier excludes that input and abstract-output combination and tries up to two further models. A restricted search can produce a replayed refutation or an inconclusive outcome. For `sin(0.0) == 0.0`, it reports `unknown`. A package with `verify = true` rejects unknowns, timeouts and refutations. Signed native implementations remain a separate trust boundary and receive no numeric proof from their signature.
+
+## Public guarantee summaries and version comparisons
+
+`pristine guarantees FILE_OR_PROJECT` lists the root crate’s exported functions, their declared signatures, invocation effects, context, effective authority, preconditions and normal-return obligations. Use `--json` to save a versioned snapshot. The examples below work from the repository root.
+
+```sh
+versions=crates/pristine/tests/fixtures/contracts/versions
+pristine guarantees "$versions/old" --json > old-public.json
+pristine guarantee-diff old-public.json "$versions/new"
+pristine guarantee-diff "$versions/old" "$versions/new" --json
+```
+
+Each side of `guarantee-diff OLD NEW` accepts a source file, project directory or saved `.json` snapshot. Project inputs use normal package resolution and compilation, including native review and mandatory verification. A successful comparison exits zero even when it reports an incompatibility. Consumers can inspect `compatibility` by function name. Invalid inputs and unknown snapshot formats fail the command.
+
+Each clause carries its normalized source text, evidence and half-open byte span. Project files use logical paths through dependency aliases. For example, `ledger/src/lib.pr` identifies the package reached through the root’s `ledger` dependency. Positions appear in snapshots and are ignored by the diff. The JSON also includes resolved parameter and return types, including referenced record fields and refinement bounds. Checked-entry preconditions apply at function entry. Verified postconditions use the proof accepted during package compilation. A conditional proof names the callee and the exact clauses its wrapper checks on normal return from a direct verified call. Compiling that dependency as the root can therefore show advisory declarations for its ordinary export. An unverified declaration by itself supplies no execution evidence. The compiler currently emits no development-only assertion for ordinary advisory `requires` or `ensures` clauses.
+
+The summary also lists elided release integer checks with their entry, guard or checked-precondition premises. The separate `trusted_native` section names reviewed native bindings in the resolved graph and records each reviewed Luau module’s path and pinned SHA-256, together with a fingerprint of the linked native code. This inventory does not imply that each export calls every listed binding.
+
+For changed linear `int` and `bool` clauses, the diff checks two implications using Z3. Every previously admitted input must satisfy the new preconditions. For those inputs, every typed normal return satisfying the new postconditions must satisfy the old ones. Arithmetic uses the language’s checked integer range and short-circuit evaluation. A reported witness is replayed against the clauses. A postcondition witness includes a hypothetical result permitted by the new contract. Termination and the actual result of a particular implementation are separate questions.
+
+In the fixture, `restrict` rejects the formerly admitted input zero, `weaken` allows a return unequal to its input, and `equivalent` changes the integer lower bound from `result >= 0` to `result > -1`. The diff proves the last change compatible. Nonlinear products of variables, floating-point, mutable record contracts, opaque calls, changed callable interfaces, and solver timeouts can yield `unestablished`. A changed evidence source is reported even when the declaration is identical. The comparisons cover function contracts, not package-wide binary compatibility, native behavior, or Stage 4 publication counts.

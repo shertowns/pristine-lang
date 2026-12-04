@@ -1,0 +1,5 @@
+type Health = number where 0 <= self && self <= 1000
+type Hp = Health
+type Wide = fn(number)->Hp
+fn bounded(h:Hp)->Hp { h }
+fn expose()->fn(Hp)->Hp { bounded }

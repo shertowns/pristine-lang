@@ -1,0 +1,39 @@
+use physics::Health;
+use verified::checked;
+use physics::Positive;
+use physics::Length;
+use physics::Time;
+use physics::Speed;
+use physics::distance;
+use physics::speed;
+use physics::callback;
+
+type Frequency = number<1 / s>
+fn frequency(t:Time)->Frequency { if t != 0 { 1/t } else { 0 } }
+
+type Equivalent = number<s * studs / s / s>
+pub fn bounded(x:Health)->Health { x }
+pub fn cast(x:number)->Health { Health[x] ?? 1000 }
+pub fn positive(x:number)->bool { if let h = Positive[x] { h > 0 } else { false } }
+pub fn verified_handler()->fn(Health)->Health { checked }
+pub fn handler()->fn(Health)->Health { callback() }
+fn identity<T>(x:T)->T { x }
+fn recover(x:number)->Health uses fails { Health[x] }
+fn ratio(x:Positive)->number { x / x }
+pub fn velocity(x:Length, t:Time)->Speed { if t != 0 { identity(x / t) } else { 0 } }
+fn scaled(v:Equivalent, scale:number)->Speed { v * scale }
+fn traveled(x:Length, t:Time)->Length { distance(scaled(speed(x,t),2),t) }
+test "package quantities" {
+    assert frequency(4)==0.25
+    assert velocity(6, 2)==3
+    assert (recover[123] ?? 0)==123 && (recover[1001] ?? 0)==0
+    assert (recover[0] ?? 9)==0
+    assert ratio(5e-324)==1
+    assert traveled(3.5, 2)==7
+    assert traveled(3.5, 0)==0
+    assert bounded(1000)==1000 && bounded(-0.0)==0
+    assert cast(1001)==1000 && cast(5e-324)==5e-324
+    assert !positive(-0.0) && !positive(0) && positive(5e-324)
+    assert verified_handler()(125)==125
+    assert handler()(900.25)==900.25
+}

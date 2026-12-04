@@ -408,6 +408,7 @@ for _, laterLeft in {false,true} do
     release()
     w.flush(1)
     assert(coroutine.status(shutdown)=="dead" and w.store.inspect("7").token==nil)
+    if game then w.api.stop_game(game) end
     assert(w.store.inspect("7").profile==(if game then 42 else 41))
     local report=w.host.shutdownReports[1]
     assert(#w.host.shutdownReports==1 and report==w.warnings[1])

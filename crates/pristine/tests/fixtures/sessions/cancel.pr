@@ -28,8 +28,8 @@ fn earn_progress(p: Player, profile: atom<Option<int>>) uses reads, writes in no
     let next = match profile.get() { Some(n) => n + 1, None => 0 }
     profile.set(Some(next))
 }
-pub fn observe_game() -> int uses writes { profile_loaded.connect(earn_progress) }
-pub fn stop_game(subscription: int) uses writes { profile_loaded.disconnect(subscription) }
+pub fn observe_game() -> Connection uses writes { profile_loaded.connect(earn_progress) }
+pub fn stop_game(subscription: Connection) uses writes { dispose(subscription) }
 pub fn release_then_observe(user:int) -> bool uses writes, yields, io(datastore) {
     let (owner, incoming) = oneshot<Lease>()
     let acquired = acquire(user, owner)

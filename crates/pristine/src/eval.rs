@@ -1,5 +1,5 @@
 #[path = "eval/callable.rs"]
-mod callables;
+pub(crate) mod callables;
 pub(crate) mod players;
 mod scheduler;
 mod shared;
@@ -46,6 +46,10 @@ pub struct Aggregate {
     ty: Type,
     tag: Option<String>,
     fields: Vec<(String, Value)>,
+}
+impl Aggregate {
+    pub(super) fn name(&self) -> &str { &self.name }
+    pub fn fields(&self) -> &[(String, Value)] { &self.fields }
 }
 impl PartialEq for Aggregate {
     fn eq(&self, other: &Self) -> bool {
@@ -245,6 +249,7 @@ impl Value {
     fn valid(&self, ty: Type, module: &Module) -> bool {
         match (self, ty) {
             (Self::SourceTask(v), ty) => v.valid(module, ty),
+            (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => token.0.valid_connection(&module.identity),
             (Self::ChannelToken(token),Type::Nominal(_))=>token.0.valid_record(ty,&module.identity),
             (Self::Sender(sender),_)=>sender.ty==ty && Arc::ptr_eq(&sender.module,&module.identity),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
@@ -265,7 +270,8 @@ impl Value {
                 v.ty == ty && Arc::ptr_eq(&module.identity, &v.module)
             }
             (Self::Int(n), Type::Int) => (-MAX_INT..=MAX_INT).contains(n),
-            (Self::Number(n), Type::Number) => n.is_finite(),
+            (Self::Number(n), Type::Refined(bounds)) => bounds.contains(*n),
+            (Self::Number(n), Type::Number | Type::Measured(_)) => n.is_finite(),
             (Self::String(_), Type::String)
             | (Self::Bool(_), Type::Bool)
             | (Self::I32(_), Type::I32)
@@ -282,7 +288,7 @@ impl Value {
             let (s, end) = strings::literal(arg, 0).ok()?;
             return (end == arg.len()).then_some(Self::String(s));
         }
-        if ty == Type::Number {
+        if ty.dimension().is_some() {
             return arg.parse().ok().and_then(numeric::finite).map(Self::Number);
         }
         if ty == Type::Bool {
@@ -360,6 +366,8 @@ impl Value {
 // Block scopes share existing places. New bindings remain local to the clone.
 #[derive(Clone, Default)]
 struct Env {
+    checked_caller: bool,
+    replaying: bool,
     incoming: Vec<Scope>,
     channels: HashMap<String, channel::Channel>,
     drained: HashMap<String, Vec<Value>>,
@@ -421,6 +429,8 @@ impl Env {
     }
     fn callee(&self) -> Self {
         Self {
+            checked_caller: self.checked_caller,
+            replaying: self.replaying,
             task: self.task.clone(),
             incoming: Vec::new(),
             scopes: HashMap::new(),
@@ -428,6 +438,13 @@ impl Env {
             channels: HashMap::new(), drained: HashMap::new(),
             source: None,
         }
+    }
+    fn capture_entries(&self, f: &Function) -> HashMap<String, Value> {
+        f.snapshots
+            .iter()
+            .enumerate()
+            .map(|(index, place)| (format!("$old{index}"), self.slot(place).read()))
+            .collect()
     }
     fn slot(&self, place: &Place) -> Slot {
         let mut slot = self.slots[&place.root.text].clone();
@@ -490,7 +507,20 @@ impl Module {
         self.tests.len()
     }
     pub fn run_tests(&self) -> Result<()> {
+        self.run_tests_with_seed(property::DEFAULT_PROPERTY_SEED)
+    }
+    pub fn run_tests_with_seed(&self, seed: u64) -> Result<()> {
         for t in &self.tests {
+            if let Some(params) = &t.params {
+                property::Cases::new(self, params, seed).check(self, t, seed, |args| {
+                    let mut env: Env = params.iter().zip(args)
+                        .map(|((n, _), v)| (n.text.clone(), v)).collect();
+                    env.source.clone_from(&t.source);
+                    env.task.clone().run(self, self.eval_block(&t.body, env))
+                        .map(|_| ()).map_err(|exit| exit.diagnostic().at(&t.source))
+                })?;
+                continue;
+            }
             let env = Env {
                 source: t.source.clone(),
                 ..Env::default()
@@ -554,8 +584,16 @@ impl Module {
         Some(self.variant_value(ty, tag, Some(self.parse_argument(payload, inner)?)))
     }
 
+    pub(super) fn check_cli_result(&self, f: &Function) -> Result<()> {
+        if f.result == Type::Owner(OwnerKind::Connection) || self.is_owned_record(f.result) {
+            return Err(error("E0301", f.name.span, "command entry must consume its owned result").at(&f.source));
+        }
+        Ok(())
+    }
+
     pub fn parse_args(&self, name: &str, args: &[String]) -> Result<Vec<Value>> {
         let f = self.function(name, args.len())?;
+        self.check_cli_result(f)?;
         f.params
             .iter()
             .zip(args)
@@ -609,10 +647,49 @@ impl Module {
             .run(self, self.call_env(f, env))
             .map_err(Exit::diagnostic)
     }
+    pub(super) fn replay_call(
+        &self,
+        f: &Function,
+        args: &[Value],
+    ) -> Result<(Value, HashMap<String, Value>)> {
+        let mut env: Env = f
+            .params
+            .iter()
+            .zip(args)
+            .map(|((n, _), v)| (n.text.clone(), v.clone()))
+            .collect();
+        env.replaying = true;
+        let mut post = env.capture_entries(f);
+        let result = env
+            .task
+            .clone()
+            .run(self, self.call_env(f, env.clone()))
+            .map_err(Exit::diagnostic)?;
+        for (n, _) in &f.params {
+            post.insert(n.text.clone(), env.slots[&n.text].read());
+        }
+        post.insert("result".into(), result.clone());
+        Ok((result, post))
+    }
+    pub(super) fn model_record(&self, decl: &Declaration, fields: Vec<(String, Value)>) -> Value {
+        Value::Aggregate(Arc::new(Aggregate {
+            module: self.identity.clone(),
+            name: decl.name.text.clone(),
+            ty: decl.id,
+            tag: None,
+            fields,
+        }))
+    }
     async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
         env.source.clone_from(&f.source);
         if f.native { return Err(error("E0240", f.name.span, "reviewed native call requires linked Luau").at(&f.source).into()); }
         for (name, ty) in &f.params {
+            if *ty == Type::Owner(OwnerKind::Connection) && !env.scopes.contains_key(&name.text) {
+                let Value::ChannelToken(token) = env.slots[&name.text].read() else { unreachable!() };
+                let owner = token.0.move_handle();
+                env.incoming.push(owner.clone());
+                env.scopes.insert(name.text.clone(), owner);
+            }
             if matches!(ty,Type::Nominal(_)) {
                 if let Value::ChannelToken(token)=env.slots[&name.text].read() {
                     let owner=token.0.move_handle();
@@ -641,13 +718,36 @@ impl Module {
                 }
             }
         }
-        match self.eval_block(&f.body, env).await {
+        let mut post = (env.checked_caller && f.checked_return).then(|| env.clone());
+        env.checked_caller = f.checked_entry;
+        if let Some(post) = &mut post {
+            for (name, value) in env.capture_entries(f) {
+                post.insert(name, value);
+            }
+        }
+        let result = match self.eval_block(&f.body, env).await {
             Ok(value) => Ok(value.unwrap_or(Value::Unit)),
             Err(Exit::Propagate(payload)) => Ok(self.variant_value(f.result, "Err", Some(payload))),
             Err(Exit::Diagnostic(d)) => Err(d.at(&f.source).into()),
             Err(Exit::Failure(d)) => Err(Exit::Failure(d.at(&f.source))),
             Err(e @ (Exit::Cancelled | Exit::Loop(_))) => Err(e),
+        }?;
+        if let Some(mut post) = post {
+            post.insert("result".into(), result.clone());
+            for clause in &f.ensures {
+                if self
+                    .eval(clause, &post)
+                    .await
+                    .map_err(|e| e.diagnostic().at(&f.source))?
+                    != Value::Bool(true)
+                {
+                    return Err(error("R0006", clause.span, "postcondition false")
+                        .at(&f.source)
+                        .into());
+                }
+            }
         }
+        Ok(result)
     }
     async fn map_key(
         &self,
@@ -700,7 +800,13 @@ impl Module {
             match stmt {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let v = self.eval(e, env).await?;
-                    env.insert(n.text.clone(), v);
+                    if e.ty == Some(Type::Owner(OwnerKind::Connection)) {
+                        let Value::ChannelToken(token) = v else { unreachable!() };
+                        env.scopes.insert(n.text.clone(), token.0.clone());
+                        actions.owners.push(token.0);
+                    } else {
+                        env.insert(n.text.clone(), v);
+                    }
                 }
                 Statement::UnpackRecord(_, fields, source) => {
                     let Value::ChannelToken(record) = env.slots[&source.text].read() else {
@@ -1083,8 +1189,7 @@ impl Module {
                 self.call_value(target, &values, env).await?
             }
             ExprKind::Signal(name, op, _, args) => {
-                let values = self.eval_args(args, env).await?;
-                self.signal(name, *op, values, env).await?
+                self.signal(name, *op, args, env).await?
             }
             ExprKind::ExtractOption(base) => {
                 let Value::Aggregate(v) = self.eval(base, env).await? else {
@@ -1145,7 +1250,7 @@ impl Module {
             }
             ExprKind::Int(n) => match e.ty.unwrap() {
                 Type::Int => Int(*n),
-                Type::Number => Value::Number(*n as f64),
+                Type::Number | Type::Measured(_) | Type::Refined(_) => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
                 Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
@@ -1158,6 +1263,13 @@ impl Module {
                     unreachable!()
                 }
             },
+            ExprKind::ConstructionBound(bounds, field, arg) => {
+                let v = self.eval(arg, env).await?.as_number();
+                if !bounds.contains(v) {
+                    return Err(error("R0002", e.span, format!("constructor field {field} outside refinement interval")).into());
+                }
+                Value::Number(v)
+            }
             ExprKind::Construct(t, v, args, base) => Value::Aggregate(Arc::new(Aggregate {
                 module: self.identity.clone(),
                 name: if let Type::Nominal(id) = t {
@@ -1213,6 +1325,7 @@ impl Module {
                 }
                 self.eval_block(&arm.body, scope).await?.unwrap()
             }
+            ExprKind::Sin(x) => Value::Number(self.eval(x, env).await?.as_number().sin()),
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
@@ -1255,7 +1368,7 @@ impl Module {
                 completion.observe(self, e.ty.unwrap(), &env.task).await
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
-            ExprKind::PlayerHandler(..) => unreachable!("checked only as a Player event handler"),
+            ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
             ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) =>
                 self.register_player_handler(*op, args, env, e.span).await?,
             ExprKind::Engine(op, args) => {
@@ -1273,9 +1386,9 @@ impl Module {
             }
             ExprKind::Primitive(op, args) => {
                 let args = self.eval_args(args, env).await?;
-                Int(op.apply(&args).ok_or_else(|| {
+                op.apply(&args).ok_or_else(|| {
                     Exit::Failure(error(failure::FAILED, e.span, "operation failed"))
-                })?)
+                })?
             }
             ExprKind::Call(n, args) | ExprKind::Bracket(n, args) => {
                 let f = self
@@ -1296,7 +1409,21 @@ impl Module {
                     };
                     frame.slots.insert(param.text.clone(), slot);
                 }
-                self.call_env(f, frame).await?
+                self.call_env(f, frame).await.map_err(|exit| {
+                    if !(env.replaying && env.checked_caller && f.checked_return) {
+                        return exit;
+                    }
+                    // This proof uses only the callee's normal, release-checked return.
+                    // A fault while evaluating the arguments above still belongs to the caller.
+                    let cause = exit.diagnostic();
+                    let origin = cause.source.as_ref().map(|s| s.path.display().to_string());
+                    let message = format!(
+                        "dependency returned no checked result ({} at {} bytes {}..{}): {}",
+                        cause.code, origin.as_deref().unwrap_or(&n.text), cause.span.start,
+                        cause.span.end, cause.message
+                    );
+                    Exit::Diagnostic(error("V0002", e.span, message).at(&env.source))
+                })?
             }
             ExprKind::If(c, a, b) => self
                 .eval_block(

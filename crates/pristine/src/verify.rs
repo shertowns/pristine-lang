@@ -4,9 +4,12 @@ use super::*;
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod accounts;
+mod aggregate;
+mod float;
 mod report;
 mod solver;
-pub use report::Report;
+pub use report::{Report, ReturnAssumption};
 
 #[derive(Clone, Copy, Default)]
 pub struct Contract<'a> {
@@ -24,6 +27,7 @@ pub enum Outcome {
         function: String,
         span: Span,
         reason: String,
+        also_false: Vec<Span>,
     },
     Unknown(String),
     Timeout,
@@ -53,6 +57,11 @@ fn sort(ty: Type) -> Check<&'static str> {
 // Its use is always accompanied by a separate, path-guarded obligation.
 #[derive(Default)]
 struct Encoding {
+    binary64: bool,
+    interval_products: bool,
+    product_zero_paths: Vec<String>,
+    intervals: HashMap<String, (f64,f64)>,
+    sin_terms: Vec<String>,
     script: String,
     symbols: usize,
     nodes: usize,
@@ -60,13 +69,21 @@ struct Encoding {
 }
 
 impl Encoding {
+    fn sort(&self, ty: Type) -> Check<&'static str> {
+        if self.binary64 && ty.dimension().is_some() {
+            Ok(float::SORT)
+        } else {
+            sort(ty)
+        }
+    }
+
     fn bind(&mut self, ty: Type, term: String) -> Check<String> {
         let name = format!("t{}", self.symbols);
         self.symbols += 1;
         writeln!(
             self.script,
             "(declare-const {name} {})\n(assert (= {name} {term}))",
-            sort(ty)?
+            self.sort(ty)?
         )
         .unwrap();
         Ok(name)
@@ -111,7 +128,12 @@ impl Encoding {
             return Err(unknown("scalar expression budget exceeded"));
         }
         let ty = e.ty.ok_or_else(|| unknown("expected checked expression"))?;
-        sort(ty)?;
+        self.sort(ty)?;
+        if self.binary64 {
+            if let Some(term) = float::expression(self, e, env, path)? {
+                return Ok(term);
+            }
+        }
         #[allow(unreachable_patterns)]
         let term = match &e.kind {
             ExprKind::Int(n) => {
@@ -127,6 +149,15 @@ impl Encoding {
                     .get(&n.text)
                     .cloned()
                     .ok_or_else(|| unknown("missing checked binding"))
+            }
+            ExprKind::Field(base, field) => {
+                let place = Place::from_expr(base).ok_or_else(|| unknown("unsupported projection"))?;
+                let mut key = place.root.text;
+                for n in place.fields { write!(key, ".{}", n.text).unwrap(); }
+                return env
+                    .get(&format!("{key}.{}", field.text))
+                    .cloned()
+                    .ok_or_else(|| unknown("unsupported record field"));
             }
             ExprKind::Call(n, _) => return Err(unknown(format!("unsupported call '{}'", n.text))),
             ExprKind::Not(x) => format!("(not {})", self.expr(x, env, path)?),
@@ -173,6 +204,9 @@ impl Encoding {
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
+        if f.native {
+            return Err(unknown("native implementation requires trusted semantics"));
+        }
         if f.effects.invocation.contains(&Effect::Fails) {
             return Err(unknown("unsupported failable function"));
         }
@@ -284,6 +318,9 @@ impl Predicate<'_> {
 }
 
 fn declared(module: &Module, f: &Function) -> Outcome {
+    if f.inout.contains(&true) {
+        return accounts::prove(module, f).unwrap_or_else(|o| o);
+    }
     let requires: Vec<_> = f.requires.iter().map(Predicate::Clause).collect();
     let ensures: Vec<_> = f.ensures.iter().map(Predicate::Clause).collect();
     prove(module, f, &requires, &ensures).unwrap_or_else(|o| o)
@@ -298,15 +335,29 @@ fn prove(
     if f.generic {
         return Err(unknown("generic functions require instantiation"));
     }
-    sort(f.result)?;
+    if f.inout.contains(&true) {
+        return Err(unknown("inout verification requires source clauses"));
+    }
+    if aggregate::applies(module, f) {
+        return aggregate::prove(module, f, requires, ensures);
+    }
+    let mut enc = Encoding {
+        binary64: true,
+        ..Encoding::default()
+    };
+    enc.sort(f.result)?;
     if f.params.len() > 64 || requires.len() + ensures.len() > 64 {
         return Err(unknown("scalar signature or clause budget exceeded"));
     }
-    let mut enc = Encoding::default();
     let mut args = Vec::new();
     let mut types = Vec::new();
     for (i, (_, ty)) in f.params.iter().enumerate() {
         let p = format!("p{i}");
+        if ty.dimension().is_some() {
+            args.push(float::parameter(&mut enc, &p, *ty));
+            types.push(*ty);
+            continue;
+        }
         writeln!(enc.script, "(declare-const {p} {})", sort(*ty)?).unwrap();
         if *ty == Type::Int {
             writeln!(enc.script, "(assert {})", range(&p)).unwrap();
@@ -319,6 +370,7 @@ fn prove(
         let v = pre.encode(&mut enc, f, &args, &admitted)?;
         admitted = enc.guard(&admitted, &v)?;
     }
+    let abstract_pre = !enc.sin_terms.is_empty();
     let result = enc.function(f, &args, &admitted)?;
     let mut post_args = args.clone();
     post_args.push(result);
@@ -331,12 +383,22 @@ fn prove(
     // panicking path preserves this disjunction: the earlier failure already
     // violates totality. Replay identifies the first actual failure.
     let violation = format!("(or false {})", enc.failures.join(" "));
-    if solver::sat(&enc.script, &violation)? {
-        let values = solver::model(&enc.script, &violation, &types)?;
-        return Ok(replay(module, f, requires, ensures, values));
+    if let Some(outcome) = float::counterexample(&mut enc, &violation, &types, |values| {
+        replay(module, f, requires, ensures, values)
+    })? {
+        return Ok(outcome);
     }
     if !solver::sat(&enc.script, &admitted)? {
         return Err(unknown("unsatisfiable preconditions"));
+    }
+    if abstract_pre {
+        let witness = solver::model(&enc.script, &admitted, &types)?;
+        if !requires
+            .iter()
+            .all(|p| matches!(p.evaluate(module, f, &witness), Ok(Value::Bool(true))))
+        {
+            return Err(unknown("abstract precondition witness did not reproduce"));
+        }
     }
     Ok(Outcome::Proved)
 }
@@ -349,6 +411,9 @@ fn replay(
     args: Vec<Value>,
 ) -> Outcome {
     let failed = |name: &str, d: Diagnostic| {
+        if d.code == "V0002" {
+            return unknown(d.message);
+        }
         if !matches!(d.code, "R0001" | "R0002" | "V0001") {
             return unknown(format!(
                 "counterexample replay failed: {} {}",
@@ -359,6 +424,7 @@ fn replay(
             args: args.clone(),
             function: name.into(),
             span: d.span,
+            also_false: Vec::new(),
             reason: format!("{} {}", d.code, d.message),
         }
     };
@@ -371,15 +437,35 @@ fn replay(
         }
     }
     let mut post_args = args.clone();
-    match module.invoke(f, &args) {
-        Ok(v) => post_args.push(v),
+    let post_env = match module.replay_call(f, &args) {
+        Ok((v, env)) => {
+            post_args.push(v);
+            env
+        }
         Err(d) => return failed(&f.name.text, d),
-    }
-    for post in ensures {
+    };
+    for (index, post) in ensures.iter().enumerate() {
         let (name, span) = post.location(f);
-        match post.evaluate(module, f, &post_args) {
+        let value = match post {
+            Predicate::Clause(e) => module.eval_clause(e, post_env.clone()),
+            _ => post.evaluate(module, f, &post_args),
+        };
+        match value {
             Ok(Value::Bool(false)) => {
-                return failed(name, error("V0001", span, "postcondition false"));
+                let mut outcome = failed(name, error("V0001", span, "postcondition false"));
+                if let Outcome::Refuted { also_false, .. } = &mut outcome {
+                    for later in &ensures[index + 1..] {
+                        if let Predicate::Clause(e) = later {
+                            if matches!(
+                                module.eval_clause(e, post_env.clone()),
+                                Ok(Value::Bool(false))
+                            ) {
+                                also_false.push(e.span);
+                            }
+                        }
+                    }
+                }
+                return outcome;
             }
             Ok(Value::Bool(true)) => (),
             Err(d) => return failed(name, d),
@@ -401,3 +487,5 @@ mod tests {
         );
     }
 }
+
+pub(crate) mod compatibility;

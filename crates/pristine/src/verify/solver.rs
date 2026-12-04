@@ -87,6 +87,17 @@ fn parse_model(out: &str, types: &[Type]) -> Check<Vec<Value>> {
         let value = match (ty, token) {
             (Type::Bool, "true") => Value::Bool(true),
             (Type::Bool, "false") => Value::Bool(false),
+            (ty, s) if ty.dimension().is_some() => {
+                let hex = s
+                    .strip_prefix("#x")
+                    .filter(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .ok_or_else(invalid)?;
+                let n = f64::from_bits(u64::from_str_radix(hex, 16).map_err(|_| invalid())?);
+                if !n.is_finite() || matches!(ty, Type::Refined(bounds) if !bounds.contains(n)) {
+                    return Err(invalid());
+                }
+                Value::Number(n)
+            }
             (Type::Int, s) => {
                 let negative = s == "(";
                 let digits = if negative {
@@ -135,6 +146,18 @@ mod tests {
             "sat\n(:reason-unknown \"\")\nunsat",
         ] {
             assert!(matches!(parse_status(out), Err(Outcome::Unknown(_))));
+        }
+    }
+
+    #[test]
+    fn fp_model_preserves_signed_zero_and_rejects_nonfinite_inputs() {
+        let script = "(declare-const p0 (_ BitVec 64))";
+        for bits in [0_u64, 1_u64 << 63, 1, f64::MAX.to_bits()] {
+            let model = model(script, &format!("(= p0 #x{bits:016x})"), &[Type::Number]).unwrap();
+            assert!(matches!(model[..], [Value::Number(x)] if x.to_bits() == bits));
+        }
+        for bad in ["#x7ff0000000000000", "#x7ff8000000000000", "#x001"] {
+            assert!(parse_model(&format!("sat ((p0 {bad}))"), &[Type::Number]).is_err());
         }
     }
 

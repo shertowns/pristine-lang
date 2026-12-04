@@ -25,7 +25,15 @@ pub(crate) struct Part<'a> {
     declarations: Vec<Range<usize>>,
 }
 
-impl Part<'_> {
+impl<'a> Part<'a> {
+    /// Lower the root export bodies for a contract report without building a place.
+    pub(crate) fn for_root_report(pkg: &'a packages::Package, declarations: Vec<Range<usize>>) -> Self {
+        Self {
+            source: pkg.directory.join("src/lib.pr"), root: true, realm: pkg.realm,
+            dev_blocked_wait_ms: None, name: &pkg.name, requires: Vec::new(), declarations,
+        }
+    }
+
     pub fn has_declaration(&self, id: Type) -> bool {
         matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
     }
@@ -317,6 +325,9 @@ pub fn build_with_diagnostics(
         .iter()
         .find(|f| f.public && f.name.text == "start")
     {
+        if start.result == Type::Owner(crate::OwnerKind::Connection) || module.is_owned_record(start.result) {
+            return Err(err("bootstrap start must consume its owned result".into()));
+        }
         if !start.params.is_empty()
             || start
                 .effects

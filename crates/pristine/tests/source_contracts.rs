@@ -55,14 +55,7 @@ fn debit_and_floating_cli_reports() {
         Value::Int(-1)
     );
     let path = fixture("floating.pr");
-    assert_eq!(
-        json_result("verify", &path, false),
-        json!([{
-            "code":"V0002","file":path,"function":"floating","status":"unknown",
-            "message":"floating: unknown: unsupported scalar type Number",
-            "span":{"start":7,"end":15,"line":1,"column":8}
-        }])
-    );
+    assert_eq!(json_result("verify", &path, true)[0]["status"], "proved");
 }
 
 #[test]
@@ -179,7 +172,7 @@ fn manifest_verifies_totality_and_enforces_preconditions() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("R0003: precondition false"));
     for (src, code) in [
         ("fn private(x:int)->int {x+1}", "V0001"),
-        ("fn private(x:number)->number {x}", "V0002"),
+        ("fn private(x:u32)->u32 {x}", "V0002"),
     ] {
         fs::write(&source, src).unwrap();
         let d = json_result("check", dir.path(), false);

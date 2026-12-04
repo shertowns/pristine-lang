@@ -225,6 +225,7 @@ impl Parser<'_> {
         let body = self.block()?;
         self.expect("}")?;
         Ok(Function {
+            signature_end: name.span.end,
             native: false, native_wait: false,
             deinit: !asynchronous,
             acquires: false,
@@ -243,7 +244,10 @@ impl Parser<'_> {
             ensures: vec![],
             result: Type::Unit,
             propagates: false,
+            guard_arguments: false,
             checked_entry: false,
+            checked_return: false,
+            snapshots: Vec::new(),
         })
     }
 

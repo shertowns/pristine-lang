@@ -1,3 +1,4 @@
+mod arithmetic;
 mod shared;
 mod records;
 mod owners;
@@ -29,8 +30,15 @@ enum Access {
     Write,
 }
 
+struct EntrySnapshots {
+    roots: HashSet<String>,
+    places: std::cell::RefCell<Vec<Place>>,
+}
+
 #[derive(Clone, Default)]
 struct Locals {
+    connection_result: bool,
+    post_snapshots: Option<std::rc::Rc<EntrySnapshots>>,
     // Only immutable direct copies of a locally allocated scope have a known origin.
     scope_origins: HashMap<String, usize>,
     forbidden_spawners: HashSet<String>,
@@ -196,6 +204,7 @@ impl Locals {
 
     fn known_nonzero(&self, e: &Expr) -> bool {
         literal_number(e).is_some_and(|x| x != 0.0)
+            || matches!(e.ty, Some(Type::Refined(bounds)) if !bounds.contains(0.0))
             || matches!(&e.kind, ExprKind::Name(n) if self.nonzero.contains(&n.text))
     }
 }
@@ -215,6 +224,7 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    address_taken: HashSet<String>,
     acquires: bool,
     realm: packages::Realm,
     bound: Option<Type>,
@@ -272,11 +282,14 @@ impl Checker {
         realm::check_init(f)?;
         if f.native { return native::check_signature(f, &self.applied,&self.declarations); }
         self.bound = f.bound;
-        if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) {
+        if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
             return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));
         }
         if self.owned_record(f.result) && (f.generic || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
             return Err(error("E0232",f.name.span,"owned record result requires unconditional concrete transfer"));
+        }
+        if f.result == Type::Owner(OwnerKind::Connection) && (!f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
+            return Err(error("E0232", f.name.span, "Connection result requires unconditional transfer"));
         }
         for (n,t) in &f.params {
             if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !self.owned_record(*t) && !(matches!(t,Type::Owner(_)) && !f.generic && f.params.len()==1 && f.result==Type::Unit) {
@@ -341,6 +354,11 @@ impl Checker {
                     "'result' is reserved in postconditions",
                 ));
             }
+            let snapshots = std::rc::Rc::new(EntrySnapshots {
+                roots: locals.places.keys().cloned().collect(),
+                places: Default::default(),
+            });
+            post.post_snapshots = Some(snapshots.clone());
             post.types.insert("result".into(), f.result);
             for clause in &mut f.ensures {
                 matches_type(
@@ -349,6 +367,7 @@ impl Checker {
                     clause.span,
                 )?;
             }
+            f.snapshots = snapshots.places.take();
         }
         if f.effects.invocation.contains(&Effect::Fails) {
             locals = locals.speculative();
@@ -359,6 +378,7 @@ impl Checker {
         }
         self.context = f.effects.clone();
         self.enclosing_result = Some(f.result);
+        locals.connection_result = f.result == Type::Owner(OwnerKind::Connection);
         let result = self.block(&mut f.body, locals, Some(f.result))?;
         let span = f.body.value.as_ref().map_or(f.body.span, |v| v.span);
         if result.is_none() && f.result != Type::Unit {
@@ -498,6 +518,7 @@ impl Checker {
 
     fn block_moves(&mut self, b: &mut Block, mut locals: Locals, hint: Option<Type>,
         inherited: &[Name], moved: &mut HashSet<String>) -> Result<Option<Type>> {
+        let connection_result = std::mem::take(&mut locals.connection_result);
         let can_defer = std::mem::take(&mut locals.task_defer);
         let arm_result = std::mem::take(&mut locals.arm_result);
         let mut owned = std::mem::take(&mut locals.incoming);
@@ -699,10 +720,15 @@ impl Checker {
                         e.ty = Some(ty);
                         ty
                     } else {
-                        self.expr(e, &locals, *annot)?
+                        if !mutable {self.connection_capture(e, &mut locals, &owned)?;}
+                        self.expr_result(e, &locals, *annot, !mutable)?
                     };
                     if let Some(expected) = annot {
                         matches_type(ty, *expected, e.span)?;
+                    }
+                    if ty == Type::Owner(OwnerKind::Connection) {
+                        self.acquire_owner(name, OwnerKind::Connection, None, &mut locals, &mut owned)?;
+                        continue;
                     }
                     bind(&mut locals, name, ty)?;
                     if !mutable && matches!(ty, Type::Realm(RealmType::Spawner(_))) {
@@ -766,7 +792,19 @@ impl Checker {
         let value = b
             .value
             .as_mut()
-            .map(|e| self.expr(e, &locals, hint))
+            .map(|e| {
+                if connection_result {
+                    self.connection_capture(e, &mut locals, &owned)?;
+                    if let ExprKind::Name(n) = &e.kind {
+                        if locals.owner_types.get(&n.text) == Some(&OwnerKind::Connection) {
+                            consume_owner(n, &owned, &mut locals)?;
+                            e.kind = ExprKind::MoveField(n.clone());
+                            e.ty = Some(Type::Owner(OwnerKind::Connection));
+                        }
+                    }
+                }
+                self.expr_result(e, &locals, hint, connection_result)
+            })
             .transpose()?;
         for owner in &channel_owners {
             if locals.shadows_capture(owner) { continue; }
@@ -841,7 +879,7 @@ impl Checker {
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
             ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
-            ExprKind::Realm(..) | ExprKind::PlayerHandler(..) | ExprKind::Engine(..)
+            ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
             | ExprKind::FunctionValue(..)
@@ -855,6 +893,7 @@ impl Checker {
                 Applied::Result(ok, _) => Some(ok),
                 _ => None,
             },
+            ExprKind::ConstructionBound(b, ..) => Some(Type::Refined(*b)),
             ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
             ExprKind::ExtractOption(base) => {
                 match Applied::of(self.anchor(base, locals)?, &self.applied)? {
@@ -869,9 +908,9 @@ impl Checker {
                 }
             }
             ExprKind::Int(_) => None,
-            ExprKind::Number(_) => Some(Type::Number),
+            ExprKind::Number(_) | ExprKind::Sin(_) => Some(Type::Number),
             ExprKind::Name(n) => locals.types.get(&n.text).copied(),
-            ExprKind::Primitive(..) => Some(Type::Int),
+            ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
                 match Applied::of(locals.types[&n.text], &self.applied)? {
                     Applied::Map(_, v) | Applied::Option(v) => Some(v),
@@ -890,12 +929,27 @@ impl Checker {
                 .functions
                 .get(&n.text)
                 .filter(|s| !s.generic)
-                .map(|s| s.result),
-            ExprKind::Neg(a) => self.anchor(a, locals),
-            ExprKind::Bin(Op::Add | Op::Sub | Op::Mul, a, b) => {
-                self.anchor(a, locals).or_else(|| self.anchor(b, locals))
+                .map(|s| s.result)
+                .or_else(|| (n.text == "sin" && !self.functions.contains_key("sin") && !locals.types.contains_key("sin")).then_some(Type::Number)),
+            ExprKind::Neg(a) => self.anchor(a, locals).map(Type::unrefined),
+            ExprKind::Bin(Op::Add | Op::Sub, a, b) => {
+                self.operand_anchor(a, b, locals).map(Type::unrefined)
             }
-            ExprKind::Bin(Op::Div, ..) => Some(Type::Number),
+            ExprKind::Bin(op @ (Op::Mul | Op::Div), a, b) => {
+                let left = self.anchor(a, locals);
+                let right = self.anchor(b, locals);
+                if matches!(left, Some(Type::Measured(_))) || matches!(right, Some(Type::Measured(_))) {
+                    let dimension = |ty: Option<Type>, operand: &Expr| {
+                        ty.and_then(Type::dimension).or_else(|| literal_number(operand).map(|_| [0; 5]))
+                    };
+                    quantity::combine(dimension(left, a)?, dimension(right, b)?, matches!(op, Op::Div), e.span)
+                        .ok().map(Type::from_dimension)
+                } else if matches!(op, Op::Div) {
+                    Some(Type::Number)
+                } else {
+                    left.or(right).map(Type::unrefined)
+                }
+            }
             ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => [a, b]
                 .iter()
                 .filter_map(|block| block.value.as_ref())
@@ -928,6 +982,54 @@ impl Checker {
         })
     }
     fn expr(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>) -> Result<Type> {
+        self.expr_result(e, locals, hint, false)
+    }
+
+    fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        if let ExprKind::Call(n, args) = &mut e.kind {
+            if n.text == "old"
+                && (locals.post_snapshots.is_some() || !self.functions.contains_key("old"))
+            {
+                let invalid = || {
+                    error(
+                        "E0241",
+                        e.span,
+                        "old requires a direct scalar field of an inout parameter in ensures",
+                    )
+                };
+                let snapshots = locals.post_snapshots.as_ref().ok_or_else(invalid)?;
+                let [arg] = args.as_mut_slice() else {
+                    return Err(invalid());
+                };
+                let place = Place::from_expr(arg).ok_or_else(invalid)?;
+                if place.fields.len() != 1 || !snapshots.roots.contains(&place.root.text) {
+                    return Err(invalid());
+                }
+                let ty = self.expr(arg, locals, None)?;
+                if !matches!(
+                    ty,
+                    Type::Int | Type::Bool | Type::Number | Type::String | Type::I32 | Type::U32
+                ) {
+                    return Err(invalid());
+                }
+                let mut captures = snapshots.places.borrow_mut();
+                let index = captures
+                    .iter()
+                    .position(|p| {
+                        p.root.text == place.root.text && p.fields[0].text == place.fields[0].text
+                    })
+                    .unwrap_or_else(|| {
+                        captures.push(place);
+                        captures.len() - 1
+                    });
+                e.kind = ExprKind::Name(Name {
+                    text: format!("$old{index}"),
+                    span: e.span,
+                });
+                e.ty = Some(ty);
+                return Ok(ty);
+            }
+        }
         if let ExprKind::Name(n) | ExprKind::Bracket(n, _) | ExprKind::Call(n, _) = &e.kind {
             if locals.forbidden_spawners.contains(&n.text) {
                 return Err(error("E0230", n.span, "task cannot capture its own spawner"));
@@ -965,6 +1067,11 @@ impl Checker {
                 return Err(error("E0230", n.span, "resource owner cannot be copied"));
             }
         }
+        if hint.is_some_and(|t| t.dimension().is_some()) && matches!(e.kind, ExprKind::Neg(_)) {
+            if let Some(value) = literal_number(e) {
+                e.kind = ExprKind::Number(value);
+            }
+        }
         if let ExprKind::Neg(a) = &e.kind {
             if let ExprKind::Int(n) = a.kind {
                 if hint != Some(Type::Number) {
@@ -979,6 +1086,16 @@ impl Checker {
         } else {
             None
         };
+        if let ExprKind::Call(name, args) = &mut e.kind {
+            if name.text == "sin" && explicit.is_none()
+                && !self.functions.contains_key("sin") && !locals.types.contains_key("sin")
+            {
+                if args.len() != 1 {
+                    return Err(error("E0205", e.span, "sin expects one number"));
+                }
+                e.kind = ExprKind::Sin(Box::new(args.pop().unwrap()));
+            }
+        }
         let bracket = matches!(e.kind, ExprKind::Bracket(..));
         if let ExprKind::Bracket(n, args) = &mut e.kind {
             if locals.failure_depth == 0 {
@@ -1080,6 +1197,11 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let mut ty = match &mut e.kind {
+            ExprKind::ConstructionBound(b, _, arg) => {
+                let actual = self.expr(arg, locals, Some(Type::Number))?;
+                matches_type(actual, Type::Number, arg.span)?;
+                Type::Refined(*b)
+            }
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => unreachable!(),
             ExprKind::LoopExit(_) => {
                 let outer = locals.receiver_outer.as_ref().ok_or_else(|| error("E0230",e.span,"loop exit requires a receiver loop"))?;
@@ -1091,7 +1213,7 @@ impl Checker {
             }
             ExprKind::Unit => Type::Unit,
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
-            ExprKind::PlayerHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
+            ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
             ExprKind::Sleep(seconds) => {
                 self.charge(&tasks::scope_contract(), locals, e.span)?;
                 if !matches!(self.expr(seconds, locals, None)?, Type::Number | Type::Int) {
@@ -1243,6 +1365,9 @@ impl Checker {
                 }
             }
             ExprKind::Primitive(op, args) => {
+                if locals.failure_depth == 0 {
+                    return Err(error("E0209", e.span, "failable operation requires a failure context"));
+                }
                 let (ty, count) = op.signature();
                 if args.len() != count {
                     return Err(error(
@@ -1254,7 +1379,7 @@ impl Checker {
                 for arg in args {
                     matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
                 }
-                Type::Int
+                op.result()
             }
             ExprKind::OptionBlock(body) => {
                 let payload = match hint.and_then(|t| Applied::of(t, &self.applied)) {
@@ -1286,8 +1411,11 @@ impl Checker {
             }
             ExprKind::Int(n) => {
                 let ty = hint
-                    .filter(|t| matches!(t, Type::Int | Type::Number | Type::I32 | Type::U32))
+                    .filter(|t| t.dimension().is_some() || matches!(t, Type::Int | Type::I32 | Type::U32))
                     .unwrap_or(Type::Int);
+                if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n as f64)) {
+                    return Err(error("E0101", e.span, "literal outside refinement interval"));
+                }
                 if (ty == Type::I32 && i32::try_from(*n).is_err())
                     || (ty == Type::U32 && u32::try_from(*n).is_err())
                 {
@@ -1316,7 +1444,7 @@ impl Checker {
                 .clone();
                 let mut seen = HashSet::new();
                 for (i, (field, arg)) in args.iter_mut().enumerate() {
-                    let ty = if let Some(n) = field {
+                    let (declared, ty) = if let Some(n) = field {
                         if !seen.insert(n.text.clone()) {
                             return Err(error("E0202", n.span, "duplicate field"));
                         }
@@ -1324,14 +1452,24 @@ impl Checker {
                             .iter()
                             .find(|f| f.0.text == n.text)
                             .ok_or_else(|| error("E0204", n.span, "unknown field"))?
-                            .1
                     } else {
                         fields
                             .get(i)
                             .ok_or_else(|| error("E0205", arg.span, "extra payload"))?
-                            .1
                     };
-                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                    let ty = *ty;
+                    let actual = self.expr(arg, locals, Some(ty))?;
+                    if let Type::Refined(bounds) = ty {
+                        if actual != ty && actual.unrefined() == Type::Number {
+                            let inner = std::mem::replace(&mut arg.kind, ExprKind::Unit);
+                            let operand = Expr { kind: inner, ty: Some(actual), span: arg.span };
+                            arg.kind = ExprKind::ConstructionBound(bounds, declared.text.clone(), Box::new(operand));
+                            arg.span = e.span;
+                            arg.ty = Some(ty);
+                            continue;
+                        }
+                    }
+                    matches_type(actual, ty, arg.span)?;
                 }
                 if let Some(b) = base {
                     matches_type(self.expr(b, locals, Some(*t))?, *t, b.span)?;
@@ -1398,7 +1536,17 @@ impl Checker {
                 }
                 result.ok_or_else(|| error("E0208", e.span, "empty match"))?
             }
-            ExprKind::Number(_) => Type::Number,
+            ExprKind::Sin(arg) => {
+                matches_type(self.expr(arg, locals, Some(Type::Number))?, Type::Number, arg.span)?;
+                Type::Number
+            }
+            ExprKind::Number(n) => {
+                let ty = hint.filter(|t| t.dimension().is_some()).unwrap_or(Type::Number);
+                if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n)) {
+                    return Err(error("E0101", e.span, "literal outside refinement interval"));
+                }
+                ty
+            }
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Name(n) => *locals
@@ -1464,53 +1612,16 @@ impl Checker {
             }
             ExprKind::Neg(a) => {
                 let ty = self.expr(a, locals, hint)?;
-                if !matches!(ty, Type::Int | Type::Number | Type::I32 | Type::U32) {
+                if ty.dimension().is_none() && !matches!(ty, Type::Int | Type::I32 | Type::U32) {
                     return Err(error("E0201", a.span, "expected numeric operand"));
                 }
-                ty
+                ty.unrefined()
             }
             ExprKind::Not(a) => {
                 matches_type(self.expr(a, locals, None)?, Type::Bool, a.span)?;
                 Type::Bool
             }
-            ExprKind::Bin(op, a, b) => {
-                let arithmetic = matches!(op, Op::Add | Op::Sub | Op::Mul);
-                let operand_hint = self
-                    .anchor(a, locals)
-                    .or_else(|| self.anchor(b, locals))
-                    .or(if arithmetic { hint } else { None });
-                let left = self.expr(a, locals, operand_hint)?;
-                let right_scope;
-                let right_locals = if matches!(op, Op::And | Op::Or) {
-                    right_scope = locals.guarded(a, matches!(op, Op::And));
-                    &right_scope
-                } else {
-                    locals
-                };
-                let right = self.expr(b, right_locals, Some(left))?;
-                matches_type(right, left, b.span)?;
-                match op {
-                    Op::And | Op::Or => {
-                        matches_type(left, Type::Bool, a.span)?;
-                        Type::Bool
-                    }
-                    Op::Eq | Op::Ne => Type::Bool,
-                    _ if !matches!(left, Type::Int | Type::Number | Type::I32 | Type::U32) => {
-                        return Err(error("E0201", a.span, "expected numeric operand"))
-                    }
-                    Op::Div => {
-                        if !matches!(left, Type::Int | Type::Number) {
-                            return Err(error("E0201", a.span, "division requires int or number"));
-                        }
-                        if !locals.known_nonzero(b) {
-                            return Err(error("E0207", b.span, "divisor requires a nonzero literal or a dominating comparison with zero"));
-                        }
-                        Type::Number
-                    }
-                    Op::Add | Op::Sub | Op::Mul => left,
-                    _ => Type::Bool,
-                }
-            }
+            ExprKind::Bin(op, a, b) => self.binary(*op, a, b, locals, hint, e.span)?,
             ExprKind::If(c, a, b) => {
                 let (yes_scope, no_scope) = self.branch_scopes(None, c, locals)?;
                 let branch_hint =
@@ -1520,7 +1631,16 @@ impl Checker {
                 yes
             }
         };
-        if resource::is_affine(ty, &self.applied, &self.declarations) && !matches!(ty,Type::Engine(HandleClass::OwnedInstance)) { return Err(error("E0232", e.span, "resource value requires a consuming operation")); }
+        if resource::is_affine(ty, &self.applied, &self.declarations) {
+            let transfers_connection = accept_connection
+                && ty == Type::Owner(OwnerKind::Connection)
+                && locals.failure_depth == 0
+                && matches!(e.kind, ExprKind::Signal(_, SignalOp::Connect, ..)
+                    | ExprKind::Call(..) | ExprKind::Invoke(..) | ExprKind::Method(..));
+            if !transfers_connection && ty != Type::Engine(HandleClass::OwnedInstance) {
+                return Err(error("E0232", e.span, "resource value requires a consuming operation"));
+            }
+        }
         if !generic::supported(ty, &self.applied) {
             return Err(error(
                 "E0201",
@@ -1543,7 +1663,8 @@ impl Checker {
             }
         }
         e.ty = Some(ty);
-        Ok(ty)
+        // Widen a by-value read. Inout places and callable signatures stay invariant.
+        Ok(if hint == Some(Type::Number) { ty.unrefined() } else { ty })
     }
 }
 impl Signature {
@@ -1573,6 +1694,7 @@ pub(super) fn module(
     realm: packages::Realm,
 ) -> Result<()> {
     let mut c = Checker {
+        address_taken: HashSet::new(),
         acquires: false,
         realm,
         bound: None,
@@ -1694,7 +1816,7 @@ pub(super) fn module(
     let mut names = HashSet::new();
     // Tests have ordinary serial entry points and no BindToClose handler.
     c.context.context = Context::Serial;
-    c.context.invocation = Effect::ALL
+    let inline_effects: Effects = Effect::ALL
         .into_iter()
         .filter(|e| *e != Effect::Awaits)
         .collect();
@@ -1702,7 +1824,20 @@ pub(super) fn module(
         if !names.insert(&t.name.text) {
             return Err(error("E0202", t.name.span, "duplicate test name"));
         }
-        if c.block(&mut t.body, Locals::default(), None)?
+        let mut locals = Locals::default();
+        c.authority.clear();
+        c.acquires = false;
+        c.propagates = false;
+        c.enclosing_result = None;
+        c.context.invocation = inline_effects.clone();
+        if let Some(params) = &t.params {
+            c.context.invocation.clear();
+            for (name, ty) in params {
+                property::validate(*ty, name, &c.declarations, &c.applied)?;
+                bind(&mut locals, name, *ty)?;
+            }
+        }
+        if c.block(&mut t.body, locals, None)?
             .is_some_and(|ty| ty != Type::Unit)
         {
             return Err(error(
@@ -1714,8 +1849,14 @@ pub(super) fn module(
         if let Some(unit) = t.body.value.take() {
             t.body.statements.push(Statement::Discard(*unit));
         }
+        if t.params.is_some() && (c.acquires || !c.authority.is_empty()) {
+            return Err(error("E0250", t.name.span, "property requires pure logic without resource acquisition"));
+        }
         check_capabilities(&c.authority, capabilities, t.name.span)?;
         c.authority.clear();
+    }
+    for f in &mut m.functions {
+        f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);
     }
     m.applied = c.applied;
     Ok(())

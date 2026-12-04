@@ -93,6 +93,12 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     Ok(out)
 }
 
+/// Normalize checked source for location-independent diagnostic snapshots.
+pub(crate) fn contract_tokens(src: &str) -> Result<Vec<&str>> {
+    Ok(lex(src)?.into_iter()
+        .filter_map(|token| (!token.s.is_empty()).then_some(token.s)).collect())
+}
+
 struct Parser<'a> {
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
@@ -181,6 +187,7 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
+        if self.take("Connection") { self.has_scopes = true; return Ok(Type::Owner(OwnerKind::Connection)); }
         if matches!(self.peek().s, "Scope" | "TaskScope") { return Ok(Type::Owner(self.owner_type()?)); }
         if let Some((kind, _)) = self.resources.get(self.peek().s) { let ty = Type::Owner(*kind); self.at += 1; return Ok(ty); }
         if matches!(self.peek().s,"Sender"|"Receiver"|"OneshotSender"|"OneshotReceiver") {
@@ -276,7 +283,7 @@ impl<'a> Parser<'a> {
         } else if self.take("int") {
             Ok(Type::Int)
         } else if self.take("number") {
-            Ok(Type::Number)
+            self.number_type()
         } else if self.take("u32") {
             Ok(Type::U32)
         } else if self.take("i32") {
@@ -492,7 +499,7 @@ impl<'a> Parser<'a> {
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
                         | ExprKind::Instantiate(..)
-                        | ExprKind::Bracket(..)
+                        | ExprKind::Primitive(..) | ExprKind::Bracket(..)
                 ) && self.peek().s != "}"
                 {
                     statements.push(Statement::Discard(e));
@@ -665,7 +672,7 @@ impl<'a> Parser<'a> {
                         let param = p.name()?;
                         p.expect("|")?;
                         let body = p.block()?;
-                        Ok(Expr { span: body.span, kind: ExprKind::PlayerHandler(param, body), ty: None })
+                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(param, body), ty: None })
                     } else {p.expr(0)}
                 })?)
             } else if name.text == "sleep" && self.take("(") {
@@ -707,7 +714,12 @@ impl<'a> Parser<'a> {
             } else if self.take("(") {
                 ExprKind::Call(name, self.list(")", |p| p.expr(0))?)
             } else if self.take("[") {
-                ExprKind::Bracket(name, self.list("]", |p| p.expr(0))?)
+                let args = self.list("]", |p| p.expr(0))?;
+                match self.aliases.get(&name.text) {
+                    Some(generic::Alias { generic: false, body: Type::Refined(bounds), .. }) =>
+                        ExprKind::Primitive(failure::Primitive::Refine(*bounds), args),
+                    _ => ExprKind::Bracket(name, args),
+                }
             } else {
                 ExprKind::Name(name)
             }
@@ -753,7 +765,15 @@ impl<'a> Parser<'a> {
                     self.name()?
                 };
                 if self.take("(") {
-                    let args = if matches!(field.text.as_str(), "update" | "filter") && self.take("|") {
+                    let args = if field.text == "connect" && self.take("|") {
+                        let param = self.name()?;
+                        self.expect("|")?;
+                        let body = self.block()?;
+                        let mut args = vec![Expr {span: body.span, kind: ExprKind::EventHandler(param, body), ty: None}];
+                        if self.take(",") { args.push(self.expr(0)?); }
+                        self.expect(")")?;
+                        args
+                    } else if matches!(field.text.as_str(), "update" | "filter") && self.take("|") {
                         let param = self.name()?;
                         self.expect("|")?;
                         let body = self.expr(0)?;
@@ -764,9 +784,8 @@ impl<'a> Parser<'a> {
                     if let ExprKind::Name(n) = &left.kind {
                         if let Some(ty) = self.signals.get(&n.text) {
                             let op = match field.text.as_str() {
-                                "connect" => SignalOp::Connect,
+                                "connect" => { self.has_scopes = true; SignalOp::Connect },
                                 "emit" => SignalOp::Emit,
-                                "disconnect" => SignalOp::Disconnect,
                                 _ => {
                                     return Err(error(
                                         "E0225",
@@ -912,13 +931,25 @@ pub(super) fn module_at(
             } else {
                 imports.push((alias, function));
             }
-        } else if p.take("test") {
+        } else if matches!(p.peek().s, "test" | "property") {
+            let property = p.peek().s == "property";
+            p.at += 1;
             let t = p.peek();
             if !t.s.starts_with('"') {
                 return Err(p.expected("quoted test name"));
             }
             p.at += 1;
+            let params = if property {
+                p.expect("(")?;
+                Some(p.list(")", |p| {
+                    let name = p.name()?;
+                    p.expect(":")?;
+                    let ty = p.ty()?;
+                    Ok((name, p.inline_refinement(ty)?))
+                })?)
+            } else { None };
             tests.push(Test {
+                params,
                 source: None,
                 name: Name {
                     text: strings::literal(t.s, 0)?.0,
@@ -980,7 +1011,8 @@ pub(super) fn module_at(
                     let param = p.name()?;
                     p.expect(":")?;
                     inout.push(p.take("inout"));
-                    params.push((param, p.ty()?));
+                    let ty = p.ty()?;
+                    params.push((param, p.inline_refinement(ty)?));
                     if !p.take(",") {
                         break;
                     }
@@ -989,6 +1021,7 @@ pub(super) fn module_at(
             p.expect(")")?;
             let result = if p.take("->") { p.ty()? } else { Type::Unit };
             let (effects, explicit_authority) = p.effect_contract(false)?;
+            let signature_end = p.tokens[p.at - 1].span.end;
             let mut requires = Vec::new();
             while p.take("requires") {
                 requires.push(p.expr(0)?);
@@ -1007,6 +1040,7 @@ pub(super) fn module_at(
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                signature_end,
                 native,
                 native_wait,
                 deinit: false, acquires: false,
@@ -1017,7 +1051,10 @@ pub(super) fn module_at(
                 requires,
                 ensures,
                 propagates: false,
+                guard_arguments: false,
                 checked_entry: false,
+                checked_return: false,
+                snapshots: Vec::new(),
                 effects,
                 source: None,
                 public,
@@ -1031,6 +1068,7 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            proof_assumptions: Default::default(),
             native_modules: Default::default(),
             player_handlers: Default::default(),
             model_players: Default::default(),

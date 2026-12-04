@@ -53,7 +53,7 @@ impl Checker {
         locals.require_open(child)?;
         let scope = locals.owner_types[&parent.text];
         let resource = locals.owner_types[&child.text];
-        if parent.text == child.text || matches!(scope, OwnerKind::Token { .. }) {
+        if parent.text == child.text || matches!(scope, OwnerKind::Token { .. } | OwnerKind::Connection) {
             return Err(error(
                 "E0232",
                 parent.span,
@@ -106,5 +106,26 @@ impl Checker {
         self.charge(&sig.effects, locals, op.span)?;
         op.text = sig.symbol;
         Ok(())
+    }
+}
+
+impl Expr {
+    pub(super) fn checked_statement(&mut self, stmt: Statement) {
+        let unit = Expr {
+            kind: ExprKind::Unit,
+            ty: Some(Type::Unit),
+            span: self.span,
+        };
+        let block = Block {
+            statements: vec![stmt],
+            value: Some(Box::new(unit)),
+            span: self.span,
+        };
+        self.kind = ExprKind::CheckedPayload(Box::new(Expr {
+            kind: ExprKind::Block(block),
+            ty: Some(Type::Unit),
+            span: self.span,
+        }));
+        self.ty = Some(Type::Unit);
     }
 }

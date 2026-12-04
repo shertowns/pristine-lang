@@ -4,6 +4,7 @@ pub(super) const FAILED: &str = "R0004";
 
 #[derive(Debug, Copy, Clone)]
 pub(super) enum Primitive {
+    Refine(super::Bounds),
     DivFloor,
     Mod,
     Floor,
@@ -32,6 +33,7 @@ impl Primitive {
 
     pub fn luau(self) -> &'static str {
         match self {
+            Self::Refine(_) => "refine",
             Self::DivFloor => "div_floor",
             Self::Mod => "modulo",
             Self::Floor => "floor",
@@ -40,7 +42,17 @@ impl Primitive {
         }
     }
 
-    pub fn apply(self, args: &[Value]) -> Option<i64> {
+    pub fn result(self) -> Type {
+        match self {
+            Self::Refine(bounds) => Type::Refined(bounds),
+            _ => Type::Int,
+        }
+    }
+
+    pub fn apply(self, args: &[Value]) -> Option<Value> {
+        if let (Self::Refine(bounds), [Value::Number(x)]) = (self, args) {
+            return bounds.contains(*x).then_some(Value::Number(*x));
+        }
         match (self, args) {
             (Self::DivFloor, [Value::Int(a), Value::Int(b)]) => numeric::div_floor(*a, *b),
             (Self::Mod, [Value::Int(a), Value::Int(b)]) => numeric::modulo(*a, *b),
@@ -49,5 +61,6 @@ impl Primitive {
             (Self::Trunc, [Value::Number(x)]) => numeric::trunc(*x),
             _ => unreachable!("checked primitive signature"),
         }
+        .map(Value::Int)
     }
 }

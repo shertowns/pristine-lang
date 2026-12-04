@@ -132,6 +132,6 @@ local function run(scenario)
     local admission = module["$realm"].app.spawn({run = function() end, drop = function() end})
     assert(admission.tag == "Err")
     assert(not pcall(module.submit_after_close, {}), "forged app passed public entry")
-    assert(module.probe() == 6, "root cleanup must run after the handler")
+    assert(module.probe() == 0, "root cleanup must run after the handler")
 end
 for _, scenario in {"normal", "finish", "panic", "cancel"} do run(scenario) end

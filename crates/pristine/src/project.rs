@@ -143,9 +143,7 @@ impl Build<'_> {
         for t in &mut module.tests {
             t.source = Some(source.clone());
         }
-        if package.verify {
-            module.verify_package().map_err(InputError::Verification)?;
-        }
+
         let offset = self.output.functions.len();
         self.output
             .order
@@ -160,6 +158,9 @@ impl Build<'_> {
         self.declaration_ranges
             .insert(directory.to_owned(), first..self.output.declarations.len());
         self.output.tests.extend(module.tests);
+        if package.verify {
+            self.output.verify_package(offset).map_err(InputError::Verification)?;
+        }
         self.aliases.insert(directory.to_owned(), module.aliases);
         self.exports.insert(directory.to_owned(), exports);
         Ok(())

@@ -207,6 +207,7 @@ impl Checker {
         scopes: &[Name],
         owners: &[Name],
     ) -> Result<bool> {
+        if self.consume_connection_call(e, locals, scopes)? { return Ok(true); }
         if let ExprKind::Match(subject, _) = &mut e.kind {
             if map_method(subject, locals, &self.applied)
                 .is_some_and(|(_, op, _)| matches!(op.as_str(), "insert" | "take" | "try_insert"))
@@ -304,20 +305,7 @@ impl Checker {
                         } else {
                             Statement::Drain(n.clone(), op.text == "close")
                         };
-                        e.kind = ExprKind::CheckedPayload(Box::new(Expr {
-                            kind: ExprKind::Block(Block {
-                                statements: vec![stmt],
-                                value: Some(Box::new(Expr {
-                                    kind: ExprKind::Unit,
-                                    span: e.span,
-                                    ty: Some(Type::Unit),
-                                })),
-                                span: e.span,
-                            }),
-                            span: e.span,
-                            ty: Some(Type::Unit),
-                        }));
-                        e.ty = Some(Type::Unit);
+                        e.checked_statement(stmt);
                         return Ok(true);
                     }
                 }

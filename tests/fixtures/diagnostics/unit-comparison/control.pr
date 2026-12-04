@@ -1,0 +1,3 @@
+type Length = number<studs>
+type Time = number<s>
+fn test_units(x:Length, time:Length)->bool { x < (time) }

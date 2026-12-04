@@ -1,0 +1,7 @@
+type Open = number where 1 < self && self <= 8
+record Item { weight: Open, label: string }
+property "upper bound" (item: Item, flag: bool) {
+    assert item.weight > 1
+    assert flag
+    assert item.weight < 1
+}

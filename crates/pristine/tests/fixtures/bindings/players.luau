@@ -2,6 +2,7 @@ local fs = require("@lune/fs")
 local rbx = require("@lune/roblox")
 local luau = require("@lune/luau")
 local level = assert(tonumber(require("@lune/process").args[1]))
+local function run(deferred)
 local tree = rbx.deserializePlace(fs.readFile("output.rbxlx"))
 local queue, cache, kicks = {}, {}, {}
 local shutdown, onKick, onSnapshot
@@ -39,7 +40,7 @@ function p:IsDescendantOf(root)
 end
 function p:Kick(message)
     table.insert(kicks, message)
-    if onKick then onKick() end
+    if onKick then onKick(message) end
 end
 function folder:WaitForChild(name)
     if name == "protected" then return self.child end
@@ -140,17 +141,29 @@ assert(disconnects == 2)
 while #queue > 0 do table.remove(queue, 1)() end
 assert(table.concat(kicks, ",") == "joined,joined", "queued delivery after ordinary scope disposal")
 
-onKick = function()
-    onKick = nil
-    shutdown()
-    assert(disconnects == 4)
-    table.insert(kicks, "callback finished")
+local count = api.counter()
+api.install_pair(api["$realm"].app, count)
+local entered, stopped = 0, 0
+onKick = function(message)
+    if message == "A" then
+        entered += 1
+        if entered == 1 then
+            players.PlayerAdded.fire(false, p)
+        else
+            players.PlayerRemoving.fire(false, p)
+        end
+    elseif message == "B" then
+        stopped += 1
+        shutdown()
+        assert(disconnects == 6 and api.count(count) == 7)
+    end
 end
 players.PlayerAdded.fire(true, p)
-players.PlayerAdded.fire(false, p)
+players.PlayerAdded.fire(deferred, p)
 while #queue > 0 do table.remove(queue, 1)() end
 shutdown()
-assert(disconnects == 4 and table.concat(kicks, ",") == "joined,joined,joined,callback finished")
+assert(entered == 2 and stopped == 1 and disconnects == 6 and api.count(count) == 9)
+onKick = nil
 
 local replacement = table.clone(p)
 replacement.Parent = players
@@ -193,3 +206,7 @@ api.publish(profile, 0)
 assert(api.current(profile) == 0)
 api.revoke(profile)
 assert(api.current(profile) == nil)
+
+end
+run(false)
+run(true)

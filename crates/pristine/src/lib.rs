@@ -26,6 +26,8 @@ mod maps;
 mod native;
 mod nominal;
 pub mod numeric;
+mod quantity;
+pub use quantity::Bounds;
 mod parse;
 mod strings;
 pub mod tasks;
@@ -35,7 +37,10 @@ pub mod project;
 use project::SourceFile;
 use std::sync::Arc;
 pub mod verify;
+pub mod guarantees;
 
+mod property;
+pub use property::DEFAULT_PROPERTY_SEED;
 pub use eval::Value;
 pub use numeric::MAX_INT;
 
@@ -72,6 +77,8 @@ pub enum Type {
     Nominal(usize),
     Int,
     Number,
+    Refined(Bounds),
+    Measured([i8; 5]),
     I32,
     U32,
     Bool,
@@ -136,7 +143,7 @@ impl Type {
             Self::Engine(_) => "EngineHandle",
             Self::Unit => "true",
             Self::Param => "P",
-            Self::Int | Self::Number | Self::I32 | Self::U32 => "number",
+            Self::Int | Self::Number | Self::Refined(_) | Self::Measured(_) | Self::I32 | Self::U32 => "number",
             Self::String => "string",
             Self::Bool => "boolean",
             Self::Applied(id) => return format!("G_{id}"),
@@ -167,12 +174,14 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    ConstructionBound(Bounds, String, Box<Expr>),
+    Sin(Box<Expr>),
     Sleep(Box<Expr>),
     LoopExit(bool),
     Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
-    PlayerHandler(Name, Block),
+    EventHandler(Name, Block),
     TransferredToken(Name, Name),
     ClosePayload(Name),
     CheckedPayload(Box<Expr>),
@@ -310,6 +319,7 @@ struct Block {
 }
 #[derive(Debug, Clone)]
 struct Function {
+    signature_end: usize,
     native: bool,
     native_wait: bool,
     deinit: bool,
@@ -327,26 +337,31 @@ struct Function {
     requires: Vec<Expr>,
     ensures: Vec<Expr>,
     propagates: bool,
+    guard_arguments: bool,
     checked_entry: bool,
+    checked_return: bool,
+    snapshots: Vec<Place>,
     effects: EffectContract,
     body: Block,
 }
 #[derive(Debug)]
 struct Test {
+    params: Option<Vec<(Name, Type)>>,
     source: Option<Arc<SourceFile>>,
     name: Name,
     body: Block,
 }
 #[derive(Default)]
 pub struct Module {
-    native_modules: std::collections::BTreeMap<std::path::PathBuf, String>,
+    proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
+    native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
     initializers: std::collections::BTreeMap<std::path::PathBuf, String>,
     has_realm: bool,
     has_engine: bool,
-    signal_handlers: std::cell::RefCell<std::collections::HashMap<String, callable::SignalState>>,
+    signal_handlers: std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
     has_scopes: bool,
     map_keys: Vec<(Type, Span)>,
     shared_types: Vec<(Type, Span)>,

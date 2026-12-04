@@ -1,19 +1,31 @@
 use super::*;
 
+/// A modular proof assumes these clauses only after this callee returns and
+/// its release wrapper finishes. The source path distinguishes same-named exports.
+#[derive(Debug, serde::Serialize)]
+pub struct ReturnAssumption {
+    pub callee: String,
+    pub file: std::path::PathBuf,
+    pub checks: Vec<Span>,
+}
+
 /// Result for one source declaration. Model values follow parameter order.
 pub struct Report {
     pub function: String,
     pub model: Vec<(String, Value)>,
     pub status: &'static str,
     pub diagnostic: Diagnostic,
+    pub normal_return_assumptions: Vec<ReturnAssumption>,
 }
 
 fn report(module: &Module, f: &Function) -> Report {
     let name = f.source.as_ref().map_or(f.name.text.as_str(), |s| {
         &s.text[f.name.span.start..f.name.span.end]
     });
+    let mut attached = Vec::new();
     let mut model = Vec::new();
-    let (status, code, span, message) = match declared(module, f) {
+    let mut normal_return_assumptions = Vec::new();
+    let (status, code, span, mut message) = match declared(module, f) {
         Outcome::Proved => (
             "proved",
             "V0000",
@@ -26,8 +38,16 @@ fn report(module: &Module, f: &Function) -> Report {
             .to_owned(),
         ),
         Outcome::Refuted {
-            args, span, reason, ..
+            args,
+            span,
+            reason,
+            also_false,
+            ..
         } => {
+            attached = also_false
+                .into_iter()
+                .map(|s| error("V0001", s, "postcondition false").at(&f.source))
+                .collect();
             model = f
                 .params
                 .iter()
@@ -54,11 +74,43 @@ fn report(module: &Module, f: &Function) -> Report {
         ),
         Outcome::Timeout => ("timeout", "V0003", f.name.span, "solver timeout".into()),
     };
+    if status == "proved" && f.checked_entry && f.inout.contains(&true) {
+        let calls = accounts::body_calls(f).collect::<std::collections::HashSet<_>>();
+        for callee in module
+            .functions
+            .iter()
+            .filter(|g| g.checked_return && calls.contains(&g.name.text))
+        {
+            let source = callee
+                .source
+                .as_ref()
+                .expect("checked dependency has a source file");
+            let name = &source.text[callee.name.span.start..callee.name.span.end];
+            normal_return_assumptions.push(ReturnAssumption {
+                callee: name.to_owned(),
+                file: source.path.clone(),
+                checks: callee.ensures.iter().map(|clause| clause.span).collect(),
+            });
+        }
+        for assumption in &normal_return_assumptions {
+            let checks = assumption
+                .checks
+                .iter()
+                .map(|s| format!("{}..{}", s.start, s.end))
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(message, ", conditional on '{}' returning normally and passing its release postconditions at {} bytes {}",
+                assumption.callee, assumption.file.display(), checks).unwrap();
+        }
+    }
+    let mut diagnostic = error(code, span, format!("{name}: {message}")).at(&f.source);
+    diagnostic.attached = attached;
     Report {
         function: name.into(),
         model,
         status,
-        diagnostic: error(code, span, format!("{name}: {message}")).at(&f.source),
+        diagnostic,
+        normal_return_assumptions,
     }
 }
 
@@ -71,17 +123,33 @@ impl Module {
             .collect()
     }
 
-    pub(crate) fn verify_package(&mut self) -> std::result::Result<(), Box<Report>> {
-        // Even a function without clauses must be total on typed inputs.
-        for f in &self.functions {
+    pub(crate) fn verify_package(&mut self, offset: usize) -> std::result::Result<(), Box<Report>> {
+        // Check every body, including functions without clauses. At an admitted
+        // dependency call, the remaining obligations describe normal return.
+        let relied = self.functions[offset..]
+            .iter()
+            .filter(|f| f.inout.contains(&true))
+            .flat_map(accounts::body_calls)
+            .collect::<std::collections::HashSet<_>>();
+        for dependency in &mut self.functions[..offset] {
+            if relied.contains(&dependency.name.text)
+                && accounts::boundary(dependency)
+                && !dependency.checked_entry
+            {
+                dependency.checked_return = true;
+            }
+        }
+        for f in &mut self.functions[offset..] {
+            f.checked_entry = true;
+        }
+        for f in &self.functions[offset..] {
             let r = report(self, f);
             if r.status != "proved" {
                 return Err(Box::new(r));
             }
+            self.proof_assumptions.insert(f.name.text.clone(), r.normal_return_assumptions);
         }
-        for f in &mut self.functions {
-            f.checked_entry = true;
-        }
+
         Ok(())
     }
 }

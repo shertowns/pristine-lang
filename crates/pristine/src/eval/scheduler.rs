@@ -82,6 +82,7 @@ struct Children {
     cleanup: Option<(String, Vec<Value>)>,
     lexical_deinit: Option<(Block, Env)>,
     connection: Option<usize>,
+    signal: Option<(String, i64, Arc<()>)>,
 }
 
 mod submission;
@@ -133,6 +134,16 @@ impl Scope {
 
     pub(super) fn own(&self, child: &Scope) {
         self.0.borrow_mut().resources.push(child.move_handle());
+    }
+
+    pub(super) fn signal_connection(name: String, id: i64, module: Arc<()>) -> Self {
+        let handle = Self::default();
+        handle.0.borrow_mut().signal = Some((name, id, module));
+        handle
+    }
+
+    pub(super) fn valid_connection(&self, module: &Arc<()>) -> bool {
+        self.needs_cleanup() && self.0.borrow().signal.as_ref().is_some_and(|(_, _, identity)| Arc::ptr_eq(identity, module))
     }
 
     pub(super) fn own_connection(&self, id: usize) {
@@ -359,6 +370,13 @@ impl Scope {
                 state.first.take(),
             )
         };
+        let signal = self.0.borrow_mut().signal.take();
+        if let Some((name, id, _)) = signal {
+            let registration = module.signal_handlers.borrow_mut().get_mut(&name).unwrap().handlers.remove(&id);
+            if let Some(registration) = registration {
+                if let Err(failure) = registration.disconnect(module, task).await { attach(&mut first, failure.diagnostic()); }
+            }
+        }
         if let Some(id) = self.0.borrow_mut().connection.take() {
             module.player_handlers.borrow_mut().remove(id);
         }

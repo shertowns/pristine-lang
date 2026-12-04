@@ -55,13 +55,14 @@ local function exercise(slow, fault)
     load(tree.ServerScriptService.Boot)
     local module = cache[tree.ServerStorage.App]
     local realm = module["$realm"]
+    local count = module.counter()
     if fault then
-        module.register_fault(realm.app)
+        module.register_fault(realm.app, count)
         flush()
         assert(#reports == 0)
         clock.defer(native)
         flush()
-        assert(module.tick() == 2 and #reports == 1)
+        assert(module.total(count) == 1 and #reports == 1)
         assert(string.find(reports[1], "assertion failed", 1, true), reports[1])
         return
     end
@@ -78,11 +79,11 @@ local function exercise(slow, fault)
     local admission = realm.app.spawn({run = awaitLeaseWatch, drop = function() dropped += 1 end})
     assert(admission.tag == "Ok")
     realm.app.own(function()
-        assert(module.tick() == 3 and dropped == 1)
+        assert(module.total(count) == 1 and dropped == 1)
         observed = true
         released += 1
     end)
-    module.register(realm.app, admission.completion)
+    module.register(realm.app, admission.completion, count)
     flush()
     clock.defer(function() native(); returned = true end)
     flush()
@@ -101,7 +102,7 @@ local function exercise(slow, fault)
         assert(healthy and wake and disconnected == 0 and dropped == 0 and not returned and released == 0)
     end
     -- The statement after explicit close has not run while the worker is suspended.
-    assert(module.tick() == 1)
+    assert(module.total(count) == 0)
     healthy = false
     wake()
     flush()

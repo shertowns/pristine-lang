@@ -95,35 +95,7 @@ impl Checker {
                         .map_err(|why| error("E0231", span, why))?,
                 };
                 contract.authority = contract.invocation.clone();
-                if let ExprKind::PlayerHandler(param, body) = &mut handler.kind {
-                    let mut capture = self.callback_capture(locals);
-                    capture.nonzero.clear();
-                    bind(&mut capture, param, player)?;
-                    let saved = std::mem::replace(&mut self.context, target.effects.clone());
-                    let result = self.enclosing_result.take();
-                    let outer = std::mem::take(&mut self.authority);
-                    let body_ty = self.block(body, capture, Some(Type::Unit))?;
-                    matches_type(body_ty.unwrap_or(Type::Unit), Type::Unit, body.span)?;
-                    if !self.authority.is_subset(&target.effects.authority) {
-                        return Err(error(
-                            "E0224",
-                            body.span,
-                            "Player handler exceeds callback authority",
-                        ));
-                    }
-                    contract.authority.append(&mut self.authority);
-                    self.authority = outer;
-                    self.enclosing_result = result;
-                    self.context = saved;
-                } else {
-                    let actual = self.expr(handler, locals, None)?;
-                    let (bound, callable) = self
-                        .callable_type(actual)
-                        .ok_or_else(|| error("E0224", handler.span, "expected Player handler"))?;
-                    callable.fits(&target, handler.span)?;
-                    handler.ty = Some(bound);
-                    contract.authority.extend(callable.effects.authority);
-                }
+                contract.authority.extend(self.handler(handler, &target, locals)?);
                 Type::Unit
             }
             _ => unreachable!(),

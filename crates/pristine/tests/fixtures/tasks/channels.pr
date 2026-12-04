@@ -130,7 +130,7 @@ fn on_event() uses writes in no_yield {
 pub fn callback() uses writes {
     let id = notify.connect(on_event)
     notify.emit()
-    notify.disconnect(id);
+    dispose(id);
 }
 
 fn sealed_sender() -> Sender<int> uses writes in no_yield {
@@ -143,7 +143,7 @@ pub fn sender_callback() -> int uses writes in no_yield {
     let (tx, rx) = channel<int>()
     let id = publish_event.connect(publish)
     publish_event.emit(tx)
-    publish_event.disconnect(id)
+    dispose(id)
     let values = rx.finish()
     var total = 0
     for value in values { total = total + value }

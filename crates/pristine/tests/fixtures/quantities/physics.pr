@@ -1,0 +1,9 @@
+pub type Health = number where 0 <= self && self <= 1000
+pub type Positive = number where 0 < self && self <= 1000
+pub type Length = number<studs>
+pub type Time = number<s>
+pub type Speed = number<studs / s>
+pub fn speed(x:Length, t:Time)->Speed { if t != 0 { x / t } else { 0 } }
+pub fn distance(v:Speed, t:Time)->Length { v*t }
+fn bounded(h:Health)->Health { h }
+pub fn callback()->fn(Health)->Health { bounded }

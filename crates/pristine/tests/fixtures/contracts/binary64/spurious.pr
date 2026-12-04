@@ -1,0 +1,2 @@
+pub fn sine_zero() -> number ensures result == 0.0
+{ sin(0.0) }

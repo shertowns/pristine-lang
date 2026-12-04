@@ -34,12 +34,4 @@ impl Callable {
 pub(super) enum SignalOp {
     Connect,
     Emit,
-    Disconnect,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct SignalState {
-    pub firing: bool,
-    pub next_id: i64,
-    pub handlers: std::collections::BTreeMap<i64, Value>,
 }

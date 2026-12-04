@@ -7,5 +7,5 @@ pub fn forward() -> Installer {
     copy = first
     copy
 }
-pub fn invoke<F: Installer>(f: F) -> int uses writes { f() }
+pub fn invoke<F: Installer>(f: F) -> Connection uses writes { f() }
 pub fn object() -> dyn Install { impl Install { install = forward() } }

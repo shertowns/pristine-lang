@@ -6,6 +6,7 @@ use std::fmt::Write;
 pub enum Target<'a> {
     Module,
     Tests,
+    SeededTests(u64),
     Call(&'a str, &'a [Value]),
 }
 pub use Target as EmitTarget;
@@ -16,6 +17,8 @@ struct Emitter<'a> {
     helpers: HashSet<String>,
     failure_runtime: bool,
     location: String,
+    checked_caller: bool,
+    checked_returns: HashSet<String>,
     inout: HashSet<String>,
     mutable: HashSet<String>,
     mutation_runtime: bool,
@@ -33,6 +36,7 @@ fn applied_id(e: &Expr) -> usize {
 }
 impl Emitter<'_> {
     fn root(&self, n: &Name) -> String {
+        if let Some(index) = n.text.strip_prefix("$old") { return format!("contract_old_{index}"); }
         if self.inout.contains(&n.text) {
             format!("v_{}.get()", n.text)
         } else {
@@ -156,7 +160,7 @@ impl Emitter<'_> {
         }
         let prefix = match ty {
             Type::Int => "int",
-            Type::Number => "number",
+            Type::Number | Type::Measured(_) | Type::Refined(_) => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
             Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
@@ -173,7 +177,7 @@ impl Emitter<'_> {
         self.helpers.insert(name.clone());
         let call = format!("numeric.{name}({a}, {b})");
         match ty {
-            Type::Int | Type::Number => {
+            Type::Int | Type::Number | Type::Measured(_) | Type::Refined(_) => {
                 let message = if ty == Type::Int {
                     "integer overflow"
                 } else {
@@ -229,7 +233,10 @@ impl Emitter<'_> {
             Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
             Type::String => format!("type({v}) == 'string' and utf8.len({v}) ~= nil"),
             Type::Bool => format!("type({v}) == 'boolean'"),
-            Type::Number => {
+            Type::Refined(bounds) => format!(
+                "type({v}) == 'number' and {v} >= {:e} and {v} <= {:e}", bounds.lower(), bounds.upper()
+            ),
+            Type::Number | Type::Measured(_) => {
                 self.helpers.insert("finite".into());
                 format!("type({v}) == 'number' and numeric.finite({v}) ~= nil")
             }
@@ -495,6 +502,11 @@ impl Emitter<'_> {
                     let body = self.block(cleanup, &format!("{indent}    "));
                     writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
                 }
+                Statement::Let(n, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(out,"{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",self.expr(e),n.text).unwrap();
+                    owners.push(None);
+                }
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let value = if matches!(s, Statement::Var(..)) {
                         self.mutable.insert(n.text.clone());
@@ -752,12 +764,10 @@ impl Emitter<'_> {
                 let name = &name.text;
                 match op {
                     SignalOp::Connect => format!(
-                        "signal_connect('{name}', {})",
-                        self.checked_callable(&args[0])
+                        "task_state.connection(task_state.subscribe(function(invoke: any) return signal_connect('{name}', invoke) end, {}, {}))",
+                        if matches!(args[0].kind, ExprKind::EventHandler(..)) {self.expr(&args[0])} else {self.checked_callable(&args[0])},
+                        args.get(1).map(|arg| self.expr(arg)).unwrap_or_else(|| "nil".into())
                     ),
-                    SignalOp::Disconnect => {
-                        format!("signal_disconnect('{name}', {})", self.expr(&args[0]))
-                    }
                     SignalOp::Emit => {
                         let mut values = vec![format!("'{name}'")];
                         values.extend(args.iter().map(|a| self.expr(a)));
@@ -836,6 +846,9 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
+            ExprKind::ConstructionBound(bounds, field, arg) => format!(
+                "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}byte {}\"); return x end)({})",
+                bounds.lower(), bounds.upper(), self.location.clone(), e.span.start, self.expr(arg)),
             ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
                 let mut fields = Vec::new();
                 if let Some(tag) = tag {
@@ -938,6 +951,9 @@ impl Emitter<'_> {
             ExprKind::Primitive(op, args) => {
                 self.failure_runtime = true;
                 self.helpers.insert(op.luau().into());
+                if let failure::Primitive::Refine(bounds) = op {
+                    return format!("succeed(numeric.refine({}, {:e}, {:e}))", self.expr(&args[0]), bounds.lower(), bounds.upper());
+                }
                 format!(
                     "succeed(numeric.{}({}))",
                     op.luau(),
@@ -947,6 +963,7 @@ impl Emitter<'_> {
                         .join(", ")
                 )
             }
+            ExprKind::Sin(x) => format!("math.sin({})", self.expr(x)),
             ExprKind::Number(n) => format!("{n:e}"),
             ExprKind::Int(n) => n.to_string(),
             ExprKind::Instantiate(..) => unreachable!(),
@@ -962,14 +979,14 @@ impl Emitter<'_> {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
             ExprKind::Realm(op) => self.realm_expr(op, e.ty.unwrap()),
-            ExprKind::PlayerHandler(param,body) => {
+            ExprKind::EventHandler(param,body) => {
                 let mut emitted = self.block(body,"    ");
                 if body.value.is_none() {emitted.push_str("    return true\n");}
-                format!("function(v_{}: EngineHandle)\n{emitted}end", param.text)
+                format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied))
             }
             ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) => {
                 let owner = self.expr(&args[0]);
-                let handler = if matches!(args[1].kind,ExprKind::PlayerHandler(..)) {self.expr(&args[1])} else {self.checked_callable(&args[1])};
+                let handler = if matches!(args[1].kind,ExprKind::EventHandler(..)) {self.expr(&args[1])} else {self.checked_callable(&args[1])};
                 format!("engine.{}({owner}, {handler})",op.name())
             }
             ExprKind::Engine(op, args) => format!(
@@ -981,7 +998,8 @@ impl Emitter<'_> {
                     .join(", ")
             ),
             ExprKind::Call(n, args) => format!(
-                "functions.f_{}({})",
+                "functions.{}_{}({})",
+                if self.checked_caller && self.checked_returns.contains(&n.text) { "post" } else { "f" },
                 n.text,
                 args.iter()
                     .map(|arg| self.expr(arg))
@@ -991,7 +1009,7 @@ impl Emitter<'_> {
             ExprKind::Neg(a) => {
                 let a = self.expr(a);
                 let ty = e.ty.unwrap();
-                if ty == Type::Number {
+                if ty.dimension().is_some() {
                     format!("(-({a}))")
                 } else {
                     self.arithmetic(ty, "sub", "0", &a, e)
@@ -1050,7 +1068,7 @@ impl Module {
         fn display(ty: Type, value: &str) -> String {
             match ty {
                 Type::Nominal(_) | Type::Applied(_) => format!("show.{}({value})", ty.luau()),
-                Type::Number => format!("string.format('%.17g', {value})"),
+                Type::Number | Type::Measured(_) | Type::Refined(_) => format!("string.format('%.17g', {value})"),
                 Type::Int | Type::I32 | Type::U32 => {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
@@ -1173,7 +1191,7 @@ impl Module {
             .map(|(code, _, checks)| (code, checks))
     }
 
-    fn emit_reported(&self, target: Target<'_>, optimize: Option<u8>,
+    pub(crate) fn emit_reported(&self, target: Target<'_>, optimize: Option<u8>,
         part: Option<&placement::Part<'_>>, report: bool)
         -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>)> {
         let mut out = String::new();
@@ -1190,7 +1208,7 @@ impl Module {
         out.push_str("--!strict\n");
         if !self.native_modules.is_empty() {
             let part = part.ok_or_else(|| error("E0240", Span {start:0,end:0}, "native module requires a linked build"))?;
-            if let Some(native) = self.native_modules.get(&part.source) { out.push_str(native); }
+            if let Some(native) = self.native_modules.get(&part.source) { out.push_str(&native.code); }
         }
         if let Some(part) = part {
             part.write_prelude(&mut out);
@@ -1373,6 +1391,7 @@ impl Module {
             check_sites: report.then(Vec::new),
             ..Default::default()
         };
+        emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
             if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
@@ -1386,6 +1405,7 @@ impl Module {
             if self.project {
                 emitter.set_source(f.source.as_deref());
             }
+            emitter.checked_caller = f.checked_entry;
             emitter.inout = f
                 .params
                 .iter()
@@ -1407,7 +1427,7 @@ impl Module {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let mut guards = if f.public {
+            let mut guards = if f.guard_arguments {
                 emitter.entry_guards(f)
             } else {
                 String::new()
@@ -1474,8 +1494,61 @@ impl Module {
                 body
             )
             .unwrap();
+            if f.checked_return {
+                let mut wrapper = String::new();
+                emitter.proofs = Default::default();
+                for (index, place) in f.snapshots.iter().enumerate() {
+                    writeln!(
+                        wrapper,
+                        "    local contract_old_{index} = {}",
+                        emitter.raw(place)
+                    )
+                    .unwrap();
+                    emitter.copies.push(format!(
+                        "{}byte {} {}.{}: capture one scalar at contract entry",
+                        emitter.location,
+                        place.root.span.start,
+                        place.root.text,
+                        place.fields[0].text
+                    ));
+                }
+                let args = f
+                    .params
+                    .iter()
+                    .map(|(p, _)| format!("v_{}", p.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    wrapper,
+                    "    local v_result = functions.f_{}({args})",
+                    f.name.text
+                )
+                .unwrap();
+                for post in &f.ensures {
+                    if let Some(sites) = &mut emitter.check_sites {
+                        sites.push(release_checks::CheckSite {
+                            file: emitter.file.clone(),
+                            function: emitter.function.clone(),
+                            span: post.span,
+                            operation: "postcondition",
+                            status: "retained",
+                            proof: None,
+                        });
+                    }
+                    writeln!(
+                        wrapper,
+                        "    assert({}, \"R0006: postcondition false at {}byte {}\")",
+                        emitter.expr(post),
+                        emitter.location,
+                        post.span.start
+                    )
+                    .unwrap();
+                }
+                writeln!(out,"function functions.post_{}({params}): {result}\n{wrapper}    return v_result\nend",f.name.text).unwrap();
+            }
         }
         emitter.proofs = Default::default();
+        emitter.checked_caller = false;
         emitter.inout.clear();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
             writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
@@ -1523,7 +1596,8 @@ impl Module {
                 }
                 out.push_str("}\n");
             }
-            Target::Tests => {
+            Target::Tests | Target::SeededTests(_) => {
+                let seed = if let Target::SeededTests(seed) = target { seed } else { property::DEFAULT_PROPERTY_SEED };
                 for t in &self.tests {
                     if report {
                         emitter.function.clone_from(&t.name.text);
@@ -1534,7 +1608,9 @@ impl Module {
                         emitter.set_source(t.source.as_deref());
                     }
                     let code = emitter.block(&t.body, "    ");
-                    if t.body.value.is_some() {
+                    if let Some(params) = &t.params {
+                        property::Cases::new(self, params, seed).emit(t, params, seed, &code, &mut out);
+                    } else if t.body.value.is_some() {
                         writeln!(out, "do local _ = (function()\n{code}end)() end").unwrap();
                     } else {
                         writeln!(out, "do\n{code}end").unwrap();
@@ -1544,6 +1620,7 @@ impl Module {
             Target::Call(name, args) => {
                 self.check_entry(name, args)?;
                 let f = self.functions.iter().find(|f| f.name.text == name).unwrap();
+                self.check_cli_result(f)?;
                 if args.iter().any(Value::contains_engine) {
                     return Err(error(
                         "E0302",
@@ -1582,7 +1659,7 @@ impl Module {
                     Type::Int | Type::U32 | Type::I32 => out.push_str(
                         "print(if result == 0 then \"0\" else string.format(\"%.0f\", result))\n",
                     ),
-                    Type::Number => out.push_str("print(string.format(\"%.17g\", result))\n"),
+                    Type::Number | Type::Measured(_) | Type::Refined(_) => out.push_str("print(string.format(\"%.17g\", result))\n"),
                     Type::Applied(_) | Type::Nominal(_) => {
                         out.push_str(&self.display_result(f.result));
                     }

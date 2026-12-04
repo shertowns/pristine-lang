@@ -27,7 +27,12 @@ impl Checker {
 
     pub(super) fn function_value(&mut self, n: &mut Name, hint: Option<Type>) -> Result<Type> {
         let sig = self.ready_signature(n)?;
-        if self.owned_record(sig.result) || sig.params.iter().any(|t| matches!(t,Type::Owner(_)) || self.owned_record(*t)) || sig.generic
+        if self.owned_record(sig.result)
+            || sig
+                .params
+                .iter()
+                .any(|t| matches!(t, Type::Owner(_)) || self.owned_record(*t))
+            || sig.generic
             || sig.inout.contains(&true)
             || sig.effects.invocation.contains(&Effect::Fails)
         {
@@ -49,6 +54,7 @@ impl Checker {
         } else {
             Applied::intern(&mut self.applied, Applied::Callable(source))
         };
+        self.address_taken.insert(sig.symbol.clone());
         n.text.clone_from(&sig.symbol);
         Ok(ty)
     }
@@ -80,7 +86,14 @@ impl Checker {
         self.indirect_typed(base, ty, method, args, locals)
     }
 
-    pub(super) fn indirect_typed(&mut self, base: &mut Expr, ty: Type, method: Option<&Name>, args: &mut [Expr], locals: &Locals) -> Result<Type> {
+    pub(super) fn indirect_typed(
+        &mut self,
+        base: &mut Expr,
+        ty: Type,
+        method: Option<&Name>,
+        args: &mut [Expr],
+        locals: &Locals,
+    ) -> Result<Type> {
         self.acquires = true; // An erased callable may register a callback.
         let (bound, callable) = self
             .callable_type(ty)
@@ -96,6 +109,143 @@ impl Checker {
         self.charge(&callable.effects, locals, base.span)?;
         base.ty = Some(bound);
         Ok(callable.result)
+    }
+
+    // Inferred installer results can become owners after parsing, including
+    // calls through imported aliases or trait slots.
+    pub(super) fn consume_connection_call(
+        &mut self,
+        e: &mut Expr,
+        locals: &mut Locals,
+        owners: &[Name],
+    ) -> Result<bool> {
+        let (op, args, parent) = match &e.kind {
+            ExprKind::Call(op, args)
+                if self.functions.contains_key(&op.text)
+                    && !locals.types.contains_key(&op.text) =>
+            {
+                (op, args, None)
+            }
+            ExprKind::Method(base, op, args) if op.text == "own" => {
+                let ExprKind::Name(parent) = &base.kind else {
+                    return Ok(false);
+                };
+                (op, args, Some(parent))
+            }
+            _ => return Ok(false),
+        };
+        let [Expr {
+            kind: ExprKind::Name(child),
+            ..
+        }] = args.as_slice()
+        else {
+            return Ok(false);
+        };
+        if locals.owner_types.get(&child.text) != Some(&OwnerKind::Connection) {
+            return Ok(false);
+        }
+        let stmt = if let Some(parent) = parent {
+            if locals.types.get(&parent.text) == Some(&Type::Realm(RealmType::AppScope)) {
+                self.app_own(parent, child, locals, owners)?;
+            } else {
+                self.scope_own(parent, child, locals, owners)?;
+            }
+            Statement::Own(parent.clone(), child.clone())
+        } else {
+            let mut symbol = op.clone();
+            self.pass_owner(&mut symbol, child, locals, owners)?;
+            Statement::PassOwner(symbol, child.clone())
+        };
+        e.checked_statement(stmt);
+        Ok(true)
+    }
+
+    pub(super) fn connection_capture(
+        &mut self,
+        e: &mut Expr,
+        locals: &mut Locals,
+        owners: &[Name],
+    ) -> Result<()> {
+        let ExprKind::Signal(_, SignalOp::Connect, _, args) = &mut e.kind else {
+            return Ok(());
+        };
+        let [_, capture] = args.as_mut_slice() else {
+            return Ok(());
+        };
+        let ExprKind::Name(n) = &capture.kind else {
+            return Err(error(
+                "E0232",
+                capture.span,
+                "expected a local capture owner",
+            ));
+        };
+        let kind = locals
+            .owner_types
+            .get(&n.text)
+            .copied()
+            .ok_or_else(|| error("E0232", n.span, "expected a local capture owner"))?;
+        if kind.close_only()
+            || !kind
+                .contract()
+                .authority
+                .is_subset(&OwnerKind::Connection.contract().authority)
+        {
+            return Err(error(
+                "E0232",
+                n.span,
+                "capture cleanup exceeds Connection bound",
+            ));
+        }
+        consume_owner(n, owners, locals)?;
+        capture.ty = Some(Type::Owner(kind));
+        capture.kind = ExprKind::MoveField(n.clone());
+        Ok(())
+    }
+
+    pub(super) fn handler(
+        &mut self,
+        handler: &mut Expr,
+        target: &Callable,
+        locals: &Locals,
+    ) -> Result<Effects> {
+        if let ExprKind::EventHandler(param, body) = &mut handler.kind {
+            let [parameter] = target.params[..] else {
+                return Err(error(
+                    "E0224",
+                    handler.span,
+                    "inline handler requires one event parameter",
+                ));
+            };
+            let mut capture = self.callback_capture(locals);
+            capture.nonzero.clear();
+            bind(&mut capture, param, parameter)?;
+            let saved = std::mem::replace(&mut self.context, target.effects.clone());
+            let result = self.enclosing_result.take();
+            let outer = std::mem::take(&mut self.authority);
+            let body_ty = self.block(body, capture, Some(Type::Unit))?;
+            matches_type(body_ty.unwrap_or(Type::Unit), Type::Unit, body.span)?;
+            if !self.authority.is_subset(&target.effects.authority) {
+                return Err(error(
+                    "E0224",
+                    body.span,
+                    "event handler exceeds callback authority",
+                ));
+            }
+            let authority = std::mem::take(&mut self.authority);
+            self.authority = outer;
+            self.enclosing_result = result;
+            self.context = saved;
+            handler.ty = Some(parameter);
+            Ok(authority)
+        } else {
+            let actual = self.expr(handler, locals, None)?;
+            let (bound, callable) = self
+                .callable_type(actual)
+                .ok_or_else(|| error("E0224", handler.span, "expected signal callback"))?;
+            callable.fits(target, handler.span)?;
+            handler.ty = Some(bound);
+            Ok(callable.effects.authority)
+        }
     }
 
     pub(super) fn signal(
@@ -123,27 +273,29 @@ impl Checker {
         let result = match op {
             SignalOp::Connect => {
                 self.acquires = true;
-                let [handler] = args else {
+                let (callbacks, lifetime) = args.split_at_mut(args.len().min(1));
+                if !lifetime.is_empty()
+                    && !matches!(lifetime, [arg] if matches!(arg.kind, ExprKind::MoveField(_)))
+                {
+                    return Err(error(
+                        "E0232",
+                        name.span,
+                        "capture a local synchronous resource when binding a Connection",
+                    ));
+                }
+                let [handler] = callbacks else {
                     return Err(error("E0205", name.span, "connect requires one callback"));
                 };
-                let actual = self.expr(handler, locals, None)?;
-                let (bound, callback) = self
-                    .callable_type(actual)
-                    .ok_or_else(|| error("E0225", handler.span, "expected signal callback"))?;
-                callback.fits(&sig, handler.span)?;
-                handler.ty = Some(bound);
-                operation.authority.extend(callback.effects.authority);
-                Type::Int
+                operation
+                    .authority
+                    .extend(self.handler(handler, &sig, locals)?);
+                Type::Owner(OwnerKind::Connection)
             }
             SignalOp::Emit => {
                 self.acquires = true; // An event handler can acquire or register resources.
                 self.arguments(args, &sig.params, locals, name.span)?;
                 operation.invocation.extend(sig.effects.invocation);
                 operation.authority.extend(sig.effects.authority);
-                Type::Unit
-            }
-            SignalOp::Disconnect => {
-                self.arguments(args, &[Type::Int], locals, name.span)?;
                 Type::Unit
             }
         };

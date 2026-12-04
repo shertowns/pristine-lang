@@ -1,0 +1,2 @@
+fn current()->int { 1 }
+property "stable" () { assert current() == 1 }

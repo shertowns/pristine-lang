@@ -9,7 +9,7 @@ fn invoke<F: Observer>(observe: F, finished: Completion<()>) -> bool uses awaits
 }
 resource Marker { deinit { assert 90 == 91 } }
 
-fn start_worker(app: AppScope) uses writes, yields {
+fn start_worker(app: AppScope) uses reads, writes, yields {
     let submission = match detach(app) {
         let nested = TaskScope.new()
         spawn(nested) { assert tick() == 4 }
@@ -41,7 +41,7 @@ fn run_sessions(rx: Receiver<SessionEvent>) uses writes, yields {
     for extra in rest { assert false }
 }
 
-fn init(app: AppScope) uses writes, yields {
+fn init(app: AppScope) uses reads, writes, yields {
     assert tick() == 2
     let copy = app
     start_worker(copy);
@@ -58,7 +58,7 @@ fn init(app: AppScope) uses writes, yields {
         assert match sent { Ok(_) => true, Err(_) => false }
     } { Ok(_) => (), Err(work) => dispose(work) }
 }
-pub fn probe() -> int uses writes { tick() }
+pub fn probe() -> int uses reads, writes { tick() }
 
 pub fn submit_after_close(app: AppScope) uses writes {
     match spawn(app) { assert false } {
@@ -67,7 +67,7 @@ pub fn submit_after_close(app: AppScope) uses writes {
     }
 }
 
-pub fn start() uses writes { assert tick() == 3 }
+pub fn start() uses reads, writes { assert tick() == 3 }
 
 resource Token { deinit { assert 70 == 71 } }
 

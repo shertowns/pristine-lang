@@ -114,3 +114,11 @@ pub fn afterWait(p: Player, h: Model, root: Folder) -> bool uses reads, writes, 
         if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, "still current") true } else { false }
     } else { false }
 }
+
+pub fn install_pair(app: AppScope, count: atom<int>) uses reads, writes {
+    Engine.playerAdded(app, |p| {
+        Engine.kick(p, "A")
+        count.update(|n| n + 1)
+    })
+    Engine.playerRemoving(app, |p| { Engine.kick(p, "B") })
+}

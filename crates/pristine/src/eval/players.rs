@@ -9,8 +9,10 @@ pub(crate) struct Handlers {
 }
 
 #[derive(Clone)]
-enum Handler {
+pub(super) enum Handler {
     Function(Value),
+    #[cfg(test)]
+    Host(std::rc::Rc<dyn Fn(&Module, &[Value]) -> Eval<()>>),
     Inline(Name, Block, Env),
 }
 
@@ -21,6 +23,18 @@ impl Handlers {
 }
 
 impl Module {
+    pub(super) async fn event_handler(&self, arg: &Expr, env: &Env) -> Eval<Handler> {
+        Ok(if let ExprKind::EventHandler(param, body) = &arg.kind {
+            let mut captures = env.clone();
+            captures.incoming.clear();
+            captures.scopes.clear();
+            captures.drained.clear();
+            Handler::Inline(param.clone(), body.clone(), captures)
+        } else {
+            Handler::Function(self.eval(arg, env).await?)
+        })
+    }
+
     pub(super) async fn register_player_handler(
         &self,
         op: engine::Operation,
@@ -35,15 +49,7 @@ impl Module {
             .scopes
             .get(&n.text)
             .ok_or_else(|| error("E0301", span, "AppScope requires a linked place"))?;
-        let handler = if let ExprKind::PlayerHandler(param, body) = &args[1].kind {
-            let mut captures = env.clone();
-            captures.incoming.clear();
-            captures.scopes.clear();
-            captures.drained.clear();
-            Handler::Inline(param.clone(), body.clone(), captures)
-        } else {
-            Handler::Function(self.eval(&args[1], env).await?)
-        };
+        let handler = self.event_handler(&args[1], env).await?;
         let mut handlers = self.player_handlers.borrow_mut();
         let id = handlers.next;
         handlers.next += 1;
@@ -92,17 +98,29 @@ impl Module {
         for id in ids {
             let entry = self.player_handlers.borrow().entries.get(&id).cloned();
             if let Some((_, handler)) = entry {
-                match handler {
-                    Handler::Function(f) => {
-                        self.call_value(f, std::slice::from_ref(&value), caller)
-                            .await?;
-                    }
-                    Handler::Inline(param, body, mut env) => {
-                        env.task = caller.task.clone();
-                        env.insert(param.text, value.clone());
-                        self.eval_block(&body, env).await?;
-                    }
-                }
+                self.deliver_handler(handler, std::slice::from_ref(&value), caller)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn deliver_handler(
+        &self,
+        handler: Handler,
+        values: &[Value],
+        caller: &Env,
+    ) -> Eval<()> {
+        match handler {
+            #[cfg(test)]
+            Handler::Host(invoke) => invoke(self, values)?,
+            Handler::Function(f) => {
+                self.call_value(f, values, caller).await?;
+            }
+            Handler::Inline(param, body, mut env) => {
+                env.task = caller.task.clone();
+                env.insert(param.text, values[0].clone());
+                self.eval_block(&body, env).await?;
             }
         }
         Ok(())

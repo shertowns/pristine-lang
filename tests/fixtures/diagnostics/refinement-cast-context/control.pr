@@ -1,0 +1,2 @@
+type Health = number where 0 <= self && self <= 1000
+fn health(x:number)->Health { Health[x] ?? 0 }

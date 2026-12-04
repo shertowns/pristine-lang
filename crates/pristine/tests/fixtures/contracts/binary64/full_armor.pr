@@ -1,0 +1,8 @@
+type Armor = number where 0 <= self && self <= 1
+
+type Positive = number where 0 < self && self <= 1.7976931348623157e308
+
+pub fn damage(hp: number, armor: Armor, dmg: number) -> number
+    requires hp == 10.0 && dmg == 5.0
+    ensures if let amount = Positive[result] { amount > 0.0 } else { result >= hp }
+{ dmg * (1.0 - armor) }

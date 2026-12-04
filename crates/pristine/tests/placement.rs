@@ -342,7 +342,7 @@ fn source_initializers_and_shutdown_run_on_the_linked_realm() {
             fs::read_to_string(&path)
                 .unwrap()
                 .replace("client", "server")
-                .replace("\"fails\"", "\"awaits\", \"datastore\""),
+                .replace("\"fails\"", "\"reads\", \"awaits\", \"datastore\""),
         )
         .unwrap();
     }
@@ -527,11 +527,11 @@ fn blocked_shutdown_wait_uses_development_clock() {
     let manifest = f.path("pristine.toml");
     let source = fs::read_to_string(&manifest)
         .unwrap()
-        .replace("\"fails\"", "\"fails\", \"awaits\"");
+        .replace("\"fails\"", "\"reads\", \"fails\", \"awaits\"");
     fs::write(manifest, source).unwrap();
     fs::write(f.path("math/src/lib.pr"), include_str!("fixtures/tasks/typed_completion.pr")).unwrap();
     let math_manifest = f.path("math/pristine.toml");
-    fs::write(&math_manifest, fs::read_to_string(&math_manifest).unwrap().replace("\"fails\"", "\"fails\", \"awaits\"")).unwrap();
+    fs::write(&math_manifest, fs::read_to_string(&math_manifest).unwrap().replace("\"fails\"", "\"reads\", \"fails\", \"awaits\"")).unwrap();
     let control = include_str!("fixtures/realm/blocked.pr");
     for (original, body, primary, code, message) in [
         (

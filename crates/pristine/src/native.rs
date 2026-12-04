@@ -23,7 +23,7 @@ struct ReviewedModule {
 }
 
 fn scalar(t: Type) -> bool {
-    matches!(t, Type::Bool | Type::Int | Type::String)
+    t.dimension().is_some() || matches!(t, Type::Bool | Type::Int | Type::String)
 }
 fn sink(t: Type, types: &[Applied]) -> Option<OwnerKind> {
     match Applied::of(t, types) {
@@ -107,12 +107,17 @@ pub(super) fn check_signature(
     Ok(())
 }
 
+pub(super) struct Reviewed {
+    pub code: String,
+    pub modules: BTreeMap<String,String>,
+}
+
 pub(super) fn review(
     root: &Path,
     directory: &Path,
     source: &SourceFile,
     realm: packages::Realm,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<Reviewed, String> {
     if realm != packages::Realm::Server {
         return Err("native module requires server realm".into());
     }
@@ -220,7 +225,7 @@ pub(super) fn review(
         index + 1
     ));
     code.push_str("local native_values: {[any]: any} = setmetatable({}, {__mode='k'}) :: any\n");
-    Ok(code)
+    Ok(Reviewed { code, modules: review.modules.iter().map(|m|(m.path.clone(),m.sha256.clone())).collect() })
 }
 
 pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
