@@ -27,7 +27,7 @@ python3 crates/pristine/bindings/extract.py /tmp/pristine-api.json --check
 
 To review a new deployment, update the upstream identity in the extractor, reproduce the excerpt, check the selected member records and inheritance against the documentation, and update the review and its digest in the compiler. Every build of the catalog checks both input digests.
 
-The same extractor reproduces the [enum item catalog](enum_items.txt) from that deployment. Each row gives the family, integer value, canonical source spelling, and any legacy spellings. The compiler checks literals such as `Enum.EasingStyle.Quad` against these rows. A writable factory resolves the item by family and value through the host's native `Enum`. [UI and particle factory fixture](../../../examples/native-ui-defaults/defaults.pr)
+The same extractor reproduces the [enum item catalog](enum_items.txt) from that deployment. Each row gives the family, integer value, canonical spelling, and legacy aliases that are valid source identifiers. For example, `Enum.Material.Aluminum` resolves to the native `Enum.Material.Foil`. The compiler checks each literal against its family. A writable factory resolves the item by family and value through the host's native `Enum`. [Property assignment fixture](../../../examples/native-ui-defaults/defaults.pr)
 
 ## Compiler interface and native admission
 

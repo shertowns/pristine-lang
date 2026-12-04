@@ -1,6 +1,8 @@
 record Defaults {
     anchor: Vector2, radius: UDim, size: UDim2,
     easing: EasingStyle, direction: EasingDirection, keys: Array<KeyCode>,
+    shield: Material, glow: Material, hull: Material, highlightDepth: HighlightDepthMode,
+    titleAlignment: TextXAlignment, captionAlignment: TextXAlignment,
     normal: Font, italic: Font, exhaust: NumberSequence
 }
 
@@ -13,6 +15,12 @@ fn defaults() -> Defaults {
         easing: Enum.EasingStyle.Quad,
         direction: Enum.EasingDirection.Out,
         keys: [Enum.KeyCode.W],
+        shield: Enum.Material.ForceField,
+        glow: Enum.Material.Neon,
+        hull: Enum.Material.SmoothPlastic,
+        highlightDepth: Enum.HighlightDepthMode.Occluded,
+        titleAlignment: Enum.TextXAlignment.Center,
+        captionAlignment: Enum.TextXAlignment.Left,
         normal: Engine.font(family, Enum.FontWeight.Bold, Enum.FontStyle.Normal),
         italic: Engine.font(family, Enum.FontWeight.Bold, Enum.FontStyle.Italic),
         exhaust: Engine.numberSequence([

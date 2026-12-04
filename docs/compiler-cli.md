@@ -880,10 +880,13 @@ Factories can also supply native Roblox property values for UI and particles.
 | `Engine.vector2(0.17, 0.11)` | A `Vector2` suitable for `GuiObject.AnchorPoint` |
 | `Engine.udim(0.5, 0)`, `Engine.udim2(1, -8, 0, 24)` | A `UDim` for `UICorner.CornerRadius` and a `UDim2` for `GuiObject.Size` |
 | `Enum.EasingStyle.Quad`, `Enum.EasingDirection.Out`, `[Enum.KeyCode.W]` | Native enum items of the declared families, including items inside arrays |
+| `Enum.Material.ForceField`, `Enum.Material.Neon`, `Enum.Material.SmoothPlastic` | Native `Material` items for `BasePart.Material` |
+| `Enum.HighlightDepthMode.Occluded` | A `HighlightDepthMode` item for `Highlight.DepthMode` |
+| `Enum.TextXAlignment.Center`, `Enum.TextXAlignment.Left` | Native `TextXAlignment` items for `TextLabel.TextXAlignment` |
 | `Engine.font(family, Enum.FontWeight.Bold, Enum.FontStyle.Italic)` | A `Font` for `TextLabel.FontFace`, with the supplied family URI, weight, and style |
 | `Engine.numberKeypoint(time, value, envelope)`, `Engine.numberSequence(points)` | A `NumberSequenceKeypoint` or a `NumberSequence` suitable for `ParticleEmitter.Size` |
 
-Dimension offsets are signed 32-bit integers. Vector2 components and dimension scales must fit the finite binary32 range. Enum literals are compile-checked against the five families shown above (`EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`). Particle curves accept 2–20 keypoints with nondecreasing times, finite values, and nonnegative envelopes. After binary32 rounding the endpoint times must be exactly zero and one.
+Dimension offsets are signed 32-bit integers. Vector2 components and dimension scales must fit the finite binary32 range. Each of the eight enum families in the table has its own checked type. The [pinned item catalog](../crates/pristine/bindings/enum_items.txt) lists all accepted spellings. Particle curves accept 2–20 keypoints with nondecreasing times, finite values, and nonnegative envelopes. After binary32 rounding the endpoint times must be exactly zero and one.
 
 Run the [factory fixture](../examples/native-ui-defaults/defaults.pr) and its [property-assignment smoke test](../examples/native-ui-defaults/smoke.luau) from the repository root.
 

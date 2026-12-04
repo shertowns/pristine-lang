@@ -23,6 +23,9 @@ fn materialize(module: &Module, ty: Type, value: &str, shapes: &mut Vec<Type>, o
     match ty {
         Type::Spatial(kind) => {
             let name = kind.factory_type().expect("checked native factory type");
+            if spatial::Kind::enum_family(name).is_some() {
+                return format!("(assert(engine.spatial.toEnum('{name}', {value}), 'invalid native {name} in factory'))");
+            }
             return format!("(assert(engine.spatial.to{name}({value}), 'invalid native {name} in factory'))");
         }
         Type::Nominal(_) | Type::Applied(_) => (),

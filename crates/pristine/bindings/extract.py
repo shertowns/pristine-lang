@@ -22,12 +22,15 @@ EXCERPT = Path(__file__).with_name("api.json")
 
 
 def enum_catalog(dump):
-    families = {"EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle"}
+    families = {"EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",
+                "Material", "HighlightDepthMode", "TextXAlignment"}
     rows = []
     for family in dump["Enums"]:
         if family["Name"] in families:
             for item in family["Items"]:
-                rows.append([family["Name"], item["Value"], item["Name"], *item.get("LegacyNames", [])])
+                # Only a single source identifier can follow Enum.Family.
+                aliases = [name for name in item.get("LegacyNames", []) if name.isascii() and name.isidentifier()]
+                rows.append([family["Name"], item["Value"], item["Name"], *aliases])
     return "".join(" ".join(map(str, row)) + "\n" for row in rows)
 
 

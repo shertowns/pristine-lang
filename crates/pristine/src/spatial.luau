@@ -64,12 +64,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local function nativeEnum(kind: string, code: number): any
         return assert(geometryTypes().Enum[kind]:FromValue(code), "unknown Roblox enum value")
     end
-    local function exportEnum(kind: string)
-        return function(value: any): any
-            if kinds[value] ~= kind then return nil end
-            return nativeEnum(kind, value[1])
-        end
-    end
     local function vector(x: number, y: number, z: number): Components
         return seal("Vector3", {x,y,z})
     end
@@ -276,11 +270,10 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             local colors = assert(geometryTypes().Color3, "native Color3 construction requires the host Color3 datatype")
             return colors.fromRGB(rgb[1], rgb[2], rgb[3])
         end),
-        toEasingStyle = exportEnum("EasingStyle"),
-        toEasingDirection = exportEnum("EasingDirection"),
-        toKeyCode = exportEnum("KeyCode"),
-        toFontWeight = exportEnum("FontWeight"),
-        toFontStyle = exportEnum("FontStyle"),
+        toEnum = function(kind: string, value: any): any
+            if kinds[value] ~= kind then return nil end
+            return nativeEnum(kind, value[1])
+        end,
         toVector3 = toVector3,
         toCFrame = toCFrame,
         vector = vector, pose = pose, position = position,

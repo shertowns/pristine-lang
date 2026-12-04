@@ -1,12 +1,15 @@
 use super::Kind;
 use std::sync::OnceLock;
 
-const FAMILIES: [Kind; 5] = [
+const FAMILIES: &[Kind] = &[
     Kind::EasingStyle,
     Kind::EasingDirection,
     Kind::KeyCode,
     Kind::FontWeight,
     Kind::FontStyle,
+    Kind::Material,
+    Kind::HighlightDepthMode,
+    Kind::TextXAlignment,
 ];
 
 struct Item {
@@ -34,7 +37,7 @@ fn items() -> &'static [Item] {
 
 impl Kind {
     pub(crate) fn enum_family(name: &str) -> Option<Self> {
-        FAMILIES.into_iter().find(|family| family.name() == name)
+        FAMILIES.iter().copied().find(|family| family.name() == name)
     }
 
     pub(crate) fn enum_code(self, name: &str) -> Option<i32> {

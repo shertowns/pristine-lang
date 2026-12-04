@@ -24,7 +24,20 @@ for level = 0, 2 do
     assert(config.easing.EnumType == rbx.Enum.EasingStyle and config.easing == rbx.Enum.EasingStyle.Quad)
     assert(config.direction.EnumType == rbx.Enum.EasingDirection and config.direction == rbx.Enum.EasingDirection.Out)
     assert(typeof(config.keys[1]) == "EnumItem" and config.keys[1] == rbx.Enum.KeyCode.W)
+    local part = rbx.Instance.new("Part")
+    for _, pair in {{config.shield, rbx.Enum.Material.ForceField}, {config.glow, rbx.Enum.Material.Neon},
+                    {config.hull, rbx.Enum.Material.SmoothPlastic}} do
+        part.Material = pair[1]
+        assert(part.Material == pair[2] and part.Material.EnumType == rbx.Enum.Material)
+    end
+    local highlight = rbx.Instance.new("Highlight")
+    highlight.DepthMode = config.highlightDepth
+    assert(highlight.DepthMode == rbx.Enum.HighlightDepthMode.Occluded)
     local label = rbx.Instance.new("TextLabel")
+    label.TextXAlignment = config.titleAlignment
+    assert(label.TextXAlignment == rbx.Enum.TextXAlignment.Center)
+    label.TextXAlignment = config.captionAlignment
+    assert(label.TextXAlignment == rbx.Enum.TextXAlignment.Left)
     for _, pair in {{config.normal, rbx.Enum.FontStyle.Normal}, {config.italic, rbx.Enum.FontStyle.Italic}} do
         label.FontFace = pair[1]
         assert(typeof(label.FontFace) == "Font" and label.FontFace.Family == "rbxasset://fonts/families/Arimo.json")
