@@ -191,6 +191,16 @@ end
 
 do
     local w=world(true)
+    w.store.faults["sessions.acquire"]=2
+    w.flush()
+    assert(w.calls("acquire")==2 and #w.host.publications==0)
+    assert(#w.initial.kicks==1 and w.initial.kicks[1]=="Could not load your data. Please rejoin.")
+    w.finish()
+    assert(w.calls("save")==0 and w.calls("release")==0)
+end
+
+do
+    local w=world(true)
     w.store.faults.read=2
     local release=w.hold("release","before")
     w.flush()

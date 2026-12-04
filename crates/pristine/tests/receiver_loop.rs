@@ -16,6 +16,12 @@ fn reference_ownership_and_schedule() {
             Value::Int(expected)
         );
     }
+    for (count, expected) in [(63, 0), (64, 1)] {
+        assert_eq!(
+            m.run("self_feed", &[Value::Int(count)]).unwrap(),
+            Value::Int(expected)
+        );
+    }
     m.run("cancel_record", &[]).unwrap();
     m.run("cancel_parked", &[]).unwrap();
     assert_eq!(m.run("panic_record", &[]).unwrap_err().code, "R0002");
@@ -49,6 +55,7 @@ for level = 0, 2 do
     local main = coroutine.create(function()
         assert(module.cycle() == 121)
         assert(module.handoff(false) == 0 and module.handoff(true) == 1)
+        assert(module.self_feed(63) == 0 and module.self_feed(64) == 1)
         module.cancel_record()
         local ok, err = pcall(module.cancel_parked)
         if not ok then error(if type(err) == "table" then tostring(err.cause) .. tostring(err.traceback) else tostring(err)) end

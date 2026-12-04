@@ -26,21 +26,40 @@ local function run(scenario)
             end,
         }
     end
-    local env = {game = wrap(tree), task = {defer = defer}, warn = function(s) table.insert(reports, s) end}
+    local created = 0
+    local threads = table.clone(coroutine)
+    threads.create = function(body)
+        created += 1
+        return coroutine.create(body)
+    end
+    local env = {game = wrap(tree), task = {defer = defer}, coroutine = threads, warn = function(s) table.insert(reports, s) end}
     local function load(inst)
         return luau.load(inst.Source, {environment = env, injectGlobals = true, debugName = inst.Name})()
     end
+    local host
     env.require = function(target)
         local inst = target.instance
-        if not cache[inst] then cache[inst] = load(inst) end
+        if not cache[inst] then
+            local value = load(inst)
+            if type(value) == "function" then
+                -- Linked dependency initializers receive the realm's shared task host.
+                cache[inst] = function(state)
+                    host = state.task_state
+                    return value(state)
+                end
+            else
+                cache[inst] = value
+            end
+        end
         return cache[inst]
     end
     local boot = tree.ServerScriptService.Boot
     load(boot)
     load(boot)
     local module = assert(cache[tree.ServerStorage.App])
+    local before = created
     local admitted = module["$realm"].app.spawn({run = function() return true end, drop = function() end})
-    assert(admitted.tag == "Ok")
+    assert(admitted.tag == "Ok" and created == before + 1)
     local ok, err = pcall(module.wait_done, admitted.completion)
     assert(not ok and string.find(tostring(err), "BindToClose", 1, true))
     local app = module["$realm"].app
@@ -68,7 +87,30 @@ local function run(scenario)
         module.submit_token(app, true)
         step() -- Root seals and cancels its child before the child's first turn.
         assert(coroutine.status(closing) == "suspended" and #queue == 1)
+        local drops = {}
+        local capture = host.captureWork
+        host.captureWork = function(handles, body)
+            assert(#handles == 1)
+            local index = #drops + 1
+            drops[index] = 0
+            local handle = handles[1]
+            local source = table.clone(handle)
+            source.move = function()
+                local sender = handle.move()
+                local observed = table.clone(sender)
+                observed.drop = function()
+                    drops[index] += 1
+                    sender.drop()
+                end
+                return observed
+            end
+            return capture({source}, body)
+        end
+        before = created
         module.reject_both(app)
+        host.captureWork = capture
+        assert(created == before, "rejected app work created a child coroutine")
+        assert(#drops == 2 and drops[1] == 1 and drops[2] == 1, "spawn and detach must each dispose their moved sender once")
         assert(#queue == 1, "rejected submissions queued a task")
     end
     flush()

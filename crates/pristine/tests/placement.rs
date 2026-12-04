@@ -440,6 +440,17 @@ fn rejects_invalid_realm_source_before_linking() {
             "only the bootstrap can drain AppScope",
         );
     }
+    for action in [
+        "let stolen = app.root",
+        "var copy = app; copy.root = TaskScope.new()",
+    ] {
+        rejected(
+            "server",
+            "'writes'",
+            &format!("fn init(app: AppScope) uses writes {{ {action} }}"),
+            "E0201: expected record",
+        );
+    }
 
     let submission = "fn init(app: AppScope) uses writes { let result = match spawn(app) { } { Ok(_) => (), Err(work) => () } }";
     rejected("server", "'writes'", submission, "immediate dispose(work)");
