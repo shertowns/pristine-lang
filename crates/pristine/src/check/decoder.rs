@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostSchema {
     Decoder,
-    Factory,
+    Materialized,
     NativeResult,
 }
 
@@ -25,7 +25,7 @@ impl Checker {
                 span,
                 match schema {
                     HostSchema::Decoder => "host decoder requires a nonrecursive data schema",
-                    HostSchema::Factory => "host factory requires a nonrecursive data schema",
+                    HostSchema::Materialized => "writable host export requires a nonrecursive data schema",
                     HostSchema::NativeResult => "native record result requires a nonrecursive data schema",
                 },
             ));
@@ -37,7 +37,7 @@ impl Checker {
                 span,
                 match schema {
                     HostSchema::Decoder => "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
-                    HostSchema::Factory => "host factory requires scalar data, a supported Roblox datatype, plain records, dense arrays or scalar-keyed maps; Option is supported only on record fields",
+                    HostSchema::Materialized => "writable host export requires scalar data, a supported Roblox datatype, plain records, dense arrays or scalar-keyed maps; Option is supported only on record fields",
                     HostSchema::NativeResult => "native record result requires scalar data or plain records",
                 },
             )
@@ -52,7 +52,7 @@ impl Checker {
             | Type::Bytes
             | Type::String
             | Type::Bool => (),
-            Type::Spatial(kind) if schema == HostSchema::Factory && kind.factory_type().is_some() => (),
+            Type::Spatial(kind) if schema == HostSchema::Materialized && kind.factory_type().is_some() => (),
             Type::Nominal(id) => {
                 let d = &self.declarations[&id];
                 let Shape::Record(fields) = &d.shape else {
@@ -65,7 +65,7 @@ impl Checker {
                     // A missing record key represents None. It cannot represent
                     // a missing array element or distinguish nested options.
                     let ty = match (schema, Applied::of(*field, &self.applied)) {
-                        (HostSchema::Factory, Some(Applied::Option(inner))) => inner,
+                        (HostSchema::Materialized, Some(Applied::Option(inner))) => inner,
                         _ => *field,
                     };
                     self.check_host_schema(schema, ty, span, path, checked)?;
@@ -75,7 +75,7 @@ impl Checker {
                 let item = match self.applied[id] {
                     Applied::Array(item) | Applied::Map(Type::String | Type::Bytes, item) => item,
                     Applied::Map(Type::Int | Type::I32 | Type::U32 | Type::Bool, item)
-                        if schema == HostSchema::Factory => item,
+                        if schema == HostSchema::Materialized => item,
                     _ => return Err(invalid()),
                 };
                 self.check_host_schema(schema, item, span, path, checked)?;

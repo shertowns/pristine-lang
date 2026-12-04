@@ -823,7 +823,7 @@ The compiler checks every `native client fn` against its built-in catalog and ex
 
 ### Checking the public Luau ABI
 
-`pristine host-abi FILE_OR_PROJECT` prints a versioned JSON description of the root module’s authored public functions, constants, factories and decoders. Use it when maintaining a Luau wrapper or a roblox-ts declaration. For example, compare the first manifest with the wrapper, check it into your project, and run the second command in CI.
+`pristine host-abi FILE_OR_PROJECT` prints a versioned JSON description of the root module’s authored public functions, constants, configs, factories and decoders. Use it when maintaining a Luau wrapper or a roblox-ts declaration. For example, compare the first manifest with the wrapper, check it into your project, and run the second command in CI.
 
 ```sh
 module=crates/pristine/tests/fixtures/host_abi/hold.pr
@@ -839,6 +839,7 @@ Look up a name in `exports`, then follow each `ref` into `definitions`. For `hel
 | --- | --- |
 | Ordinary function | A checked `Find` row has frozen fields such as `f_asset` and a runtime brand. An ordinary array result is dense and one-based. Its producer may return a frozen snapshot or an unfrozen table. A read-only array type works for consumers of either. |
 | Mutable factory | Each call creates fresh, writable tables with keys such as `asset`. An absent optional field is omitted. Supported Roblox datatypes materialize as native values. |
+| Module config | The host reads a writable value directly by name. Its layout follows factory rules. The manifest records `kind: "config"` and `initialization: "module"`. |
 | Decoder | The parameter describes the accepted raw shape, with source field names. Invalid input returns `nil`. Successful record and collection results are checked snapshots. |
 | Record constant | The exported value is a frozen table with source field names. The manifest tracks its type and layout. |
 
@@ -850,7 +851,7 @@ The comparison reads compiler manifests. A handwritten `.d.ts` still needs its i
 
 ### Exporting mutable Luau config tables
 
-`pub factory newEngineConfig = defaults;` exports a zero-argument Luau function. Each call runs the named local Pristine producer and creates fresh ordinary tables throughout the result. Call it once in the game's config ModuleScript to give all consumers the same mutable catalog.
+`pub config ENGINE_CONFIG = defaults;` runs the producer once when the module constructs its host API. Two scripts requiring the same ModuleScript in the same realm see the same catalog, including edits made by either script. A separately loaded module or realm gets its own catalog. A linked root with injected libraries constructs its API during `$bindHost`.
 
 ```pristine
 record EngineDefinition { steeringSpeed: number }
@@ -860,18 +861,20 @@ fn defaults() -> Engines {
     Engines { unequipped: EngineDefinition { steeringSpeed: 40.0 }, assets: Map() }
 }
 pub factory newEngineConfig = defaults;
+pub config ENGINE_CONFIG = defaults;
 ```
 
 ```luau
-local config = api.newEngineConfig()
+local config = require(engineModule).ENGINE_CONFIG
 config.assets.TestEngine = {steeringSpeed = 65}
+assert(require(engineModule).ENGINE_CONFIG.assets.TestEngine.steeringSpeed == 65)
+assert(require(engineModule).newEngineConfig().assets.TestEngine == nil)
 config.assets.TestEngine = nil
-return config
 ```
 
 Records use their source field names. Arrays use one-based indices. Maps support string, byte-string, integer and boolean keys. These shapes may nest and must be nonrecursive. Numeric, string and boolean leaves retain their values. `Vector3`, `CFrame` and `Color3` leaves become native datatypes. For example, a producer can set `fallbackSize: Engine.vector(4, 1, 1)` and `fallbackColor: Engine.rgb(112, 128, 121)`. Standalone Lune hosts supply the corresponding constructors in the module environment. [Geometry and color conversions](../crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host)
 
-The producer must be a pure nongeneric source function with no parameters. Pristine callers use the typed producer. Luau callers use the factory exported by the standalone module or linked root. Calling the factory again produces an independent catalog. Public record constants continue to export frozen defaults.
+Both declarations take a pure nongeneric local source function with no parameters. Pristine callers read authored defaults through that function. Only host callers can access the shared writable export. Each call to the optional factory creates fresh tables throughout the result. Public record constants export frozen defaults. [Two-consumer example](../crates/pristine/tests/fixtures/host_config/driver.luau)
 
 Factories can also supply native Roblox property values for UI and particles.
 

@@ -2,7 +2,7 @@
 mod types;
 
 use crate::{
-    packages, project, Applied, DecoderLimit, Effect, EffectContract, Function, Module,
+    packages, project, Applied, DecoderLimit, Effect, EffectContract, Function, Materialization, Module,
     DEFAULT_DECODER_MAP_ENTRIES,
 };
 use serde_json::{json, Value};
@@ -92,13 +92,13 @@ fn describe(module: &Module, id: &str, names: Vec<String>, sources: Vec<PathBuf>
             json!({"kind":"constant","type":types.render(c.ty, View::Constant)}),
         );
     }
-    for factory in &module.factories {
-        let producer = module
-            .functions
-            .iter()
-            .find(|f| f.name.text == factory.producer.text)
-            .expect("checked host factory producer");
-        exports.insert(&factory.name.text, json!({"kind":"factory","parameters":[],"result":types.render(producer.result, View::Factory)}));
+    for export in &module.materialized_exports {
+        let ty = export.checked_producer(module).result;
+        let entry = match export.mode {
+            Materialization::Factory => json!({"kind":"factory","parameters":[],"result":types.render(ty, View::Factory)}),
+            Materialization::Config => json!({"kind":"config","initialization":"module","type":types.render(ty, View::Config)}),
+        };
+        exports.insert(&export.name.text, entry);
     }
     for decoder in &module.decoders {
         let mut input = types.render(decoder.ty, View::Decoder);

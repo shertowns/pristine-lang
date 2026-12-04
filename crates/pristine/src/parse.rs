@@ -1046,7 +1046,7 @@ pub(super) fn module_at(
         at: 0,
     };
     let mut decoders = Vec::new();
-    let mut factories = Vec::new();
+    let mut materialized_exports = Vec::new();
     let mut constants = Vec::new();
     let mut serves = Vec::new();
     let mut remotes = Vec::new();
@@ -1112,13 +1112,23 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
-            if p.take("factory") {
+            let keyword = p.peek().s;
+            if matches!(keyword, "factory" | "config" | "asset" | "scene") {
+                p.at += 1;
                 let name = p.name()?;
-                if !public { return Err(error("E0240", name.span, "a host factory requires pub")); }
+                let mode = match keyword {
+                    "factory" => Materialization::Factory,
+                    "config" if p.peek().s == "=" => Materialization::Config,
+                    _ => {
+                        functions.push(p.content_declaration(public, keyword, name)?);
+                        continue;
+                    }
+                };
+                if !public { return Err(error("E0240", name.span, format!("a host {keyword} requires pub"))); }
                 p.expect("=")?;
                 let producer = p.name()?;
                 p.expect(";")?;
-                factories.push(HostFactory { name, producer });
+                materialized_exports.push(MaterializedExport { name, producer, mode });
                 continue;
             }
             if p.take("decoder") {
@@ -1150,10 +1160,6 @@ pub(super) fn module_at(
                 constants::Constant::validate_literal(&value)?;
                 p.take(";");
                 constants.push(constants::Constant { name, public, ty, value });
-                continue;
-            }
-            if matches!(p.peek().s, "scene" | "asset" | "config") {
-                functions.push(p.content_declaration(public)?);
                 continue;
             }
             if p.take("remote") {
@@ -1303,7 +1309,7 @@ pub(super) fn module_at(
             source_routes: Default::default(),
             declaration_types: p.declaration_types,
             decoders,
-            factories,
+            materialized_exports,
             serves,
             store_binding: None,
             store_authorized: false,

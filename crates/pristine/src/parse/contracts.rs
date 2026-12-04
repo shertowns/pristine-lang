@@ -10,10 +10,7 @@ impl Parser<'_> {
         Ok(strings::literal(t.s, 0)?.0)
     }
 
-    pub(super) fn content_declaration(&mut self, public: bool) -> Result<Function> {
-        let keyword = self.peek().s;
-        self.at += 1;
-        let name = self.name()?;
+    pub(super) fn content_declaration(&mut self, public: bool, keyword: &str, name: Name) -> Result<Function> {
         self.expect(":")?;
         let mut config = None;
         let mut effects = EffectContract::default();

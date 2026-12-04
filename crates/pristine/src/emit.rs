@@ -1999,13 +1999,13 @@ impl Module {
                     out.push_str("functions.f_start()\n");
                 }
                 let decoders = decoder::emit_exports(self, &mut emitter, &mut decoder_shapes, &mut out);
-                let factories = factory::emit(self, &mut out);
+                let materialized_exports = factory::emit(self, &mut out);
                 out.push_str("return {\n");
                 for constant in self.constants.iter().filter(|c| c.public) {
                     constant.emit_export(&mut out);
                 }
                 out.push_str(&decoders);
-                out.push_str(&factories);
+                out.push_str(&materialized_exports);
                 if self.store_binding.is_some() {
                     out.push_str("    [\"$store\"] = bind_store,\n    [\"$robloxStore\"] = bind_roblox_store,\n");
                 }

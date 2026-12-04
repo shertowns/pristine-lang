@@ -3,18 +3,21 @@ use super::*;
 /// Producers return checked Pristine values. Only this Luau boundary makes
 /// mutable tables and translates nominal record fields to source names.
 pub(super) fn emit(module: &Module, out: &mut String) -> String {
-    if module.factories.is_empty() {
+    if module.materialized_exports.is_empty() {
         return String::new();
     }
     out.push_str("local host_copy: {(any) -> any} = {}\n");
     let mut shapes = Vec::new();
     let mut exports = String::new();
-    for factory in &module.factories {
-        let producer = &factory.producer.text;
-        let f = module.functions.iter().find(|f| f.name.text == *producer)
-            .expect("checked host factory producer");
-        let result = materialize(module, f.result, &format!("functions.f_{producer}()"), &mut shapes, out);
-        writeln!(exports, "    [\"{}\"] = function() return {result} end,", factory.name.text).unwrap();
+    for export in &module.materialized_exports {
+        let producer = export.checked_producer(module);
+        let call = format!("functions.f_{}()", producer.name.text);
+        let result = materialize(module, producer.result, &call, &mut shapes, out);
+        let value = match export.mode {
+            Materialization::Factory => format!("function() return {result} end"),
+            Materialization::Config => result,
+        };
+        writeln!(exports, "    [\"{}\"] = {value},", export.name.text).unwrap();
     }
     exports
 }

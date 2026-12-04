@@ -409,9 +409,32 @@ struct HostDecoder {
     max_entries: Option<DecoderLimit>,
 }
 
-struct HostFactory {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Materialization {
+    Factory,
+    Config,
+}
+
+impl Materialization {
+    fn keyword(self) -> &'static str {
+        match self {
+            Self::Factory => "factory",
+            Self::Config => "config",
+        }
+    }
+}
+
+struct MaterializedExport {
     name: Name,
     producer: Name,
+    mode: Materialization,
+}
+
+impl MaterializedExport {
+    fn checked_producer<'a>(&self, module: &'a Module) -> &'a Function {
+        module.functions.iter().find(|f| f.name.text == self.producer.text)
+            .expect("checked host export producer")
+    }
 }
 
 #[derive(Default)]
@@ -423,7 +446,7 @@ pub struct Module {
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     declaration_types: Vec<(Type, Span)>,
     decoders: Vec<HostDecoder>,
-    factories: Vec<HostFactory>,
+    materialized_exports: Vec<MaterializedExport>,
     has_asset_types: bool,
     assets: contracts::Assets,
     serves: Vec<serve::Binding>,

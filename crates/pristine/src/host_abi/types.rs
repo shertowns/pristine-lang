@@ -10,6 +10,7 @@ pub(super) enum View {
     Input,
     Output,
     Factory,
+    Config,
     Decoder,
     Decoded,
     Constant,
@@ -21,6 +22,7 @@ impl View {
             Self::Input => "input",
             Self::Output => "output",
             Self::Factory => "factory",
+            Self::Config => "config",
             Self::Decoder => "decoder",
             Self::Decoded => "decoded",
             Self::Constant => "constant",
@@ -29,6 +31,10 @@ impl View {
 
     fn ordinary(self) -> bool {
         matches!(self, Self::Input | Self::Output | Self::Decoded)
+    }
+
+    fn materialized(self) -> bool {
+        matches!(self, Self::Factory | Self::Config)
     }
 }
 
@@ -83,7 +89,7 @@ impl<'a> Types<'a> {
                 json!({"kind":"asset","name":kind.name(),"representation":"string",
                 "scope":"public","constraint":"allowlisted-asset-uri"})
             }
-            Type::Spatial(kind) if view == View::Factory => match kind.factory_type() {
+            Type::Spatial(kind) if view.materialized() => match kind.factory_type() {
                 Some(name) => {
                     let host_type = if crate::spatial::Kind::enum_family(name).is_some() {
                         "EnumItem"
@@ -224,7 +230,7 @@ impl<'a> Types<'a> {
         } else {
             name.to_owned()
         };
-        if view == View::Factory {
+        if view.materialized() {
             if let Some(Applied::Option(inner)) = Applied::of(ty, &self.module.applied) {
                 return json!({"name":name, "key":key, "type":self.render(inner, view),
                     "optional":true, "absent":"omitted"});
@@ -371,7 +377,7 @@ fn table(shape: &mut Value, view: View, branded: bool) {
     shape["brand"] = json!(if branded { "module-instance" } else { "none" });
     shape["scope"] = json!(if branded { "module-instance" } else { "public" });
     shape["mutability"] = json!(match view {
-        View::Factory => "writable",
+        View::Factory | View::Config => "writable",
         View::Decoder => "mutable-or-frozen",
         View::Input if !branded => "mutable-or-frozen",
         _ => "readonly",

@@ -1956,9 +1956,9 @@ pub(super) fn module(
         c.check_grant_scope(*ty, name.span)?;
         c.check_host_schema(decoder::HostSchema::Decoder, *ty, name.span, &mut Vec::new(), &mut checked_decoder_types)?;
     }
-    for factory in &m.factories {
-        if !host_names.insert(&factory.name.text) {
-            return Err(error("E0202", factory.name.span, "duplicate host export"));
+    for export in &m.materialized_exports {
+        if !host_names.insert(&export.name.text) {
+            return Err(error("E0202", export.name.span, "duplicate host export"));
         }
     }
     for &(ty, span) in &m.declaration_types { c.check_grant_scope(ty, span)?; }
@@ -2074,19 +2074,20 @@ pub(super) fn module(
         }
     }
     c.serve_scope.leave();
-    let mut checked_factory_types = Vec::new();
-    for factory in &mut m.factories {
-        let producer = &mut factory.producer;
+    let mut checked_export_types = Vec::new();
+    for export in &mut m.materialized_exports {
+        let kind = export.mode.keyword();
+        let producer = &mut export.producer;
         let symbol = format!("{prefix}{}", producer.text);
         let f = m.functions.iter().find(|f| f.name.text == symbol)
-            .ok_or_else(|| error("E0204", producer.span, "expected a local factory producer function"))?;
+            .ok_or_else(|| error("E0204", producer.span, format!("expected a local {kind} producer function")))?;
         if f.generic || f.native || f.deinit || f.acquires || !f.params.is_empty()
             || !f.effects.invocation.is_empty() || !f.effects.authority.is_empty()
         {
-            return Err(error("E0240", producer.span, "factory producer must be a pure nongeneric source function with no parameters"));
+            return Err(error("E0240", producer.span, format!("{kind} producer must be a pure nongeneric source function with no parameters")));
         }
         c.check_grant_scope(f.result, producer.span)?;
-        c.check_host_schema(decoder::HostSchema::Factory, f.result, producer.span, &mut Vec::new(), &mut checked_factory_types)?;
+        c.check_host_schema(decoder::HostSchema::Materialized, f.result, producer.span, &mut Vec::new(), &mut checked_export_types)?;
         producer.text = symbol;
     }
     let mut served = HashSet::new();
