@@ -166,6 +166,9 @@ fn utf8_string_values_and_public_guards() {
         let module = m.emit(EmitTarget::Module, Some(level)).unwrap();
         let checks = r#"
 assert(api.special() == "雪\"\\\n\r\t\0007")
+assert(api.stack_key("PotOfGold", -1 / math.huge) == "PotOfGold|0")
+assert(not pcall(api.stack_key, "PotOfGold", 1.5))
+assert(not pcall(api.stack_key, "PotOfGold", 9007199254740992))
 for _, invalid in {false, 0, "\255", "a\000\255", "\192\128", "\237\160\128", "\244\144\128\128"} do
     assert(not pcall(api.echo, invalid))
     assert(not pcall(api.array, {invalid}))

@@ -20,3 +20,48 @@ test "keys with \"quotes\", NUL\0 and Unicode 雪" {
     assert (m[KeyPair { last: "c", first: "a\0b" }] ?? 0) == 3
     assert (m[KeyPair { last: "b\0c", first: "a" }] ?? 0) == 4
 }
+
+pub fn stack_key(asset: string, tier: int) -> string {
+    concat(concat(asset, "|"), int_text(tier))
+}
+
+fn normalize_promo_code(text: string) -> string {
+    truncate_bytes(ascii_alnum(ascii_upper(text)), 20)
+}
+
+fn valid_asset_name(asset: string) -> bool {
+    byte_len(asset) > 0 && byte_len(asset) <= 100
+}
+
+test "inventory keys, promo codes and asset name limits" {
+    assert concat("", "雪") == "雪" && concat("雪", "") == "雪"
+    assert stack_key("PotOfGold", 0) == "PotOfGold|0"
+    assert stack_key("PotOfGold", 3) == "PotOfGold|3"
+    assert stack_key("雪\0", -12) == "雪\0|-12"
+    assert int_text(9007199254740991) == "9007199254740991"
+    assert int_text(-9007199254740991) == "-9007199254740991"
+    assert int_text(1000000000000000) == "1000000000000000"
+
+    assert normalize_promo_code(" sum-mer 25! ") == "SUMMER25"
+    assert normalize_promo_code("abcdefghij---klmnopqrst!uvw") == "ABCDEFGHIJKLMNOPQRST"
+    assert normalize_promo_code("雪_---") == ""
+    assert ascii_alnum("A_z-9 ß雪١\0") == "Az9"
+    assert ascii_upper("aZ-9 éß雪\0") == "AZ-9 éß雪\0"
+
+    let hundred = "🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙🪙"
+    assert valid_asset_name(hundred) && !valid_asset_name(concat(hundred, "a"))
+    assert !valid_asset_name("")
+}
+
+test "truncate on UTF-8 scalar boundaries" {
+    let text = "\0é雪🪙"
+    assert byte_len(text) == 10 && byte_len("") == 0
+    assert truncate_bytes(text, -9007199254740991) == ""
+    assert truncate_bytes(text, 0) == ""
+    assert truncate_bytes(text, 1) == "\0" && truncate_bytes(text, 2) == "\0"
+    assert truncate_bytes(text, 3) == "\0é" && truncate_bytes(text, 5) == "\0é"
+    assert truncate_bytes(text, 6) == "\0é雪" && truncate_bytes(text, 9) == "\0é雪"
+    assert truncate_bytes(text, 10) == text && truncate_bytes(text, 9007199254740991) == text
+    assert truncate_bytes("🪙x", 3) == "" && truncate_bytes("", 1) == ""
+    assert truncate_bytes("é", 2) == "e"
+}

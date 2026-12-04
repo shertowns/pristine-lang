@@ -59,7 +59,8 @@ fn plain_value(e: &Expr) -> bool {
         | Engine(_, args)
         | Variant(_, args)
         | Instantiate(_, _, _, args)
-        | Primitive(_, args) => args.iter().all(plain_value),
+        | Primitive(_, args)
+        | StringOp(_, args) => args.iter().all(plain_value),
         Method(base, _, args) | Invoke(base, args) => {
             plain_value(base) && args.iter().all(plain_value)
         }

@@ -206,6 +206,7 @@ enum ExprKind {
     Asset(AssetKind, String, String),
     ConstructionBound(Bounds, String, Box<Expr>),
     NumericUnary(numeric::Unary, Box<Expr>),
+    StringOp(strings::Op, Vec<Expr>),
     Sleep(Box<Expr>),
     UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),

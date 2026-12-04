@@ -96,6 +96,17 @@ A `string` is a sequence of Unicode scalar values encoded as UTF-8. Both backend
 
 Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run "$fixtures/strings.pr" echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
 
+Use `concat(left, right)` to join two strings and `int_text(n)` to render an exact `int` in decimal. For example, `concat(asset, "|0")` produces `"PotOfGold|0"` when `asset` is `"PotOfGold"`. For a variable tier, use `concat(concat(asset, "|"), int_text(tier))`.
+
+| Pure call | Result |
+| --- | --- |
+| `ascii_upper(text)` | Converts ASCII `a`–`z` to `A`–`Z` and preserves all other characters. |
+| `ascii_alnum(text)` | Keeps only ASCII letters and digits, in their original order and case. |
+| `byte_len(text)` | Returns the UTF-8 byte count as an `int`. For example, `byte_len("雪")` is `3`. |
+| `truncate_bytes(text, limit)` | Returns the longest prefix of complete Unicode scalar values that fits in `limit` bytes. A nonpositive limit gives `""`. |
+
+For a 20-character ASCII promo code, uppercase and filter before truncating. `truncate_bytes(ascii_alnum(ascii_upper(" sum-mer 25! ")), 20)` returns `"SUMMER25"`. [Executable string examples](../crates/pristine/tests/fixtures/strings.pr)
+
 ### Effects and authority
 
 An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.

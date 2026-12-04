@@ -1428,6 +1428,7 @@ impl Module {
                 }
                 self.eval_block(&arm.body, scope).await?.unwrap()
             }
+            ExprKind::StringOp(op, args) => op.apply(&self.eval_args(args, env).await?),
             ExprKind::NumericUnary(op, x) => match (op, self.eval(x, env).await?) {
                 (numeric::Unary::Sin, Value::Number(n)) => Value::Number(n.sin()),
                 (numeric::Unary::LowU32, Value::Int(n)) => Value::U32(n as u32),

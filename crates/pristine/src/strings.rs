@@ -1,5 +1,61 @@
-use super::{error, Result, Span};
+use super::{error, Result, Span, Type, Value};
 use std::fmt::Write;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    Concat,
+    AsciiUpper,
+    AsciiAlnum,
+    ByteLen,
+    TruncateBytes,
+    IntText,
+}
+
+impl Op {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "concat" => Self::Concat,
+            "ascii_upper" => Self::AsciiUpper,
+            "ascii_alnum" => Self::AsciiAlnum,
+            "byte_len" => Self::ByteLen,
+            "truncate_bytes" => Self::TruncateBytes,
+            "int_text" => Self::IntText,
+            _ => return None,
+        })
+    }
+
+    pub fn signature(self) -> (&'static [Type], Type) {
+        use Type::{Int, String};
+        match self {
+            Self::Concat => (&[String, String], String),
+            Self::AsciiUpper | Self::AsciiAlnum => (&[String], String),
+            Self::ByteLen => (&[String], Int),
+            Self::TruncateBytes => (&[String, Int], String),
+            Self::IntText => (&[Int], String),
+        }
+    }
+
+    pub fn apply(self, args: &[Value]) -> Value {
+        match (self, args) {
+            (Self::Concat, [Value::String(a), Value::String(b)]) => Value::String(format!("{a}{b}")),
+            (Self::AsciiUpper, [Value::String(s)]) => Value::String(s.to_ascii_uppercase()),
+            (Self::AsciiAlnum, [Value::String(s)]) => {
+                Value::String(s.chars().filter(char::is_ascii_alphanumeric).collect())
+            }
+            (Self::ByteLen, [Value::String(s)]) => Value::Int(s.len() as i64),
+            (Self::TruncateBytes, [Value::String(s), Value::Int(limit)]) => {
+                let limit = usize::try_from((*limit).max(0)).unwrap_or(usize::MAX);
+                let mut end = limit.min(s.len());
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                Value::String(s[..end].to_owned())
+            }
+            (Self::IntText, [Value::Int(i)]) => Value::String(i.to_string()),
+            _ => unreachable!("checked string operation"),
+        }
+    }
+}
 
 /// Decode one double-quoted literal and return the first byte after its closing quote.
 pub(super) fn literal(src: &str, start: usize) -> Result<(String, usize)> {

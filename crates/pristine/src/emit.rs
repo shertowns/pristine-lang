@@ -29,6 +29,7 @@ struct Emitter<'a> {
     profile_runtime: bool,
     finite_loop: Option<bool>,
     loop_runtime: bool,
+    string_runtime: bool,
     location: String,
     checked_caller: bool,
     checked_returns: HashSet<String>,
@@ -1181,6 +1182,24 @@ impl Emitter<'_> {
                         .join(", ")
                 )
             }
+            ExprKind::StringOp(op, args) => {
+                let helper = match op {
+                    strings::Op::Concat => {
+                        return format!("({} .. {})", self.expr(&args[0]), self.expr(&args[1]));
+                    }
+                    strings::Op::ByteLen => return format!("(#({}))", self.expr(&args[0])),
+                    // Parentheses discard gsub's second result, the number of replacements.
+                    strings::Op::AsciiAlnum => {
+                        return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
+                    }
+                    strings::Op::AsciiUpper => "ascii_upper",
+                    strings::Op::TruncateBytes => "truncate_bytes",
+                    strings::Op::IntText => "int_text",
+                };
+                self.string_runtime = true;
+                let args = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+                format!("text_ops.{helper}({})", args.join(", "))
+            }
             ExprKind::NumericUnary(op, x) => {
                 let value = self.expr(x);
                 match op {
@@ -2074,6 +2093,7 @@ impl Module {
         if emitter.mutation_runtime {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
+        if emitter.string_runtime { out.insert_str(header_len, include_str!("string_ops.luau")); }
         if emitter.loop_runtime { out.insert_str(header_len, include_str!("finite_iteration.luau")); }
         let control = emitter.loop_runtime || emitter.failure_runtime || self.functions.iter().any(|f| f.propagates);
         let task_host = self.has_scopes || self.has_engine;

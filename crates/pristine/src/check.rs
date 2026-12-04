@@ -970,6 +970,7 @@ impl Checker {
             ExprKind::Int(_) => None,
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
+            ExprKind::StringOp(op, _) => Some(op.signature().1),
             ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
@@ -991,9 +992,13 @@ impl Checker {
                 .get(&n.text)
                 .filter(|s| !s.generic)
                 .map(|s| s.result)
-                .or_else(|| numeric::Unary::named(&n.text)
-                    .filter(|_| !self.functions.contains_key(&n.text) && !locals.types.contains_key(&n.text))
-                    .map(|op| op.types().1)),
+                .or_else(|| {
+                    if self.functions.contains_key(&n.text) || locals.types.contains_key(&n.text) {
+                        return None;
+                    }
+                    numeric::Unary::named(&n.text).map(|op| op.types().1)
+                        .or_else(|| strings::Op::named(&n.text).map(|op| op.signature().1))
+                }),
             ExprKind::BitNot(a) | ExprKind::Bin(Op::Word(WordOp::Shl | WordOp::Shr), a, _) => self.anchor(a, locals),
             ExprKind::Neg(a) => self.anchor(a, locals).map(Type::unrefined),
             ExprKind::Bin(Op::Add | Op::Sub | Op::Word(_), a, b) => {
@@ -1168,15 +1173,18 @@ impl Checker {
             None
         };
         if let ExprKind::Call(name, args) = &mut e.kind {
-            if let Some(op) = numeric::Unary::named(&name.text).filter(|_| {
-                explicit.is_none()
-                    && !self.functions.contains_key(&name.text)
-                    && !locals.types.contains_key(&name.text)
-            }) {
-                if args.len() != 1 {
-                    return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
+            if explicit.is_none()
+                && !self.functions.contains_key(&name.text)
+                && !locals.types.contains_key(&name.text)
+            {
+                if let Some(op) = numeric::Unary::named(&name.text) {
+                    if args.len() != 1 {
+                        return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
+                    }
+                    e.kind = ExprKind::NumericUnary(op, Box::new(args.pop().unwrap()));
+                } else if let Some(op) = strings::Op::named(&name.text) {
+                    e.kind = ExprKind::StringOp(op, std::mem::take(args));
                 }
-                e.kind = ExprKind::NumericUnary(op, Box::new(args.pop().unwrap()));
             }
         }
         let bracket = matches!(e.kind, ExprKind::Bracket(..));
@@ -1657,6 +1665,20 @@ impl Checker {
             ExprKind::NumericUnary(op, arg) => {
                 let (input, result) = op.types();
                 matches_type(self.expr(arg, locals, Some(input))?, input, arg.span)?;
+                result
+            }
+            ExprKind::StringOp(op, args) => {
+                let (params, result) = op.signature();
+                if args.len() != params.len() {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        format!("expected {} arguments, found {}", params.len(), args.len()),
+                    ));
+                }
+                for (arg, &ty) in args.iter_mut().zip(params) {
+                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                }
                 result
             }
             ExprKind::Number(n) => {

@@ -55,3 +55,31 @@ fn string_equality_in_a_boolean_body_is_unverified() {
         Outcome::Unknown(_)
     ));
 }
+
+#[test]
+fn string_primitives_reject_wrong_argument_types() {
+    for (expression, result) in [
+        (r#"concat("asset", 0)"#, "string"),
+        ("ascii_upper(1)", "string"),
+        ("ascii_alnum(false)", "string"),
+        ("byte_len(true)", "int"),
+        (r#"truncate_bytes("text", 1.5)"#, "string"),
+        ("int_text(1.5)", "string"),
+    ] {
+        let source = format!("fn invalid() -> {result} {{ {expression} }}");
+        let err = compile(&source).err().expect(expression);
+        assert_eq!(err.code, "E0201", "{expression}: {err:?}");
+    }
+}
+
+#[test]
+fn concat_checks_arity_and_respects_source_functions() {
+    let err = compile(r#"fn f() -> string { concat("x") }"#)
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "E0205");
+
+    let module =
+        compile("fn concat(x: int) -> int { x + 1 } pub fn f() -> int { concat(41) }").unwrap();
+    assert_eq!(module.run("f", &[]).unwrap(), Value::Int(42));
+}
