@@ -152,9 +152,12 @@ impl Build<'_> {
         self.output.has_ui |= module.has_ui;
         self.output.has_analytics |= module.has_analytics;
         self.output.has_asset_types |= module.has_asset_types;
+        self.output.has_spatial |= module.has_spatial;
         self.output.has_engine |= module.has_engine;
+        self.output.remote_uses.append(&mut module.remote_uses);
         self.output.has_scopes |= module.has_scopes;
         if root {
+            self.output.marketplace_authorized = package.capabilities.contains(&Effect::Io("marketplace"));
             self.output.store_authorized = package.realm == packages::Realm::Server
                 && [Effect::Io("datastore"), Effect::Yields].iter().all(|e| package.capabilities.contains(e));
         }

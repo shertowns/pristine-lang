@@ -130,3 +130,28 @@ fn aliases_check_nested_substitution_and_verified_packages_fail_closed() {
     };
     assert_eq!(report.diagnostic.code, "V0002");
 }
+
+#[test]
+fn finite_iteration_and_replayable_gameplay_randomness() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for path in [
+        root.join("crates/pristine/tests/fixtures/arrays/iteration.pr"),
+        root.join("std/random"),
+    ] {
+        let m = checked(&path);
+        m.run_tests().unwrap();
+        analyzer::check("finite_iteration", &m.emit(EmitTarget::Module, None).unwrap());
+        for level in ["0", "1", "2"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("test").arg(&path)
+                .args(["--backend", "lune", "--optimize", level]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+    for source in [
+        "fn f() { for x in range(0.0, 2) {} }",
+        "fn f(xs: int) { for x in xs {} }",
+        "resource R { deinit {} } fn f() uses writes { for i in range(0, 2) { let r = R.new(); break; dispose(r) } }",
+    ] {
+        assert!(pristine::compile(source).is_err(), "{source}");
+    }
+}

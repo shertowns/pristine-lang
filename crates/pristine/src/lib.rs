@@ -8,6 +8,7 @@ pub use resource::{OwnerKind, Counts as ResourceCounts};
 mod callable;
 use callable::{Callable, SignalOp};
 mod engine;
+pub mod spatial;
 mod engine_model;
 pub use engine::HandleClass;
 pub use engine_model::ModelInstance;
@@ -47,7 +48,7 @@ pub mod guarantees;
 
 mod property;
 pub use property::DEFAULT_PROPERTY_SEED;
-pub use eval::Value;
+pub use eval::{Value, camera::ModelCamera};
 pub use numeric::MAX_INT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -79,6 +80,7 @@ pub enum Type {
     Realm(RealmType),
     Owner(OwnerKind),
     Engine(HandleClass),
+    Spatial(spatial::Kind),
     Unit,
     Param,
     Applied(usize),
@@ -151,6 +153,7 @@ impl Type {
         match self {
             Self::Owner(_) => "any",
             Self::Ui(_) | Self::Realm(_) => "any",
+            Self::Spatial(_) => "{number}",
             Self::Engine(_) => "EngineHandle",
             Self::Asset(kind) => kind.name(),
             Self::Unit => "true",
@@ -194,6 +197,7 @@ enum ExprKind {
     Sleep(Box<Expr>),
     UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),
+    RemoteEvent(Name, Type, remote::Op, Vec<Expr>),
     LoopExit(bool),
     Realm(RealmExpr),
     Unit,
@@ -307,7 +311,8 @@ enum Statement {
     DrainOwnerMap(Name, Name),
     ForOwnerMap(Option<Name>, Name, Name, Block),
     FinishQueue(Name, Name, bool),
-    ForPlayers(Name, Expr, Block),
+    ForArray(Name, Expr, Block),
+    ForRange(Name, Expr, Expr, Block),
     ForReceiver(Name, Name, Block),
     ForDrained(Name, Name, Block),
     OpenScope(Name, OwnerKind, Option<(Name, Vec<Expr>)>),
@@ -381,9 +386,13 @@ pub struct Module {
     serves: Vec<serve::Binding>,
     store_binding: Option<String>,
     store_authorized: bool,
+    marketplace_authorized: bool,
+    marketplace_binding: Option<String>,
     release: bool,
     pub(crate) store_schema: Option<String>,
     remotes: Vec<remote::Remote>,
+    remote_uses: std::collections::BTreeSet<String>,
+    remote_targets: std::cell::RefCell<Vec<(String, ModelInstance, Vec<u8>)>>,
     remote_outbox: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
     transport_realm: Option<packages::Realm>,
     proof_inputs: verify::cache::Inputs,
@@ -393,12 +402,15 @@ pub struct Module {
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
     has_ui: bool,
     has_analytics: bool,
+    model_blockcast: std::cell::RefCell<Option<Box<spatial::QueryHost>>>,
     model_scene: std::cell::RefCell<Option<ModelInstance>>,
     profile_events: std::cell::RefCell<Vec<(String, String)>>,
+    gameplay_seeds: std::cell::RefCell<std::collections::VecDeque<i64>>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
     initializers: std::collections::BTreeMap<std::path::PathBuf, String>,
     has_realm: bool,
+    has_spatial: bool,
     has_engine: bool,
     signal_handlers: std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
     has_scopes: bool,

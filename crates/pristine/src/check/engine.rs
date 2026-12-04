@@ -1,5 +1,7 @@
 use super::*;
 use engine::Operation;
+#[path = "engine/spatial.rs"]
+mod spatial;
 #[path = "engine/players.rs"]
 mod players;
 
@@ -153,6 +155,13 @@ impl Checker {
         consuming: bool,
     ) -> Result<Type> {
         use Operation::*;
+        if let Spatial(op) = op { return self.spatial(op,args,locals,span); }
+        if op == GameplaySeed {
+            self.arguments(args, &[], locals, span)?;
+            let effects = Effects::from([Effect::Io("entropy")]);
+            self.charge(&EffectContract { invocation: effects.clone(), authority: effects, context: Context::NoYield }, locals, span)?;
+            return Ok(Type::Int);
+        }
         if op == LogCustomEvent {
             let row = bindings::lookup("AnalyticsService", "LogCustomEvent", "call")
                 .map_err(|why| error("E0231", span, why))?;

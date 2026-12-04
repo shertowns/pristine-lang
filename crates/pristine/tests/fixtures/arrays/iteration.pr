@@ -1,0 +1,40 @@
+record Sample { distance: int }
+fn trail(samples: Array<Sample>) -> int {
+    var sum = 0
+    for sample in samples {
+        if sample.distance < 0 { continue }
+        if sample.distance == 99 { break }
+        sum = sum + sample.distance
+    }
+    sum
+}
+
+fn trim(xs: inout Array<int>) -> int {
+    var digits = 0
+    for value in xs {
+        xs = [9]
+        digits = digits * 10 + value
+    }
+    digits
+}
+
+pub fn bounded(first: int, end: int) -> int {
+    var count = 0
+    for i in range(first, end) {
+        for j in [1, 2, 3] {
+            if j == 2 { break }
+            count = count + j
+        }
+    }
+    count
+}
+
+test "bounded traversal" {
+    assert trail([Sample { distance: 3 }, Sample { distance: -1 }, Sample { distance: 4 }, Sample { distance: 99 }, Sample { distance: 8 }]) == 7
+    var xs = [1, 2, 3]
+    assert trim(inout xs) == 123
+    assert xs == [9]
+    assert bounded(5, 3) == 0
+    assert bounded(-2, 1) == 3
+    assert bounded(9007199254740990, 9007199254740991) == 1
+}

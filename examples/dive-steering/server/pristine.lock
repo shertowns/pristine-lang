@@ -1,0 +1,16 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "steering-server"
+version = "1.0.0"
+
+[packages.".".dependencies]
+protocol = "../protocol"
+
+[packages."../protocol"]
+name = "protocol"
+version = "1.0.0"
+
+[packages."../protocol".dependencies]

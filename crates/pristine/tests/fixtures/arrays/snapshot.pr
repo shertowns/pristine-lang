@@ -1,0 +1,43 @@
+resource Badge { deinit in no_yield { assert true } }
+record Trail { rows: Array<Array<int>> }
+
+pub fn pack(rows: Array<Array<int>>) -> Trail { Trail { rows } }
+pub fn walk(trail: Trail) -> int uses writes {
+    var digits = 0
+    for row in trail.rows {
+        let guard = Badge.new()
+        dispose(guard)
+        for value in row { digits = digits * 10 + value }
+    }
+    digits
+}
+
+pub fn walk_raw(rows: Array<Array<int>>) -> int uses writes {
+    var digits = 0
+    for row in rows {
+        let guard = Badge.new()
+        dispose(guard)
+        for value in row { digits = digits * 10 + value }
+    }
+    digits
+}
+
+fn read(value: int) -> Result<int, int> {
+    if value < 0 { Err(value) } else { Ok(value) }
+}
+pub fn prefix(rows: Array<int>) -> Result<int,int> uses writes {
+    var sum = 0
+    for value in rows {
+        let badge = Badge.new()
+        let n = try read(value)
+        dispose(badge)
+        if n == 0 { continue }
+        if n > 10 { break }
+        sum = sum + n
+    }
+    Ok(sum)
+}
+test "loop propagation and consumed resources" {
+    assert prefix([0,5,11,-1]) == Ok(5)
+    assert prefix([0,5,-4,11]) == Err(-4)
+}

@@ -1,0 +1,18 @@
+{
+  "name": "MarketplaceReceipts",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "Bootstrap": {
+        "$className": "Script",
+        "$properties": {"Source": "-- pristine:bootstrap"}
+      }
+    },
+    "ServerStorage": {
+      "Purchase": {
+        "$className": "ModuleScript",
+        "$properties": {"Source": "-- pristine:module marketplace-receipts"}
+      }
+    }
+  }
+}

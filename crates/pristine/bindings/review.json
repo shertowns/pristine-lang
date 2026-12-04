@@ -1,9 +1,15 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "b09f266a998caae1577346c80eb120416ce34028d34a4264d7b3b578a89a7c9e",
+  "excerpt_sha256": "bdc426ee07c62060e6eec1981ebd2063bd307e1efc1f4da30d3ae716eb6298e6",
   "classes": {
+    "ValueBase":"unprotected", "ObjectValue":"world",
+    "WorldRoot": "world",
+    "Workspace": "world",
+    "Camera": "camera",
+    "RunService": "frames",
     "AnalyticsService": "analytics",
+    "MarketplaceService": "marketplace",
     "Object": "unprotected",
     "Player": "players",
     "Players": "players",
@@ -15,7 +21,17 @@
     "GlobalDataStore": "store",
     "DataStore": "store"
   },
+  "callbacks": {
+    "MarketplaceService.ProcessReceipt": {
+      "realm":"server","context":"no_yield","effects":["io(marketplace)"],
+      "overloads":[{"arguments":["handler"],"returns":[]}],
+      "callback":{"argument":0,"context":"serial","effects":["io(datastore)","yields"],"invocation":"redelivered_receipt","arguments":["ReceiptInfo"],"returns":[["ProductPurchaseDecision"]],"nil":"defer_until_confirmed"},
+      "result_handling":"receipt_confirmation",
+      "source":"https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#ProcessReceipt"
+    }
+  },
   "events": {
+    "RunService.Heartbeat": {"realm": "shared", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "frame", "effects": ["reads", "writes"], "invocation": "frame", "arguments": ["number"], "returns": [[]], "nil": "unit"}, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/RunService#Heartbeat"},
     "Players.PlayerAdded": {
       "realm": "server", "context": "no_yield", "effects": ["writes"],
       "overloads": [{"arguments":["handler"],"returns":["Connection"]}],
@@ -32,6 +48,13 @@
     }
   },
   "methods": {
+    "Instance.GetAttribute": {"realm":"shared","context":"frame","effects":["reads"],"overloads":[{"arguments":["string"],"returns":["Option<Vector3>"]}],"callback":null,"result_handling":"spatial_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#GetAttribute"},
+    "Instance.GetChildren": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["Array<Instance>"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#GetChildren"},
+    "PVInstance.GetPivot": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["CFrame"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#GetPivot"},
+    "PVInstance.PivotTo": {"realm": "shared", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["CFrame"], "returns": []}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#PivotTo"},
+    "WorldRoot.Blockcast": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": ["CFrame", "Vector3", "Vector3", "RaycastParams"], "returns": ["Option<SpatialHit>"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/WorldRoot#Blockcast"},
+    "RunService.BindToRenderStep": {"realm": "client", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["string", "int", "handler"], "returns": []}], "callback": {"argument": 2, "context": "frame", "effects": ["reads", "writes"], "invocation": "frame", "arguments": ["number"], "returns": [[]], "nil": "unit"}, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/RunService#BindToRenderStep"},
+    "RunService.UnbindFromRenderStep": {"realm": "client", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["string"], "returns": []}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/RunService#UnbindFromRenderStep"},
     "AnalyticsService.LogCustomEvent": {
       "realm": "server", "context": "no_yield", "effects": ["io(analytics)"],
       "overloads": [{"arguments":["Player","string","number","nil"],"returns":[]}],
@@ -39,7 +62,7 @@
       "source": "https://create.roblox.com/docs/reference/engine/classes/AnalyticsService#LogCustomEvent"
     },
     "Instance.IsDescendantOf": {
-      "realm": "shared", "context": "no_yield", "effects": ["reads"],
+      "realm": "shared", "context": "frame", "effects": ["reads"],
       "overloads": [{"arguments":["Instance"],"returns":["bool"]}],
       "callback": null,
       "result_handling": "scalar",
@@ -85,6 +108,10 @@
     }
   },
   "properties": {
+    "ObjectValue.Value": {"realm":"shared","type":"Option<Model>","engine_type":"Instance","result_handling":"spatial_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/ObjectValue#Value"},
+    "Workspace.CurrentCamera": {"realm":"client","type":"Option<Camera>","engine_type":"Camera","result_handling":"camera_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Workspace#CurrentCamera"},
+    "Camera.CameraType": {"realm":"client","type":"CameraType","result_handling":"camera_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Camera#CameraType"},
+    "Camera.CFrame": {"realm":"client","type":"CFrame","result_handling":"camera_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Camera#CFrame"},
     "Player.Character": {"realm":"server","type":"Option<Model>","engine_type":"Model","result_handling":"players_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Player#Character"},
     "Player.UserId": {"realm":"server","type":"int","engine_type":"int64","result_handling":"checked_safe_integer","source":"https://create.roblox.com/docs/reference/engine/classes/Player#UserId"},
     "Object.ClassName": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Object#ClassName"},

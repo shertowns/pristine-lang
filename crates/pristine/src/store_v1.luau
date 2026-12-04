@@ -5,7 +5,11 @@ type StoreCodec<S> = {
     schema: string, version: number, initial: () -> S,
     decode: (number, any) -> S, encode: (S, any) -> any,
 }
-local function store_bind<S, Q, R>(update: StoreUpdate, codec: StoreCodec<S>, transition: (S, Q) -> (S?, R)): (string, Q) -> StoreResult<R>
+type StorePolicy<R> = {
+    prior: (any) -> (boolean, R?),
+    decide: (any?, R) -> (any?, R),
+}
+local function store_bind<S, Q, R>(update: StoreUpdate, codec: StoreCodec<S>, transition: (S, Q) -> (S?, R), policy: StorePolicy<R>?): (string, Q) -> StoreResult<R>
     return function(key: string, request: Q): StoreResult<R>
         local last: StoreResult<R> = {status="Pending"}
         local writing = false
@@ -26,11 +30,19 @@ local function store_bind<S, Q, R>(update: StoreUpdate, codec: StoreCodec<S>, tr
                     end
                     previous = codec.decode(version, raw.fields)
                 end
+                if policy then
+                    local found, prior = policy.prior(raw)
+                    if found then return nil, prior end
+                end
                 local replacement, result = transition(previous, request)
-                if replacement == nil then return nil, result end
+                if replacement == nil then
+                    if policy then return policy.decide(nil, result) end
+                    return nil, result
+                end
                 local envelope: any = if raw then table.clone(raw) else {}
                 envelope.schema, envelope.version = codec.schema, codec.version
                 envelope.fields = codec.encode(replacement, if raw then raw.fields else nil)
+                if policy then return policy.decide(envelope, result) end
                 return envelope, result
             end)
             if not success then last = {status="Invalid"}; return nil, nil, nil end

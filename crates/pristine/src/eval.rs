@@ -1,6 +1,7 @@
 #[path = "eval/callable.rs"]
 pub(crate) mod callables;
 pub(crate) mod players;
+pub(crate) mod camera;
 mod scheduler;
 mod shared;
 mod channel;
@@ -16,6 +17,7 @@ pub enum Value {
     Sender(channel::Sender),
     ChannelToken(channel::Token),
     Engine(ModelInstance),
+    Spatial(spatial::SpatialValue),
     Callable(Arc<FunctionValue>),
     Unit,
     Array(Vec<Value>),
@@ -48,6 +50,7 @@ pub struct Aggregate {
     fields: Vec<(String, Value)>,
 }
 impl Aggregate {
+    pub(super) fn tag(&self) -> Option<&str> { self.tag.as_deref() }
     pub(super) fn is_tuple(&self) -> bool { matches!(self.ty, Type::Applied(_)) && self.name == "tuple" }
     pub(super) fn name(&self) -> &str { &self.name }
     pub fn fields(&self) -> &[(String, Value)] { &self.fields }
@@ -66,6 +69,7 @@ impl fmt::Display for Value {
             Self::SourceTask(_) => f.write_str("<task handle>"),
             Self::Sender(_) => f.write_str("<endpoint>"),
             Self::ChannelToken(_) => f.write_str("<resource>"),
+            Self::Spatial(_) => f.write_str("<SpatialValue>"),
             Self::Engine(_) => f.write_str("<Instance>"),
             Self::Unit => f.write_str("()"),
             Self::Callable(_) => f.write_str("<function>"),
@@ -143,6 +147,7 @@ impl Value {
     }
     pub(super) fn luau_literal(&self, types: &[Applied]) -> String {
         match self {
+            Self::Spatial(value) => value.luau_literal(),
             Self::Unit => "true".into(),
             Self::Callable(v) => {
                 let Type::Applied(id) = v.ty else {
@@ -236,7 +241,7 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_)
+            Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Spatial(_) | Self::Engine(_)
             | Self::Callable(_)
             | Self::Unit
             | Self::String(_)
@@ -253,6 +258,7 @@ impl Value {
             (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => token.0.valid_connection(&module.identity),
             (Self::ChannelToken(token),Type::Nominal(_))=>token.0.valid_record(ty,&module.identity),
             (Self::Sender(sender),_)=>sender.ty==ty && Arc::ptr_eq(&sender.module,&module.identity),
+            (Self::Spatial(v), Type::Spatial(k)) => v.valid(k),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
             (Self::Callable(v), _) => {
@@ -505,7 +511,7 @@ impl Module {
         self.profile_events.take()
     }
 
-    fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
+    pub(super) fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
         Value::Aggregate(Arc::new(Aggregate {
             module: self.identity.clone(),
             name: String::new(),
@@ -709,6 +715,16 @@ impl Module {
             fields,
         }))
     }
+    async fn iteration(&self, n: &Name, item: Value, body: &Block, env: &Env) -> Eval<bool> {
+        let mut inner = env.clone();
+        inner.insert(n.text.clone(), item);
+        match self.eval_block(body, inner).await {
+            Ok(_) => Ok(false),
+            Err(Exit::Loop(stop)) => Ok(stop),
+            Err(failure) => Err(failure),
+        }
+    }
+
     async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
         env.source.clone_from(&f.source);
         if f.native { return Err(error("E0240", f.name.span, "reviewed native call requires linked Luau").at(&f.source).into()); }
@@ -925,12 +941,17 @@ impl Module {
                     }
                     env.drained.insert(n.text.clone(), values);
                 }
-                Statement::ForPlayers(n, roster, body) => {
-                    let Value::Array(players)=self.eval(roster,env).await? else {unreachable!()};
-                    for player in players {
-                        let mut inner=env.clone();
-                        inner.insert(n.text.clone(),player);
-                        self.eval_block(body,inner).await?;
+                Statement::ForArray(n, source, body) => {
+                    let Value::Array(items) = self.eval(source, env).await? else { unreachable!() };
+                    for item in items {
+                        if self.iteration(n, item, body, env).await? { break; }
+                    }
+                }
+                Statement::ForRange(n, first, end, body) => {
+                    let Value::Int(first) = self.eval(first, env).await? else { unreachable!() };
+                    let Value::Int(end) = self.eval(end, env).await? else { unreachable!() };
+                    for i in first..end {
+                        if self.iteration(n, Value::Int(i), body, env).await? { break; }
                     }
                 }
                 Statement::ForReceiver(n, src, body) => {
@@ -1182,6 +1203,17 @@ impl Module {
                     },
                 }
             }
+            ExprKind::RemoteEvent(name, _, remote::Op::SendTo, args) => {
+                let Value::Engine(player) = self.eval(&args[0], env).await? else { unreachable!() };
+                let value = self.eval(&args[1], env).await?;
+                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
+                self.remote_targets.borrow_mut().push((name.text.clone(), player, data));
+                Value::Unit
+            }
+            ExprKind::RemoteEvent(name, _, _, args) => {
+                let key = Name {text: format!("$remote.{}",name.text), span: name.span};
+                self.signal(&key, SignalOp::Connect, args, env).await?
+            }
             ExprKind::RemoteSend(name, _, payload) => {
                 let value = self.eval(payload, env).await?;
                 let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
@@ -1203,6 +1235,7 @@ impl Module {
                 };
                 if duration < 0.0 { return Err(error("R0002", e.span, "negative sleep").into()); }
                 env.task.sleep(duration).await?;
+                if self.has_spatial { self.model_frame_event(env).await?; }
                 Value::Unit
             }
             ExprKind::LoopExit(stop) => return Err(Exit::Loop(*stop)),
@@ -1284,7 +1317,7 @@ impl Module {
                 Type::Number | Type::Measured(_) | Type::Refined(_) => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
-                Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
+                Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
                 | Type::String | Type::Asset(_)
                 | Type::Param
@@ -1403,7 +1436,7 @@ impl Module {
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
-            ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) =>
+            ExprKind::Engine(op, args) if op.is_subscription() =>
                 self.register_player_handler(*op, args, env, e.span).await?,
             ExprKind::Engine(op, args) => {
                 let args = self.eval_args(args, env).await?;
@@ -1480,7 +1513,7 @@ impl Module {
                 | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
-                | Value::Sender(_) | Value::ChannelToken(_) | Value::Engine(_)
+                | Value::Sender(_) | Value::ChannelToken(_) | Value::Spatial(_) | Value::Engine(_)
                 | Value::Unit
                 | Value::Aggregate(_) => unreachable!(),
             },

@@ -1,0 +1,6 @@
+{
+  "schema": "game.wallet", "version": 1,
+  "initial": "initial", "transition": "grant", "migrations": {},
+  "ids": {"Wallet.coins": 1},
+  "marketplace_receipts": {"datastore": "wallets", "request": "receipt"}
+}

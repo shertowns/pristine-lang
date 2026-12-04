@@ -36,6 +36,8 @@ impl HandleClass {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Operation {
+    Spatial(spatial::Op),
+    GameplaySeed,
     LogCustomEvent,
     GetPlayers,
     UserId,
@@ -63,9 +65,15 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
+    pub(crate) fn is_subscription(self) -> bool {
+        matches!(self, Self::PlayerAdded | Self::PlayerRemoving)
+            || matches!(self, Self::Spatial(op) if op.frame())
+    }
     pub(crate) fn name(self) -> &'static str {
         use Operation::*;
         match self {
+            Spatial(op) => op.name(),
+            GameplaySeed => "gameplaySeed",
             LogCustomEvent => "logCustomEvent",
             GetPlayers => "getPlayers",
             UserId => "userId",
@@ -110,7 +118,11 @@ impl Operation {
 
     pub(crate) fn named(n: &Name) -> Result<Self> {
         use Operation::*;
+        if let Some(op) = spatial::Op::named(&n.text) {
+            return Ok(Spatial(op));
+        }
         [
+            GameplaySeed,
             LogCustomEvent,
             GetPlayers,
             UserId,
@@ -142,7 +154,7 @@ impl Operation {
     }
 }
 
-pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool) {
+pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
@@ -175,12 +187,17 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool) {
     }
     code.push_str("}\n");
     code.push_str(if linked {
-        "local playersService: (() -> any)? = state.playersService\n"
+        "local playersService: (() -> any)? = rawget(state, 'playersService')\n"
     } else {
         "local playersService: (() -> any)? = nil\n"
     });
     code.push_str(include_str!("players.luau"));
-    analytics::emit_engine(code, linked, analytics);
+    if spatial {
+        code.push_str(if linked { "local function spatialService(name: string): any return game:GetService(name) end\n" } else { "local function spatialService(_name: string): any error(\"requires linked Roblox service\") end\n" });
+        code.push_str(include_str!("camera.luau"));
+        code.push_str(include_str!("spatial.luau"));
+    }
+    analytics::emit_engine(code, linked, analytics, spatial);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

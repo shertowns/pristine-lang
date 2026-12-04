@@ -17,6 +17,7 @@ pub(super) struct Registration {
     entered: Cell<usize>,
     connected: Cell<bool>,
     lifetime: RefCell<Option<Scope>>,
+    remote_windows: RefCell<HashMap<i64, std::collections::VecDeque<f64>>>,
 }
 
 impl Registration {
@@ -115,6 +116,7 @@ impl Module {
                             entered: Cell::new(0),
                             connected: Cell::new(true),
                             lifetime: RefCell::new(lifetime),
+                            remote_windows: Default::default(),
                         }),
                     );
                 Value::ChannelToken(channel::Token(Scope::signal_connection(
@@ -149,6 +151,93 @@ impl Module {
                 Value::Unit
             }
         })
+    }
+
+    /// Drive the reference endpoint from a trusted host. Server delivery takes the
+    /// originating session and monotonic time. Client delivery has no sender argument.
+    pub fn deliver_remote(
+        &self,
+        endpoint: &str,
+        sender: Option<&ModelInstance>,
+        now: f64,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        let span = Span { start: 0, end: 0 };
+        let remote = self
+            .remotes
+            .iter()
+            .find(|r| r.name.text == endpoint)
+            .ok_or_else(|| error("R0025", span, "unknown remote"))?;
+        if bytes.len() > remote.bytes as usize {
+            return Ok(false);
+        }
+        let mut values = Vec::new();
+        let user = match (self.transport_realm, sender) {
+            (Some(packages::Realm::Server), Some(player)) => {
+                let id = player
+                    .model_user_id()
+                    .ok_or_else(|| error("R0025", span, "expected authenticated Player"))?;
+                if !now.is_finite() {
+                    return Err(error("R0025", span, "expected monotonic clock"));
+                }
+                values.push(Value::Engine(player.clone()));
+                Some(id)
+            }
+            (Some(packages::Realm::Client), None) => None,
+            _ => {
+                return Err(error(
+                    "R0025",
+                    span,
+                    "wrong remote delivery realm or sender",
+                ))
+            }
+        };
+        let handlers: Vec<_> = self
+            .signal_handlers
+            .borrow()
+            .get(&format!("$remote.{endpoint}"))
+            .into_iter()
+            .flat_map(|s| s.handlers.values())
+            .filter(|handler| {
+                let Some(id) = user else {
+                    return true;
+                };
+                if remote.rate == 0 {
+                    return false;
+                }
+                let mut windows = handler.remote_windows.borrow_mut();
+                windows.retain(|_, arrivals| {
+                    while arrivals
+                        .front()
+                        .is_some_and(|t| *t + f64::from(remote.seconds) <= now)
+                    {
+                        arrivals.pop_front();
+                    }
+                    !arrivals.is_empty()
+                });
+                let arrivals = windows.entry(id).or_default();
+                if arrivals.len() >= remote.rate as usize {
+                    return false;
+                }
+                arrivals.push_back(now);
+                true
+            })
+            .cloned()
+            .collect();
+        if handlers.is_empty() {
+            return Ok(false);
+        }
+        let Ok(payload) = self.decode_remote(endpoint, bytes) else {
+            return Ok(false);
+        };
+        values.push(payload);
+        let env = Env::default();
+        for handler in handlers {
+            env.task
+                .run(self, handler.deliver(self, &values, &env))
+                .map_err(Exit::diagnostic)?;
+        }
+        Ok(true)
     }
 }
 

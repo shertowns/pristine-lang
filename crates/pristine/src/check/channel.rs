@@ -378,6 +378,13 @@ impl Checker {
                 );
             }
             Statement::ForDrained(item, queue, body) => {
+                if !locals.endpoints.contains_key(&queue.text)
+                    && locals.types.get(&queue.text).is_some_and(|ty| matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))))
+                {
+                    let source = Expr {kind: ExprKind::Name(queue.clone()), span: queue.span, ty: None};
+                    *s = Statement::ForArray(item.clone(), source, body.clone());
+                    return Ok(false);
+                }
                 if let Some(ep) = locals.endpoints.get(&queue.text).copied().filter(|ep| ep.kind == Kind::Receiver && !ep.one) {
                     if ep.consumed || locals.failure_depth != 0 || !owners.iter().any(|n| n.text==queue.text) {
                         return Err(error("E0230",queue.span,"receiver loop requires an available local receiver"));

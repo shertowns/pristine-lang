@@ -223,8 +223,8 @@ impl Checker {
             let saved = std::mem::replace(&mut self.context, target.effects.clone());
             let result = self.enclosing_result.take();
             let outer = std::mem::take(&mut self.authority);
-            let body_ty = self.block(body, capture, Some(Type::Unit))?;
-            matches_type(body_ty.unwrap_or(Type::Unit), Type::Unit, body.span)?;
+            let body_ty = self.block(body, capture, Some(target.result))?;
+            matches_type(body_ty.unwrap_or(Type::Unit), target.result, body.span)?;
             if !self.authority.is_subset(&target.effects.authority) {
                 return Err(error(
                     "E0224",

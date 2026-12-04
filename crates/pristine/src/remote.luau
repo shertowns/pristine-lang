@@ -42,9 +42,102 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
             if data then buffer.writeu32(data, at, n) end
             return n
         end
+        local function byte(n: number): number
+            local at = reserve(1)
+            if reading then return buffer.readu8(data :: buffer, at) end
+            if data then buffer.writeu8(data, at, n) end
+            return n
+        end
+        local function before(a: any, b: any): boolean
+            if type(a) == "boolean" then return not a and b end
+            return a < b
+        end
+        -- Compare UTF-8 bytes directly on preflight, without constructing keys.
+        local function textBefore(a: number, b: number): boolean
+            local buf = data :: buffer
+            local n, m = buffer.readu32(buf,a), buffer.readu32(buf,b)
+            for i = 1, math.min(n,m) do
+                local x,y = buffer.readu8(buf,a+3+i), buffer.readu8(buf,b+3+i)
+                if x ~= y then return x < y end
+            end
+            return n < m
+        end
         local function visit(s: any, v: any, level: number): any
             local k = s.kind
-            if k == "record" or k == "array" then
+            if k == "unit" then
+                assert(byte(0) == 0, "unit")
+                if not reading then assert(v == true, "unit") end
+                return true
+            elseif k == "option" then
+                assert(level <= depth, "depth")
+                local present = byte(if v == nil then 0 else 1)
+                assert(present <= 1, "option")
+                if present == 0 then return nil end
+                charge(1)
+                if not reading and s.boxed then
+                    assert(type(v) == "table" and getmetatable(v) == nil,"boxed option")
+                    v = rawget(v,"p_0")
+                end
+                local inner = visit(s.item, v, level+1)
+                if build and s.boxed then return seal(s.id,{p_0=inner}) end
+                return inner
+            elseif k == "map" then
+                assert(level <= depth, "depth")
+                if reading then
+                    local n = length(0)
+                    charge(2*n)
+                    local result: any = if build then {} else nil
+                    local prev: any = nil
+                    local prevStart = 0
+                    for i = 1, n do
+                        local start = pos
+                        local key = visit(s.key,nil,level+1)
+                        if i > 1 then
+                            if s.key.kind == "string" then assert(textBefore(prevStart,start),"map key order")
+                            else assert(before(prev,key),"map key order") end
+                        end
+                        prev,prevStart = key,start
+                        local item = visit(s.item,nil,level+1)
+                        if build then result[key] = if item == nil then s.none else item end
+                    end
+                    if build then return s.finish(result,n) end
+                else
+                    assert(type(v) == "table" and getmetatable(v) == nil,"map")
+                    local keys: {any} = {}
+                    for key in next,v do
+                        charge(2)
+                        table.insert(keys,key)
+                    end
+                    table.sort(keys,before)
+                    length(#keys)
+                    for _,key in keys do
+                        visit(s.key,key,level+1)
+                        local item = rawget(v,key)
+                        visit(s.item,if item == s.none then nil else item,level+1)
+                    end
+                end
+                return nil
+            elseif k == "enum" or k == "result" then
+                assert(level <= depth,"depth")
+                local index = 0
+                if not reading then
+                    assert(type(v) == "table" and getmetatable(v) == nil,"variant")
+                    for i, arm in s.variants do
+                        if arm.tag == rawget(v,"tag") then index=i; break end
+                    end
+                    assert(index > 0,"variant")
+                end
+                index = 1 + (if k == "enum" then length(index-1) else byte(index-1))
+                local arm = assert(s.variants[index],"variant")
+                charge(#arm.fields)
+                local result: any = if build then {tag=arm.tag} else nil
+                for _,field in arm.fields do
+                    local child = visit(field.schema,if reading then nil else rawget(v,field.key),level+1)
+                    if build then result[field.key]=child end
+                end
+                if build then return seal(s.id,result) end
+                return nil
+            elseif k == "record" or k == "array" then
                 assert(level <= depth, "depth")
                 if not reading then assert(type(v) == "table" and getmetatable(v) == nil, "table") end
                 if k == "record" then

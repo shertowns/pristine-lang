@@ -1,0 +1,33 @@
+use replication::Cursor;
+use replication::needs_snapshot;
+use replication::should_apply;
+use replication::cursor;
+use replication::restart;
+use replication::snapshot;
+use replication::patch;
+use schema::Feed;
+use schema::RequestSnapshot;
+
+record State { stream: Cursor, value: int }
+pub fn state() -> atom<State> uses writes { atom(State {stream: cursor(), value: 0}) }
+pub fn read(s: atom<State>) -> int uses reads { s.get().value }
+pub fn request(s: atom<State>) uses reads,writes,io(remotes) in no_yield {
+    var next = s.get()
+    let g = restart(inout next.stream)
+    s.set(next)
+    RequestSnapshot.send(RequestSnapshot.Request { generation: g })
+}
+fn receive(s: atom<State>, r: Feed.Request) uses reads,writes,io(remotes) in no_yield {
+    var next = s.get()
+    let decision = if r.full { snapshot(inout next.stream,r.generation,r.revision) }
+        else { patch(inout next.stream,r.generation,r.revision) }
+    if should_apply(decision) { next.value = r.value; s.set(next) } else {
+        if needs_snapshot(decision) { s.set(next); request(s) } else { () }
+    }
+}
+pub fn start_stream(s: atom<State>) -> Connection uses reads,writes,io(remotes) in no_yield {
+    let c = Feed.onClient(|r| { receive(s,r) })
+    request(s)
+    c
+}
+pub fn stop(c: Connection) uses writes in no_yield { dispose(c) }

@@ -1,0 +1,8 @@
+remote RequestSnapshot {
+    request: {generation: int}
+    limits: {depth:1,elements:1,bytes:8,rate:8 per 1 s}
+}
+remote Feed {
+    request: {generation:int,revision:int,full:bool,value:int}
+    limits: {depth:1,elements:4,bytes:25,rate:8 per 1 s}
+}

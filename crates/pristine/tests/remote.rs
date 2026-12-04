@@ -301,3 +301,208 @@ fn linked_client_sends_from_source_at_startup() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn option_map_and_variant_preflight() {
+    let schema = include_str!("fixtures/remotes/sums.pr");
+    let module = pristine::compile(schema).unwrap();
+    let value = module.run("sample", &[]).unwrap();
+    let bytes = module.encode_remote("Feed", &value).unwrap();
+    assert_eq!(module.decode_remote("Feed", &bytes).unwrap(), value);
+    let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    luau_analyze::check("feed", &code);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("feed.luau"), code).unwrap();
+    let hex = |b: &[u8]| b.iter().map(|b| format!("\\x{b:02x}")).collect::<String>();
+    let mut driver = include_str!("fixtures/remotes/preflight.luau").to_owned();
+    driver.push_str(&format!("local api=loadCodec('feed')\nlocal codec=api['$remotes'].Feed\nlocal bytes='{}'\nassert(buffer.tostring(codec.encode(api.sample()))==bytes)\nassert(api.good(codec.decode(buffer.fromstring(bytes))))\n",hex(&bytes)));
+    let mut bad = Vec::new();
+    for cut in 0..bytes.len() {
+        bad.push(bytes[..cut].to_vec());
+    }
+    for (offset, byte) in [(0, 255), (9, 2), (14, b'a'), (14, b'0'), (16, 3), (25, 4)] {
+        let mut frame = bytes.clone();
+        frame[offset] = byte;
+        bad.push(frame);
+    }
+    for frame in bad {
+        assert!(
+            module.decode_remote("Feed", &frame).is_err(),
+            "accepted {frame:?}"
+        );
+        driver.push_str(&format!("constructed=0; assert(not pcall(codec.decode,buffer.fromstring('{}')) and constructed==0)\n",hex(&frame)));
+    }
+    fs::write(dir.path().join("driver.luau"), driver).unwrap();
+    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+        .current_dir(dir.path())
+        .args(["run", "driver.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn owned_callbacks_and_targeted_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    package(&path.join("schema"), "shared", "", "", SCHEMA);
+    let common="use schema::BuyItem; pub fn request()->BuyItem.Request {BuyItem.Request {item:7,request_id:-1}} pub fn stop(c: Connection) uses writes in no_yield { dispose(c) }";
+    let server = "fn echo(p: Player,r: BuyItem.Request) uses io(remotes) in no_yield { BuyItem.sendTo(p,r) } pub fn install()->Connection uses writes, io(remotes) in no_yield { BuyItem.onServer(echo) }";
+    let client = "pub fn counter()->atom<int> uses writes { atom<int>(0) } pub fn count(n:atom<int>)->int uses reads {n.get()} pub fn listen(n:atom<int>)->Connection uses reads,writes,io(remotes) in no_yield { BuyItem.onClient(|req| { assert req.item==7; n.set(n.get()+1) }) }";
+    for (realm, source) in [("client", client), ("server", server)] {
+        let root = path.join(realm);
+        package(
+            &root,
+            realm,
+            "'reads','writes','remotes'",
+            "[dependencies]\nschema={path='../schema'}",
+            &format!("{common} {source}"),
+        );
+        let out = cli(&root, "emit");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let code = String::from_utf8(out.stdout).unwrap();
+        luau_analyze::check(realm, &code);
+        fs::write(path.join(format!("{realm}.luau")), code).unwrap();
+    }
+    let sr = pristine::project::compile_input(&path.join("server"))
+        .ok()
+        .unwrap();
+    let cl = pristine::project::compile_input(&path.join("client"))
+        .ok()
+        .unwrap();
+    let conn = sr.run("install", &[]).unwrap();
+    let count = cl.run("counter", &[]).unwrap();
+    let listener = cl.run("listen", std::slice::from_ref(&count)).unwrap();
+    let bytes = cl
+        .encode_remote("BuyItem", &cl.run("request", &[]).unwrap())
+        .unwrap();
+    let a = pristine::ModelInstance::player("original", 7);
+    let b = pristine::ModelInstance::player("replacement", 7);
+    let c = pristine::ModelInstance::player("other", 8);
+    assert!(sr.deliver_remote("BuyItem", Some(&a), 0., &bytes).unwrap());
+    assert!(sr.deliver_remote("BuyItem", Some(&b), 0., &bytes).unwrap());
+    assert!(!sr.deliver_remote("BuyItem", Some(&b), 0., &bytes).unwrap());
+    assert!(sr.deliver_remote("BuyItem", Some(&c), 0., &bytes).unwrap());
+    let frames = sr.take_targeted_remote_frames();
+    for ((name, player, frame), recipient) in frames.iter().zip([a, b, c]) {
+        assert_eq!(name, "BuyItem");
+        assert_eq!(player, &recipient);
+        assert!(cl.deliver_remote("BuyItem", None, 0., frame).unwrap());
+    }
+    assert_eq!(frames.len(), 3);
+    cl.run("stop", &[listener]).unwrap();
+    assert!(!cl.deliver_remote("BuyItem", None, 0., &bytes).unwrap());
+    assert_eq!(cl.run("count", &[count]).unwrap(), pristine::Value::Int(3));
+    sr.run("stop", &[conn]).unwrap();
+    fs::write(path.join("tasks.luau"), include_str!("../src/tasks.luau")).unwrap();
+    fs::write(
+        path.join("driver.luau"),
+        include_str!("fixtures/remotes/delivery.luau"),
+    )
+    .unwrap();
+    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+        .current_dir(path)
+        .args(["run", "driver.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn owner_snapshot_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    package(
+        &path.join("schema"),
+        "shared",
+        "",
+        "",
+        include_str!("fixtures/remotes/replication-schema.pr"),
+    );
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/replication");
+    package(
+        &path.join("replication"),
+        "shared",
+        "",
+        "",
+        &fs::read_to_string(lib.join("src/lib.pr")).unwrap(),
+    );
+    for (realm, source) in [
+        (
+            "client",
+            include_str!("fixtures/remotes/replication-client.pr"),
+        ),
+        (
+            "server",
+            include_str!("fixtures/remotes/replication-server.pr"),
+        ),
+    ] {
+        let root = path.join(realm);
+        package(
+            &root,
+            realm,
+            "'reads','writes','remotes'",
+            "[dependencies]\nschema={path='../schema'}\nreplication={path='../replication'}",
+            source,
+        );
+        let out = cli(&root, "emit");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let code = String::from_utf8(out.stdout).unwrap();
+        luau_analyze::check(realm, &code);
+        fs::write(path.join(format!("{realm}.luau")), code).unwrap();
+    }
+    fs::write(path.join("tasks.luau"), include_str!("../src/tasks.luau")).unwrap();
+    fs::write(
+        path.join("driver.luau"),
+        include_str!("fixtures/remotes/restart.luau"),
+    )
+    .unwrap();
+    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
+        .current_dir(path)
+        .args(["run", "driver.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn subscriptions_charge_the_callback_and_restrict_realms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    package(&path.join("schema"), "shared", "", "", SCHEMA);
+    for (realm,source,diagnostic) in [
+        ("client", "fn stop(r:BuyItem.Request) uses yields { sleep(1) } pub fn sub()->Connection uses writes,yields,io(remotes) {BuyItem.onClient(stop)}", "E0224"),
+        ("client", "pub fn bad()->Connection uses writes,io(remotes) {BuyItem.onServer()}", "E0252"),
+        ("client", "pub fn bad() uses io(remotes) {BuyItem.sendTo()}", "E0252"),
+        ("server", "pub fn bad()->Connection uses writes,io(remotes) {BuyItem.onClient()}", "E0252"),
+        ("server", "pub fn bad(p:Player,r:BuyItem.Request) {BuyItem.sendTo(p,r)}", "E0222"),
+        ("server", "pub fn bad(r:BuyItem.Request) uses io(remotes) {BuyItem.sendTo(8,r)}", "E0201"),
+        ("client", "pub fn bad() uses writes,io(remotes) {BuyItem.onClient(|r| { () });}", "E0232"),
+        ("client", "pub fn bad(n:atom<int>)->Connection uses writes,io(remotes) authority(writes,io(remotes)) {BuyItem.onClient(|r| {assert n.get()==1;})}", "reads"),
+    ] {
+        let root=path.join(realm);
+        package(&root,realm,"'reads','writes','yields','remotes'","[dependencies]\nschema={path='../schema'}",&format!("use schema::BuyItem; {source}"));
+        let out=cli(&root,"check");
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(diagnostic),"{source}: {}",String::from_utf8_lossy(&out.stderr));
+    }
+}

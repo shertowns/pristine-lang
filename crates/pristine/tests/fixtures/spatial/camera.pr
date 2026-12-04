@@ -1,0 +1,15 @@
+fn cameraPose(x: number) -> CFrame in frame {
+    Engine.pose(Engine.vector(x, 0.0, 0.0), 0.0, 0.0, 0.0)
+}
+
+pub fn diveCamera(x: number) -> int uses reads,writes,yields {
+    let target: atom<number> = atom(x)
+    let session = Scope.new()
+    Engine.cameraOverride(session, 201, |dt| {
+        assert dt >= 0.1
+        cameraPose(target.get() + dt)
+    });
+    sleep(1.0)
+    dispose(session)
+    7
+}

@@ -7,7 +7,7 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool) {
+pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spatial: bool) {
     if analytics {
         code.push_str(if linked {
             "local function deliver(p:any, name:string, value:number) state.analyticsService():LogCustomEvent(p, name, value, nil) end\n"
@@ -16,6 +16,7 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool) {
         });
     }
     let mut methods = String::new();
+    if spatial { methods.push_str("    spatial = spatialBindings(spatialService, adapterRaw, wrap, valid),\n"); }
     if analytics {
         methods.push_str(include_str!("analytics.luau"));
         if !linked {

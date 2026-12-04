@@ -13,7 +13,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Reads,
         Self::Writes,
         Self::Yields,
@@ -25,6 +25,7 @@ impl Effect {
         Self::Io("messaging"),
         Self::Io("marketplace"),
         Self::Io("remotes"),
+        Self::Io("entropy"),
     ];
 
     pub fn capability(name: &str) -> Option<Self> {

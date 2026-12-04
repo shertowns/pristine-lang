@@ -11,7 +11,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "993cba3f45a72028908c6c5425cd9c80b0b373d4ef01edfb4790dd03139c0e3e";
+const REVIEW_SHA256: &str = "0d706e72c4ec069a33d5814b899c410385692b96e74aa523a00451d3ba5e3e1e";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -21,6 +21,7 @@ struct Review {
     api_sha256: String,
     excerpt_sha256: String,
     classes: BTreeMap<String, String>,
+    callbacks: BTreeMap<String, Correction>,
     events: BTreeMap<String, Correction>,
     methods: BTreeMap<String, Correction>,
     properties: BTreeMap<String, Property>,
@@ -197,7 +198,7 @@ impl Binding {
     fn validate(&self) -> Result<()> {
         self.contract()?;
         if !matches!(self.security.as_str(), "None" | "RobloxSecurity")
-            || !matches!(self.realm.as_str(), "shared" | "server")
+            || !matches!(self.realm.as_str(), "shared" | "server" | "client")
             || !matches!(self.thread_safety.as_str(), "ReadSafe" | "Unsafe" | "Safe")
             || !matches!(
                 self.result_handling.as_str(),
@@ -207,6 +208,9 @@ impl Binding {
                     | "owned_parent_transfer"
                     | "best_effort"
                     | "native_store_tuple"
+                    | "receipt_confirmation"
+                    | "camera_adapter"
+                    | "spatial_adapter"
                     | "players_adapter"
                     | "checked_safe_integer"
             )
@@ -222,7 +226,24 @@ impl Binding {
             types.extend(signature.arguments.iter().chain(&signature.returns));
         }
         if let Some(callback) = &self.callback {
-            if self.access == "connect" {
+            if self.access == "install" {
+                if callback.context != "serial" || callback.argument != 0
+                    || callback.effects != ["io(datastore)", "yields"]
+                    || callback.invocation != "redelivered_receipt"
+                    || callback.nil != "defer_until_confirmed"
+                    || callback.arguments != ["ReceiptInfo"]
+                    || callback.returns != [vec!["ProductPurchaseDecision".to_owned()]]
+                {
+                    return Err("unreviewed marketplace receipt callback".into());
+                }
+            } else if self.declared_on == "RunService" {
+                let position = if self.member == "BindToRenderStep" {2} else {0};
+                if callback.context != "frame" || callback.argument != position || callback.effects != ["reads","writes"]
+                    || callback.arguments != ["number"] || callback.invocation != "frame" || callback.nil != "unit"
+                    || callback.returns != [Vec::<String>::new()] {
+                    return Err("unreviewed frame callback".into());
+                }
+            } else if self.access == "connect" {
                 if callback.context != "no_yield"
                     || callback.argument != 0
                     || callback.effects != ["reads", "writes"]
@@ -250,6 +271,7 @@ impl Binding {
                 "bool"
                     | "string"
                     | "finite_positive_seconds"
+                    | "CFrame" | "Vector3" | "RaycastParams" | "Array<Instance>" | "Option<SpatialHit>" | "Option<Vector3>"
                     | "transform"
                     | "Instance"
                     | "Option<Model>"
@@ -266,6 +288,10 @@ impl Binding {
                     | "Players"
                     | "Player"
                     | "Array<Player>"
+                    | "Option<Camera>"
+                    | "CameraType"
+                    | "ReceiptInfo"
+                    | "ProductPurchaseDecision"
                     | "handler"
                     | "Connection"
             ) {
@@ -278,6 +304,7 @@ impl Binding {
     /// Metadata eligibility for a checked ordinary wrapper. An adapter still has to
     /// validate the dynamic receiver and enforce the indicated result handling.
     pub fn check_ordinary(&self, realm: pristine_packages::Realm) -> Result<()> {
+        if self.result_handling == "spatial_adapter" {return Err("requires the pinned spatial adapter".into());}
         if self.result_handling == "players_adapter" {
             return Err("requires the pinned native players adapter".into());
         }
@@ -316,7 +343,7 @@ fn property_contract(property: &Property, read: bool) -> Correction {
     };
     Correction {
         realm: property.realm.clone(),
-        context: "no_yield".into(),
+        context: if matches!(property.result_handling.as_deref(),Some("camera_adapter"|"spatial_adapter")) { "frame" } else { "no_yield" }.into(),
         effects: vec![if read { "reads" } else { "writes" }.into()],
         overloads: vec![Signature { arguments, returns }],
         callback: None,
@@ -350,7 +377,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
-            "store" | "players" | "analytics" => Some(route.clone()),
+            "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -367,7 +394,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                 .classes
                 .get(ancestor)
                 .ok_or_else(|| format!("unreviewed ancestor {ancestor}"))?;
-            if ancestor_route != "unprotected" && ancestor_route != route {
+            if ancestor_route != "unprotected" && ancestor_route != route && !(matches!(receiver.as_str(), "WorldRoot" | "Workspace") && ancestor == "Model") {
                 return Err(format!("receiver {receiver} dropped its inherited adapter"));
             }
             for member in &class.members {
@@ -418,12 +445,27 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         }
                         vec![("call", security, method.clone())]
                     }
+                    ("Callback", Security::Method(security)) => {
+                        let callback = review.callbacks.get(&key)
+                            .ok_or_else(|| format!("unreviewed engine callback {key}"))?;
+                        let params = member.parameters.as_deref().unwrap_or_default();
+                        if key != "MarketplaceService.ProcessReceipt"
+                            || engine_type.name != "ProductPurchaseDecision"
+                            || !params.iter().map(|p| (p.name.as_str(), p.ty.name.as_str()))
+                                .eq([("receiptInfo", "Dictionary")])
+                            || callback.callback.is_none()
+                        {
+                            return Err(format!("callback signature mismatch for {key}"));
+                        }
+                        vec![("install", security, callback.clone())]
+                    }
                     ("Event", Security::Method(security)) => {
                         let event = review
                             .events
                             .get(&key)
                             .ok_or_else(|| format!("unreviewed event {key}"))?;
                         let expected = match key.as_str() {
+                            "RunService.Heartbeat" => vec![("deltaTime", "double")],
                             "Players.PlayerAdded" => vec![("player", "Player")],
                             "Players.PlayerRemoving" => {
                                 vec![("player", "Player"), ("reason", "PlayerExitReason")]
@@ -459,7 +501,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         }
                         if property.result_handling.as_deref() == Some("owned_parent_transfer") {
                             vec![("write", write, property_contract(property, false))]
-                        } else if key == "Player.Character" {
+                        } else if matches!(key.as_str(), "Player.Character" | "Workspace.CurrentCamera" | "ObjectValue.Value") {
                             vec![("read", read, property_contract(property, true))]
                         } else {
                             vec![
@@ -471,7 +513,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                     _ => return Err(format!("unreviewed member or security shape for {key}")),
                 };
                 for (access, security, contract) in accessors {
-                    let realm = if adapter.is_some() {
+                    let realm = if matches!(adapter.as_deref(), Some("store" | "players" | "analytics" | "marketplace")) {
                         "server".into()
                     } else {
                         contract.realm
@@ -543,7 +585,7 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             serde_json::to_string_pretty(lookup(receiver, member, access)?)
         }
         _ => return Err(
-            "expected bindings generate or bindings inspect CLASS MEMBER call|read|write|connect"
+            "expected bindings generate or bindings inspect CLASS MEMBER call|read|write|connect|install"
                 .into(),
         ),
     };

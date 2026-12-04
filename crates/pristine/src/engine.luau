@@ -66,6 +66,14 @@ local function destroy(raw: any)
 end
 
 return table.freeze({
+    gameplaySeed = function(): number
+        -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.
+        local globals: any = getfenv()
+        local rng = assert(globals.Random, "gameplaySeed requires the Roblox Random host").new()
+        local seed = rng:NextInteger(1,2147483646)
+        assert(type(seed) == "number" and seed >= 1 and seed <= 2147483646 and seed % 1 == 0, "invalid gameplay seed from host")
+        return seed
+    end,
     -- @analytics-methods
     counts = function() return table.clone(counts) end,
     getPlayers = players.getPlayers,
@@ -84,6 +92,9 @@ return table.freeze({
         return true
     end,
     wrap = wrap, valid = valid,
+    fireClient = function(event: any, player: EngineHandle, frame: buffer)
+        event:FireClient(adapterRaw(player, "Player"), frame)
+    end,
     name = function(h) return text(access(h, "Instance", "readName").Name) end,
     className = function(h) return text(access(h, "Instance", "readClassName").ClassName) end,
     isAudioPlayer = function(h) return access(h, "Instance", "readClassName").ClassName == "AudioPlayer" end,

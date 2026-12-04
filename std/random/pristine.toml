@@ -1,0 +1,5 @@
+[crate]
+name = "random"
+version = "1.0.0"
+realm = "shared"
+capabilities = []

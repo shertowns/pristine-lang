@@ -18,6 +18,8 @@ struct Emitter<'a> {
     helpers: HashSet<String>,
     failure_runtime: bool,
     profile_runtime: bool,
+    finite_loop: Option<bool>,
+    loop_runtime: bool,
     location: String,
     checked_caller: bool,
     checked_returns: HashSet<String>,
@@ -172,7 +174,7 @@ impl Emitter<'_> {
             Type::Number | Type::Measured(_) | Type::Refined(_) => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
+            Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
             | Type::Asset(_) | Type::String
             | Type::Param
@@ -214,6 +216,7 @@ impl Emitter<'_> {
             Type::Realm(RealmType::AppScope) => format!("(realm_host ~= nil and {v} == realm_host.app)"),
             Type::Ui(kind) => format!("ui_runtime.valid({v}, '{kind:?}')"),
             Type::Realm(_) => "false".into(),
+            Type::Spatial(k) => format!("engine.spatial.valid({v}, '{}')", k.name()),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
             Type::Param => "true".into(),
@@ -262,6 +265,15 @@ impl Emitter<'_> {
             }
         }
     }
+    fn array_levels(&self, mut ty: Type) -> usize {
+        let mut levels = 0;
+        while let Some(Applied::Array(item)) = Applied::of(ty, self.applied) {
+            levels += 1;
+            ty = item;
+        }
+        levels
+    }
+
     fn entry_guards(&mut self, f: &Function) -> String {
         let mut out = String::new();
         for (p, ty) in &f.params {
@@ -292,6 +304,21 @@ impl Emitter<'_> {
                 )
             {
                 writeln!(out, "    if {v} == 0 then {v} = 0 end").unwrap();
+            }
+            // Own external array values before calling game code, even when
+            // this entry only packs the array in a nominal record for later.
+            let (item, optional) = match Applied::of(*ty, self.applied) {
+                Some(Applied::Option(inner)) => (inner, true),
+                _ => (*ty, false),
+            };
+            let levels = self.array_levels(item);
+            if levels != 0 {
+                self.copies.push(format!("{}byte {} {}: snapshot mutable native arrays on entry",self.location,p.span.start,p.text));
+                if optional {
+                    writeln!(out,"    if {v} ~= nil then {v} = array_snapshot({v}, {levels}) end").unwrap();
+                } else {
+                    writeln!(out,"    {v} = array_snapshot({v}, {levels})").unwrap();
+                }
             }
             if self.inout.contains(&p.text) {
                 let n = &p.text;
@@ -428,14 +455,24 @@ impl Emitter<'_> {
                             .unwrap();
                     }
                 }
-                Statement::ForPlayers(n,roster,body) => {
-                    writeln!(out,"{indent}for _, v_{} in {} do",n.text,self.expr(roster)).unwrap();
-                    out.push_str(&self.block(body,&format!("{indent}    ")));
-                    writeln!(out,"{indent}end").unwrap();
+                Statement::ForArray(n, source, body) => {
+                    let levels = self.array_levels(source.ty.unwrap());
+                    self.copies.push(format!("{}byte {}: snapshot mutable native arrays before iteration",self.location,source.span.start));
+                    let source = self.expr(source);
+                    writeln!(out, "{indent}for _, v_{} in array_snapshot({source}, {levels}) do", n.text).unwrap();
+                    out.push_str(&self.iteration(body, indent));
+                }
+                Statement::ForRange(n, first, end, body) => {
+                    let first = self.expr(first);
+                    let end = self.expr(end);
+                    writeln!(out, "{indent}for v_{} = {first}, ({end}) - 1 do", n.text).unwrap();
+                    out.push_str(&self.iteration(body, indent));
                 }
                 Statement::ForReceiver(n, src, body) => {
                     writeln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text).unwrap();
+                    let parent = self.finite_loop.take();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
+                    self.finite_loop = parent;
                     if body.value.is_none() {
                         writeln!(out, "{indent}    return true").unwrap();
                     }
@@ -612,6 +649,18 @@ impl Emitter<'_> {
         }
         out
     }
+    fn iteration(&mut self, body: &Block, indent: &str) -> String {
+        let parent = self.finite_loop.replace(false);
+        let code = self.block(body, &format!("{indent}    "));
+        let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
+        if exits {
+            self.loop_runtime = true;
+            format!("{indent}    if finite_iteration(function()\n{code}{indent}    end) then break end\n{indent}end\n")
+        } else {
+            format!("{code}{indent}end\n")
+        }
+    }
+
     fn branch(&mut self, b: &Block) -> String {
         let tail = b.value.as_ref().unwrap();
         if b.statements.is_empty() {
@@ -642,7 +691,7 @@ impl Emitter<'_> {
             if self.mutable.contains(&place.root.text)
                 && matches!(
                     e.ty,
-                    Some(Type::Param | Type::Nominal(_) | Type::Applied(_))
+                    Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
                 )
             {
                 self.snapshots = true;
@@ -737,8 +786,21 @@ impl Emitter<'_> {
                     }
                 }
             }
+            ExprKind::RemoteEvent(name, _, op, args) => {
+                let endpoint = format!("wire_transport[{:?}]", name.text);
+                if *op == remote::Op::SendTo {
+                    format!("{endpoint}.sendTo({}, {})", self.expr(&args[0]), self.expr(&args[1]))
+                } else {
+                    let handler = if matches!(args[0].kind, ExprKind::EventHandler(..)) {self.expr(&args[0])} else {self.checked_callable(&args[0])};
+                    format!("task_state.connection(task_state.subscribe({endpoint}.listen, {handler}, nil))")
+                }
+            }
             ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
             ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}byte {}')", self.expr(seconds), self.location, e.span.start),
+            ExprKind::LoopExit(stop) if self.finite_loop.is_some() => {
+                self.finite_loop = Some(true);
+                format!("finite_exit({stop})")
+            }
             ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
             ExprKind::UiBuilder => "ui_runtime.builder".into(),
             ExprKind::Unit => "true".into(),
@@ -1024,11 +1086,14 @@ impl Emitter<'_> {
                 if body.value.is_none() {emitted.push_str("    return true\n");}
                 format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied))
             }
-            ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) => {
-                let owner = self.expr(&args[0]);
-                let handler = if matches!(args[1].kind,ExprKind::EventHandler(..)) {self.expr(&args[1])} else {self.checked_callable(&args[1])};
-                format!("engine.{}({owner}, {handler})",op.name())
+            ExprKind::Engine(op, args) if op.is_subscription() => {
+                let (handler, params) = args.split_last().unwrap();
+                let mut values: Vec<_> = params.iter().map(|arg| self.expr(arg)).collect();
+                values.push(if matches!(handler.kind, ExprKind::EventHandler(..)) {self.expr(handler)} else {self.checked_callable(handler)});
+                let path = if matches!(op, engine::Operation::Spatial(_)) { "engine.spatial" } else { "engine" };
+                format!("{path}.{}({})", op.name(), values.join(", "))
             }
+            ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
             ExprKind::Engine(op, args) => format!(
                 "engine.{}({})",
                 op.name(),
@@ -1066,7 +1131,7 @@ impl Emitter<'_> {
                 if matches!(op, Op::Eq | Op::Ne)
                     && matches!(
                         a.ty,
-                        Some(Type::Param | Type::Nominal(_) | Type::Applied(_))
+                        Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
                     )
                 {
                     return format!(
@@ -1114,6 +1179,7 @@ impl Module {
                 }
                 Type::String | Type::Asset(_) => value.to_owned(),
                 Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
+                Type::Spatial(_) => "'<SpatialValue>'".into(),
                 Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
                 Type::Unit => "'()'".into(),
                 Type::Bool | Type::Param => format!("tostring({value})"),
@@ -1282,14 +1348,14 @@ impl Module {
             }
         }
         if self.has_engine {
-            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics);
+            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics, self.has_spatial);
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });
             out.push_str(include_str!("scene.luau"));
         }
         let header_len = out.len();
-        if !self.declarations.is_empty()
+        if self.has_spatial || !self.declarations.is_empty()
             || !self.applied.is_empty()
             || self.functions.iter().any(|f| f.generic)
         {
@@ -1411,14 +1477,6 @@ impl Module {
                 .unwrap();
             }
         }
-        let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
-        if emit_remotes {
-            remote::emit(self, &mut out, part.is_some(), !matches!(target, Target::Module));
-            // Dependency initializers may call a client sender.
-            if let Some(part) = part { part.write_requires(&mut out); }
-        } else if !self.remotes.is_empty() {
-            out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\n");
-        }
         let composite_sets = self.applied.iter().enumerate()
             .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
             .collect::<Vec<_>>();
@@ -1430,6 +1488,14 @@ impl Module {
                 include_str!("maps_state.luau")
             });
             out.push_str(include_str!("maps.luau"));
+        }
+        let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
+        if emit_remotes {
+            remote::emit(self, &mut out, part.is_some(), !matches!(target, Target::Module));
+            // Dependency initializers may call a client sender.
+            if let Some(part) = part { part.write_requires(&mut out); }
+        } else if !self.remotes.is_empty() {
+            out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\nlocal wire_transport: {[string]: any} = state.wireTransport\n");
         }
         if self.applied.iter().any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_))) {
             if part.is_some() {
@@ -1656,7 +1722,10 @@ impl Module {
             Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
             Target::Module => {
                 if let Some(binding) = &self.store_binding { out.push_str(binding); }
-                if part.is_some() { serve::emit(self, &mut out); }
+                if part.is_some() {
+                    if let Some(binding) = &self.marketplace_binding { out.push_str(binding); }
+                    serve::emit(self, &mut out);
+                }
                 if part.is_some()
                     && self
                         .functions
@@ -1774,6 +1843,7 @@ impl Module {
                     Type::Param => unreachable!(),
                     Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
                     Type::Ui(_) | Type::Realm(_) => out.push_str("print('<realm value>')\n"),
+                    Type::Spatial(_) => out.push_str("print('<SpatialValue>')\n"),
                     Type::Owner(_) | Type::Engine(_) => out.push_str("print('<Instance>')\n"),
                     Type::Unit => out.push_str("print('()')\n"),
                     Type::Bool => out.push_str("print(tostring(result))\n"),
@@ -1789,7 +1859,8 @@ impl Module {
         if emitter.mutation_runtime {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
-        let control = emitter.failure_runtime || self.functions.iter().any(|f| f.propagates);
+        if emitter.loop_runtime { out.insert_str(header_len, include_str!("finite_iteration.luau")); }
+        let control = emitter.loop_runtime || emitter.failure_runtime || self.functions.iter().any(|f| f.propagates);
         let task_host = self.has_scopes || self.has_engine;
         out.insert_str(header_len, &emitter.runtime());
         out.insert_str(header_len, &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control));

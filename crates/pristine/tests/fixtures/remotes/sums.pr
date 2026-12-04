@@ -1,0 +1,20 @@
+enum Change { Clear, Score(value: int) }
+remote Feed {
+    request: { body: Map<string, Option<Option<bool>>>, delta: Change, result: Result<(), string> }
+    limits: { depth: 4, elements: 20, bytes: 120, rate: 3 per 1 s }
+}
+pub fn sample() -> Feed.Request {
+    var values: Map<string, Option<Option<bool>>> = Map()
+    values.set("z", Some(Some(false)))
+    values.set("a", None)
+    values.set("m", Some(None))
+    Feed.Request { body: values, delta: Change.Score(7), result: Ok(()) }
+}
+pub fn good(req: Feed.Request) -> bool {
+    let a: Option<Option<bool>> = req.body["a"] ?? Some(Some(true))
+    let m: Option<Option<bool>> = req.body["m"] ?? Some(Some(true))
+    let z: Option<Option<bool>> = req.body["z"] ?? Some(Some(true))
+    a == None && m == Some(None) && z == Some(Some(false))
+        && (match req.delta { Clear => false, Score(v) => v == 7 })
+        && (match req.result { Ok(v) => true, Err(e) => false })
+}

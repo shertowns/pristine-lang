@@ -1,0 +1,77 @@
+// MINSTD (48271). Persist the version alongside the word for long-lived replays.
+record Stream { word: int }
+pub type RandomV1 = Stream
+
+pub fn seed_v1(value: int) -> RandomV1 {
+    let n = mod[value, 2147483647] ?? 0
+    Stream { word: if n == 0 { 1 } else { n } }
+}
+
+pub fn next_v1(stream: inout RandomV1) -> int {
+    assert stream.word > 0 && stream.word < 2147483647
+    let word = mod[stream.word * 48271, 2147483647] ?? 0
+    stream.word = word
+    word
+}
+
+// A unit draw in [0,1). Keeping entropy acquisition outside the stream lets
+// the game supply a saved seed, an injected test seed, or one from its host.
+pub fn unit_v1(stream: inout RandomV1) -> number {
+    (next_v1(inout stream) - 1) / 2147483646
+}
+
+// Rejection sampling gives each index the same number of accepted words.
+pub fn index_v1(stream: inout RandomV1, count: int) -> int {
+    assert count > 0 && count <= 2147483646
+    let cutoff = 2147483646 - (mod[2147483646, count] ?? 0)
+    var selected = -1
+    for attempt in range(0, 2147483646) {
+        let word = next_v1(inout stream) - 1
+        if word < cutoff {
+            selected = mod[word, count] ?? 0
+            break
+        }
+    }
+    assert selected >= 0
+    selected
+}
+
+test "published MINSTD vector and independent copies" {
+    var stream = seed_v1(1)
+    assert next_v1(inout stream) == 48271
+    let checkpoint = stream
+    assert next_v1(inout stream) == 182605794
+    var retry = checkpoint
+    assert next_v1(inout retry) == 182605794
+    assert next_v1(inout retry) == 1291394886
+    assert stream.word == 182605794
+    assert next_v1(inout stream) == 1291394886
+}
+
+test "seed normalization and bounded draws" {
+    var stream = seed_v1(-2147483647)
+    assert stream.word == 1
+    assert index_v1(inout stream, 10) == 0
+    assert index_v1(inout stream, 10) == 3
+    assert unit_v1(inout stream) < 1.0
+}
+
+test "replay a weighted treasure choice" {
+    let weights = [1, 3, 2]
+    var total = 0
+    for weight in weights { total = total + weight }
+    var stream = seed_v1(2)
+    let checkpoint = stream
+    let choice = index_v1(inout stream, total)
+    var cutoff = 0
+    var which = 0
+    for weight in weights {
+        cutoff = cutoff + weight
+        if choice < cutoff { break }
+        which = which + 1
+    }
+    assert which == 1
+    var replay = checkpoint
+    assert index_v1(inout replay, total) == choice
+    assert replay == stream
+}

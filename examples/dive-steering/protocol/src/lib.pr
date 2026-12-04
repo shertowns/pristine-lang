@@ -1,0 +1,12 @@
+// Local offsets from the hull pose at the start of this batch.
+record Sample { x: number, z: number, yaw: number }
+pub type PoseSample = Sample
+pub fn pose_sample(x: number, z: number, yaw: number) -> Sample { Sample { x, z, yaw } }
+remote Trail {
+    request: { revision: u32, samples: Array<Sample> }
+    limits: { depth: 3, elements: 34, bytes: 200, rate: 10 per 1 s }
+}
+remote Correction {
+    request: { revision: u32, accepted: int, x: number, z: number }
+    limits: { depth: 1, elements: 4, bytes: 28, rate: 10 per 1 s }
+}

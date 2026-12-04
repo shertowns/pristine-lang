@@ -102,7 +102,8 @@ impl Checker {
         let effects = Effects::from([effect]);
         self.charge(
             &EffectContract {
-                context: Context::NoYield,
+                // Reading an atom returns the immutable snapshot already published by its writer.
+                context: if effect == Effect::Reads { Context::Frame } else { Context::NoYield },
                 invocation: effects.clone(),
                 authority: effects,
             },

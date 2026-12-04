@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct Handlers {
+    pub(super) camera: camera::Sessions,
     next: usize,
+    pending_frames: std::collections::VecDeque<(bool, f64)>,
+    priorities: BTreeMap<usize, i32>,
     at_snapshot: Vec<(ModelPlayerEvent, ModelInstance)>,
     entries: BTreeMap<usize, (engine::Operation, Handler)>,
 }
@@ -18,6 +21,8 @@ pub(super) enum Handler {
 
 impl Handlers {
     pub(super) fn remove(&mut self, id: usize) {
+        self.camera.remove(id);
+        self.priorities.remove(&id);
         self.entries.remove(&id);
     }
 }
@@ -49,13 +54,88 @@ impl Module {
             .scopes
             .get(&n.text)
             .ok_or_else(|| error("E0301", span, "AppScope requires a linked place"))?;
-        let handler = self.event_handler(&args[1], env).await?;
+        let priority = if args.len() == 3 {
+            let Value::Int(n) = self.eval(&args[1], env).await? else {
+                unreachable!()
+            };
+            i32::try_from(n).map_err(|_| error("E0301", span, "invalid render priority"))?
+        } else {
+            0
+        };
+        let handler = self.event_handler(args.last().unwrap(), env).await?;
         let mut handlers = self.player_handlers.borrow_mut();
         let id = handlers.next;
         handlers.next += 1;
+        if op == engine::Operation::Spatial(spatial::Op::CameraOverride) {
+            handlers.camera.insert(id);
+        }
+        handlers.priorities.insert(id, priority);
         handlers.entries.insert(id, (op, handler));
         scope.own_connection(id);
         Ok(Value::Unit)
+    }
+
+    /// Deliver one queued host pulse at the next successful source sleep, in render-priority order.
+    pub fn queue_model_frame(&self, render: bool, dt: f64) -> Result<()> {
+        if !dt.is_finite() || dt < 0. {
+            return Err(error(
+                "E0301",
+                Span { start: 0, end: 0 },
+                "invalid frame duration",
+            ));
+        }
+        self.player_handlers
+            .borrow_mut()
+            .pending_frames
+            .push_back((render, dt));
+        Ok(())
+    }
+
+    pub(super) async fn model_frame_event(&self, env: &Env) -> Eval<()> {
+        let next = self.player_handlers.borrow_mut().pending_frames.pop_front();
+        let Some((render, dt)) = next else {
+            return Ok(());
+        };
+        let op = engine::Operation::Spatial(if render {
+            spatial::Op::RenderStep
+        } else {
+            spatial::Op::Heartbeat
+        });
+        let mut order: Vec<_> = {
+            let handlers = self.player_handlers.borrow();
+            handlers
+                .entries
+                .iter()
+                .filter(|(_, (k, _))| {
+                    *k == op
+                        || render && *k == engine::Operation::Spatial(spatial::Op::CameraOverride)
+                })
+                .map(|(id, _)| (handlers.priorities[id], *id))
+                .collect()
+        };
+        order.sort_unstable();
+        for (_, id) in order {
+            let entry = self.player_handlers.borrow().entries.get(&id).cloned();
+            if let Some((registered, handler)) = entry {
+                if registered == engine::Operation::Spatial(spatial::Op::CameraOverride) {
+                    let camera = self.player_handlers.borrow_mut().camera.sample(id);
+                    if let Some(camera) = camera {
+                        let value = self.run_handler(handler, &[Value::Number(dt)], env).await?;
+                        let Value::Spatial(spatial::SpatialValue::Pose(pose)) = value else {
+                            unreachable!()
+                        };
+                        self.player_handlers
+                            .borrow_mut()
+                            .camera
+                            .apply(id, &camera, *pose);
+                    }
+                } else {
+                    self.deliver_handler(handler, &[Value::Number(dt)], env)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Script a host notification at the next GetPlayers call, after subscriptions
@@ -111,18 +191,22 @@ impl Module {
         values: &[Value],
         caller: &Env,
     ) -> Eval<()> {
+        self.run_handler(handler, values, caller).await.map(drop)
+    }
+
+    async fn run_handler(&self, handler: Handler, values: &[Value], caller: &Env) -> Eval<Value> {
         match handler {
             #[cfg(test)]
-            Handler::Host(invoke) => invoke(self, values)?,
-            Handler::Function(f) => {
-                self.call_value(f, values, caller).await?;
+            Handler::Host(invoke) => {
+                invoke(self, values)?;
+                Ok(Value::Unit)
             }
+            Handler::Function(f) => self.call_value(f, values, caller).await,
             Handler::Inline(param, body, mut env) => {
                 env.task = caller.task.clone();
                 env.insert(param.text, values[0].clone());
-                self.eval_block(&body, env).await?;
+                Ok(self.eval_block(&body, env).await?.unwrap_or(Value::Unit))
             }
         }
-        Ok(())
     }
 }

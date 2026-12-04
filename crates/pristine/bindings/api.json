@@ -86,6 +86,38 @@
         },
         {
           "MemberType": "Function",
+          "Name": "GetAttribute",
+          "Parameters": [
+            {
+              "Name": "attribute",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Group",
+            "Name": "Variant"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        },
+        {
+          "MemberType": "Function",
+          "Name": "GetChildren",
+          "Parameters": [],
+          "ReturnType": {
+            "Category": "DataType",
+            "Name": "Instances"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        },
+        {
+          "MemberType": "Function",
           "Name": "IsDescendantOf",
           "Parameters": [
             {
@@ -267,14 +299,218 @@
       "Superclass": "GlobalDataStore"
     },
     {
-      "Members": [],
+      "Members": [
+        {
+          "Capabilities": [
+            "Monetization"
+          ],
+          "MemberType": "Callback",
+          "Name": "ProcessReceipt",
+          "Parameters": [
+            {
+              "Name": "receiptInfo",
+              "Type": {
+                "Category": "Group",
+                "Name": "Dictionary"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Enum",
+            "Name": "ProductPurchaseDecision"
+          },
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "MarketplaceService",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "MemberType": "Function",
+          "Name": "GetPivot",
+          "Parameters": [],
+          "ReturnType": {
+            "Category": "DataType",
+            "Name": "CFrame"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        },
+        {
+          "MemberType": "Function",
+          "Name": "PivotTo",
+          "Parameters": [
+            {
+              "Name": "targetCFrame",
+              "Type": {
+                "Category": "DataType",
+                "Name": "CFrame"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "null"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Unsafe"
+        }
+      ],
       "Name": "PVInstance",
       "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": {
+            "Read": [
+              "Basic"
+            ],
+            "Write": [
+              "Basic"
+            ]
+          },
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "CFrame",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "SimulationAccess": true,
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "DataType",
+            "Name": "CFrame"
+          }
+        },
+        {
+          "Capabilities": {
+            "Read": [
+              "Basic"
+            ],
+            "Write": [
+              "Basic"
+            ]
+          },
+          "Category": "Camera",
+          "MemberType": "Property",
+          "Name": "CameraType",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Enum",
+            "Name": "CameraType"
+          }
+        }
+      ],
+      "Name": "Camera",
+      "Superclass": "PVInstance"
     },
     {
       "Members": [],
       "Name": "Model",
       "Superclass": "PVInstance"
+    },
+    {
+      "Members": [
+        {
+          "MemberType": "Function",
+          "Name": "Blockcast",
+          "Parameters": [
+            {
+              "Name": "cframe",
+              "Type": {
+                "Category": "DataType",
+                "Name": "CFrame"
+              }
+            },
+            {
+              "Name": "size",
+              "Type": {
+                "Category": "DataType",
+                "Name": "Vector3"
+              }
+            },
+            {
+              "Name": "direction",
+              "Type": {
+                "Category": "DataType",
+                "Name": "Vector3"
+              }
+            },
+            {
+              "Default": "RaycastParams{IgnoreWater=false, Margin=0, SizeGradient=0, BruteForceAllSlow=false, RespectCanCollide=false, CollisionGroup=Default, FilterDescendantsInstances={}}",
+              "Name": "params",
+              "Type": {
+                "Category": "DataType",
+                "Name": "RaycastParams"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "DataType",
+            "Name": "RaycastResult?"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        }
+      ],
+      "Name": "WorldRoot",
+      "Superclass": "Model"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": {
+            "Read": [
+              "Basic"
+            ],
+            "Write": [
+              "Basic",
+              "Input"
+            ]
+          },
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "CurrentCamera",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "Tags": [
+            "NotReplicated"
+          ],
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Class",
+            "Name": "Camera"
+          }
+        }
+      ],
+      "Name": "Workspace",
+      "Superclass": "WorldRoot"
     },
     {
       "Members": [
@@ -414,6 +650,118 @@
       ],
       "Name": "Players",
       "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "Capabilities": [
+            "Basic"
+          ],
+          "MemberType": "Function",
+          "Name": "BindToRenderStep",
+          "Parameters": [
+            {
+              "Name": "name",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            },
+            {
+              "Name": "priority",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "int"
+              }
+            },
+            {
+              "Name": "function",
+              "Type": {
+                "Category": "DataType",
+                "Name": "Function"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "null"
+          },
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        },
+        {
+          "Capabilities": [
+            "Basic"
+          ],
+          "MemberType": "Function",
+          "Name": "UnbindFromRenderStep",
+          "Parameters": [
+            {
+              "Name": "name",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "null"
+          },
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        },
+        {
+          "Capabilities": [
+            "Basic"
+          ],
+          "MemberType": "Event",
+          "Name": "Heartbeat",
+          "Parameters": [
+            {
+              "Name": "deltaTime",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "double"
+              }
+            }
+          ],
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "RunService",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [],
+      "Name": "ValueBase",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "Value",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "SimulationAccess": true,
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Class",
+            "Name": "Instance"
+          }
+        }
+      ],
+      "Name": "ObjectValue",
+      "Superclass": "ValueBase"
     }
   ],
   "Version": 1

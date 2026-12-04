@@ -1,0 +1,29 @@
+use protocol::PoseSample;
+use protocol::pose_sample;
+use protocol::Trail;
+use protocol::Correction;
+
+// Capture an input sample as a checked protocol value before batching it.
+pub fn sample(x: number, z: number, yaw: number) -> PoseSample {
+    pose_sample(x, z, yaw)
+}
+
+pub fn submit(revision: u32, samples: Array<PoseSample>) uses io(remotes) {
+    Trail.send(Trail.Request { revision, samples })
+}
+
+// The same atom can be read by the client's renderer each frame.
+pub fn track(app: AppScope) -> atom<Option<Correction.Request>> uses writes, io(remotes) {
+    let latest: atom<Option<Correction.Request>> = atom(None)
+    let listener = Correction.onClient(|report| { latest.set(Some(report)) })
+    app.own(listener)
+    latest
+}
+
+pub fn current(latest: atom<Option<Correction.Request>>) -> Option<Correction.Request> uses reads {
+    latest.get()
+}
+
+fn init(app: AppScope) uses writes, io(remotes) {
+    let latest = track(app)
+}

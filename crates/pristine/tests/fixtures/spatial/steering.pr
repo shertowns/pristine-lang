@@ -1,0 +1,77 @@
+pub fn maths() -> number {
+    let v = Engine.vector(1.0,2.0,3.0);
+    let p = Engine.pose(v,0.0,0.0,0.0);
+    let world = Engine.toWorld(p,p);
+    let back = Engine.toLocal(p,world);
+    assert Engine.position(back) == v;
+    Engine.y(Engine.position(world))
+}
+pub fn step(hull: Model, move: Vector3) -> number uses reads, writes {
+    let p = Engine.pivot(hull);
+    match Engine.blockcast(p, Engine.vector(2.0,2.0,2.0), move, hull) {
+        Some(hit) => Engine.hitDistance(hit),
+        None => { Engine.pivotTo(hull,Engine.toWorld(p,Engine.pose(move,0.0,0.0,0.0))); 0.0 }
+    }
+}
+pub fn vehicle(root: Folder) -> Option<Model> uses reads { Engine.findModel(root, ["hangar", "boat"]) }
+test "position" { assert maths() == 4.0; }
+fn frameDigit(model: Model, digit: number) uses reads,writes in frame {
+    let n = Engine.x(Engine.position(Engine.pivot(model)));
+    let v = Engine.vector(n*10.0 + digit, 0.0, 0.0);
+    Engine.pivotTo(model,Engine.pose(v,0.0,0.0,0.0))
+}
+pub fn frames(model:Model) -> number uses reads,writes,yields {
+    Engine.pivotTo(model,Engine.pose(Engine.vector(0.0,0.0,0.0),0.0,0.0,0.0));
+    let s = Scope.new();
+    Engine.renderStep(s,201, |dt| { assert dt > 0.0; frameDigit(model,3.0) });
+    Engine.renderStep(s,199, |dt| { frameDigit(model,1.0) });
+    Engine.heartbeat(s, |dt| { frameDigit(model,2.0) });
+    sleep(0.0);
+    sleep(0.0);
+    dispose(s);
+    sleep(0.0);
+    Engine.x(Engine.position(Engine.pivot(model)))
+}
+pub fn drive(h: Model) -> number uses reads,writes { step(h, Engine.vector(1.0,0.0,0.0)) }
+pub fn baseX(h: Model) -> number uses reads { Engine.x(Engine.position(Engine.pivot(h))) }
+pub fn coords() -> bool {
+    let v = Engine.vector(1.0,0.0,0.0);
+    let p = Engine.pose(Engine.vector(7.0,8.0,0.0),0.0,0.0,1.5707963267948966);
+    let world = Engine.pointToWorld(p,v);
+    let dir = Engine.directionToWorld(p,v);
+    let back = Engine.pointToLocal(p,world);
+    let d = Engine.directionToLocal(p,dir);
+    Engine.x(world)==7.0 && Engine.y(world)==9.0 && Engine.y(dir)==1.0 && Engine.x(back)>0.999 && Engine.x(d)>0.999
+}
+pub fn referenced(session: Folder) -> Option<Model> uses reads in frame {
+    Engine.findModelRef(session, ["Vehicle"])
+}
+pub fn width(session: Folder) -> number uses reads in frame {
+    match Engine.hullSize(session) { Some(size) => Engine.x(size), None => 0.0 }
+}
+pub fn query(h: Model, size: number, dist: number) -> number uses reads {
+    let v = Engine.vector(size,1,1);
+    let direction = Engine.vector(dist,0,0);
+    match Engine.blockcast(Engine.pivot(h), v, direction, h) {
+        Some(hit) => Engine.hitDistance(hit), None => 0.0
+    }
+}
+pub fn tooFar(h: Model) uses writes {
+    Engine.pivotTo(h, Engine.pose(Engine.vector(1e100,0,0),0,0,0))
+}
+pub fn originX(p: CFrame) -> number { Engine.x(Engine.position(p)) }
+pub fn rotateHull(h: Model) uses writes {
+    let a = Engine.pose(Engine.vector(3,4,5),0.4,-0.6,0.2);
+    let b = Engine.pose(Engine.vector(-1,2,-3),-0.25,0.5,-0.75);
+    Engine.pivotTo(h,Engine.toWorld(a,b))
+}
+pub fn clonedRef(session: Folder, parent: Folder) -> bool uses reads,writes {
+    match Engine.clone(session) {
+        Some(copy) => parent_to(copy,parent),
+        None => Engine.asInstance(parent)
+    };
+    match Engine.findFolder(parent,["session"]) {
+        Some(folder) => Engine.findModel(folder,["hull"]) == Engine.findModelRef(folder,["Vehicle"]),
+        None => false
+    }
+}

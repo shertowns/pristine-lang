@@ -22,6 +22,8 @@ pristine verify "$fixtures/contracts/debit.pr"
 | Task | Start here from the repository root |
 | --- | --- |
 | Check or build a Roblox place | Set `content=examples/content-contracts`. Run `pristine check "$content" --rojo "$content/content.project.json"` to check placement. Use `pristine build "$content" --rojo "$content/content.project.json" -o map.rbxlx` to write the linked place. [Rojo setup and realm bootstrap](#building-a-local-roblox-place) |
+| Build server steering and client corrections together | The [dive steering example](../examples/dive-steering/README.md) traverses a pose trail, casts the hull against the world, and replies to one authenticated player. |
+| Confirm a marketplace grant or recover a promo claim | Run `cargo test --locked --offline --test payments`. [Developer-product receipts](../examples/marketplace-receipts/README.md) · [Two-key promo recovery](../examples/promo-redemption/README.md) |
 | Declare map content | See how `scene lobby`, `asset pin` and `config radius` provide typed accessors. Looking up the scene requires `reads` and returns an option. [Source](../examples/content-contracts/src/lib.pr) · [Manifest and placement details](../examples/content-contracts/README.md) |
 | Update one durable key and review its schema | `pristine check examples/durable-purchase` validates the release baseline and migration fixtures. `pristine store-lock examples/durable-purchase` prints a candidate schema lock to stdout for review. [Durable purchase and release workflow](../examples/durable-purchase/README.md) |
 | Send and serve a typed request | Start with the shared request schema and client send, then bind the server authorizer and commit or durable transition. [Typed transport](#shared-remote-requests) · [Server bindings](#serving-a-remote-in-a-checked-place) |
@@ -78,6 +80,22 @@ Project `check` checks all resolved source modules and their inline tests. Proje
 A module contains `fn` or `pub fn` declarations and inline `test "name" { ... }` blocks. Function signatures accept scalars, local records and enums, and nested `Option<T>` and `Result<T, E>` types. Their final expression supplies the result. A function may call a later declaration. Recursive calls require future termination-checking support.
 
 Blocks support immutable `let` bindings, mutable `var` bindings, assignment, optional type annotations and `assert` statements. Semicolons after statements are optional. Both arms of an `if ... { ... } else { ... }` expression return the same type. A binding is visible after its initializer, in its block and nested blocks.
+
+Use `for sample in report.samples { ... }` to visit an `Array<T>` in order. The loop evaluates its source once. At the Luau boundary, array parameters capture mutable native tables through all statically declared nested array levels. This also preserves a packed record when the host later mutates its original input. Rebinding the array in the body leaves the current traversal intact. `for i in range(first, end) { ... }` evaluates both exact integer bounds on entry, visits `first` through `end - 1`, and performs zero iterations when `first >= end`. Both forms support local accumulators, `break`, and `continue`. They add no suspension or authority of their own. The [array fixture](../crates/pristine/tests/fixtures/arrays/iteration.pr) shows nested loops and a consuming prefix.
+
+The shared [random package](../std/random/src/lib.pr) exposes a versioned MINSTD stream. Create a stream with `seed_v1(seed)`, save a copy before speculative work, and pass the active stream by `inout` to `next_v1`, `unit_v1`, or `index_v1`. A persisted seed and version replay the same draws in the reference interpreter and Luau.
+
+For a fresh gameplay seed, a package with the `entropy` capability can call `Engine.gameplaySeed() -> int uses io(entropy)`. A linked realm samples `Random.new():NextInteger(1, 2147483646)` on demand. This source is intended for non-cryptographic gameplay. Passing the chosen seed to `seed_v1` makes subsequent draws deterministic. In a reference-host test, `Module::queue_model_gameplay_seed` injects observations in FIFO order. An empty queue reports a missing host seed. [Roblox Random API](https://create.roblox.com/docs/reference/engine/datatypes/Random) · [Tested source and host setup](../crates/pristine/tests/gameplay_seed.rs)
+
+```pristine
+use random::seed_v1;
+use random::next_v1;
+
+pub fn draw() -> int uses io(entropy) {
+    var stream = seed_v1(Engine.gameplaySeed())
+    next_v1(inout stream)
+}
+```
 
 Boolean operators include `!`, short-circuit `&&` and `||`. Parentheses group expressions and `//` starts a line comment.
 
@@ -289,6 +307,24 @@ For a server root with the `remotes` capability, `api["$remotes"].BuyItem.receiv
 
 All roots can call `encode(request)` and `decode(buffer)` on the generated endpoint for local computation. Both raise an error on invalid input. The reference module provides `encode_remote`, `decode_remote` and `take_remote_frames` for deterministic hosts. The request layout uses declaration order, little-endian i32/u32, binary64 for finite numbers and exact integers, one byte for a boolean, and a u32 length before each UTF-8 string or dense array. The decoder enforces numeric refinements. The root record has depth one. Every record field and array slot consumes one element, including a slot containing another aggregate. String lengths count bytes. The decoder checks the complete frame before constructing records, arrays or strings.
 
+### Targeted messages and owned subscriptions
+
+A server sends to the original `Player` handle with `Correction.sendTo(player, request)`. `Trail.onServer(handle)` invokes a named `fn handle(player: Player, request: Trail.Request)` after validating the frame and admitting its sender. A client subscribes with `Correction.onClient(handle)` or a capturing `|request| { ... }`. Both return an affine `Connection` that can be explicitly disposed or transferred to a scope.
+
+```rust
+// Client startup can retain the subscription on its app scope.
+fn track(app: AppScope, latest: atom<Option<Correction.Request>>) uses writes, io(remotes) {
+    let c = Correction.onClient(|r| { latest.set(Some(r)) })
+    app.own(c)
+}
+```
+
+Sending requires `io(remotes)`. Registering also requires `writes` and the handler's latent authority. The callback must be nonyielding. The receiving server can address two successive sessions of the same UserId independently. For standalone hosts, `api["$remotes"].Correction.installEvent(event)` supplies the simulated event. On the reference host, `deliver_remote` admits and dispatches a frame and `take_targeted_remote_frames` returns the endpoint, exact recipient instance, and frame.
+
+Wire schemas also support `Option<T>`, `Result<T,E>`, declared enums, and maps keyed by `bool`, `string`, `int`, `i32` or `u32`. Options and results use a one-byte discriminant. Enums use a little-endian u32 variant index followed by the declared payload fields. Unit is a zero byte. Every selected payload field consumes one element. Maps carry a u32 count and charge two elements per entry. Keys must be in strictly ascending order (false before true, numeric order, or UTF-8 byte order). Both decoders reject unknown tags, duplicate or out-of-order keys, truncation, and exceeded budgets during preflight. Reordering an enum's variants changes its wire format.
+
+The shared replication library tracks a generation and revision per owner stream. Register the client listener, start a generation with `restart(inout cursor)`, and send that generation in the refresh request. The server echoes it in the snapshot and every patch targeted to that requester. `snapshot` and `patch` return a decision. Apply data only when `should_apply` holds. Request another snapshot when `needs_snapshot` holds. A packet from an earlier generation or a duplicate patch leaves the current state intact. The linked steering example uses the transport directly. [Cursor package](../std/replication/src/lib.pr) · [Client and restart schedule](../crates/pristine/tests/fixtures/remotes/replication-client.pr) · [Two-realm example](../examples/dive-steering)
+
 ### Serving a remote in a checked place
 
 Import the shared endpoint before declaring its binding in the server root. For an atom, declare the `remotes` and `writes` capabilities.
@@ -313,7 +349,7 @@ serve BuyItem { store: accounts, key: sender.user_id, transition: purchase }
 
 Here `accounts` names the Roblox DataStore. The adapter formats the authenticated user ID as a decimal key and submits the update to the server app scope. The compiler checks that the schema selects `purchase` and that its second argument is the imported request type. Each store attempt runs the transition against that attempt’s decoded account. The transition implements receipt lookup, payload conflict detection, authorization and commit. The example records the outcome with the debit and inventory change. Only `Confirmed` sends `("Confirmed", outcome)` to the originating player session. A client can retry an ambiguous update with the same request ID. [Durable source fixture](../crates/pristine/tests/fixtures/serve/durable.pr)
 
-Both `check PROJECT --rojo FILE` and `build PROJECT --rojo FILE -o PLACE.rbxlx` require one `RemoteEvent` named for each served endpoint in the `ReplicatedStorage.Remotes` folder. The generated bootstrap owns and disconnects each listener. The client calls `BuyItem.send(request)`. Only the pinned server adapter receives the engine player and accesses the Store handle.
+Both `check PROJECT --rojo FILE` and `build PROJECT --rojo FILE -o PLACE.rbxlx` require one `RemoteEvent` named for each endpoint used by a serve binding or a source transport operation in the `ReplicatedStorage.Remotes` folder. The generated bootstrap owns and disconnects each listener. The client calls `BuyItem.send(request)`. Only the pinned server adapter receives the engine player and accesses the Store handle.
 
 ## Compiler tests
 
@@ -332,9 +368,11 @@ For a development server place, add `--dev-blocked-wait-ms 250` to the build com
 
 Run `cargo test --offline --test placement blocked_shutdown_wait_uses_development_clock` to exercise the generated place with a virtual clock. The fixture checks a fast wake, a healthy lease across the threshold, and the eventual ownership-loss wake followed by handler completion and root cleanup. It also runs the same waits in a production build.
 
-Set `[crate].realm` to `server`, `client`, `shared`, or `plugin`. Omission defaults to `shared`. Every dependency must be shared or match its importer's realm, including plugin dependencies. A place build takes one server or client root and its transitive dependencies.
+Set `[crate].realm` to `server`, `client`, `shared`, or `plugin`. Omission defaults to `shared`. Every dependency must be shared or match its importer's realm, including plugin dependencies. A place build accepts a single realm root or a server and client root together. Each root has its own dependency graph and runtime.
 
-Use normal Rojo mapping to place a source file containing exactly `-- pristine:module PACKAGE_NAME` for each crate, and one containing exactly `-- pristine:bootstrap` for the startup script. An inline Rojo `$properties.Source` works too. Names refer to declared crate names. The linker replaces these markers in Rojo's resolved place. Each package gets a separate ModuleScript containing its checked functions, with direct dependency loads targeting the resolved service and child names. The bootstrap requires the root module. On first load each package installs its functions after its dependencies and calls its optional `fn init(app: AppScope)` once. The root then calls its existing optional `pub fn start()` with no arguments and discards the result. Both entries must be non-generic and cannot fail or await. An initializer takes its handle by value and returns unit. The root creates one realm coordinator and shares the task runtime with every dependency.
+To link both realms into one place, use `pristine build SERVER --client CLIENT --rojo layout.project.json -o game.rbxlx`. The matching `check` command omits the output flag. Mark the boot scripts `-- pristine:bootstrap server` and `-- pristine:bootstrap client`. Mark each package copy `-- pristine:module server/PACKAGE` or `-- pristine:module client/PACKAGE`, including a separate copy for each realm that imports a shared dependency. Same-named remotes in the two graphs must agree on the ordered wire fields, payload types, and limits. Both link against the same resolved place, and the destination is replaced after both pass. The [dive steering example](../examples/dive-steering/README.md) runs one server and two client sessions from that output.
+
+For a single realm, use normal Rojo mapping to place a source file containing exactly `-- pristine:module PACKAGE_NAME` for each crate, and one containing exactly `-- pristine:bootstrap` for the startup script. An inline Rojo `$properties.Source` works too. Names refer to declared crate names. The linker replaces these markers in Rojo's resolved place. Each package gets a separate ModuleScript containing its checked functions, with direct dependency loads targeting the resolved service and child names. The bootstrap requires the root module. On first load each package installs its functions after its dependencies and calls its optional `fn init(app: AppScope)` once. The root then calls its existing optional `pub fn start()` with no arguments and discards the result. Both entries must be non-generic and cannot fail or await. An initializer takes its handle by value and returns unit. The root creates one realm coordinator and shares the task runtime with every dependency.
 
 Trusted Luau adapters can require the generated root ModuleScript and read `module["$realm"]`. Its copyable `app` exposes `spawn(work)`, `detach(work)` and `own(dispose)`. Work follows the task ABI below. Rejection returns `{tag = "Err", work = work}` with the original captures. Pass a disposer closure to transfer a resource to the root. On the server, `realm.bindToClose(handler)` registers a yieldable callback and returns `{tag = "Ok"}`. Once shutdown begins, registration returns `{tag = "Err", handler = handler}`. The server bootstrap registers one native callback, waits for all handlers, closes the root, and reports task and cleanup failures. The client keeps its root for the realm lifetime and rejects shutdown registration.
 
@@ -583,3 +621,15 @@ In the fixture, `restrict` rejects the formerly admitted input zero, `weaken` al
 The key covers the target declaration, exact source bytes of packages processed so far, resolved package configuration and import paths, active checked-entry and checked-return boundaries, the compiler executable (including the verifier and embedded numeric/runtime model), and the Z3 executable, version and settings. `PRISTINE_Z3_TIMEOUT_MS` sets the positive per-query timeout in milliseconds (default 3000). Z3 also has a five-second process deadline. Changing either the timeout or compiler build selects a new key. Formatting and unrelated source edits can cause misses.
 
 Only complete proved entries are reused. The compiler constructs diagnostics and conditional normal-return assumptions from the current module and still installs release checks. Cache I/O failures fall back to ordinary verification. Modules containing reviewed native implementations, named-predicate library queries, and effect checking run without proof-result reuse. For cold CI verification, run `PRISTINE_PROOF_CACHE=off pristine check PROJECT` on a verified package or `PRISTINE_PROOF_CACHE=off pristine verify INPUT` for declared contracts. Effect checks run afresh in both modes. Remote proof files remain deferred.
+
+### Marketplace receipts and multi-key promos
+
+A server store project can add `"marketplace_receipts": {"datastore":"wallets","request":"receipt"}` to its schema descriptor. The linked place installs the engine callback and returns a marketplace grant decision after confirming the product and purchase ID in the same update as the wallet. The project requires the `marketplace`, `datastore` and `yields` capabilities. [Checked receipt example](../examples/marketplace-receipts/README.md)
+
+The promo example coordinates a limited-stock campaign key with a player key. A persisted reservation list lets a fresh server find incomplete grants and resume idempotently after an uncertain commit or a lost compensation reply. [Recovery protocol and schedules](../examples/promo-redemption/README.md)
+
+### Client camera overrides
+
+`Engine.cameraOverride(scope, priority, |dt| pose)` registers a render callback that returns a checked `CFrame`. The client function needs `reads` and `writes`. Its callback runs in the frame context and can read a published atom snapshot with `.get()`. The scope may be an ordinary `Scope` or the realm's `AppScope`.
+
+The newest live override controls the camera. On each render, the adapter samples `Workspace.CurrentCamera`, saves that instance's original `CameraType` and `CFrame`, sets the mode to `Scriptable`, and applies the supplied pose. It restores a displaced camera and waits through frames where the current camera is absent. Disposal unbinds that session. Removing the active override resumes the preceding live pose or restores the saved camera state. Camera subject, zoom, avatar and input policy stay under game control. [Executable provider](../crates/pristine/tests/fixtures/spatial/camera.pr)

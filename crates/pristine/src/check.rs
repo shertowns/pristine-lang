@@ -1,4 +1,5 @@
 mod arithmetic;
+mod remote_events;
 mod shared;
 mod ui;
 mod records;
@@ -225,6 +226,7 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    remote_uses: std::collections::BTreeSet<String>,
     references: Vec<(Span, String)>,
     serve_scope: serve::GrantScope,
     address_taken: HashSet<String>,
@@ -532,6 +534,36 @@ impl Checker {
         self.block_moves(b, locals, hint, &[], &mut HashSet::new())
     }
 
+    fn finite_loop(
+        &mut self,
+        n: &Name,
+        item: Type,
+        body: &mut Block,
+        locals: &Locals,
+    ) -> Result<()> {
+        let mut inner = locals.clone();
+        inner.instance_facts.enter_loop(&inner.places);
+        inner
+            .nonzero
+            .retain(|name| !inner.places.contains_key(name));
+        inner.receiver_outer = Some(
+            locals
+                .endpoints
+                .keys()
+                .chain(locals.scopes.keys())
+                .cloned()
+                .collect(),
+        );
+        bind(&mut inner, n, item)?;
+        if let Some(ty) = self.block(body, inner, Some(Type::Unit))? {
+            matches_type(ty, Type::Unit, body.span)?;
+        }
+        if let Some(tail) = body.value.take() {
+            body.statements.push(Statement::Discard(*tail));
+        }
+        Ok(())
+    }
+
     fn block_moves(&mut self, b: &mut Block, mut locals: Locals, hint: Option<Type>,
         inherited: &[Name], moved: &mut HashSet<String>) -> Result<Option<Type>> {
         let connection_result = std::mem::take(&mut locals.connection_result);
@@ -562,16 +594,18 @@ impl Checker {
             let mutable = matches!(s, Statement::Var(..));
             match s {
                 Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
-                Statement::ForPlayers(n, roster, body) => {
-                    self.expr(roster, &locals, None)?;
-                    let mut inner = locals.clone();
-                    inner.instance_facts.enter_loop(&inner.places);
-                    inner.receiver_outer = None;
-                    bind(&mut inner, n, Type::Engine(HandleClass::Player))?;
-                    if self.block(body, inner, None)?.is_some_and(|ty| ty != Type::Unit) {
-                        return Err(error("E0201", body.span, "player loop requires a unit body"));
+                Statement::ForArray(n, source, body) => {
+                    let ty = self.expr(source, &locals, None)?;
+                    let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) else {
+                        return Err(error("E0201", source.span, "expected an array to iterate"));
+                    };
+                    self.finite_loop(n, item, body, &locals)?;
+                }
+                Statement::ForRange(n, first, end, body) => {
+                    for bound in [first, end] {
+                        matches_type(self.expr(bound, &locals, Some(Type::Int))?, Type::Int, bound.span)?;
                     }
-                    if let Some(value) = body.value.take() {body.statements.push(Statement::Discard(*value));}
+                    self.finite_loop(n, Type::Int, body, &locals)?;
                 }
                 Statement::OpenScope(n, kind, cleanup) => {
                     self.acquire_owner(n, *kind, cleanup.as_mut(), &mut locals, &mut owned)?;
@@ -894,6 +928,8 @@ impl Checker {
     fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
+            ExprKind::RemoteEvent(_, _, remote::Op::SendTo, _) => Some(Type::Unit),
+            ExprKind::RemoteEvent(..) => Some(Type::Owner(OwnerKind::Connection)),
             ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
             ExprKind::ProfileScope(_, body) => self.anchor(body, locals),
             ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
@@ -1229,7 +1265,7 @@ impl Checker {
             }
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => unreachable!(),
             ExprKind::LoopExit(_) => {
-                let outer = locals.receiver_outer.as_ref().ok_or_else(|| error("E0230",e.span,"loop exit requires a receiver loop"))?;
+                let outer = locals.receiver_outer.as_ref().ok_or_else(|| error("E0230",e.span,"loop exit requires an array, range or receiver loop"))?;
                 if locals.endpoints.iter().any(|(n,ep)| !outer.contains(n) && (ep.obligation() || ep.kind == channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations)))
                     || locals.scopes.iter().any(|(n,s)| !outer.contains(n) && *s == tasks::ScopeState::Open) {
                     return Err(error("E0230",e.span,"consume iteration owners before leaving the iteration"));
@@ -1253,7 +1289,12 @@ impl Checker {
             }
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
-            ExprKind::RemoteSend(_, request, payload) => {
+            ExprKind::RemoteEvent(name, request, op, args) => {
+                self.remote_uses.insert(name.text.clone());
+                self.remote_event(*request,*op,args,locals,e.span)?
+            }
+            ExprKind::RemoteSend(name, request, payload) => {
+                self.remote_uses.insert(name.text.clone());
                 if self.realm != packages::Realm::Client {
                     return Err(error("E0252", e.span, "sending a remote requires a client crate"));
                 }
@@ -1690,7 +1731,7 @@ impl Checker {
             let transfers_connection = accept_connection
                 && ty == Type::Owner(OwnerKind::Connection)
                 && locals.failure_depth == 0
-                && matches!(e.kind, ExprKind::Signal(_, SignalOp::Connect, ..)
+                && matches!(e.kind, ExprKind::RemoteEvent(..) | ExprKind::Signal(_, SignalOp::Connect, ..)
                     | ExprKind::Call(..) | ExprKind::Invoke(..) | ExprKind::Method(..));
             if !transfers_connection && ty != Type::Engine(HandleClass::OwnedInstance) {
                 return Err(error("E0232", e.span, "resource value requires a consuming operation"));
@@ -1754,6 +1795,7 @@ pub(super) fn module(
         return Err(error("E0231", Span { start: 0, end: 0 }, "UI requires a client package"));
     }
     let mut c = Checker {
+        remote_uses: Default::default(),
         references: vec![],
         serve_scope: serve::GrantScope::from_module(m)?,
         address_taken: HashSet::new(),
@@ -1896,6 +1938,7 @@ pub(super) fn module(
     }
     c.bound = None;
     let mut names = HashSet::new();
+    m.remote_uses = std::mem::take(&mut c.remote_uses);
     // Tests have ordinary serial entry points and no BindToClose handler.
     c.context.context = Context::Serial;
     let inline_effects: Effects = Effect::ALL

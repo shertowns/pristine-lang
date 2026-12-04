@@ -14,7 +14,15 @@ struct Schema {
     transition: String,
     /// Version N has its own decoder and a direct migration to the current state.
     migrations: BTreeMap<u32, String>,
+    marketplace_receipts: Option<MarketplaceReceipts>,
     ids: BTreeMap<String, u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarketplaceReceipts {
+    datastore: String,
+    request: String,
 }
 
 type Build<T> = std::result::Result<T, String>;
@@ -198,6 +206,43 @@ impl Module {
                 "store transition requires (State, Request) -> (Option<State>, Outcome)".into(),
             );
         }
+        let marketplace_binding = if let Some(receipts) = &schema.marketplace_receipts {
+            let member = bindings::lookup("MarketplaceService", "ProcessReceipt", "install")?;
+            if !self.project
+                || !self.marketplace_authorized
+                || member.adapter.as_deref() != Some("marketplace")
+            {
+                return Err("ProcessReceipt requires a server project with marketplace, datastore and yields capabilities".into());
+            }
+            if receipts.datastore.is_empty()
+                || receipts.datastore.len() > 50
+                || !receipts
+                    .datastore
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err("invalid marketplace datastore name".into());
+            }
+            let request = callback(&receipts.request)?;
+            if !request
+                .params
+                .iter()
+                .map(|p| p.1)
+                .eq([Type::String, Type::Int])
+                || request.result != change.params[1].1
+                || items[1] != Type::Bool
+            {
+                return Err("ProcessReceipt requires a pure (purchase_id: string, product_id: int) -> Request constructor and bool grant outcome".into());
+            }
+            Some(format!(
+                "{}\ninstall_receipts('{}', functions.f_{})\n",
+                include_str!("marketplace_receipts.luau"),
+                receipts.datastore,
+                request.name.text
+            ))
+        } else {
+            None
+        };
         let mut g = Generator {
             module: self,
             schema: &schema,
@@ -228,7 +273,7 @@ impl Module {
 {codec}
 {nodes}
 local versions: {{[number]: (any) -> any}} = {{{versions}}}
-local function bind_store(update: StoreUpdate): (string, {request}) -> StoreResult<{outcome}>
+local function store_factory(update: StoreUpdate, policy: StorePolicy<{outcome}>?): (string, {request}) -> StoreResult<{outcome}>
     local codec: StoreCodec<{state}> = {{
         schema = '{schema}', version = {version}, initial = functions.f_{initial},
         decode = function(v: number, raw: any): {state}
@@ -241,7 +286,10 @@ local function bind_store(update: StoreUpdate): (string, {request}) -> StoreResu
     return store_bind(update, codec, function(state: {state}, request: {request}): ({state}?, {outcome})
         local decision = functions.f_{transition}(state, request)
         return decision.f_0, decision.f_1
-    end)
+    end, policy)
+end
+local function bind_store(update: StoreUpdate): (string, {request}) -> StoreResult<{outcome}>
+    return store_factory(update, nil)
 end
 local function bind_roblox_store(dataStore: any): (string, {request}) -> StoreResult<{outcome}>
     return bind_store(function(key, transform)
@@ -258,6 +306,7 @@ end
             initial = schema.initial,
             transition = schema.transition,
         );
+        self.marketplace_binding = marketplace_binding;
         self.store_binding = Some(binding);
         self.store_schema = Some(json.to_owned());
         Ok(())

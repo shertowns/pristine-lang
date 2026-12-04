@@ -3,7 +3,14 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+mod compatibility;
 mod reference;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Op {
+    SendTo,
+    OnServer,
+    OnClient,
+}
 
 pub(super) struct Remote {
     pub source: Option<Arc<SourceFile>>,
@@ -40,12 +47,29 @@ impl Remote {
                 | Type::Measured(_)
                 | Type::Refined(_)
                 | Type::Number => Ok(()),
-                Type::Applied(id) if matches!(applied[id], Applied::Array(_)) => {
-                    let Applied::Array(item) = applied[id] else {
-                        unreachable!()
-                    };
-                    visit(item, span, decls, applied, active, done)
-                }
+                Type::Unit => Ok(()),
+                Type::Applied(id) => match applied[id] {
+                    Applied::Array(t) | Applied::Option(t) => {
+                        visit(t, span, decls, applied, active, done)
+                    }
+                    Applied::Result(a, b) => {
+                        visit(a, span, decls, applied, active, done)?;
+                        visit(b, span, decls, applied, active, done)
+                    }
+                    Applied::Map(k, v)
+                        if matches!(
+                            k,
+                            Type::String | Type::Int | Type::Bool | Type::I32 | Type::U32
+                        ) =>
+                    {
+                        visit(v, span, decls, applied, active, done)
+                    }
+                    _ => Err(error(
+                        "E0252",
+                        span,
+                        "unsupported remote field type or map key",
+                    )),
+                },
                 Type::Nominal(id) if !decls[&id].resource && !decls[&id].opaque => {
                     if done.contains(&id) {
                         return Ok(());
@@ -53,11 +77,19 @@ impl Remote {
                     if !active.insert(id) {
                         return Err(error("E0252", span, "recursive wire schema"));
                     }
-                    let Shape::Record(fields) = &decls[&id].shape else {
-                        return Err(error("E0252", span, "expected wire record"));
+                    let mut fields = |fields: &nominal::Fields| {
+                        for (name, t) in fields {
+                            visit(*t, name.span, decls, applied, active, done)?;
+                        }
+                        Ok(())
                     };
-                    for (n, t) in fields {
-                        visit(*t, n.span, decls, applied, active, done)?;
+                    match &decls[&id].shape {
+                        Shape::Record(fs) => fields(fs)?,
+                        Shape::Enum(variants) => {
+                            for (_, fs) in variants {
+                                fields(fs)?;
+                            }
+                        }
                     }
                     active.remove(&id);
                     done.insert(id);
@@ -87,28 +119,62 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         }
         let body = match ty {
             Type::Nominal(id) => {
-                let Shape::Record(fields) = &m.declarations[id].shape else {
-                    unreachable!()
+                let mut members = |fields: &nominal::Fields, positional: bool| {
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (n, t))| {
+                            let child = schema(*t, m, out, types);
+                            let key = if positional {
+                                format!("p_{i}")
+                            } else {
+                                format!("f_{}", n.text)
+                            };
+                            format!("{{key='{key}',schema=wire_types[{child}]}}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
                 };
-                let members = fields
-                    .iter()
-                    .map(|(n, t)| {
-                        let child = schema(*t, m, out, types);
-                        format!("{{key='f_{}', schema=wire_types[{child}]}}", n.text)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("kind='record', id={id}, fields={{{members}}}")
+                match &m.declarations[id].shape {
+                    Shape::Record(fields) => format!(
+                        "kind='record', id={id}, fields={{{}}}",
+                        members(fields, false)
+                    ),
+                    Shape::Enum(variants) => {
+                        let arms = variants
+                            .iter()
+                            .map(|(tag, fs)| {
+                                format!("{{tag='{}',fields={{{}}}}}", tag.text, members(fs, true))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("kind='enum',id={id},variants={{{arms}}}")
+                    }
+                }
             }
-            Type::Applied(id) => {
-                let Applied::Array(t) = m.applied[id] else {
-                    unreachable!()
-                };
-                format!(
-                    "kind='array', item=wire_types[{}]",
+            Type::Applied(id) => match m.applied[id] {
+                Applied::Array(t) => {
+                    format!("kind='array',item=wire_types[{}]", schema(t, m, out, types))
+                }
+                Applied::Option(t) => format!(
+                    "kind='option',boxed={},id=-{},item=wire_types[{}]",
+                    m.applied[id].boxed(&m.applied),
+                    id + 1,
                     schema(t, m, out, types)
-                )
-            }
+                ),
+                Applied::Result(a, b) => {
+                    let a = schema(a, m, out, types);
+                    let b = schema(b, m, out, types);
+                    format!("kind='result',id=-{},variants={{{{tag='Ok',fields={{{{key='p_0',schema=wire_types[{a}]}}}}}},{{tag='Err',fields={{{{key='p_0',schema=wire_types[{b}]}}}}}}}}",id+1)
+                }
+                Applied::Map(k, v) => {
+                    let k = schema(k, m, out, types);
+                    let v = schema(v, m, out, types);
+                    format!("kind='map',key=wire_types[{k}],item=wire_types[{v}],none=present_none,finish=function(t: any,n: number): any local m=seal(-{},t); map_sizes[m]=n; return m end",id+1)
+                }
+                _ => unreachable!(),
+            },
+            Type::Unit => "kind='unit'".into(),
             Type::Refined(b) => format!("kind='number', lo={:e}, hi={:e}", b.lower(), b.upper()),
             Type::Number | Type::Measured(_) => "kind='number'".into(),
             Type::Int => "kind='int'".into(),
@@ -123,10 +189,14 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         types.len()
     }
     out.push_str("local wire_senders: {[string]: (any) -> true} = {}\n");
+    out.push_str("local wire_transport: {[string]: any} = {}\n");
     if linked {
-        out.push_str("state.wireSenders = wire_senders\n");
+        out.push_str("state.wireSenders = wire_senders\nstate.wireTransport = wire_transport\n");
     }
     out.push_str(include_str!("remote.luau"));
+    if m.transport_realm == Some(packages::Realm::Client) {
+        out.push_str(include_str!("remote_client_events.luau"));
+    }
     match m.transport_realm {
         Some(packages::Realm::Client) if !model => {
             out.push_str(include_str!("remote_sender.luau"));
@@ -134,7 +204,12 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                 out.push_str(include_str!("remote_lookup.luau"));
             }
         }
-        Some(packages::Realm::Server) => out.push_str(include_str!("remote_receiver.luau")),
+        Some(packages::Realm::Server) => {
+            out.push_str(include_str!("remote_receiver.luau"));
+            if linked {
+                out.push_str(include_str!("remote_lookup.luau"));
+            }
+        }
         _ => {}
     }
     out.push_str("local wire_types: {any} = {}\nlocal remote_endpoints = {}\n");
@@ -168,13 +243,45 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                 ", sender = wire_sender(encode), installSender = installSender".to_owned()
             }
             Some(packages::Realm::Server) => {
-                writeln!(out, "local receive = wire_receiver(decode, {}, {}, {})", r.bytes, r.rate, r.seconds).unwrap();
+                writeln!(
+                    out,
+                    "local receive = wire_receiver(decode, {}, {}, {})",
+                    r.bytes, r.rate, r.seconds
+                )
+                .unwrap();
                 if linked && !m.serves.is_empty() {
                     writeln!(out, "served_receivers[{name:?}] = receive").unwrap();
                 }
                 format!(", receiver = function(event: any, clock: () -> number, accept: (number, {ty}) -> ()) return receive(event, clock, function(id, req, _) accept(id, req) end) end")
             }
             _ => String::new(),
+        };
+        let hook = if matches!(
+            m.transport_realm,
+            Some(packages::Realm::Client | packages::Realm::Server)
+        ) {
+            let resolve = if linked {
+                format!("return wire_lookup({name:?})")
+            } else {
+                "error('remote event has not been installed')".into()
+            };
+            writeln!(out,"local event: any = nil\nlocal function endpoint(): any if event then return event end; {resolve} end").unwrap();
+            let methods = if m.transport_realm == Some(packages::Realm::Client) {
+                "wire_client_events(endpoint, decode)"
+            } else if m.has_engine {
+                "wire_server_events(endpoint, encode, receive, engine)"
+            } else {
+                "{}"
+            };
+            writeln!(out, "wire_transport[{name:?}] = {methods}").unwrap();
+            let bind_sender = if m.transport_realm == Some(packages::Realm::Client) && !model {
+                "; installSender(e)"
+            } else {
+                ""
+            };
+            format!("{hook}, installEvent = function(e: any) event = e{bind_sender} end")
+        } else {
+            hook
         };
         writeln!(
             out,

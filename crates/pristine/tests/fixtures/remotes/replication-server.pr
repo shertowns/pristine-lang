@@ -1,0 +1,12 @@
+use schema::Feed;
+use schema::RequestSnapshot;
+fn serve_snapshot(p: Player, r: RequestSnapshot.Request) uses reads,io(remotes) in no_yield {
+    let n=Engine.userId(p)
+    Feed.sendTo(p,Feed.Request {generation:r.generation,revision:0,full:true,value:n})
+    Feed.sendTo(p,Feed.Request {generation:r.generation,revision:1,full:false,value:n+1})
+    Feed.sendTo(p,Feed.Request {generation:r.generation,revision:2,full:false,value:n+2})
+}
+pub fn start_stream() -> Connection uses reads,writes,io(remotes) in no_yield {
+    RequestSnapshot.onServer(serve_snapshot)
+}
+pub fn stop(c: Connection) uses writes in no_yield { dispose(c) }

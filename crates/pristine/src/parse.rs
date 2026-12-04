@@ -108,6 +108,7 @@ struct Parser<'a> {
     has_ui: bool,
     has_analytics: bool,
     has_asset_types: bool,
+    has_spatial: bool,
     has_engine: bool,
     has_realm: bool,
     has_scopes: bool,
@@ -294,6 +295,11 @@ impl<'a> Parser<'a> {
             self.has_asset_types = true;
             self.at += 1;
             Ok(Type::Asset(kind))
+        } else if let Some(kind) = spatial::Kind::named(self.peek().s) {
+            self.at += 1;
+            self.has_engine = true;
+            self.has_spatial = true;
+            Ok(Type::Spatial(kind))
         } else if let Some(class) = HandleClass::named(self.peek().s) {
             self.at += 1;
             self.has_engine = true;
@@ -473,18 +479,26 @@ impl<'a> Parser<'a> {
                     let key=self.name()?;self.expect(",")?;let item=self.name()?;self.expect(")")?;(Some(key),item)
                 } else {(None,self.name()?)};
                 self.expect("in")?;
-                if key.is_none() && self.peek().s == "Engine" {
-                    let roster = self.expr(0)?;
-                    if !matches!(&roster.kind, ExprKind::Engine(engine::Operation::GetPlayers, _)) {return Err(self.expected("Engine.getPlayers()"));}
-                    statements.push(Statement::ForPlayers(item, roster, self.block()?));
-                    self.take(";");
-                    continue;
+                let next = self.tokens.get(self.at + 1).map(|t| t.s);
+                if key.is_none() && self.peek().s == "range" && next == Some("(") {
+                    self.at += 2;
+                    let first = self.expr(0)?;
+                    self.expect(",")?;
+                    let end = self.expr(0)?;
+                    self.expect(")")?;
+                    statements.push(Statement::ForRange(item, first, end, self.block()?));
+                } else if key.is_some() || (next == Some(".") && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain")) {
+                    let map = self.name()?;
+                    self.expect(".")?; self.expect("drain")?; self.expect("(")?; self.expect(")")?;
+                    statements.push(Statement::ForOwnerMap(key, item, map, self.block()?));
+                } else {
+                    let source = self.expr(0)?;
+                    let body = self.block()?;
+                    statements.push(match source.kind {
+                        ExprKind::Name(n) => Statement::ForDrained(item, n, body),
+                        _ => Statement::ForArray(item, source, body),
+                    });
                 }
-                let drained = self.name()?;
-                if key.is_some() || self.peek().s=="." {
-                    self.expect(".")?; self.expect("drain")?;self.expect("(")?;self.expect(")")?;
-                    statements.push(Statement::ForOwnerMap(key,item,drained,self.block()?));
-                } else {statements.push(Statement::ForDrained(item, drained, self.block()?));}
             } else if self.task_operation() {
                 statements.push(self.task_submission_or_drain()?);
             } else if self.peek().s == "resource" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") {
@@ -512,7 +526,7 @@ impl<'a> Parser<'a> {
                     e.kind,
                     ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
                         | ExprKind::Call(..)
-                        | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..)
+                        | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..) | ExprKind::RemoteEvent(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
@@ -683,6 +697,25 @@ impl<'a> Parser<'a> {
                 let payload = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::RemoteSend(name, request, Box::new(payload))
+            } else if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| matches!(t.s, "sendTo" | "onClient" | "onServer"))
+                && self.types.contains_key(&format!("{}.Request", name.text)) {
+                let request = self.types[&format!("{}.Request", name.text)];
+                self.at += 1;
+                let op = match self.name()?.text.as_str() {
+                    "sendTo" => remote::Op::SendTo, "onServer" => remote::Op::OnServer, _ => remote::Op::OnClient,
+                };
+                self.has_engine |= op != remote::Op::OnClient;
+                self.has_scopes |= op != remote::Op::SendTo;
+                self.expect("(")?;
+                let args = self.list(")", |p| {
+                    if op == remote::Op::OnClient && p.take("|") {
+                        let param = p.name()?;
+                        p.expect("|")?;
+                        let body = p.block()?;
+                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(param, body), ty: None })
+                    } else {p.expr(0)}
+                })?;
+                ExprKind::RemoteEvent(name, request, op, args)
             } else if name.text == "UiCore" {
                 self.has_ui = true;
                 self.has_scopes = true;
@@ -695,11 +728,12 @@ impl<'a> Parser<'a> {
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
+                self.has_spatial |= matches!(op, engine::Operation::Spatial(_));
                 self.has_analytics |= op == engine::Operation::LogCustomEvent;
                 self.has_engine = true;
                 self.expect("(")?;
                 ExprKind::Engine(op, self.list(")", |p| {
-                    if matches!(op, engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving) && p.take("|") {
+                    if op.is_subscription() && p.take("|") {
                         let param = p.name()?;
                         p.expect("|")?;
                         let body = p.block()?;
@@ -947,6 +981,7 @@ pub(super) fn module_at(
         has_ui: false,
         has_analytics: false,
         has_asset_types: false,
+        has_spatial: false,
         has_engine: false,
         has_realm: false,
         has_scopes: false,
@@ -1171,9 +1206,11 @@ pub(super) fn module_at(
             serves,
             store_binding: None,
             store_authorized: false,
+            marketplace_authorized: false,
+            marketplace_binding: None,
             release: false,
             store_schema: None,
-            remotes, transport_realm: None, remote_outbox: Default::default(),
+            remotes, remote_uses: Default::default(), transport_realm: None, remote_targets: Default::default(), remote_outbox: Default::default(),
             proof_inputs: Default::default(),
             proof_assumptions: Default::default(),
             native_modules: Default::default(),
@@ -1181,11 +1218,14 @@ pub(super) fn module_at(
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,
             analytics_events: Default::default(),
+            model_blockcast: Default::default(),
             model_scene: Default::default(),
             profile_events: Default::default(),
+            gameplay_seeds: Default::default(),
             model_players: Default::default(),
             resource_counts: Default::default(),
             signal_handlers: Default::default(),
+            has_spatial: p.has_spatial,
             has_engine: p.has_engine,
             has_realm: p.has_realm,
             initializers: Default::default(),

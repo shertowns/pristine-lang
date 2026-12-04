@@ -1,0 +1,36 @@
+use protocol::Trail;
+use protocol::Correction;
+
+fn accept(player: Player, report: Trail.Request, hull: Model, size: Vector3) uses reads, writes, io(remotes) in no_yield {
+    let start = Engine.pivot(hull)
+    var accepted = 0
+    var position = start
+    for sample in report.samples {
+        if sample.x < -32 || sample.x > 32 || sample.z < -32 || sample.z > 32 { break }
+        let target = Engine.toWorld(start, Engine.pose(Engine.vector(sample.x, 0, sample.z), 0, sample.yaw, 0))
+        let displacement = Engine.delta(Engine.position(target), Engine.position(position))
+        match Engine.blockcast(position, size, displacement, hull) { Some(hit) => break, None => {} };
+        position = target
+        accepted = accepted + 1
+    }
+    if accepted > 0 { Engine.pivotTo(hull, position); } else {}
+    let world = Engine.position(position)
+    Correction.sendTo(player, Correction.Request { revision: report.revision, accepted, x: Engine.x(world), z: Engine.z(world) });
+}
+
+// The game server supplies each character's DiveSession folder, its HullSize
+// attribute, and its Vehicle ObjectValue. Resolve all three on each report.
+fn steer(player: Player, report: Trail.Request) uses reads, writes, io(remotes) in no_yield {
+    if let avatar = Engine.character(player)[] {
+        if let session = Engine.findFolder(avatar, ["DiveSession"])[] {
+            if let hull = Engine.findModelRef(session, ["Vehicle"])[] {
+                if let size = Engine.hullSize(session)[] { accept(player, report, hull, size); } else {}
+            } else {}
+        } else {}
+    } else {}
+}
+
+fn init(app: AppScope) uses reads, writes, io(remotes) {
+    let listener = Trail.onServer(steer)
+    app.own(listener)
+}

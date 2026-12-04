@@ -1,0 +1,19 @@
+{
+  "name": "DiveSteering",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Remotes": {"$className": "Folder", "Trail": {"$className": "RemoteEvent"}, "Correction": {"$className": "RemoteEvent"}}
+    },
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap server"}},
+      "Steering": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/steering-server"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/protocol"}}
+    },
+    "ReplicatedFirst": {
+      "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap client"}},
+      "Steering": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/steering-client"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/protocol"}}
+    }
+  }
+}

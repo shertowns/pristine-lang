@@ -18,6 +18,9 @@ struct Node {
     parent: RwLock<Weak<Node>>,
     playing: bool,
     archivable: bool,
+    pivot: RwLock<spatial::Pose>,
+    reference: RwLock<Weak<Node>>,
+    hull_size: RwLock<Option<spatial::Vector>>,
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
     character: RwLock<Option<ModelInstance>>,
@@ -32,6 +35,7 @@ impl PartialEq for ModelInstance {
 }
 
 impl ModelInstance {
+    pub(crate) fn model_user_id(&self) -> Option<i64> {self.0.user_id}
     pub fn new(
         class: &str,
         name: &str,
@@ -46,6 +50,9 @@ impl ModelInstance {
             parent: Default::default(),
             playing,
             archivable,
+            pivot: Default::default(),
+            reference: Default::default(),
+            hull_size: Default::default(),
             user_id: None,
             kicks: Default::default(),
             character: Default::default(),
@@ -149,27 +156,58 @@ impl ModelInstance {
     }
 
     fn clone_tree(&self, owned: bool) -> Self {
-        let children = self.0.children.read().unwrap().clone();
-        let copy = Self::new(
-            &self.0.class,
-            &self.0.name.read().unwrap(),
-            children
-                .iter()
-                .filter(|child| child.0.archivable)
-                .map(|child| child.clone_tree(false))
-                .collect(),
-            self.0.playing,
-            self.0.archivable,
-        );
-        copy.0.owned.store(owned, Ordering::Relaxed);
-        copy
+        fn copy_subtree(
+            source: &ModelInstance,
+            copies: &mut std::collections::HashMap<usize, ModelInstance>,
+            references: &mut Vec<(ModelInstance, ModelInstance)>,
+        ) -> ModelInstance {
+            let children = source.0.children.read().unwrap().clone();
+            let copy = ModelInstance::new(
+                &source.0.class,
+                &source.0.name.read().unwrap(),
+                children
+                    .iter()
+                    .filter(|child| child.0.archivable)
+                    .map(|child| copy_subtree(child, copies, references))
+                    .collect(),
+                source.0.playing,
+                source.0.archivable,
+            );
+            if let Some(target) = source.0.reference.read().unwrap().upgrade() {
+                references.push((copy.clone(), ModelInstance(target)));
+            }
+            *copy.0.hull_size.write().unwrap() = *source.0.hull_size.read().unwrap();
+            *copy.0.pivot.write().unwrap() = *source.0.pivot.read().unwrap();
+            copies.insert(source.identity(), copy.clone());
+            copy
+        }
+        let mut copies = std::collections::HashMap::new();
+        let mut references = Vec::new();
+        let root = copy_subtree(self, &mut copies, &mut references);
+        // Roblox remaps references into the cloned subtree, preserving external targets.
+        for (reference, target) in references {
+            reference.set_object_value(Some(copies.get(&target.identity()).unwrap_or(&target)));
+        }
+        root.0.owned.store(owned, Ordering::Relaxed);
+        root
     }
 }
+
+mod spatial_host;
 
 impl Module {
     /// Install the reference host's DataModel tree. Every scene call reads its current children.
     pub fn set_model_scene(&self, root: ModelInstance) {
         self.model_scene.replace(Some(root));
+    }
+
+    /// Inject the next host entropy observation without changing the pure gameplay stream.
+    pub fn queue_model_gameplay_seed(&self, seed: i64) -> Result<()> {
+        if !(1..=2147483646).contains(&seed) {
+            return Err(error("E0301",Span{start:0,end:0},"gameplay seed must be in 1..=2147483646"));
+        }
+        self.gameplay_seeds.borrow_mut().push_back(seed);
+        Ok(())
     }
 
     pub fn set_model_players(&self, players: Vec<ModelInstance>) {
@@ -184,6 +222,11 @@ impl Module {
         span: Span,
     ) -> Result<Value> {
         use engine::Operation::*;
+        if let Spatial(op) = op { return self.model_spatial(op,args,ty,span); }
+        if op == GameplaySeed {
+            return self.gameplay_seeds.borrow_mut().pop_front().map(Value::Int)
+                .ok_or_else(||error("E0301",span,"reference host has no queued gameplay seed"));
+        }
         if op == LogCustomEvent {
             let [Value::Engine(player), Value::String(name), Value::Number(value)] = args else {
                 return Err(error("E0301", span, "expected Player, event name and value"));

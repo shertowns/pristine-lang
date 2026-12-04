@@ -93,8 +93,8 @@ end
 fn rejects_illegal_transfers_and_loop_exits() {
     // Brackets delimit the exact source span that must receive the diagnostic.
     for (marked, code, message) in [
-        ("let (tx, rx) = channel<int>()\nfor n in rx { let (a,b) = channel<int>(); let q = b.finish(); for v in q { [break] } }", "E0230", "loop exit requires a receiver loop"),
-        ("[break]", "E0230", "loop exit requires a receiver loop"),
+        ("let (tx, rx) = channel<int>()\nfor n in rx { let (a,b) = channel<int>(); let q = b.finish(); for v in q { [break] } }", "E0230", "loop exit requires an array, range or receiver loop"),
+        ("[break]", "E0230", "loop exit requires an array, range or receiver loop"),
         ("let tasks = TaskScope.new()\nspawn(tasks) { close([tasks]) }\njoin(tasks)", "E0230", "task cannot capture a resource owner"),
         ("let tasks = TaskScope.new()\nlet s = ready()\nspawn(tasks) { saver(s) }\nsaver([s]);\njoin(tasks)", "E0232", "expected an available local owner"),
         ("let tasks = TaskScope.new()\nlet s = ready()\nspawn(tasks) { saver(s); saver([s]) }\njoin(tasks)", "E0232", "expected an available local owner"),

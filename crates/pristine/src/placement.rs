@@ -312,7 +312,10 @@ fn served_event_slot(document: &Document<'_>, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn slots(document: &Document<'_>) -> Result<(BTreeMap<String, Slot>, Slot)> {
+fn slots(
+    document: &Document<'_>,
+    namespace: Option<&str>,
+) -> Result<(BTreeMap<String, Slot>, Slot)> {
     let mut modules = BTreeMap::new();
     let mut bootstrap = None;
     for node in document.descendants().filter(|n| n.has_tag_name("Item")) {
@@ -320,14 +323,48 @@ fn slots(document: &Document<'_>) -> Result<(BTreeMap<String, Slot>, Slot)> {
             continue;
         };
         let marker = source.text().unwrap_or("").trim();
-        if marker == "-- pristine:bootstrap" {
+        let Some(marker) = marker.strip_prefix("-- pristine:") else {
+            continue;
+        };
+        let (kind, argument) = marker.split_once(' ').unwrap_or((marker, ""));
+        let name = match (kind, namespace) {
+            ("bootstrap", Some(realm)) => {
+                if !matches!(argument, "client" | "server") {
+                    return Err(
+                        "two-realm builds require bootstrap server and bootstrap client markers"
+                            .into(),
+                    );
+                }
+                if argument != realm {
+                    continue;
+                }
+                ""
+            }
+            ("module", Some(realm)) => {
+                let (owner, name) = argument
+                    .split_once('/')
+                    .ok_or("two-realm module markers require server/ or client/")?;
+                if !matches!(owner, "client" | "server") || name.is_empty() {
+                    return Err(format!("invalid two-realm module slot {argument}"));
+                }
+                if owner != realm {
+                    continue;
+                }
+                name
+            }
+            ("bootstrap", None) if argument.is_empty() => "",
+            ("module", None) if !argument.is_empty() => argument,
+            (_, None) => continue,
+            _ => return Err(format!("unrecognized Pristine slot: {marker}")),
+        };
+        if kind == "bootstrap" {
             if bootstrap
                 .replace(Slot::resolve(node, source.range())?)
                 .is_some()
             {
                 return Err("multiple bootstrap slots".into());
             }
-        } else if let Some(name) = marker.strip_prefix("-- pristine:module ") {
+        } else {
             let slot = Slot::resolve(node, source.range())?;
             if slot.class != "ModuleScript" {
                 return Err(format!("{name}: expected ModuleScript at {}", slot.path));
@@ -377,6 +414,19 @@ pub fn build_with_diagnostics(
     output: Option<&Path>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
 ) -> std::result::Result<(), InputError> {
+    build_realms(project, None, rojo_project, output, dev_blocked_wait_ms)
+}
+
+struct CompiledRealm {
+    graph: packages::Resolution,
+    module: crate::Module,
+    ranges: BTreeMap<PathBuf, Range<usize>>,
+}
+
+fn compile_realm(
+    project: &Path,
+    expected: Option<Realm>,
+) -> std::result::Result<CompiledRealm, InputError> {
     let err = InputError::Load;
     let graph = packages::resolve(project, false).map_err(err)?;
     let root = &graph.packages[&graph.root];
@@ -386,13 +436,23 @@ pub fn build_with_diagnostics(
             root.realm
         )));
     }
+    if let Some(realm) = expected {
+        if root.realm != realm {
+            return Err(err(format!(
+                "expected a {realm:?} root at {}",
+                project.display()
+            )));
+        }
+    }
     let (module, ranges) = compile_graph(&graph)?;
     if let Some(start) = module
         .functions
         .iter()
         .find(|f| f.public && f.name.text == "start")
     {
-        if start.result == Type::Owner(crate::OwnerKind::Connection) || module.is_owned_record(start.result) {
+        if start.result == Type::Owner(crate::OwnerKind::Connection)
+            || module.is_owned_record(start.result)
+        {
             return Err(err("bootstrap start must consume its owned result".into()));
         }
         if !start.params.is_empty()
@@ -400,7 +460,10 @@ pub fn build_with_diagnostics(
                 .effects
                 .invocation
                 .contains(&packages::effects::Effect::Fails)
-            || start.effects.invocation.contains(&packages::effects::Effect::Awaits)
+            || start
+                .effects
+                .invocation
+                .contains(&packages::effects::Effect::Awaits)
             || start.generic
         {
             return Err(err(
@@ -409,34 +472,53 @@ pub fn build_with_diagnostics(
             ));
         }
     }
-    let scratch = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
-    let place = scratch.path().join("resolved.rbxlx");
-    let result = Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
-        .arg("build")
-        .arg(rojo_project)
-        .arg("-o")
-        .arg(&place)
-        .output()
-        .map_err(|e| err(format!("run rojo build: {e}")))?;
-    if !result.status.success() {
-        return Err(err(format!(
-            "rojo build: {}",
-            String::from_utf8_lossy(&result.stderr)
-        )));
-    }
-    let mut xml = fs::read_to_string(place).map_err(|e| err(e.to_string()))?;
-    let document =
-        Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
+    Ok(CompiledRealm {
+        graph,
+        module,
+        ranges,
+    })
+}
+
+type Replacement = (Range<usize>, String);
+
+fn link_realm(
+    compiled: &CompiledRealm,
+    document: &Document<'_>,
+    namespace: Option<&str>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+) -> std::result::Result<Vec<Replacement>, InputError> {
+    let CompiledRealm {
+        graph,
+        module,
+        ranges,
+    } = compiled;
+    let err = InputError::Load;
+    let root = &graph.packages[&graph.root];
     for f in &module.functions {
         if let Some((scene, span)) = f.scene() {
-            validate_scene(&document, scene).map_err(|why|
-                InputError::Source(crate::error("E0260", span, why).at(&f.source)))?;
+            validate_scene(document, scene).map_err(|why| {
+                InputError::Source(crate::error("E0260", span, why).at(&f.source))
+            })?;
         }
     }
-    let (slots, bootstrap) = slots(&document).map_err(err)?;
+    let (slots, bootstrap) = slots(document, namespace).map_err(err)?;
     bootstrap.bootstrap(root.realm).map_err(err)?;
-    for binding in &module.serves {
-        served_event_slot(&document, &binding.endpoint.text).map_err(err)?;
+    let mut endpoints: BTreeSet<&str> = module.remote_uses.iter().map(String::as_str).collect();
+    endpoints.extend(module.serves.iter().map(|b| b.endpoint.text.as_str()));
+    endpoints.extend(
+        module
+            .functions
+            .iter()
+            .filter_map(|f| f.native_net.as_ref().map(|(name, _)| name.text.as_str())),
+    );
+    if !endpoints.is_empty() && module.transport_realm.is_none() {
+        return Err(err(format!(
+            "place root {} needs the remotes capability for linked transport",
+            root.name
+        )));
+    }
+    for endpoint in endpoints {
+        served_event_slot(document, endpoint).map_err(err)?;
     }
     let mut replacements = Vec::new();
     for package in graph.packages.values() {
@@ -458,7 +540,7 @@ pub fn build_with_diagnostics(
             requires.push(dependency.require_from(root.realm).map_err(err)?);
         }
         let mut deps = BTreeSet::new();
-        reachable(&graph, &package.directory, &mut deps);
+        reachable(graph, &package.directory, &mut deps);
         let part = Part {
             source: package.directory.join("src/lib.pr"),
             name: &package.name,
@@ -478,6 +560,68 @@ pub fn build_with_diagnostics(
     }
     let target = slots[&root.name].require_from(root.realm).map_err(err)?;
     replacements.push((bootstrap.source, format!("--!strict\nrequire({target})\n")));
+    Ok(replacements)
+}
+
+/// Resolve the authored tree once, check each root's private package graph,
+/// then replace all marked scripts in the same output transaction.
+pub fn build_realms(
+    first: &Path,
+    client: Option<&Path>,
+    rojo_project: &Path,
+    output: Option<&Path>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+) -> std::result::Result<(), InputError> {
+    let err = InputError::Load;
+    let primary = compile_realm(first, client.map(|_| Realm::Server))?;
+    let secondary = client
+        .map(|path| compile_realm(path, Some(Realm::Client)))
+        .transpose()?;
+    if let Some(other) = &secondary {
+        // Compare resolved wire types, including types imported into the schema package.
+        for endpoint in &primary.module.remotes {
+            if let Some(peer) = other
+                .module
+                .remotes
+                .iter()
+                .find(|r| r.name.text == endpoint.name.text)
+            {
+                if !endpoint.agrees_with(&primary.module, peer, &other.module) {
+                    return Err(err(format!(
+                        "remote {} has incompatible wire contracts across realms",
+                        endpoint.name.text
+                    )));
+                }
+            }
+        }
+    }
+    let scratch = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
+    let place = scratch.path().join("resolved.rbxlx");
+    let result = Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
+        .arg("build")
+        .arg(rojo_project)
+        .arg("-o")
+        .arg(&place)
+        .output()
+        .map_err(|e| err(format!("run rojo build: {e}")))?;
+    if !result.status.success() {
+        return Err(err(format!(
+            "rojo build: {}",
+            String::from_utf8_lossy(&result.stderr)
+        )));
+    }
+    let mut xml = fs::read_to_string(place).map_err(|e| err(e.to_string()))?;
+    let document =
+        Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
+    let mut replacements = link_realm(
+        &primary,
+        &document,
+        client.map(|_| "server"),
+        dev_blocked_wait_ms,
+    )?;
+    if let Some(other) = secondary {
+        replacements.extend(link_realm(&other, &document, Some("client"), None)?);
+    }
     replacements.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
     for (range, code) in replacements {
         replace_source(&mut xml, range, &code);

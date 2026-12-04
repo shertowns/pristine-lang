@@ -1,0 +1,76 @@
+// Campaign rows hold reservation decisions by player; player rows hold grant decisions by campaign.
+enum Status { Absent, Held, Granted, Refused, Full }
+record Entry { status: Status, previous: string }
+record Row { used: int, coins: int, blocked: bool, head: string, entries: Map<string,Entry> }
+enum Command { Reserve(user: string), Grant(code: string), Settle(user: string, granted: bool),
+    Head, Inspect(user: string), Block(value: bool) }
+
+pub fn initial() -> Row { Row { used: 0, coins: 0, blocked: false, head: "", entries: Map() } }
+pub fn reserve(user: string) -> Command { Command.Reserve(user) }
+pub fn grant(code: string) -> Command { Command.Grant(code) }
+pub fn settle(user: string, granted: bool) -> Command { Command.Settle(user, granted) }
+pub fn head() -> Command { Command.Head }
+pub fn inspect(user: string) -> Command { Command.Inspect(user) }
+pub fn block(value: bool) -> Command { Command.Block(value) }
+pub fn status(entry: Entry) -> Status { entry.status }
+pub fn previous(entry: Entry) -> string { entry.previous }
+
+fn claim(row: Row, user: string) -> (Option<Row>, Entry) {
+    if let prior = row.entries[user] { (None, prior) } else {
+        if row.used >= 2 { (None, Entry { status: Status.Full, previous: "" }) }
+        else {
+            var next = row
+            let entry = Entry { status: Status.Held, previous: row.head }
+            next.used = row.used + 1
+            next.head = user
+            next.entries.set(user, entry);
+            (Some(next), entry)
+        }
+    }
+}
+
+fn deliver(row: Row, code: string) -> (Option<Row>, Entry) {
+    if let prior = row.entries[code] { (None, prior) } else {
+        var next = row
+        let result = if row.blocked { Status.Refused } else {
+            next.coins = row.coins + 50
+            Status.Granted
+        }
+        let entry = Entry { status: result, previous: "" }
+        next.entries.set(code, entry);
+        (Some(next), entry)
+    }
+}
+
+fn finish(row: Row, user: string, granted: bool) -> (Option<Row>, Entry) {
+    if let entry = row.entries[user] {
+        if entry.status == Status.Held {
+            var next = row
+            let status = if granted { Status.Granted } else {
+                next.used = row.used - 1
+                Status.Refused
+            }
+            let done = Entry { status, previous: entry.previous }
+            next.entries.set(user, done);
+            (Some(next), done)
+        } else { (None, entry) }
+    } else { (None, Entry { status: Status.Absent, previous: "" }) }
+}
+
+pub fn transition(row: Row, cmd: Command) -> (Option<Row>, Entry) {
+    match cmd {
+        Reserve(user) => claim(row, user),
+        Grant(code) => deliver(row, code),
+        Settle(user, granted) => finish(row, user, granted),
+        Head => (None, Entry { status: Status.Absent, previous: row.head }),
+        Inspect(user) => {
+            if let entry = row.entries[user] { (None, entry) }
+            else { (None, Entry { status: Status.Absent, previous: "" }) }
+        },
+        Block(value) => {
+            var next = row
+            next.blocked = value;
+            (Some(next), Entry { status: Status.Absent, previous: "" })
+        },
+    }
+}

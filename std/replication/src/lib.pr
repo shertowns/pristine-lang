@@ -1,0 +1,64 @@
+// One cursor per owner stream. Keep this value across controller restarts
+// within a client session. Register the client listener before requesting a snapshot.
+record StreamCursor { generation: int, revision: int, waiting: bool }
+enum StreamDecision { Apply, Ignore, Refresh }
+
+pub type Cursor = StreamCursor
+pub type Decision = StreamDecision
+
+pub fn cursor() -> Cursor { StreamCursor { generation: 0, revision: 0, waiting: true } }
+
+// Send the returned generation to the server. Echo it on the snapshot and
+// every subsequent patch sent to this particular player session.
+pub fn restart(c: inout Cursor) -> int {
+    c = StreamCursor { generation: c.generation + 1, revision: 0, waiting: true }
+    c.generation
+}
+
+pub fn snapshot(c: inout Cursor, generation: int, revision: int) -> Decision {
+    if generation != c.generation || generation == 0 || revision < 0 {
+        StreamDecision.Ignore
+    } else {
+        if revision < c.revision {
+            if c.waiting { StreamDecision.Refresh } else { StreamDecision.Ignore }
+        } else {
+            if !c.waiting && revision == c.revision { StreamDecision.Ignore } else {
+                c.revision = revision
+                c.waiting = false
+                StreamDecision.Apply
+            }
+        }
+    }
+}
+
+pub fn patch(c: inout Cursor, generation: int, revision: int) -> Decision {
+    if generation != c.generation || generation == 0 || revision <= c.revision {
+        StreamDecision.Ignore
+    } else {
+        let contiguous = !c.waiting && revision - c.revision == 1
+        c.revision = revision
+        if contiguous { StreamDecision.Apply } else {
+            c.waiting = true
+            StreamDecision.Refresh
+        }
+    }
+}
+
+pub fn should_apply(d: Decision) -> bool { d == StreamDecision.Apply }
+pub fn needs_snapshot(d: Decision) -> bool { d == StreamDecision.Refresh }
+
+test "restart, reordering and gaps" {
+    var c = cursor()
+    let first = restart(inout c)
+    assert patch(inout c, first, 3) == StreamDecision.Refresh
+    assert snapshot(inout c, first, 2) == StreamDecision.Refresh
+    assert snapshot(inout c, first, 3) == StreamDecision.Apply
+    assert patch(inout c, first, 4) == StreamDecision.Apply
+    assert patch(inout c, first, 4) == StreamDecision.Ignore
+    assert patch(inout c, first, 6) == StreamDecision.Refresh
+    let second = restart(inout c)
+    assert snapshot(inout c, first, 8) == StreamDecision.Ignore
+    assert snapshot(inout c, second, 6) == StreamDecision.Apply
+    assert patch(inout c, first, 7) == StreamDecision.Ignore
+    assert patch(inout c, second, 7) == StreamDecision.Apply
+}

@@ -18,7 +18,7 @@ AudioPlayer.IsPlaying has public read security and engine-only write security. T
 
 ## Pin and reproduction
 
-Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds eleven class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
+Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds eighteen class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
 
 ```sh
 curl -fsSL https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json -o /tmp/pristine-api.json
@@ -29,7 +29,7 @@ To review a new deployment, update the upstream identity in the extractor, repro
 
 ## Compiler interface and native admission
 
-`pristine::bindings::lookup(receiver, member, access)` returns a reviewed description. Access is one of `call`, `read`, `write`, or `connect`. Unknown classes and members fail lookup. `Binding::contract()` and `Callback::contract()` return the compiler's shared effect and context types. Callback authority contributes to the call's authority bound. `Binding::check_ordinary(realm)` checks static wrapper eligibility, including property security and the adapter requirement inherited by every operation on a protected receiver.
+`pristine::bindings::lookup(receiver, member, access)` returns a reviewed description. Access is one of `call`, `read`, `write`, `connect`, or `install`. Callback installation is reserved for its reviewed adapter. Unknown classes and members fail lookup. `Binding::contract()` and `Callback::contract()` return the compiler's shared effect and context types. Callback authority contributes to the call's authority bound. `Binding::check_ordinary(realm)` checks static wrapper eligibility, including property security and the adapter requirement inherited by every operation on a protected receiver.
 
 Raw members are internal to native implementations. A package name, an effect annotation, or a scalar Luau extern signature supplies no native authority. Using a datastore row requires a separately reviewed and pinned native store adapter. The catalog does not implement native dependency admission or expose raw calls as Pristine source functions.
 
@@ -106,3 +106,27 @@ A client package can declare `native net(BuyItem) fn submit(item: u32, request_i
 The root `native-review.json` pins the Pristine interface and every Luau module as usual. For a net package, set `net_modules_sha256` to the SHA-256 of the UTF-8 compact JSON serialization of the review's `modules` array with recursively sorted object keys. Preserve module order. This also pins the literal import mappings and the empty initialization authority.
 
 Server games can depend on the optional analytics package and call `emit(player, name, value)` from their typed game event helper. The package and its callers need `io(analytics)`. The linked adapter unwraps the Player inside the engine boundary and calls the reviewed `AnalyticsService.LogCustomEvent` overload. A delivery exception is absorbed there. Standalone emitted modules expose the local recorder through `["$analyticsEvents"]()`, and the reference interpreter exposes `recorded_analytics()`. [Package source](../../../std/analytics/src/lib.pr)
+
+### Marketplace receipts
+
+`pristine bindings inspect MarketplaceService ProcessReceipt install` shows the pinned callback dictionary and decision enum from Studio. The server store descriptor binds this callback to a pure Pristine grant transition. The generated adapter confirms both grant and receipt on the same player key before returning `PurchaseGranted`. [Runnable project and redelivery semantics](../../../examples/marketplace-receipts/README.md)
+
+### Spatial values, streamed models and frame callbacks
+
+A game can receive numeric pose samples, convert them into a local rigid transform, sweep a hull in world space, and move its model when the path is clear. The checked source fixture exercises this sequence. [Steering fixture](../tests/fixtures/spatial/steering.pr)
+
+| Source operation | Behavior |
+|---|---|
+| `Engine.vector(x,y,z)`, `Engine.x/y/z(v)`, `Engine.delta(to,from)` | Construct a finite `Vector3`, read a component, or subtract positions. |
+| `Engine.pose(position,rx,ry,rz)`, `Engine.position(pose)` | Construct a `CFrame` using XYZ Euler angles in radians, or read its translation. |
+| `Engine.toWorld(base,relative)`, `Engine.toLocal(base,world)` | Compose a pose with its base or express a world pose relative to that base. |
+| `Engine.pointToWorld`, `pointToLocal`, `directionToWorld`, `directionToLocal` | Each takes `(base:CFrame,v:Vector3)`. Translation applies to points. Directions only rotate. |
+| `Engine.pivot(m)`, `Engine.pivotTo(m,pose)` | Read or set a `Model` pivot. These require `reads` and `writes`, respectively. |
+| `Engine.blockcast(start,size,direction,exclude)` | Sweep a box through Workspace, excluding the supplied `Model` and its descendants. Returns `Option<SpatialHit>` and requires `reads`. Hit accessors are `Engine.hitDistance`, `Engine.hitPosition` and `Engine.hitNormal`. |
+| `Engine.findModel(root,path)`, `Engine.findFolder(root,path)` | Read the current children relative to a `Model` or `Folder`. Each call retries the full `Array<string>` path. Missing or ambiguous names, empty paths, and incorrect classes return `None`. Intermediate nodes must be models or folders. |
+| `Engine.findModelRef(root,path)`, `Engine.hullSize(root)` | Follow a unique session-relative `ObjectValue` to its current `Model` under Workspace, or read the current `HullSize` Vector3 attribute from a Folder or Model. Both return options and require `reads`. Each hull axis must be finite, positive, and at most 512 studs. |
+| `Engine.heartbeat(owner,handler)`, `Engine.renderStep(owner,priority,handler)` | Register a nonyielding `in frame` callback with one finite elapsed-seconds argument. Render registration is client-only and accepts a signed 32-bit priority. A `Scope` or `AppScope` owns the connection. Closing it suppresses queued callbacks and unbinds that registration. |
+
+Source arithmetic uses finite binary64 components. Roblox geometry uses engine precision at the call boundary. Box dimensions are positive and at most 512 studs per axis. The direction is a displacement of at most 1,024 studs. Zero displacement produces `None`. Rust public arguments and engine-returned CFrames require finite components and a right-handed orthonormal rotation, with tolerance 1e-4 for engine rounding.
+
+The Rust reference host accepts scripted collision results through `Module::set_model_blockcast`, with an empty world by default. `queue_model_frame(render,dt)` scripts one pulse per successful source sleep. The linked-place regression runs native Lune CFrame/Vector3 conversions, with simulated collision, streaming, and render services at three optimization levels. [Regression](../tests/spatial.rs)
