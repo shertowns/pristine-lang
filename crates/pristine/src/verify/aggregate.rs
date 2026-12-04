@@ -302,20 +302,12 @@ pub(super) fn interval_operation(
     let (Some(&(a, b)), Some(&(c, d))) = (enc.intervals.get(x), enc.intervals.get(y)) else {
         return Ok(None);
     };
-    let (lo, hi) = match op {
-        Op::Sub => (a - d, b - c),
-        Op::Mul => {
-            let corners = [a * c, a * d, b * c, b * d];
-            (
-                corners.iter().copied().fold(f64::INFINITY, f64::min),
-                corners.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            )
-        }
-        _ => return Ok(None),
-    };
-    if !lo.is_finite() || !hi.is_finite() {
+    if !matches!(op, Op::Sub | Op::Mul) {
         return Ok(None);
     }
+    let Some([lo, hi]) = numeric::finite_range(op, [a, b], [c, d]) else {
+        return Ok(None);
+    };
     let term = if matches!(op, Op::Mul) {
         let v = format!("t{}", enc.symbols);
         enc.symbols += 1;

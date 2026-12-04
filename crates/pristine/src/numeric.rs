@@ -26,6 +26,30 @@ pub fn number_div(a: f64, b: f64) -> Option<f64> {
     finite(a / b)
 }
 
+/// Rounded corner extrema bound every binary64 result on a finite rectangle.
+/// Division is monotone on each side of zero. A rectangle touching zero is
+/// deliberately left to the runtime check.
+pub(crate) fn finite_range(op: super::Op, a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    use super::Op;
+    let checked = match op {
+        Op::Add => number_add,
+        Op::Sub => number_sub,
+        Op::Mul => number_mul,
+        Op::Div if b[1] < 0.0 || b[0] > 0.0 => number_div,
+        _ => return None,
+    };
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for x in a {
+        for y in b {
+            let value = checked(x, y)?;
+            lo = lo.min(value);
+            hi = hi.max(value);
+        }
+    }
+    Some([lo, hi])
+}
+
 fn converted(whole: f64) -> Option<i64> {
     (-(MAX_INT as f64)..=MAX_INT as f64)
         .contains(&whole)

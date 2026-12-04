@@ -1,0 +1,35 @@
+type Unit = number where 0 <= self && self <= 1
+type Axis = number where -1 <= self && self <= 1
+
+fn clamp01(x: number) -> number {
+    if x < 0.0 { 0.0 } else { if x > 1.0 { 1.0 } else { x } }
+}
+
+pub fn bounded(x: Unit, raw: number) -> number {
+    let a = clamp01(raw)
+    let sum = x + a
+    let delta = sum - x
+    let product = delta * a
+    product / 2.0
+}
+
+pub fn half(x: Axis) -> number { x / 2.0 }
+pub fn zeroTimesSquare(x: number) -> number { 0.0 * (x * x) }
+
+pub fn lerp(x: Axis, y: Axis, t: number) -> number {
+    x + (y - x) * t
+}
+
+pub fn advisory(x: number) -> number
+    requires x >= 0.0 && x <= 1.0
+{ x * 2.0 }
+
+fn overwrite(x: inout number) { x = 1.7976931348623157e308 }
+pub fn stale(x: inout number) -> number {
+    if x >= 0.0 && x <= 1.0 {
+        overwrite(inout x)
+        x * 2.0
+    } else { x }
+}
+
+pub fn divide(x: Unit, divisor: Axis) -> number { if divisor != 0.0 { x / divisor } else { 0.0 } }

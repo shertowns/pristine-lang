@@ -296,7 +296,7 @@ fn execute() -> std::result::Result<(), String> {
             } else {
                 for site in sites {
                     let file = site.file.as_deref().unwrap_or(&path);
-                    let prefix = if site.operation == "postcondition" { "" } else { "int " };
+                    let prefix = if site.operation == "postcondition" || site.operation.starts_with("number_") { "" } else { "int " };
                     print!("{} bytes {}..{} {}: {prefix}{} {}", file.display(), site.span.start,
                         site.span.end, site.function, site.operation, site.status);
                     if let Some(proof) = site.proof {
@@ -306,6 +306,9 @@ fn execute() -> std::result::Result<(), String> {
                             print!(", {} at bytes {}..{}", p.kind, p.span.start, p.span.end);
                         }
                         print!(")");
+                    }
+                    if let Some(proof) = site.float_proof {
+                        print!(" (left {:?}, right {:?}, result {:?})", proof.left_range, proof.right_range, proof.result_range);
                     }
                     println!();
                 }

@@ -88,7 +88,7 @@ fn exits_iteration(block: &Block) -> bool {
     })
 }
 
-fn literal_number(e: &Expr) -> Option<f64> {
+pub(super) fn literal_number(e: &Expr) -> Option<f64> {
     match &e.kind {
         ExprKind::Int(n) => Some(*n as f64),
         ExprKind::Number(n) => Some(*n),

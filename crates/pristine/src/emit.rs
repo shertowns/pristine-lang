@@ -30,6 +30,7 @@ struct Emitter<'a> {
     snapshots: bool,
     copies: Vec<String>,
     proofs: release_checks::Proofs,
+    float_proofs: release_checks::FloatProofs,
     check_sites: Option<Vec<release_checks::CheckSite>>,
     function: String,
     file: Option<std::path::PathBuf>,
@@ -159,6 +160,7 @@ impl Emitter<'_> {
                     },
                     status: if proof.is_some() { "elided" } else { "retained" },
                     proof: proof.cloned(),
+                    float_proof: None,
                 });
             }
             if proof.is_some() {
@@ -167,6 +169,30 @@ impl Emitter<'_> {
                     "sub" => "-",
                     _ => unreachable!(),
                 };
+                return format!("({a} {symbol} {b})");
+            }
+        }
+        if ty.dimension().is_some() {
+            let proof = self.float_proofs.get(e);
+            let (operation, symbol) = match op {
+                "add" => ("number_add", "+"),
+                "sub" => ("number_sub", "-"),
+                "mul" => ("number_mul", "*"),
+                "div" => ("number_div", "/"),
+                _ => unreachable!(),
+            };
+            if let Some(sites) = &mut self.check_sites {
+                sites.push(release_checks::CheckSite {
+                    file: self.file.clone(),
+                    function: self.function.clone(),
+                    span: e.span,
+                    operation,
+                    status: if proof.is_some() { "elided" } else { "retained" },
+                    proof: None,
+                    float_proof: proof,
+                });
+            }
+            if proof.is_some() {
                 return format!("({a} {symbol} {b})");
             }
         }
@@ -285,19 +311,22 @@ impl Emitter<'_> {
             } else {
                 format!("v_{}", p.text)
             };
-            let condition = if let Some(bound) = f.bound.filter(|_| *ty == Type::Param) {
+            let condition = if matches!(ty, Type::Number | Type::Measured(_)) {
+                // The operand is a local, including the saved value of an inout
+                // argument. These comparisons reject both infinities and NaN.
+                format!("type({v}) == 'number' and {v} > -math.huge and {v} < math.huge")
+            } else if let Some(bound) = f.bound.filter(|_| *ty == Type::Param) {
                 self.guard(bound, &v)
             } else if *ty == Type::Param && f.dense {
                 format!("{v} ~= nil")
             } else {
                 self.guard(*ty, &v)
             };
-            writeln!(
-                out,
-                "    assert({condition}, 'E0301: invalid argument {}')",
-                p.text
-            )
-            .unwrap();
+            if ty.dimension().is_some() {
+                writeln!(out, "    if not ({condition}) then error('E0301: invalid argument {}') end", p.text).unwrap();
+            } else {
+                writeln!(out, "    assert({condition}, 'E0301: invalid argument {}')", p.text).unwrap();
+            }
             if matches!(ty, Type::Int | Type::I32 | Type::U32)
                 || matches!(
                     Applied::of(*ty, self.applied),
@@ -1042,6 +1071,19 @@ impl Emitter<'_> {
                 format!("(function() local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
             }
             ExprKind::Default(a, b) => {
+                // Plain scalar operands cannot propagate bracket failure. The
+                // checked helper returns nil on failure; every number, including
+                // either signed zero, is truthy in Luau.
+                if let ExprKind::Primitive(failure::Primitive::Pow, args) = &a.kind {
+                    if args.iter().all(|arg| match &arg.kind {
+                        ExprKind::Number(_) | ExprKind::Int(_) => true,
+                        ExprKind::Name(n) => !self.inout.contains(&n.text),
+                        _ => false,
+                    }) {
+                        self.helpers.insert("pow".into());
+                        return format!("(numeric.pow({}, {}) or {})", self.expr(&args[0]), self.expr(&args[1]), self.expr(b));
+                    }
+                }
                 self.failure_runtime = true;
                 format!("(function() local ok, value = attempt(function() return {} end); return if ok then (value :: {}) else {} end)()",self.expr(a),a.ty.unwrap().annotation(self.applied),self.expr(b))
             }
@@ -1301,7 +1343,7 @@ impl Module {
             .map(|(code, copies, _)| (code, copies))
     }
 
-    /// Integer arithmetic check decisions from the same pass that emits each operation.
+    /// Arithmetic check decisions from the same pass that emits each operation.
     pub fn emit_with_check_report(&self, target: Target<'_>, optimize: Option<u8>)
         -> Result<(String, Vec<release_checks::CheckSite>)> {
         self.emit_reported(target, optimize, None, true)
@@ -1562,6 +1604,7 @@ impl Module {
         });
         let mut emitter = Emitter {
             applied: &self.applied,
+            float_proofs: release_checks::FloatProofs::for_module(self),
             failure_runtime: has_maps,
             check_sites: report.then(Vec::new),
             ..Default::default()
@@ -1720,6 +1763,7 @@ impl Module {
                             operation: "postcondition",
                             status: "retained",
                             proof: None,
+                            float_proof: None,
                         });
                     }
                     writeln!(

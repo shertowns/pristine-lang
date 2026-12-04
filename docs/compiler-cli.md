@@ -588,10 +588,10 @@ receive or finish, the recipient owns the transferred payloads independently.
 
 ## Release integer check report
 
-Run `pristine check-report FILE_OR_PROJECT` to list the integer arithmetic
-operators emitted for a module. Add `--json` for an array of decisions. Each
+Run `pristine check-report FILE_OR_PROJECT` to list integer and binary64 arithmetic
+checks emitted for a module. Add `--json` for an array of decisions. Each
 row gives the function, source file, half-open byte span, operation, and
-`retained` or `elided` status. An elided row includes the input and result
+`retained` or `elided` status. An elided integer row includes the input and result
 intervals and the spans of the entry type check, branch comparisons or checked
 preconditions that justify the direct Luau operation. For example, in
 `tests/fixtures/contracts/increment.pr` under the compiler crate, the true arm
@@ -609,6 +609,23 @@ join. The reference interpreter continues to evaluate checked arithmetic.
 Library users can call `Module::emit_with_check_report(target, optimize)` to
 receive the generated source and its `Vec<release_checks::CheckSite>` in
 one pass. In-memory compilation leaves the optional file path empty.
+
+### Bounded binary64 arithmetic in Luau
+
+The [easing example](../examples/easing.pr) includes two versions of linear interpolation. `lerp` accepts finite endpoints of either sign. Subtracting them can overflow. `lerpUI` checks endpoints in `[-16384, 16384]` and alpha in `[-2, 2]` at entry. Its difference is within `[-32768, 32768]`, and the scaled difference is within `[-65536, 65536]`. The emitter uses ordinary Luau subtraction, multiplication and addition for that function. Alpha can still overshoot. `smoothstep` accepts any finite input and obtains its tighter operand bounds from the body of `clamp01`.
+
+The pass follows immutable scalar locals, comparison branches and direct calls to eligible pure scalar helpers. It takes entry bounds from emitted guards and computes inclusive binary64 endpoints for each operation in source order. Division requires a denominator interval entirely above or below zero. Unknown or overflowing operations keep their runtime checks. A successful runtime check itself establishes finiteness for the next operation. Mutable places, advisory clauses and native function declarations supply no bounds. The JSON report records `float_proof.left_range`, `right_range` and `result_range` for each binary64 check removed. The reference interpreter continues to check the arithmetic directly.
+
+Use `pow[tail, 3.0] ?? 0.0` for a clamped cubic that should round like Luau's `math.pow`. Two multiplications can round differently. The checked power also accepts fractional exponents, for example `pow[level, 1.5]` when `level` is a `number`. Non-finite results take the failure path.
+
+To time a million helper calls on the local Lune installation, run the commands below from the repository root. The [driver](../evaluation/easing/bench.luau) alternates stock Luau and generated code for six pairs and checks their accumulated results. The second run selects the bounded UI entry points. Frame timing requires measuring the calling game.
+
+```sh
+pristine check-report examples/easing.pr
+pristine emit examples/easing.pr --optimize 2 -o target/easing.luau
+tools/.bin/lune run evaluation/easing/bench.luau
+tools/.bin/lune run evaluation/easing/bench.luau ../../target/easing bounded
+```
 
 ### Binary64 contract verification
 

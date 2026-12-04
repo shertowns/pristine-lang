@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
+mod float;
+pub use float::FloatProof;
+pub(crate) use float::FloatProofs;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Premise {
@@ -25,6 +28,8 @@ pub struct CheckSite {
     pub operation: &'static str,
     pub status: &'static str,
     pub proof: Option<RangeProof>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_proof: Option<FloatProof>,
 }
 
 #[derive(Clone)]
