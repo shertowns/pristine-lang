@@ -1,0 +1,97 @@
+record Shop {
+    prices: Map<int, int>,
+    coins: Map<int, int>,
+    inventory: Map<(int, int), int>,
+    receipts: Set<(int, int)>,
+    season: int
+}
+record Request { buyer: int, item: int, request_id: int }
+record Purchase { request: Request, price: int }
+enum Deny { Duplicate, UnknownItem, CannotAfford }
+
+fn authorize_buy(shop: Shop, req: Request) -> Result<Purchase, Deny> {
+    if shop.receipts.contains((req.buyer, req.request_id)) { Err(Deny.Duplicate) } else {
+        if let price = shop.prices[req.item] {
+            if (shop.coins[req.buyer] ?? 0) < price { Err(Deny.CannotAfford) }
+            else { Ok(Purchase { request: req, price: price }) }
+        } else { Err(Deny.UnknownItem) }
+    }
+}
+
+fn commit_buy(shop: inout Shop, p: Purchase) {
+    let req = p.request
+    let balance = shop.coins[req.buyer] ?? 0
+    shop.coins.set(req.buyer, balance - p.price)
+    let key = (req.buyer, req.item)
+    let count = shop.inventory[key] ?? 0
+    shop.inventory.set(key, count + 1)
+    shop.receipts = shop.receipts.insert((req.buyer, req.request_id))
+}
+
+fn transition(shop: inout Shop, req: Request) -> Result<bool, Deny> {
+    let purchase = try authorize_buy(shop, req)
+    commit_buy(inout shop, purchase)
+    Ok(true)
+}
+
+pub fn buy(shop: atom<Shop>, buyer: int, item: int, id: int) -> Result<bool, Deny> uses writes {
+    shop.transact(transition, Request { buyer: buyer, item: item, request_id: id })
+}
+
+pub fn open_shop() -> atom<Shop> uses writes {
+    var s = Shop { prices: Map(), coins: Map(), inventory: Map(), receipts: Set.new(), season: 7 }
+    s.prices.set(10, 4)
+    s.prices.set(11, 0)
+    s.coins.set(1, 10)
+    s.coins.set(2, 20)
+    s.inventory.set((1, 12), 3)
+    s.inventory.set((2, 10), 9007199254740991)
+    atom(s)
+}
+
+pub fn snapshot(shop: atom<Shop>) -> Shop uses reads { shop.get() }
+
+fn discard(shop: inout Shop) -> Result<bool, Deny> {
+    let req = Request { buyer: 1, item: 10, request_id: 8 }
+    commit_buy(inout shop, Purchase { request: req, price: 4 })
+    Err(Deny.Duplicate)
+}
+pub fn discarded(shop: atom<Shop>) -> Result<bool, Deny> uses writes { shop.transact(discard) }
+
+test "sender scoped receipts, exact keys and snapshots" {
+    let shop = open_shop()
+    let before = snapshot(shop)
+    let success: Result<bool, Deny> = Ok(true)
+    let duplicate: Result<bool, Deny> = Err(Deny.Duplicate)
+    let missing: Result<bool, Deny> = Err(Deny.UnknownItem)
+    let poor: Result<bool, Deny> = Err(Deny.CannotAfford)
+    assert discarded(shop) == duplicate && snapshot(shop) == before
+    assert buy(shop, 1, 10, 5) == success
+    assert buy(shop, 2, 11, 5) == success
+    assert buy(shop, 3, 11, 5) == success
+    assert buy(shop, 1, 10, 6) == success
+    assert buy(shop, 1, 99, 5) == duplicate
+    assert buy(shop, 3, 99, 6) == missing
+    assert buy(shop, 3, 10, 7) == poor
+    var expected = before
+    expected.coins.set(1, 2)
+    expected.coins.set(3, 0)
+    expected.inventory.set((1, 10), 2)
+    expected.inventory.set((2, 11), 1)
+    expected.inventory.set((3, 11), 1)
+    expected.receipts = expected.receipts.insert((1, 5)).insert((2, 5)).insert((3, 5)).insert((1, 6))
+    assert snapshot(shop) == expected
+    assert before == snapshot(open_shop())
+}
+
+test "composite set operations preserve shared prefixes and snapshots" {
+    let empty: Set<(int, bool)> = Set.new()
+    let a = (4, false)
+    let b = (4, true)
+    let both = empty.insert(a).insert(b).insert((4, false))
+    assert both.remove((4, true)) == empty.insert(a)
+    assert both.filter(|key| !key.1) == empty.insert(a)
+    assert both.remove_all(empty.insert((4, false))) == empty.insert(b)
+    assert both.remove(a).remove(b) == empty
+    assert both.contains((4, true)) && both.contains((4, false))
+}

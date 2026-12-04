@@ -30,6 +30,13 @@ struct Emitter<'a> {
     file: Option<std::path::PathBuf>,
 }
 
+fn composite_set(shape: &Applied) -> Option<Type> {
+    match shape {
+        Applied::Set(t @ (Type::Applied(_) | Type::Nominal(_))) => Some(*t),
+        _ => None,
+    }
+}
+
 fn applied_id(e: &Expr) -> usize {
     let Some(Type::Applied(id)) = e.ty else { unreachable!() };
     id + 1
@@ -742,11 +749,21 @@ impl Emitter<'_> {
             }
             ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
             ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
+            ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
+                format!("map_new(-{})", applied_id(e)),
             ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
             ExprKind::Transform(param, body) => format!("function(v_{}: any): any return {} end", param.text, self.expr(body)),
+            ExprKind::Method(base, op, args) if op.text == "transact" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_))) => {
+                let ExprKind::InoutTransform(name) = &args[0].kind else { unreachable!() };
+                let request = args.get(1).map(|arg| format!(", {}", self.expr(arg))).unwrap_or_default();
+                format!("shared.transact({}, functions.f_{}{request})", self.expr(base), name.text)
+            }
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_) | Applied::Set(_))) => {
                 let values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>().join(", ");
-                format!("shared.{}({values})", op.text)
+                let runtime = if let Type::Applied(id) = base.ty.unwrap() {
+                    if composite_set(&self.applied[id]).is_some() { "value_set" } else { "shared" }
+                } else { unreachable!() };
+                format!("{runtime}.{}({values})", op.text)
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
@@ -1085,6 +1102,7 @@ impl Module {
                 Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) => "return '<endpoint>'".into(),
                 Applied::Callable(_) => "return '<function>'".into(),
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
+                Applied::Set(_) if composite_set(shape).is_some() => "return 'Set(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
                 Applied::Atom(_) => "return '<atom>'".into(),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
@@ -1350,7 +1368,10 @@ impl Module {
                 .unwrap();
             }
         }
-        let has_maps = self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
+        let composite_sets = self.applied.iter().enumerate()
+            .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
+            .collect::<Vec<_>>();
+        let has_maps = !composite_sets.is_empty() || self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
         if has_maps {
             out.push_str(if part.is_some() {
                 "local present_none = state.present_none\nlocal map_sizes = state.map_sizes\n"
@@ -1378,6 +1399,17 @@ impl Module {
                 out.push_str("local atom_map_sizes: {[any]: number}? = nil\n");
             }
             out.push_str(include_str!("shared.luau"));
+        }
+        if !composite_sets.is_empty() {
+            out.push_str(include_str!("value_set.luau"));
+            let declarations = self.declarations.iter().map(|d| {
+                let Type::Nominal(id) = d.id else { unreachable!() };
+                (id, d.clone())
+            }).collect();
+            for (id, key) in composite_sets {
+                let paths = maps::KeyPaths::build(key, &self.applied, &declarations, Span { start: 0, end: 0 })?;
+                writeln!(out, "value_set.paths[-{}] = {}", id + 1, paths.luau_function(key)).unwrap();
+            }
         }
         let mutation_offset = out.len();
         out.push_str(if part.is_some() {

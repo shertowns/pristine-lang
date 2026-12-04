@@ -39,8 +39,14 @@ function shared.inout_transform(transform: (any) -> any): (any) -> any
 end
 function shared.update(handle: any, transform: (any) -> any): true
     local nextValue = transform(atom_values[handle])
-    atom_values[handle] = immutable_snapshot(nextValue)
-    return true
+    return shared.set(handle, nextValue)
+end
+function shared.transact(handle: any, transition: any, ...: any): any
+    local draft = atom_values[handle]
+    local slot = {get = function() return draft end, set = function(value: any) draft = value end}
+    local result = transition(slot, ...)
+    if result.tag == "Ok" then shared.set(handle, draft) end
+    return result
 end
 function shared.contains(set: any, key: any): boolean
     return set[key] == true

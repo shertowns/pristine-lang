@@ -7,6 +7,15 @@ pub struct Atom {
     pub(super) ty: Type,
     pub(super) module: Arc<()>,
     value: Rc<RefCell<Value>>,
+    #[cfg(test)]
+    publications: Rc<std::cell::Cell<usize>>,
+}
+impl Atom {
+    fn publish(&self, next: Value) {
+        self.value.replace(next);
+        #[cfg(test)]
+        self.publications.set(self.publications.get() + 1);
+    }
 }
 impl PartialEq for Atom {
     fn eq(&self, rhs: &Self) -> bool {
@@ -40,6 +49,8 @@ impl Module {
             ty,
             module: self.identity.clone(),
             value: Rc::new(RefCell::new(value)),
+            #[cfg(test)]
+            publications: Rc::default(),
         })
     }
 
@@ -51,20 +62,34 @@ impl Module {
         })
     }
 
+    async fn inout_transform(
+        &self,
+        name: &Name,
+        value: Value,
+        request: Option<Value>,
+        env: &Env,
+    ) -> Eval<(Value, Value)> {
+        let function = self
+            .functions
+            .iter()
+            .find(|f| f.name.text == name.text)
+            .expect("checked inout transformation");
+        let draft = Slot::new(value);
+        let mut frame = env.callee();
+        frame
+            .slots
+            .insert(function.params[0].0.text.clone(), draft.clone());
+        if let Some(request) = request {
+            frame.insert(function.params[1].0.text.clone(), request);
+        }
+        let result = self.call_env(function, frame).await?;
+        Ok((draft.read(), result))
+    }
+
     async fn transform(&self, transform: &Expr, value: Value, env: &Env) -> Eval<Value> {
         if let ExprKind::InoutTransform(name) = &transform.kind {
-            let function = self
-                .functions
-                .iter()
-                .find(|f| f.name.text == name.text)
-                .expect("checked function");
-            let slot = Slot::new(value);
-            let mut frame = env.callee();
-            frame
-                .slots
-                .insert(function.params[0].0.text.clone(), slot.clone());
-            self.call_env(function, frame).await?;
-            return Ok(slot.read());
+            let (next, _) = self.inout_transform(name, value, None, env).await?;
+            return Ok(next);
         }
         let ExprKind::Transform(param, body) = &transform.kind else {
             unreachable!()
@@ -86,13 +111,29 @@ impl Module {
                 if op.text == "get" {
                     return Ok(atom.value.borrow().clone());
                 }
+                if op.text == "transact" {
+                    let ExprKind::InoutTransform(name) = &args[0].kind else {
+                        unreachable!()
+                    };
+                    let request = match args.get(1) {
+                        Some(arg) => Some(self.eval(arg, env).await?),
+                        None => None,
+                    };
+                    let snapshot = atom.value.borrow().clone();
+                    let (draft, result) =
+                        self.inout_transform(name, snapshot, request, env).await?;
+                    if matches!(&result, Value::Aggregate(v) if v.tag.as_deref() == Some("Ok")) {
+                        atom.publish(draft);
+                    }
+                    return Ok(result);
+                }
                 let next = if op.text == "update" {
                     let before = atom.value.borrow().clone();
                     self.transform(&args[0], before, env).await?
                 } else {
                     self.eval(&args[0], env).await?
                 };
-                atom.value.replace(next);
+                atom.publish(next);
                 Ok(Value::Unit)
             }
             Value::Set(mut set) => {
@@ -126,5 +167,53 @@ impl Module {
             }
             _ => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purchase_publications() {
+        let module = crate::compile(include_str!(
+            "../../tests/fixtures/transactions/purchase.pr"
+        ))
+        .unwrap();
+        let shop = module.run("open_shop", &[]).unwrap();
+        let Value::Atom(handle) = &shop else {
+            unreachable!()
+        };
+        let snapshot = || module.run("snapshot", std::slice::from_ref(&shop)).unwrap();
+        let buy = |buyer, item, id| {
+            module.run(
+                "buy",
+                &[
+                    shop.clone(),
+                    Value::Int(buyer),
+                    Value::Int(item),
+                    Value::Int(id),
+                ],
+            )
+        };
+        let before = snapshot();
+        let denied = module
+            .run("discarded", std::slice::from_ref(&shop))
+            .unwrap();
+        assert!(denied.to_string().starts_with("Err("));
+        assert_eq!(snapshot(), before);
+        assert_eq!(handle.publications.get(), 0);
+        let panic = buy(2, 10, 5).unwrap_err();
+        assert!(panic.message.contains("overflow"), "{panic:?}");
+        assert_eq!(snapshot(), before);
+        assert_eq!(handle.publications.get(), 0);
+        assert_eq!(buy(1, 10, 5).unwrap().to_string(), "Ok(true)");
+        assert_eq!(handle.publications.get(), 1);
+        let bought = snapshot();
+        assert!(buy(1, 10, 5).unwrap().to_string().starts_with("Err("));
+        assert_eq!(snapshot(), bought);
+        assert_eq!(handle.publications.get(), 1);
+        assert_eq!(buy(2, 11, 5).unwrap().to_string(), "Ok(true)");
+        assert_eq!(handle.publications.get(), 2);
     }
 }

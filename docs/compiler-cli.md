@@ -105,7 +105,7 @@ Fresh mutable record constructors provide unique backing. Taking an aggregate va
 
 ### Atoms and value sets
 
-An `atom<T>` is a copyable handle to shared state. Construct one with `atom(value)` or `atom<T>(value)`. An annotation supplies the type for `atom(None)` and `atom(Set.new())`. Construction, `set`, and `update` require `writes`. A `get` requires `reads` and returns a snapshot. Handles can cross helper calls and be captured by tasks and Player callbacks.
+An `atom<T>` is a copyable handle to shared state. Construct one with `atom(value)` or `atom<T>(value)`. An annotation supplies the type for `atom(None)` and `atom(Set.new())`. Construction, `set`, `update`, and `transact` require `writes`. A `get` requires `reads` and returns a snapshot. Handles can cross helper calls and be captured by tasks and Player callbacks.
 
 ```pristine
 fn mark(departing: atom<Set<Player>>, p: Player) uses writes in no_yield {
@@ -119,7 +119,11 @@ fn prune(departing: atom<Set<Player>>) uses reads, writes in no_yield {
 
 An update accepts a pure, nonyielding expression `|old| replacement` or a named pure `fn(inout T)`. It publishes once after the transformation returns. A panic discards even assignments made through the transformation's private inout argument. Payloads must be concrete copyable data. The checker rejects owners nested inside records or collections, open type parameters, realm handles, channel endpoints, and erased callables.
 
-`Set.new()` creates an empty value set. The supported key types are exact integers, strings, bools and borrowed Instance handles. `contains` tests membership. `insert`, `remove`, `remove_all`, and `filter` produce new sets and preserve existing snapshots. A filter predicate may read engine state. Player membership uses instance identity, including when a second Player joins with the same UserId.
+`state.transact(transition, request)` accepts a named, concrete source function with signature `fn transition(draft: inout T, request: Q) -> Result<R, E>`. Use `state.transact(transition)` for a function taking only the draft. The checker requires pure invocation, empty latent authority, a nonyielding context, and no resource acquisition. The state and optional by-value request must contain only immutable data, including inside records and collections. The caller evaluates the request before the transaction takes its snapshot. The transition can mutate the private draft and call other pure functions. Returning `Ok` publishes that draft once. Returning `Err` preserves the old state and forwards the error. A panic propagates and leaves earlier snapshots and the atom intact.
+
+The [purchase control](../crates/pristine/tests/fixtures/transactions/purchase.pr) passes the authenticated buyer and request together to a source transition. It keys receipts by buyer and request ID and performs authorization, debit, grant and receipt insertion against one draft.
+
+`Set.new()` creates an empty value set. Set keys include exact integers, strings, bools, borrowed Instance handles, and tuples, records or payload-free enums that implement the map key rules. For example, two separately constructed `(buyer, request_id)` pairs with equal components identify the same receipt. `contains` tests membership. `insert`, `remove`, `remove_all`, and `filter` produce new sets and preserve existing snapshots. A filter predicate may read engine state. Player membership uses instance identity, including when a second Player joins with the same UserId.
 
 ### Stored options and results
 

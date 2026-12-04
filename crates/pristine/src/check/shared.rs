@@ -1,45 +1,62 @@
 use super::*;
 
 impl Checker {
-    fn check_atom_item(&self, item: Type, span: Span) -> Result<()> {
-        fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>) -> bool {
+    fn check_data(&self, item: Type, span: Span, transaction: bool) -> Result<()> {
+        fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>, transaction: bool) -> bool {
             if seen.contains(&t) {
                 return true;
             }
             seen.push(t);
             match t {
+                Type::Engine(_) if transaction => false,
                 Type::Realm(_)
                 | Type::Param
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,
-                Type::Nominal(id) if c.declarations[&id].resource => false,
+                Type::Nominal(id)
+                    if c.declarations[&id].resource
+                        || (transaction && c.declarations[&id].opaque) =>
+                {
+                    false
+                }
                 Type::Nominal(id) => match &c.declarations[&id].shape {
-                    Shape::Record(fields) => fields.iter().all(|(_, t)| safe(c, *t, seen)),
+                    Shape::Record(fields) => {
+                        fields.iter().all(|(_, t)| safe(c, *t, seen, transaction))
+                    }
                     Shape::Enum(variants) => variants
                         .iter()
                         .flat_map(|(_, fields)| fields)
-                        .all(|(_, t)| safe(c, *t, seen)),
+                        .all(|(_, t)| safe(c, *t, seen, transaction)),
                 },
                 Type::Applied(id) => match &c.applied[id] {
+                    Applied::Atom(_) if transaction => false,
                     Applied::Atom(t) | Applied::Set(t) | Applied::Array(t) | Applied::Option(t) => {
-                        safe(c, *t, seen)
+                        safe(c, *t, seen, transaction)
                     }
-                    Applied::Tuple(ts) => ts.iter().all(|t| safe(c, *t, seen)),
+                    Applied::Tuple(ts) => ts.iter().all(|t| safe(c, *t, seen, transaction)),
                     Applied::Map(k, v) | Applied::Result(k, v) => {
-                        safe(c, *k, seen) && safe(c, *v, seen)
+                        safe(c, *k, seen, transaction) && safe(c, *v, seen, transaction)
                     }
-                    Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) | Applied::Callable(_) => false,
+                    Applied::Completion(_)
+                    | Applied::Admission(_)
+                    | Applied::Outcome(_)
+                    | Applied::Endpoint(..)
+                    | Applied::Callable(_) => false,
                 },
                 _ => true,
             }
         }
-        if safe(self, item, &mut Vec::new()) {
+        if safe(self, item, &mut Vec::new(), transaction) {
             Ok(())
         } else {
             Err(error(
                 "E0232",
                 span,
-                "atom requires a concrete, copyable data payload",
+                if transaction {
+                    "transaction requires immutable data"
+                } else {
+                    "atom requires a concrete, copyable data payload"
+                },
             ))
         }
     }
@@ -52,7 +69,10 @@ impl Checker {
             let shape = &self.applied[id];
             match shape {
                 Applied::Completion(t) => self.copyable_task_result(*t, span)?,
-                Applied::Atom(t) => self.check_atom_item(*t, span)?,
+                Applied::Atom(t) => self.check_data(*t, span, false)?,
+                Applied::Set(t) if matches!(t, Type::Nominal(_) | Type::Applied(_)) => {
+                    self.key_paths(*t, span)?;
+                }
                 Applied::Set(t)
                     if !matches!(
                         t,
@@ -108,7 +128,7 @@ impl Checker {
         if let Some(t) = expected {
             matches_type(item, t, value.span)?;
         }
-        self.check_atom_item(item, value.span)?;
+        self.check_data(item, value.span, false)?;
         self.state_effect(Effect::Writes, locals, value.span)?;
         Ok(Applied::intern(&mut self.applied, Applied::Atom(item)))
     }
@@ -135,6 +155,59 @@ impl Checker {
                 self.arguments(args, &[item], locals, op.span)?;
                 self.state_effect(Effect::Writes, locals, op.span)?;
                 Type::Unit
+            }
+            (true, "transact") => {
+                let Some((callback, request)) = args.split_first_mut() else {
+                    return Err(error(
+                        "E0205",
+                        op.span,
+                        "transact requires a named transition",
+                    ));
+                };
+                let ExprKind::Name(name) = &callback.kind else {
+                    return Err(error(
+                        "E0224",
+                        callback.span,
+                        "transact requires a named transition",
+                    ));
+                };
+                if locals.types.contains_key(&name.text) {
+                    return Err(error("E0224", name.span, "expected a named transition"));
+                }
+                let sig = self.ready_signature(name)?;
+                sig.effects
+                    .fits(&EffectContract {
+                        context: Context::NoYield,
+                        ..Default::default()
+                    })
+                    .map_err(|why| error("E0222", name.span, why))?;
+                if sig.generic
+                    || sig.native
+                    || sig.acquires
+                    || sig.params.first() != Some(&item)
+                    || !matches!(sig.inout.as_slice(), [true] | [true, false])
+                    || !matches!(
+                        Applied::of(sig.result, &self.applied),
+                        Some(Applied::Result(..))
+                    )
+                {
+                    return Err(error(
+                        "E0224",
+                        name.span,
+                        "transact requires a pure concrete fn(inout T [, Request]) -> Result<R, E>",
+                    ));
+                }
+                self.check_data(item, op.span, true)?;
+                if let Some(ty) = sig.params.get(1) {
+                    self.check_data(*ty, name.span, true)?;
+                }
+                self.arguments(request, &sig.params[1..], locals, op.span)?;
+                callback.kind = ExprKind::InoutTransform(Name {
+                    text: sig.symbol,
+                    span: name.span,
+                });
+                self.state_effect(Effect::Writes, locals, op.span)?;
+                sig.result
             }
             (true, "update")
                 if matches!(

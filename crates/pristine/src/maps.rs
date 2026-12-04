@@ -76,7 +76,7 @@ impl KeyPaths {
     pub fn leaves(&self) -> impl Iterator<Item = (&[String], bool)> {
         self.0.iter().map(|(p, tag)| (p.as_slice(), *tag))
     }
-    pub fn luau(&self, key: &str, ty: Type) -> String {
+    pub fn luau_function(&self, ty: Type) -> String {
         let mut components = Vec::new();
         for (fields, tag) in self.leaves() {
             let mut expr = "k".to_owned();
@@ -93,10 +93,13 @@ impl KeyPaths {
             components.push("true".into());
         }
         format!(
-            "(function(k: {}): {{any}} return {{{}}} end)({key})",
+            "function(k: {}): {{any}} return {{{}}} end",
             ty.luau(),
             components.join(", ")
         )
+    }
+    pub fn luau(&self, key: &str, ty: Type) -> String {
+        format!("({})({key})", self.luau_function(ty))
     }
 }
 
