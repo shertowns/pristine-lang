@@ -964,6 +964,8 @@ impl Checker {
             ExprKind::Field(base, n) => self
                 .field_type(self.anchor(base, locals)?, n, base.span)
                 .ok(),
+            ExprKind::Scene(scene) => Some(scene.result),
+            ExprKind::Asset(kind, ..) => Some(Type::Asset(*kind)),
             ExprKind::String(_) => Some(Type::String),
             ExprKind::Bool(_) | ExprKind::Not(_) | ExprKind::Bin(..) => Some(Type::Bool),
         }
@@ -1562,6 +1564,8 @@ impl Checker {
                 }
                 ty
             }
+            ExprKind::Scene(scene) => { scene.check(self.realm, e.span)?; scene.result },
+            ExprKind::Asset(kind, ..) => Type::Asset(*kind),
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Name(n) => *locals

@@ -114,6 +114,27 @@ impl ModelInstance {
         self.0.kicks.read().unwrap().clone()
     }
 
+    pub(crate) fn lookup_scene(&self, scene: &contracts::Scene) -> Option<Self> {
+        let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self.clone();
+        for (index, name) in scene.path.iter().enumerate() {
+            let child = {
+                let children = current.0.children.read().unwrap();
+                let mut matching = children.iter().filter(|child| {
+                    if index == 0 { child.0.class == *name }
+                    else { *child.0.name.read().unwrap() == *name }
+                });
+                let child = matching.next()?.clone();
+                if matching.next().is_some() { return None; }
+                child
+            };
+            if index > 0 && index + 1 < scene.path.len()
+                && !matches!(child.0.class.as_str(), "Folder" | "Model") { return None; }
+            current = child;
+        }
+        current.valid(scene.class).then_some(current)
+    }
+
     pub(crate) fn valid(&self, class: HandleClass) -> bool {
         if class == HandleClass::Model {
             return self.0.class == "Model";
@@ -146,6 +167,11 @@ impl ModelInstance {
 }
 
 impl Module {
+    /// Install the reference host's DataModel tree. Every scene call reads its current children.
+    pub fn set_model_scene(&self, root: ModelInstance) {
+        self.model_scene.replace(Some(root));
+    }
+
     pub fn set_model_players(&self, players: Vec<ModelInstance>) {
         self.model_players.replace(players);
     }
@@ -158,6 +184,15 @@ impl Module {
         span: Span,
     ) -> Result<Value> {
         use engine::Operation::*;
+        if op == LogCustomEvent {
+            let [Value::Engine(player), Value::String(name), Value::Number(value)] = args else {
+                return Err(error("E0301", span, "expected Player, event name and value"));
+            };
+            if let Some(user) = player.0.user_id {
+                self.analytics_events.borrow_mut().push((user, name.clone(), *value));
+            }
+            return Ok(Value::Unit);
+        }
         if op == GetPlayers {
             return Ok(Value::Array(
                 self.model_players

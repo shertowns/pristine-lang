@@ -141,6 +141,57 @@
     {
       "Members": [
         {
+          "Capabilities": [
+            "Basic"
+          ],
+          "MemberType": "Function",
+          "Name": "LogCustomEvent",
+          "Parameters": [
+            {
+              "Name": "player",
+              "Type": {
+                "Category": "Class",
+                "Name": "Player"
+              }
+            },
+            {
+              "Name": "eventName",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            },
+            {
+              "Default": "1",
+              "Name": "value",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "double"
+              }
+            },
+            {
+              "Default": "nil",
+              "Name": "customFields",
+              "Type": {
+                "Category": "Group",
+                "Name": "Dictionary"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Primitive",
+            "Name": "null"
+          },
+          "Security": "None",
+          "ThreadSafety": "Unsafe"
+        }
+      ],
+      "Name": "AnalyticsService",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [
+        {
           "Capabilities": {
             "Read": [
               "Audio"

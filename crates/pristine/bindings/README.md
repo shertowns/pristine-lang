@@ -18,7 +18,7 @@ AudioPlayer.IsPlaying has public read security and engine-only write security. T
 
 ## Pin and reproduction
 
-Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds ten class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
+Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds eleven class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
 
 ```sh
 curl -fsSL https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json -o /tmp/pristine-api.json
@@ -97,3 +97,12 @@ pub fn labelCurrent(p: Player, candidate: Model, label: string) uses reads, writ
 ```
 
 `Engine.renameUnder(child, ancestor, label)` likewise requires a successful `Engine.under(child, ancestor)` guard. Both rename operations set the reviewed Name property and verify the relationship again at dispatch. A direct positive guard proves the ordered pair of named locals for its branch. A saved boolean, a copy into another binding or a field access carries no proof. Bind incoming `inout` values to locals before guarding them. Rebinding either operand, passing it as `inout`, calling a function with `writes`, `yields` or `awaits`, or entering a callback requires a fresh check. Loop bodies start with fresh relationship checks for each iteration. A guarded rename itself uses `writes`. Immutable class checks survive intervening writes and suspension.
+
+
+## Stage 4 adapter entry points
+
+A client package can declare `native net(BuyItem) fn submit(item: u32, request_id: int) uses io(remotes);` after importing the shared `BuyItem` schema. The scalar parameter names, order and types must match its request fields. The reviewed Luau function receives those values and a final zero-argument callback. Calling the callback requests one send of the original values when the native function returns successfully. The generated wrapper dispatches through the typed sender and its bounded codec. A callback retained beyond that invocation has no transport authority.
+
+The root `native-review.json` pins the Pristine interface and every Luau module as usual. For a net package, set `net_modules_sha256` to the SHA-256 of the UTF-8 compact JSON serialization of the review's `modules` array with recursively sorted object keys. Preserve module order. This also pins the literal import mappings and the empty initialization authority.
+
+Server games can depend on the optional analytics package and call `emit(player, name, value)` from their typed game event helper. The package and its callers need `io(analytics)`. The linked adapter unwraps the Player inside the engine boundary and calls the reviewed `AnalyticsService.LogCustomEvent` overload. A delivery exception is absorbed there. Standalone emitted modules expose the local recorder through `["$analyticsEvents"]()`, and the reference interpreter exposes `recorded_analytics()`. [Package source](../../../std/analytics/src/lib.pr)

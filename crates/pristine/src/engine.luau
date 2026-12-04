@@ -66,6 +66,7 @@ local function destroy(raw: any)
 end
 
 return table.freeze({
+    -- @analytics-methods
     counts = function() return table.clone(counts) end,
     getPlayers = players.getPlayers,
     playerAdded = players.playerAdded,

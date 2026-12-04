@@ -172,7 +172,7 @@ impl Emitter<'_> {
             Type::I32 => "i32",
             Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
-            | Type::String
+            | Type::Asset(_) | Type::String
             | Type::Param
             | Type::Bool
             | Type::Nominal(_)
@@ -238,6 +238,7 @@ impl Emitter<'_> {
                 }
             },
             Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
+            Type::Asset(k) => format!("valid{}({v})", k.name()),
             Type::String => format!("type({v}) == 'string' and utf8.len({v}) ~= nil"),
             Type::Bool => format!("type({v}) == 'boolean'"),
             Type::Refined(bounds) => format!(
@@ -993,6 +994,8 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
+            ExprKind::Scene(scene) => scene.emit(),
             ExprKind::String(s) => strings::luau_literal(s),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
@@ -1090,7 +1093,7 @@ impl Module {
                 Type::Int | Type::I32 | Type::U32 => {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
-                Type::String => value.to_owned(),
+                Type::String | Type::Asset(_) => value.to_owned(),
                 Type::Realm(_) => "'<realm value>'".into(),
                 Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
                 Type::Unit => "'()'".into(),
@@ -1230,7 +1233,7 @@ impl Module {
             if let Some(native) = self.native_modules.get(&part.source) { out.push_str(&native.code); }
         }
         if let Some(part) = part {
-            part.write_prelude(&mut out);
+            part.write_prelude(&mut out, self.has_analytics);
             if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
         }
         if self.has_realm { out.push_str(if part.is_some() { "local realm_host: any = state.realm\n" } else { "local realm_host: any = nil\n" }); }
@@ -1245,7 +1248,11 @@ impl Module {
             }
         }
         if self.has_engine {
-            engine::emit_runtime(&mut out, part.is_some());
+            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics);
+        }
+        if self.functions.iter().any(|f| f.scene().is_some()) {
+            out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });
+            out.push_str(include_str!("scene.luau"));
         }
         let header_len = out.len();
         if !self.declarations.is_empty()
@@ -1526,6 +1533,9 @@ impl Module {
                 body = format!("    return attempt(function()\n{body}    end)\n");
                 result = format!("(boolean, {result}?)");
             }
+            if let Some((doc, bounds)) = &f.config {
+                writeln!(out, "-- {} (range {bounds:?})", strings::luau_contents(doc)).unwrap();
+            }
             writeln!(
                 out,
                 "function functions.f_{}{}({params}): {}\n{}{}end",
@@ -1631,6 +1641,9 @@ impl Module {
                         out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
                     }
                 }
+                if self.has_analytics && part.is_none() {
+                    out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
+                }
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");
                     out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
@@ -1720,7 +1733,7 @@ impl Module {
                         out.push_str(&self.display_result(f.result));
                     }
                     Type::Param => unreachable!(),
-                    Type::String => out.push_str("print(result)\n"),
+                    Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
                     Type::Realm(_) => out.push_str("print('<realm value>')\n"),
                     Type::Owner(_) | Type::Engine(_) => out.push_str("print('<Instance>')\n"),
                     Type::Unit => out.push_str("print('()')\n"),
@@ -1738,6 +1751,7 @@ impl Module {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
         out.insert_str(header_len, &emitter.runtime());
+        if self.has_asset_types { out.insert_str(header_len, &self.assets.luau()); }
         Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default()))
     }
 }

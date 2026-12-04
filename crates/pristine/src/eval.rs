@@ -273,6 +273,7 @@ impl Value {
             (Self::Int(n), Type::Int) => (-MAX_INT..=MAX_INT).contains(n),
             (Self::Number(n), Type::Refined(bounds)) => bounds.contains(*n),
             (Self::Number(n), Type::Number | Type::Measured(_)) => n.is_finite(),
+            (Self::String(uri), Type::Asset(kind)) => module.assets.valid(kind, uri),
             (Self::String(_), Type::String)
             | (Self::Bool(_), Type::Bool)
             | (Self::I32(_), Type::I32)
@@ -1262,7 +1263,7 @@ impl Module {
                 Type::I32 => Value::I32(*n as i32),
                 Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
-                | Type::String
+                | Type::String | Type::Asset(_)
                 | Type::Param
                 | Type::Bool
                 | Type::Nominal(_)
@@ -1336,6 +1337,9 @@ impl Module {
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
+            ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
+                .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
+            ExprKind::Asset(_, _, uri) => Value::String(uri.clone()),
             ExprKind::String(s) => Value::String(s.clone()),
             ExprKind::Bool(b) => Bool(*b),
             ExprKind::Name(n) => env.slots[&n.text].read(),

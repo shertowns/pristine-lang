@@ -1,0 +1,13 @@
+pub scene lobby: Folder = "Workspace/Maps/Lobby";
+pub asset pin: ImageAsset = "map-pin";
+pub asset openSound: SoundAsset = "map-open";
+pub asset marker: MeshAsset = "map-marker";
+pub config radius: number<studs> where 0 < self && self <= 100 = 24 <studs> doc "Distance at which the map pin becomes visible.";
+
+pub fn mapImage() -> ImageAsset { pin() }
+pub fn mapRadius() -> number<studs> { radius() }
+pub fn lobbyName() -> string uses reads {
+    let found = lobby();
+    if let folder = found[] { Engine.name(folder) } else { "unavailable" }
+}
+pub fn keepPin(image: ImageAsset) -> ImageAsset { image }

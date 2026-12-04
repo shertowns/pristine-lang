@@ -11,8 +11,9 @@ use std::path::Path;
 struct Review {
     interface_sha256: String,
     modules: Vec<ReviewedModule>,
+    net_modules_sha256: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewedModule {
     path: String,
@@ -62,6 +63,25 @@ pub(super) fn check_signature(
             || f.params.iter().any(|(_, t)| !input(*t)))
     {
         return Err(bad());
+    }
+    if let Some((_, request)) = &f.native_net {
+        let Type::Nominal(id) = request else { return Err(bad()); };
+        let declaration = &declarations[id];
+        let Shape::Record(fields) = &declaration.shape else { return Err(bad()); };
+        let parameters_match = fields.len() == f.params.len()
+            && fields.iter().zip(&f.params).all(|((field, ty), (param, arg))| {
+                field.text == param.text && ty == arg
+                    && (scalar(*ty) || matches!(ty, Type::U32 | Type::I32))
+            });
+        if !declaration.wire_fields || !parameters_match || f.native_wait || f.result != Type::Unit
+            || f.effects.invocation != Effects::from([Effect::Io("remotes")])
+            || f.effects.authority != f.effects.invocation
+        {
+            return Err(error("E0240", f.name.span,
+                "native net requires matching scalar request fields and io(remotes)"));
+        }
+        // The wire record declaration has already checked field uniqueness.
+        return Ok(());
     }
     let mut names = std::collections::HashSet::new();
     for (i, (n, t)) in f.params.iter().enumerate() {
@@ -117,8 +137,14 @@ pub(super) fn review(
     directory: &Path,
     source: &SourceFile,
     realm: packages::Realm,
+    functions: &[Function],
 ) -> std::result::Result<Reviewed, String> {
-    if realm != packages::Realm::Server {
+    let client_net = functions.iter().any(|f| f.native_net.is_some());
+    if client_net {
+        if realm != packages::Realm::Client || functions.iter().any(|f| f.native && f.native_net.is_none()) {
+            return Err("native net requires a client package with only reviewed net externs".into());
+        }
+    } else if realm != packages::Realm::Server {
         return Err("native module requires server realm".into());
     }
     let manifest = std::fs::read(root.join("native-review.json"))
@@ -135,6 +161,14 @@ pub(super) fn review(
         .ok_or("package has no root native review")?;
     if format!("{:x}", Sha256::digest(source.text.as_bytes())) != review.interface_sha256 {
         return Err("native interface digest mismatch".into());
+    }
+    if client_net {
+        // Canonical JSON also binds edges between two otherwise reviewed modules.
+        let graph = serde_json::to_value(&review.modules).map_err(|e| e.to_string())?;
+        let digest = format!("{:x}", Sha256::digest(graph.to_string()));
+        if review.net_modules_sha256.as_ref() != Some(&digest) {
+            return Err("native net module graph digest mismatch".into());
+        }
     }
     let mut code = String::from("local native_factories: {any} = {\n");
     let mut initialize = String::from("local native_env = table.freeze({assert=assert,error=error,type=type,tostring=tostring,tonumber=tonumber,math=math,string=string,table=table,coroutine=coroutine,pairs=pairs,ipairs=ipairs,pcall=pcall,select=select})\nlocal reviewed: {any} = {}\n");
@@ -173,6 +207,12 @@ pub(super) fn review(
                         | "plugin"
                         | "Game"
                         | "Workspace"
+                        | "Instance"
+                        | "FireServer"
+                        | "FireClient"
+                        | "FireAllClients"
+                        | "InvokeServer"
+                        | "InvokeClient"
                 )
             }) {
                 return Err(format!("unsupported native global {word}"));
@@ -251,6 +291,13 @@ pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
         .split_once('_')
         .filter(|(index, _)| !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()))
         .map_or(f.name.text.as_str(), |(_, name)| name);
+    if let Some((endpoint, _)) = &f.native_net {
+        // A retained callback can only set this invocation's local flag. It never
+        // carries a sender or an engine handle into another native invocation.
+        args.push("function() requested = true end".into());
+        let fields = f.params.iter().map(|(n,_)| format!("f_{0}=v_{0}", n.text)).collect::<Vec<_>>().join(", ");
+        return format!("    local requested = false\n    native_api.{name}({})\n    if requested then wire_senders[{:?}]({{{fields}}}) end\n    return true\n", args.join(", "), endpoint.text);
+    }
     if f.native_wait {
         args.push("task_state.wait".into());
     }

@@ -73,7 +73,7 @@ impl Build<'_> {
         )
         .map_err(located)?;
         if module.functions.iter().any(|f| f.native) {
-            let native = native::review(&self.graph.root, directory, &source, package.realm).map_err(InputError::Load)?;
+            let native = native::review(&self.graph.root, directory, &source, package.realm, &module.functions).map_err(InputError::Load)?;
             self.output.native_modules.insert(source.path.clone(), native);
             module.has_scopes = true;
         }
@@ -149,6 +149,8 @@ impl Build<'_> {
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
         self.output.has_realm |= module.has_realm;
+        self.output.has_analytics |= module.has_analytics;
+        self.output.has_asset_types |= module.has_asset_types;
         self.output.has_engine |= module.has_engine;
         self.output.has_scopes |= module.has_scopes;
         if root {
@@ -218,6 +220,7 @@ pub(crate) fn compile_graph(
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     build.package(&graph.root)?;
+    build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root)).map_err(InputError::Source)?;
     let root = &graph.packages[&graph.root];
     if let Some(config) = &root.store {
         build.output.configure_store(&graph.root, config, root.release).map_err(InputError::Load)?;

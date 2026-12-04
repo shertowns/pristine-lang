@@ -12,6 +12,7 @@ local function wrap(inst)
         IsA = function(_, class) return inst:IsA(class) end,
         FireServer = function(_, bytes)
             assert(inst == tree.ReplicatedStorage.Remotes.BuyItem)
+            assert(received == nil, "unexpected second send")
             received = bytes
         end,
     }

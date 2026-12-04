@@ -1,0 +1,5 @@
+[
+  {"name":"map-pin","kind":"ImageAsset","id":"101"},
+  {"name":"map-open","kind":"SoundAsset","id":"102"},
+  {"name":"map-marker","kind":"MeshAsset","id":"103"}
+]

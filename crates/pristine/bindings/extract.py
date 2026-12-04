@@ -11,6 +11,7 @@ MEMBERS = {
     "Object": {"ClassName"}, "Instance": {"Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
     "Player": {"Kick", "UserId", "Character"}, "PVInstance": set(), "Model": set(), "Folder": set(), "AudioPlayer": {"IsPlaying"},
+    "AnalyticsService": {"LogCustomEvent"},
     "GlobalDataStore": {"UpdateAsync"}, "DataStore": set(),
 }
 EXCERPT = Path(__file__).with_name("api.json")

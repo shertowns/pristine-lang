@@ -1,0 +1,3 @@
+use schema::BuyItem;
+native net(BuyItem) fn submit(item: u32, request_id: int) uses io(remotes);
+pub fn start() uses io(remotes) { submit(8, -1) submit(7, -1) }

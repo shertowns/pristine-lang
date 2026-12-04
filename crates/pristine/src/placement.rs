@@ -38,7 +38,7 @@ impl<'a> Part<'a> {
         matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
     }
 
-    pub fn write_prelude(&self, code: &mut String) {
+    pub fn write_prelude(&self, code: &mut String, analytics: bool) {
         if self.root {
             code.push_str(include_str!("nominal_state.luau"));
             code.push_str(include_str!("maps_state.luau"));
@@ -61,6 +61,7 @@ impl<'a> Part<'a> {
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument})").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values}\n");
             if self.realm == Realm::Server {
+                if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }
                 code.push_str("state.playersService = function() return game:GetService('Players') end\n");
             }
             code.push_str("state.task_state = task_state\nstate.realm = realm\nstate.formatPanic = realm_runtime.formatPanic\n");
@@ -248,6 +249,43 @@ impl Slot {
     }
 }
 
+fn validate_scene(document: &Document<'_>, scene: &crate::contracts::Scene) -> Result<()> {
+    let path = scene.path.join("/");
+    let mut parent = document.root_element();
+    for (index, name) in scene.path.iter().enumerate() {
+        let mut children = parent.children().filter(|n| {
+            n.has_tag_name("Item")
+                && if index == 0 {
+                    class(*n) == name
+                } else {
+                    prop_text(*n, "Name") == Some(name)
+                }
+        });
+        let child = children
+            .next()
+            .ok_or_else(|| format!("scene {path}: missing {name:?}"))?;
+        if children.next().is_some() {
+            return Err(format!("scene {path}: ambiguous {name:?}"));
+        }
+        if index + 1 == scene.path.len() && class(child) != scene.class.name() {
+            return Err(format!(
+                "scene {path}: expected {}, found {}",
+                scene.class.name(),
+                class(child)
+            ));
+        }
+        if index > 0 && index + 1 < scene.path.len() && !matches!(class(child), "Folder" | "Model")
+        {
+            return Err(format!(
+                "scene {path}: unreviewed ancestor {} at {name:?}",
+                class(child)
+            ));
+        }
+        parent = child;
+    }
+    Ok(())
+}
+
 fn slots(document: &Document<'_>) -> Result<(BTreeMap<String, Slot>, Slot)> {
     let mut modules = BTreeMap::new();
     let mut bootstrap = None;
@@ -363,6 +401,12 @@ pub fn build_with_diagnostics(
     let mut xml = fs::read_to_string(place).map_err(|e| err(e.to_string()))?;
     let document =
         Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
+    for f in &module.functions {
+        if let Some((scene, span)) = f.scene() {
+            validate_scene(&document, scene).map_err(|why|
+                InputError::Source(crate::error("E0260", span, why).at(&f.source)))?;
+        }
+    }
     let (slots, bootstrap) = slots(&document).map_err(err)?;
     bootstrap.bootstrap(root.realm).map_err(err)?;
     let mut replacements = Vec::new();

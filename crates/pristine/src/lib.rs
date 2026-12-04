@@ -1,6 +1,8 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
 use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
 pub mod bindings;
+mod contracts;
+pub use contracts::AssetKind;
 mod resource;
 pub use resource::{OwnerKind, Counts as ResourceCounts};
 mod callable;
@@ -24,6 +26,7 @@ mod failure;
 mod generic;
 mod maps;
 mod native;
+mod analytics;
 mod remote;
 mod nominal;
 pub mod numeric;
@@ -70,6 +73,7 @@ fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnost
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
+    Asset(AssetKind),
     Realm(RealmType),
     Owner(OwnerKind),
     Engine(HandleClass),
@@ -143,6 +147,7 @@ impl Type {
             Self::Owner(_) => "any",
             Self::Realm(_) => "any",
             Self::Engine(_) => "EngineHandle",
+            Self::Asset(kind) => kind.name(),
             Self::Unit => "true",
             Self::Param => "P",
             Self::Int | Self::Number | Self::Refined(_) | Self::Measured(_) | Self::I32 | Self::U32 => "number",
@@ -176,6 +181,8 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Scene(contracts::Scene),
+    Asset(AssetKind, String, String),
     ConstructionBound(Bounds, String, Box<Expr>),
     Sin(Box<Expr>),
     Sleep(Box<Expr>),
@@ -322,9 +329,11 @@ struct Block {
 }
 #[derive(Debug, Clone)]
 struct Function {
+    config: Option<(String, Bounds)>,
     signature_end: usize,
     native: bool,
     native_wait: bool,
+    native_net: Option<(Name, Type)>,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
@@ -356,6 +365,8 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    has_asset_types: bool,
+    assets: contracts::Assets,
     store_binding: Option<String>,
     store_authorized: bool,
     release: bool,
@@ -367,6 +378,9 @@ pub struct Module {
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
     native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
+    analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
+    has_analytics: bool,
+    model_scene: std::cell::RefCell<Option<ModelInstance>>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
     initializers: std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -398,6 +412,7 @@ pub fn compile(source: &str) -> Result<Module> {
     if let Some(f) = module.functions.iter().find(|f| f.native) {
         return Err(error("E0240", f.name.span, "native declaration requires a reviewed project"));
     }
+    module.assets = contracts::Assets::resolve(&mut module, None)?;
     check::module(
         &mut module,
         Default::default(),

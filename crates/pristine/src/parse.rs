@@ -1,3 +1,4 @@
+mod contracts;
 mod effects;
 mod remote_decl;
 mod nominal;
@@ -103,6 +104,8 @@ pub(crate) fn contract_tokens(src: &str) -> Result<Vec<&str>> {
 struct Parser<'a> {
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
+    has_analytics: bool,
+    has_asset_types: bool,
     has_engine: bool,
     has_realm: bool,
     has_scopes: bool,
@@ -277,6 +280,10 @@ impl<'a> Parser<'a> {
         } else if self.take("AppScope") {
             self.has_realm = true;
             Ok(Type::Realm(RealmType::AppScope))
+        } else if let Some(kind) = AssetKind::named(self.peek().s) {
+            self.has_asset_types = true;
+            self.at += 1;
+            Ok(Type::Asset(kind))
         } else if let Some(class) = HandleClass::named(self.peek().s) {
             self.at += 1;
             self.has_engine = true;
@@ -674,6 +681,7 @@ impl<'a> Parser<'a> {
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
+                self.has_analytics |= op == engine::Operation::LogCustomEvent;
                 self.has_engine = true;
                 self.expect("(")?;
                 ExprKind::Engine(op, self.list(")", |p| {
@@ -898,6 +906,8 @@ pub(super) fn module_at(
     let mut p = Parser {
         module_id,
         signals: Default::default(),
+        has_analytics: false,
+        has_asset_types: false,
         has_engine: false,
         has_realm: false,
         has_scopes: false,
@@ -977,6 +987,10 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if matches!(p.peek().s, "scene" | "asset" | "config") {
+                functions.push(p.content_declaration(public)?);
+                continue;
+            }
             if p.take("remote") {
                 let (remote, decl) = p.remote_declaration()?;
                 declarations.push(decl);
@@ -1023,6 +1037,14 @@ pub(super) fn module_at(
             }
             let native = p.take("native");
             let native_wait = native && p.take("wait");
+            let native_net = if native && p.take("net") {
+                p.expect("(")?;
+                let endpoint = p.name()?;
+                let request = *p.types.get(&format!("{}.Request", endpoint.text))
+                    .ok_or_else(|| error("E0252", endpoint.span, "import the native remote schema"))?;
+                p.expect(")")?;
+                Some((endpoint, request))
+            } else { None };
             p.expect("fn")?;
             let name = p.name()?;
             let (param, bound) = p.function_parameter()?;
@@ -1064,9 +1086,11 @@ pub(super) fn module_at(
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                config: None,
                 signature_end,
                 native,
                 native_wait,
+                native_net,
                 deinit: false, acquires: false,
                 explicit_authority,
                 bound,
@@ -1092,6 +1116,8 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            has_asset_types: p.has_asset_types,
+            assets: Default::default(),
             store_binding: None,
             store_authorized: false,
             release: false,
@@ -1101,6 +1127,9 @@ pub(super) fn module_at(
             proof_assumptions: Default::default(),
             native_modules: Default::default(),
             player_handlers: Default::default(),
+            has_analytics: p.has_analytics,
+            analytics_events: Default::default(),
+            model_scene: Default::default(),
             model_players: Default::default(),
             resource_counts: Default::default(),
             signal_handlers: Default::default(),

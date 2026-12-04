@@ -11,7 +11,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "29366df8d79e7502836f0e6c5d82123d67050d23767e1a27621ab5d470514c9e";
+const REVIEW_SHA256: &str = "993cba3f45a72028908c6c5425cd9c80b0b373d4ef01edfb4790dd03139c0e3e";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -205,6 +205,7 @@ impl Binding {
                     | "filter_protected_handle"
                     | "owned_clone_with_protected_filter"
                     | "owned_parent_transfer"
+                    | "best_effort"
                     | "native_store_tuple"
                     | "players_adapter"
                     | "checked_safe_integer"
@@ -260,6 +261,7 @@ impl Binding {
                     | "StoreValue"
                     | "Option<Array<UserId>>"
                     | "Metadata"
+                    | "number"
                     | "int"
                     | "Players"
                     | "Player"
@@ -348,7 +350,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
-            "store" | "players" => Some(route.clone()),
+            "store" | "players" | "analytics" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -554,6 +556,14 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
+    fn remove_security_label(api: &mut Value) {
+        let class = api["Classes"].as_array_mut().unwrap().iter_mut()
+            .find(|c| c["Name"] == "AudioPlayer").unwrap();
+        let member = class["Members"].as_array_mut().unwrap().iter_mut()
+            .find(|m| m["Name"] == "IsPlaying").unwrap();
+        member["Security"].as_object_mut().unwrap().remove("Write").unwrap();
+    }
+
     #[test]
     fn missing_or_unknown_fields_fail_during_review_too() {
         let baseline: Value = serde_json::from_slice(REVIEW).unwrap();
@@ -584,11 +594,7 @@ mod tests {
             .remove("callback");
         assert!(serde_json::from_value::<Review>(changed).is_err());
         let mut api: Value = serde_json::from_slice(API).unwrap();
-        api.pointer_mut("/Classes/2/Members/0/Security")
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("Write");
+        remove_security_label(&mut api);
         assert!(assemble(
             &serde_json::to_vec(&api).unwrap(),
             serde_json::from_slice(REVIEW).unwrap()
@@ -617,8 +623,7 @@ mod tests {
             assert!(generate(API, &serde_json::to_vec(&changed).unwrap()).is_err());
         }
         let mut api: Value = serde_json::from_slice(API).unwrap();
-        let security = api.pointer_mut("/Classes/2/Members/0/Security").unwrap();
-        security.as_object_mut().unwrap().remove("Write");
+        remove_security_label(&mut api);
         assert!(generate(&serde_json::to_vec(&api).unwrap(), REVIEW).is_err());
         assert!(generate(API, REVIEW).is_ok());
     }

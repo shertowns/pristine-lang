@@ -1,8 +1,9 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "0c6fb620b437be9a21cebccc31e2815f1d4f434ca7116947ca9f3cd3f1a9526d",
+  "excerpt_sha256": "b09f266a998caae1577346c80eb120416ce34028d34a4264d7b3b578a89a7c9e",
   "classes": {
+    "AnalyticsService": "analytics",
     "Object": "unprotected",
     "Player": "players",
     "Players": "players",
@@ -31,6 +32,12 @@
     }
   },
   "methods": {
+    "AnalyticsService.LogCustomEvent": {
+      "realm": "server", "context": "no_yield", "effects": ["io(analytics)"],
+      "overloads": [{"arguments":["Player","string","number","nil"],"returns":[]}],
+      "callback": null, "result_handling": "best_effort",
+      "source": "https://create.roblox.com/docs/reference/engine/classes/AnalyticsService#LogCustomEvent"
+    },
     "Instance.IsDescendantOf": {
       "realm": "shared", "context": "no_yield", "effects": ["reads"],
       "overloads": [{"arguments":["Instance"],"returns":["bool"]}],

@@ -1,0 +1,3 @@
+pub fn emit(player: Player, name: string, value: number) uses io(analytics) in no_yield {
+    Engine.logCustomEvent(player, name, value)
+}

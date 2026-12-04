@@ -36,6 +36,7 @@ impl HandleClass {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Operation {
+    LogCustomEvent,
     GetPlayers,
     UserId,
     UnderPlayers,
@@ -65,6 +66,7 @@ impl Operation {
     pub(crate) fn name(self) -> &'static str {
         use Operation::*;
         match self {
+            LogCustomEvent => "logCustomEvent",
             GetPlayers => "getPlayers",
             UserId => "userId",
             UnderPlayers => "underPlayers",
@@ -109,6 +111,7 @@ impl Operation {
     pub(crate) fn named(n: &Name) -> Result<Self> {
         use Operation::*;
         [
+            LogCustomEvent,
             GetPlayers,
             UserId,
             UnderPlayers,
@@ -139,7 +142,7 @@ impl Operation {
     }
 }
 
-pub(crate) fn emit_runtime(code: &mut String, linked: bool) {
+pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
@@ -177,7 +180,7 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool) {
         "local playersService: (() -> any)? = nil\n"
     });
     code.push_str(include_str!("players.luau"));
-    code.push_str(include_str!("engine.luau"));
+    analytics::emit_engine(code, linked, analytics);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

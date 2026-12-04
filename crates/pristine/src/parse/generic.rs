@@ -105,7 +105,7 @@ impl Parser<'_> {
         Ok(Type::Refined(Bounds::new(lo, hi, span)?))
     }
 
-    fn interval_endpoint(&mut self) -> Result<f64> {
+    pub(super) fn interval_endpoint(&mut self) -> Result<f64> {
         let negative = self.take("-");
         let token = self.peek();
         let value = token

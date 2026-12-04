@@ -1,0 +1,5 @@
+[crate]
+name = "content-contracts"
+version = "0.1.0"
+realm = "client"
+capabilities = ["reads"]

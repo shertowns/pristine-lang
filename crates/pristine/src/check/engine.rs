@@ -153,6 +153,16 @@ impl Checker {
         consuming: bool,
     ) -> Result<Type> {
         use Operation::*;
+        if op == LogCustomEvent {
+            let row = bindings::lookup("AnalyticsService", "LogCustomEvent", "call")
+                .map_err(|why| error("E0231", span, why))?;
+            if self.realm != packages::Realm::Server || row.adapter.as_deref() != Some("analytics") {
+                return Err(error("E0231", span, "analytics emission requires a server crate"));
+            }
+            self.arguments(args, &[Type::Engine(HandleClass::Player), Type::String, Type::Number], locals, span)?;
+            self.charge(&row.contract().map_err(|why| error("E0231", span, why))?, locals, span)?;
+            return Ok(Type::Unit);
+        }
         if let Some(review) = op.player_binding() {
             return self.player_operation(op, review, args, locals, span);
         }

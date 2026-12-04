@@ -225,8 +225,9 @@ impl Parser<'_> {
         let body = self.block()?;
         self.expect("}")?;
         Ok(Function {
+            config: None,
             signature_end: name.span.end,
-            native: false, native_wait: false,
+            native: false, native_wait: false, native_net: None,
             deinit: !asynchronous,
             acquires: false,
             public: false,
