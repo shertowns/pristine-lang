@@ -1,4 +1,4 @@
-local nominal_types: {[any]: number} = setmetatable({}, {__mode = "k"})
+local nominal_types = setmetatable({} :: {[any]: number}, {__mode = "k"})
 
 local function seal<T>(id: number, value: T): T
     nominal_types[value] = id
@@ -13,6 +13,9 @@ local function same_value(a: any, b: any): boolean
     end
     for key, value in a do
         if not same_value(value, b[key]) then return false end
+    end
+    for key in b do
+        if a[key] == nil then return false end
     end
     return true
 end

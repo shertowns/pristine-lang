@@ -37,6 +37,7 @@ type BuildResult<T> = std::result::Result<T, InputError>;
 type Exports = HashMap<String, Option<check::Signature>>;
 
 struct Build<'a> {
+    aliases: BTreeMap<PathBuf, HashMap<String, generic::Alias>>,
     graph: &'a packages::Resolution,
     exports: BTreeMap<PathBuf, Exports>,
     output: Module,
@@ -53,8 +54,22 @@ impl Build<'_> {
         }
         let source = SourceFile::load(directory.join("src/lib.pr"))?;
         let located = |d: Diagnostic| InputError::Source(d.at(&Some(source.clone())));
-        let (mut module, declarations) =
-            parse::module_at(&source.text, self.output.declarations.len()).map_err(located)?;
+        let aliases = package
+            .dependencies
+            .iter()
+            .flat_map(|(dep, path)| {
+                self.aliases[path]
+                    .iter()
+                    .map(move |(name, alias)| ((dep.clone(), name.clone()), *alias))
+            })
+            .collect();
+        let (mut module, declarations) = parse::module_at(
+            &source.text,
+            self.output.declarations.len(),
+            std::mem::take(&mut self.output.applied),
+            &aliases,
+        )
+        .map_err(located)?;
         let mut imports = HashMap::new();
         for (alias, name) in declarations {
             let path = package.dependencies.get(&alias.text).ok_or_else(|| {
@@ -97,7 +112,7 @@ impl Build<'_> {
         } else {
             format!("{}_", self.exports.len())
         };
-        check::module(&mut module, imports, &prefix).map_err(located)?;
+        check::module(&mut module, imports, &prefix, &self.output.declarations).map_err(located)?;
         let mut exports = HashMap::new();
         for f in &mut module.functions {
             exports.insert(
@@ -118,8 +133,10 @@ impl Build<'_> {
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
         self.output.functions.extend(module.functions);
+        self.output.applied = module.applied;
         self.output.declarations.extend(module.declarations);
         self.output.tests.extend(module.tests);
+        self.aliases.insert(directory.to_owned(), module.aliases);
         self.exports.insert(directory.to_owned(), exports);
         Ok(())
     }
@@ -142,6 +159,7 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
     let graph = packages::resolve(path, false).map_err(InputError::Load)?;
     let mut build = Build {
         graph: &graph,
+        aliases: Default::default(),
         exports: BTreeMap::new(),
         output: Module {
             project: true,

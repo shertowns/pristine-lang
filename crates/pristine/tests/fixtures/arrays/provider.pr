@@ -1,0 +1,3 @@
+pub type Dense<T> = Array<T>;
+pub type Maybe<T> = Option<T>;
+pub fn singleton<T>(x: T) -> Dense<T> { [x] }

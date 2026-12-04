@@ -1,0 +1,7 @@
+fn rejected(b: int) -> int uses fails {
+    var outer = 1
+    if let x = {
+        outer = 2
+        div_floor[10, b]
+    } { x } else { outer }
+}

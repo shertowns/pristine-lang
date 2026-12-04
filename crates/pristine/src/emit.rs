@@ -10,12 +10,72 @@ pub enum Target<'a> {
 pub use Target as EmitTarget;
 
 #[derive(Default)]
-struct Emitter {
+struct Emitter<'a> {
+    applied: &'a [Applied],
     helpers: HashSet<String>,
+    failure_runtime: bool,
     location: String,
+    inout: HashSet<String>,
+    mutable: HashSet<String>,
+    mutation_runtime: bool,
+    snapshots: bool,
+    copies: Vec<String>,
 }
 
-impl Emitter {
+impl Emitter<'_> {
+    fn root(&self, n: &Name) -> String {
+        if self.inout.contains(&n.text) {
+            format!("v_{}.get()", n.text)
+        } else {
+            format!("v_{}", n.text)
+        }
+    }
+    fn raw(&self, place: &Place) -> String {
+        let mut v = self.root(&place.root);
+        for f in &place.fields {
+            write!(v, ".f_{}", f.text).unwrap();
+        }
+        v
+    }
+    fn store(&mut self, place: &Place, value: &str) -> String {
+        let n = &place.root;
+        let mut rhs = value.to_owned();
+        if !place.fields.is_empty() {
+            self.mutation_runtime = true;
+            let path_name = place.fields.iter().fold(n.text.clone(), |mut name, f| {
+                name.push('.');
+                name.push_str(&f.text);
+                name
+            });
+            self.copies.push(format!(
+                "{}byte {} {path_name}: write in place if unique, clone frozen records along field path",
+                self.location, n.span.start
+            ));
+            let path = place
+                .fields
+                .iter()
+                .map(|f| format!("'f_{}'", f.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            rhs = format!("write_path({}, {{{path}}}, {rhs})", self.root(n));
+        }
+        if self.inout.contains(&n.text) {
+            format!("v_{}.set({rhs})", n.text)
+        } else {
+            format!("v_{} = {rhs}", n.text)
+        }
+    }
+    fn some(&self, ty: Type, payload: String) -> String {
+        let Type::Applied(id) = ty else {
+            unreachable!()
+        };
+        if self.applied[id].boxed(self.applied) {
+            format!("seal(-{}, {{p_0 = {payload}}})", id + 1)
+        } else {
+            payload
+        }
+    }
+
     fn set_source(&mut self, source: Option<&SourceFile>) {
         self.location.clear();
         if let Some(source) = source {
@@ -33,8 +93,13 @@ impl Emitter {
     }
 
     fn runtime(&mut self) -> String {
+        let failure = if self.failure_runtime {
+            include_str!("failure.luau")
+        } else {
+            ""
+        };
         if self.helpers.is_empty() {
-            return String::new();
+            return failure.into();
         }
         // Helpers are in dependency order so a single reverse pass closes the
         // set of required definitions, including constants and local functions.
@@ -58,6 +123,7 @@ impl Emitter {
         for body in selected.into_iter().rev() {
             out.push_str(body);
         }
+        out.push_str(failure);
         out
     }
 
@@ -67,7 +133,7 @@ impl Emitter {
             Type::Number => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::Bool | Type::Nominal(_) => unreachable!(),
+            Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => unreachable!(),
         };
         let name = format!("{prefix}_{op}");
         self.helpers.insert(name.clone());
@@ -88,26 +154,56 @@ impl Emitter {
         }
     }
 
+    fn guard(&mut self, ty: Type, v: &str) -> String {
+        match ty {
+            Type::Param => "true".into(),
+            Type::Applied(id) => match self.applied[id] {
+                Applied::Array(t) => format!(
+                    "valid_array({v}, function(item: any): boolean return {} end)",
+                    self.guard(t, "item")
+                ),
+                Applied::Option(inner) if !self.applied[id].boxed(self.applied) => {
+                    format!("({v} == nil or ({}))", self.guard(inner, v))
+                }
+                Applied::Option(_) => format!(
+                    "({v} == nil or (type({v}) == 'table' and nominal_types[{v}] == -{}))",
+                    id + 1
+                ),
+                Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
+                    format!("type({v}) == 'table' and nominal_types[{v}] == -{}", id + 1)
+                }
+            },
+            Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
+            Type::Bool => format!("type({v}) == 'boolean'"),
+            Type::Number => {
+                self.helpers.insert("finite".into());
+                format!("type({v}) == 'number' and numeric.finite({v}) ~= nil")
+            }
+            ty => {
+                let (lo, hi) = match ty {
+                    Type::Int => (-MAX_INT, MAX_INT),
+                    Type::I32 => (i32::MIN.into(), i32::MAX.into()),
+                    Type::U32 => (0, u32::MAX.into()),
+                    _ => unreachable!(),
+                };
+                format!("type({v}) == 'number' and {v} >= {lo} and {v} <= {hi} and {v} == math.floor({v})")
+            }
+        }
+    }
     fn entry_guards(&mut self, f: &Function) -> String {
         let mut out = String::new();
         for (p, ty) in &f.params {
-            let v = format!("v_{}", p.text);
-            let condition = match ty {
-                Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
-                Type::Bool => format!("type({v}) == 'boolean'"),
-                Type::Number => {
-                    self.helpers.insert("finite".into());
-                    format!("type({v}) == 'number' and numeric.finite({v}) ~= nil")
-                }
-                ty => {
-                    let (lo, hi) = match ty {
-                        Type::Int => (-MAX_INT, MAX_INT),
-                        Type::I32 => (i32::MIN.into(), i32::MAX.into()),
-                        Type::U32 => (0, u32::MAX.into()),
-                        _ => unreachable!(),
-                    };
-                    format!("type({v}) == 'number' and {v} >= {lo} and {v} <= {hi} and {v} == math.floor({v})")
-                }
+            let v = if self.inout.contains(&p.text) {
+                writeln!(out, "    assert(type(v_{n}) == 'table' and type(v_{n}.get) == 'function' and type(v_{n}.set) == 'function', 'E0301: invalid inout argument {n}')", n=p.text).unwrap();
+                writeln!(out, "    local guard_{} = {}", p.text, self.root(p)).unwrap();
+                format!("guard_{}", p.text)
+            } else {
+                format!("v_{}", p.text)
+            };
+            let condition = if *ty == Type::Param && f.dense {
+                format!("{v} ~= nil")
+            } else {
+                self.guard(*ty, &v)
             };
             writeln!(
                 out,
@@ -115,8 +211,24 @@ impl Emitter {
                 p.text
             )
             .unwrap();
-            if matches!(ty, Type::Int | Type::I32 | Type::U32) {
+            if matches!(ty, Type::Int | Type::I32 | Type::U32)
+                || matches!(
+                    Applied::of(*ty, self.applied),
+                    Some(Applied::Option(Type::Int | Type::I32 | Type::U32))
+                )
+            {
                 writeln!(out, "    if {v} == 0 then {v} = 0 end").unwrap();
+            }
+            if self.inout.contains(&p.text) {
+                let n = &p.text;
+                let annotation = ty.annotation(self.applied);
+                // The exclusive loan keeps the validated entry value current until a source write.
+                writeln!(out, "    local set_{n} = v_{n}.set").unwrap();
+                writeln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {v} = value; set_{n}(value) end}}").unwrap();
+                self.copies.push(format!(
+                    "{}byte {} {n}: validated public inout cell, immediate write-back",
+                    self.location, p.span.start
+                ));
             }
         }
         out
@@ -126,14 +238,78 @@ impl Emitter {
         let mut out = String::new();
         for s in &b.statements {
             match s {
-                Statement::Let(n, _, e) => writeln!(
-                    out,
-                    "{indent}local v_{}: {} = {}",
-                    n.text,
-                    e.ty.unwrap().luau(),
-                    self.expr(e)
-                )
-                .unwrap(),
+                Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
+                    let value = if matches!(s, Statement::Var(..)) {
+                        self.mutable.insert(n.text.clone());
+                        self.owned_expr(e)
+                    } else {
+                        self.expr(e)
+                    };
+                    writeln!(
+                        out,
+                        "{indent}local v_{}: {} = {value}",
+                        n.text,
+                        e.ty.unwrap().annotation(self.applied)
+                    )
+                    .unwrap();
+                }
+                Statement::MapSet(place, key, value, paths) => {
+                    let path = paths.luau(&self.expr(key), key.ty.unwrap());
+                    let value = self.expr(value);
+                    let root = self.raw(place);
+                    self.copies.push(format!(
+                        "{}byte {} {}: map set clones the updated key path",
+                        self.location, place.root.span.start, place.root.text
+                    ));
+                    let store = self.store(place, &format!("map_set({root}, path, assigned)"));
+                    writeln!(
+                        out,
+                        "{indent}do local path = {path}; local assigned = {value}; {store} end"
+                    )
+                    .unwrap();
+                }
+                Statement::If(binding, c, a, b) => {
+                    writeln!(out, "{indent}do").unwrap();
+                    let condition = if binding.is_some() {
+                        self.failure_runtime = true;
+                        writeln!(
+                            out,
+                            "{indent}    local ok, value = attempt(function() return {} end)",
+                            self.expr(c)
+                        )
+                        .unwrap();
+                        "ok".to_owned()
+                    } else {
+                        self.expr(c)
+                    };
+                    writeln!(out, "{indent}    if {condition} then").unwrap();
+                    if let Some(n) = binding {
+                        writeln!(
+                            out,
+                            "{indent}        local v_{} = value :: {}",
+                            n.text,
+                            c.ty.unwrap().annotation(self.applied)
+                        )
+                        .unwrap();
+                    }
+                    out.push_str(&self.block(a, &format!("{indent}        ")));
+                    writeln!(out, "{indent}    else").unwrap();
+                    out.push_str(&self.block(b, &format!("{indent}        ")));
+                    writeln!(out, "{indent}    end\n{indent}end").unwrap();
+                }
+                Statement::Assign(n, e) => {
+                    let rhs = self.owned_expr(e);
+                    // Evaluate the value before loading the root: the RHS may replace it.
+                    writeln!(
+                        out,
+                        "{indent}do local assigned = {rhs}; {} end",
+                        self.store(n, "assigned")
+                    )
+                    .unwrap()
+                }
+                Statement::Discard(e) => {
+                    writeln!(out, "{indent}do local _ = {} end", self.expr(e)).unwrap()
+                }
                 Statement::Assert(e) => writeln!(
                     out,
                     "{indent}assert({}, \"R0002: assertion failed at {}byte {}\")",
@@ -156,16 +332,116 @@ impl Emitter {
         }
         format!(
             "(function(): {}\n{}end)()",
-            tail.ty.unwrap().luau(),
+            tail.ty.unwrap().annotation(self.applied),
             self.block(b, "    ")
         )
     }
+    fn owned_expr(&mut self, e: &Expr) -> String {
+        if let ExprKind::Construct(Type::Nominal(id), None, fields, None) = &e.kind {
+            self.mutation_runtime = true;
+            let fields = fields
+                .iter()
+                .map(|(f, v)| format!("f_{} = {}", f.as_ref().unwrap().text, self.owned_expr(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("owned({id}, {{{fields}}})");
+        }
+        self.expr(e)
+    }
+
     fn expr(&mut self, e: &Expr) -> String {
+        if let Some(place) = Place::from_expr(e) {
+            let raw = self.raw(&place);
+            if self.mutable.contains(&place.root.text)
+                && matches!(
+                    e.ty,
+                    Some(Type::Param | Type::Nominal(_) | Type::Applied(_))
+                )
+            {
+                self.snapshots = true;
+                return format!(
+                    "(snapshot({raw}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                );
+            }
+            return raw;
+        }
         match &e.kind {
+            ExprKind::Inout(p) => {
+                if p.fields.is_empty() && self.inout.contains(&p.root.text) {
+                    return format!("v_{}", p.root.text);
+                }
+                let ty = e.ty.unwrap().annotation(self.applied);
+                let get = self.raw(p);
+                let set = self.store(p, "value");
+                self.copies.push(format!(
+                    "{}byte {} {}: inout accessor (immediate write-back)",
+                    self.location, e.span.start, p.root.text
+                ));
+                format!("{{get = function(): {ty} return {get} end, set = function(value: {ty}) {set} end}}")
+            }
+            ExprKind::ExtractOption(base) => {
+                self.failure_runtime = true;
+                let Type::Applied(id) = base.ty.unwrap() else {
+                    unreachable!()
+                };
+                let value = self.expr(base);
+                if self.applied[id].boxed(self.applied) {
+                    format!("succeed({value}).p_0")
+                } else {
+                    format!("succeed({value})")
+                }
+            }
+            ExprKind::EmptyMap => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!("map_new(-{})", id + 1)
+            }
+            ExprKind::MapGet(base, key, paths) => {
+                format!(
+                    "(map_get({}, {}) :: {})",
+                    self.expr(base),
+                    paths.luau(&self.expr(key), key.ty.unwrap()),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Tuple(fields) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                let body = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| format!("f_{i} = {}", self.expr(f)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("seal(-{}, {{{body}}})", id + 1)
+            }
+            ExprKind::Variant(n, args) => {
+                let ty = e.ty.unwrap();
+                let Type::Applied(id) = ty else {
+                    unreachable!()
+                };
+                if n.text == "None" {
+                    return "nil".into();
+                }
+                let payload = self.expr(&args[0]);
+                if n.text == "Some" {
+                    self.some(ty, payload)
+                } else {
+                    format!(
+                        "seal(-{}, {{tag = '{tag}', p_0 = {payload}}} :: G_{id})",
+                        id + 1,
+                        tag = n.text
+                    )
+                }
+            }
+            ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
             ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
                 let mut fields = Vec::new();
                 if let Some(tag) = tag {
-                    fields.push(format!("tag = '{}'", tag.text));
+                    fields.push(format!("tag = '{0}' :: '{0}'", tag.text));
                 }
                 for (i, (n, arg)) in args.iter().enumerate() {
                     let key = n
@@ -175,7 +451,19 @@ impl Emitter {
                     fields.push(format!("{key} = {}", self.expr(arg)));
                 }
                 if let Some(base) = base {
-                    format!("(function() local edits = {{{}}}; local value = table.clone({}); for k,v in edits do (value :: any)[k] = v end; return seal({id}, value) end)()",fields.join(", "),self.expr(base))
+                    self.copies.push(format!(
+                        "{}byte {}: record update clones base",
+                        self.location, e.span.start
+                    ));
+                    let assignments = args
+                        .iter()
+                        .map(|(field, _)| {
+                            let name = &field.as_ref().unwrap().text;
+                            format!("value.f_{name} = edits.f_{name}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!("(function() local edits = {{{}}}; local value = table.clone({}); {assignments}; return seal({id}, value) end)()", fields.join(", "),self.expr(base))
                 } else {
                     format!("seal({id}, {{{}}})", fields.join(", "))
                 }
@@ -185,27 +473,89 @@ impl Emitter {
             ExprKind::Match(value, arms) => {
                 let mut out = format!(
                     "(function(): {}\nlocal subject = {}\n",
-                    e.ty.unwrap().luau(),
+                    e.ty.unwrap().annotation(self.applied),
                     self.expr(value)
                 );
                 for (i, a) in arms.iter().enumerate() {
+                    let shape = Applied::of(value.ty.unwrap(), self.applied);
+                    let option = matches!(shape, Some(Applied::Option(_)));
+                    let condition = match (option, a.variant.text.as_str()) {
+                        (true, "Some") => "subject ~= nil".into(),
+                        (true, _) => "subject == nil".into(),
+                        _ => format!("subject.tag == '{}'", a.variant.text),
+                    };
                     writeln!(
                         out,
-                        "{} subject.tag == '{}' then",
-                        if i == 0 { "if" } else { "elseif" },
-                        a.variant.text
+                        "{} {condition} then",
+                        if i == 0 { "if" } else { "elseif" }
                     )
                     .unwrap();
                     for (i, n) in a.bindings.iter().enumerate() {
-                        writeln!(out, "local v_{} = subject.p_{i}", n.text).unwrap();
+                        let payload = if option && !shape.as_ref().unwrap().boxed(self.applied) {
+                            "subject".into()
+                        } else {
+                            format!("subject.p_{i}")
+                        };
+                        writeln!(out, "local v_{} = {payload}", n.text).unwrap();
                     }
                     out.push_str(&self.block(&a.body, "    "));
                 }
                 out.push_str("end\nerror('invalid variant')\nend)()");
                 out
             }
+            ExprKind::Block(b) => self.branch(b),
+            ExprKind::IfLet(n, init, a, b) => {
+                self.failure_runtime = true;
+                format!("(function(): {} local ok, value = attempt(function() return {} end); if ok then local v_{} = value :: {}; return {} else return {} end end)()", e.ty.unwrap().annotation(self.applied),self.expr(init),n.text,init.ty.unwrap().annotation(self.applied),self.branch(a),self.branch(b))
+            }
+            ExprKind::OptionBlock(body) => {
+                self.failure_runtime = true;
+                let expr = self.expr(body);
+                let present = self.some(
+                    e.ty.unwrap(),
+                    format!("(value :: {})", body.ty.unwrap().annotation(self.applied)),
+                );
+                format!("(function() local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
+            }
+            ExprKind::Default(a, b) => {
+                self.failure_runtime = true;
+                format!("(function() local ok, value = attempt(function() return {} end); return if ok then (value :: {}) else {} end)()",self.expr(a),a.ty.unwrap().annotation(self.applied),self.expr(b))
+            }
+            ExprKind::Bracket(n, args) => {
+                self.failure_runtime = true;
+                format!(
+                    "(propagate(functions.f_{}({})) :: {})",
+                    n.text,
+                    args.iter()
+                        .map(|a| self.expr(a))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Primitive(op, args) => {
+                self.failure_runtime = true;
+                self.helpers.insert(op.luau().into());
+                format!(
+                    "succeed(numeric.{}({}))",
+                    op.luau(),
+                    args.iter()
+                        .map(|a| self.expr(a))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
             ExprKind::Number(n) => format!("{n:e}"),
             ExprKind::Int(n) => n.to_string(),
+            ExprKind::Instantiate(..) => unreachable!(),
+            ExprKind::Array(items) => format!(
+                "{{{}}}",
+                items
+                    .iter()
+                    .map(|x| self.expr(x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
             ExprKind::Call(n, args) => format!(
@@ -233,7 +583,12 @@ impl Emitter {
                 self.branch(b)
             ),
             ExprKind::Bin(op, a, b) => {
-                if matches!(op, Op::Eq | Op::Ne) && matches!(a.ty, Some(Type::Nominal(_))) {
+                if matches!(op, Op::Eq | Op::Ne)
+                    && matches!(
+                        a.ty,
+                        Some(Type::Param | Type::Nominal(_) | Type::Applied(_))
+                    )
+                {
                     return format!(
                         "({}same_value({}, {}))",
                         if matches!(op, Op::Ne) { "not " } else { "" },
@@ -268,7 +623,106 @@ impl Emitter {
     }
 }
 impl Module {
+    /// Display needs static field types since an unboxed option loses its tag at runtime.
+    fn display_result(&self, result: Type) -> String {
+        fn display(ty: Type, value: &str) -> String {
+            match ty {
+                Type::Nominal(_) | Type::Applied(_) => format!("show.{}({value})", ty.luau()),
+                Type::Number => format!("string.format('%.17g', {value})"),
+                Type::Int | Type::I32 | Type::U32 => {
+                    format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
+                }
+                Type::Bool | Type::Param => format!("tostring({value})"),
+            }
+        }
+        let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
+        for (i, shape) in self.applied.iter().enumerate() {
+            let body = match *shape {
+                Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
+                Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
+                Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
+                Applied::Option(t) => {
+                    let inner = display(
+                        t,
+                        if shape.boxed(&self.applied) {
+                            "v.p_0"
+                        } else {
+                            "v"
+                        },
+                    );
+                    format!("return if v == nil then 'None' else 'Some(' .. {inner} .. ')'")
+                }
+                Applied::Result(ok, err) => format!(
+                    "return v.tag .. '(' .. (if v.tag == 'Ok' then {} else {}) .. ')'",
+                    display(ok, "v.p_0"),
+                    display(err, "v.p_0")
+                ),
+            };
+            writeln!(out, "show.G_{i} = function(v: any) {body} end").unwrap();
+        }
+        for d in &self.declarations {
+            let name = &d.name.text;
+            writeln!(out, "show.{} = function(v: any)", d.id.luau()).unwrap();
+            match &d.shape {
+                Shape::Record(fields) => {
+                    let mut fields = fields.iter().collect::<Vec<_>>();
+                    fields.sort_by_key(|(n, _)| &n.text);
+                    let parts = fields
+                        .into_iter()
+                        .map(|(n, t)| {
+                            format!(
+                                "'{}: ' .. {}",
+                                n.text,
+                                display(*t, &format!("v.f_{}", n.text))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    writeln!(
+                        out,
+                        "return '{name} {{ ' .. table.concat({{{parts}}}, ', ') .. ' }}'"
+                    )
+                    .unwrap();
+                }
+                Shape::Enum(variants) => {
+                    for (n, fields) in variants {
+                        let payload = if fields.is_empty() {
+                            String::new()
+                        } else {
+                            let parts = fields
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (_, t))| display(*t, &format!("v.p_{i}")))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(" .. '(' .. table.concat({{{parts}}}, ', ') .. ')'")
+                        };
+                        writeln!(
+                            out,
+                            "if v.tag == '{}' then return '{name}.{}'{payload} end",
+                            n.text, n.text
+                        )
+                        .unwrap();
+                    }
+                    out.push_str("error('invalid variant')\n");
+                }
+            }
+            out.push_str("end\n");
+        }
+        writeln!(out, "print({})", display(result, "result")).unwrap();
+        out
+    }
+
     pub fn emit(&self, target: Target<'_>, optimize: Option<u8>) -> Result<String> {
+        self.emit_with_copy_report(target, optimize)
+            .map(|(code, _)| code)
+    }
+
+    pub fn emit_with_copy_report(
+        &self,
+        target: Target<'_>,
+        optimize: Option<u8>,
+    ) -> Result<(String, Vec<String>)> {
         let mut out = String::new();
         if let Some(level) = optimize {
             if level > 2 {
@@ -282,8 +736,44 @@ impl Module {
         }
         out.push_str("--!strict\n");
         let header_len = out.len();
-        if !self.declarations.is_empty() {
+        if !self.declarations.is_empty()
+            || !self.applied.is_empty()
+            || self.functions.iter().any(|f| f.generic)
+        {
             out.push_str(include_str!("nominal.luau"));
+            if self.applied.iter().any(|t| matches!(t, Applied::Array(_))) {
+                out.push_str(include_str!("array.luau"));
+            }
+            for (id, shape) in self.applied.iter().enumerate() {
+                if generic::open(Type::Applied(id), &self.applied) {
+                    continue;
+                }
+                let body = match shape {
+                    Applied::Array(t) => format!("{{{}}}", t.luau()),
+                    Applied::Map(..) => "{[any]: any}".into(),
+                    Applied::Tuple(ts) => format!(
+                        "{{{}}}",
+                        ts.iter()
+                            .enumerate()
+                            .map(|(i, t)| format!("f_{i}: {}", t.luau()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    Applied::Option(t) if shape.boxed(&self.applied) => {
+                        format!("{{p_0: {}}}?", t.luau())
+                    }
+                    Applied::Option(t) => format!("{}?", t.luau()),
+                    Applied::Result(t, e) => format!(
+                        "{{tag: 'Ok', p_0: {}}} | {{tag: 'Err', p_0: {}}}",
+                        t.luau(),
+                        e.luau()
+                    ),
+                };
+                writeln!(out, "type G_{id} = {body}").unwrap();
+            }
+            if self.functions.iter().any(|f| f.propagates) {
+                out.push_str(include_str!("try_result.luau"));
+            }
             for d in &self.declarations {
                 let body = match &d.shape {
                     Shape::Record(fs) => format!(
@@ -317,17 +807,41 @@ impl Module {
                 .unwrap();
             }
         }
+        let has_maps = self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
+        if has_maps {
+            out.push_str(include_str!("maps.luau"));
+        }
+        let mutation_offset = out.len();
         out.push_str("local functions = {}\n");
-        let mut emitter = Emitter::default();
+        let mut emitter = Emitter {
+            applied: &self.applied,
+            failure_runtime: has_maps,
+            ..Default::default()
+        };
         for &idx in &self.order {
             let f = &self.functions[idx];
             if self.project {
                 emitter.set_source(f.source.as_deref());
             }
+            emitter.inout = f
+                .params
+                .iter()
+                .zip(&f.inout)
+                .filter(|(_, io)| **io)
+                .map(|((n, _), _)| n.text.clone())
+                .collect();
+            emitter.mutable.clone_from(&emitter.inout);
             let params = f
                 .params
                 .iter()
-                .map(|(n, t)| format!("v_{}: {}", n.text, t.luau()))
+                .map(|(n, t)| {
+                    let t = t.annotation(&self.applied);
+                    if emitter.inout.contains(&n.text) {
+                        format!("v_{}: {{get: () -> {t}, set: ({t}) -> ()}}", n.text)
+                    } else {
+                        format!("v_{}: {t}", n.text)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut guards = if f.public {
@@ -347,16 +861,34 @@ impl Module {
                     .unwrap();
                 }
             }
+            let mut body = emitter.block(&f.body, "    ");
+            if f.propagates {
+                let Type::Applied(id) = f.result else {
+                    unreachable!()
+                };
+                body = format!(
+                    "    return catch_result(-{}, function()\n{body}    end)\n",
+                    id + 1
+                );
+            }
+            let mut result = f.result.annotation(&self.applied);
+            if f.fails {
+                emitter.failure_runtime = true;
+                body = format!("    return attempt(function()\n{body}    end)\n");
+                result = format!("(boolean, {result}?)");
+            }
             writeln!(
                 out,
-                "function functions.f_{}({params}): {}\n{}{}end",
+                "function functions.f_{}{}({params}): {}\n{}{}end",
                 f.name.text,
-                f.result.luau(),
+                if f.generic { "<P>" } else { "" },
+                result,
                 guards,
-                emitter.block(&f.body, "    ")
+                body
             )
             .unwrap();
         }
+        emitter.inout.clear();
         match target {
             Target::Module => {
                 out.push_str("return {\n");
@@ -374,6 +906,7 @@ impl Module {
             }
             Target::Tests => {
                 for t in &self.tests {
+                    emitter.mutable.clear();
                     if self.project {
                         emitter.set_source(t.source.as_deref());
                     }
@@ -385,44 +918,51 @@ impl Module {
                 let f = self.functions.iter().find(|f| f.name.text == name).unwrap();
                 let args = args
                     .iter()
-                    .map(Value::luau_literal)
+                    .zip(&f.inout).zip(&f.params).map(|((v, io), (_, t))| {
+                        let literal = v.luau_literal(&self.applied);
+                        if !io { return literal; }
+                        let ty = t.luau();
+                        format!("(function() local value: {ty} = {literal}; return {{get = function() return value end, set = function(x: {ty}) value = x end}} end)()")
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
-                writeln!(
-                    out,
-                    "local result: {} = functions.f_{name}({args})",
-                    f.result.luau()
-                )
-                .unwrap();
+                if f.fails {
+                    writeln!(out, "local ok, payload = functions.f_{name}({args})").unwrap();
+                    out.push_str("assert(ok, 'R0004: operation failed')\n");
+                    writeln!(
+                        out,
+                        "local result = payload :: {}",
+                        f.result.annotation(&self.applied)
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        out,
+                        "local result: {} = functions.f_{name}({args})",
+                        f.result.annotation(&self.applied)
+                    )
+                    .unwrap();
+                }
                 match f.result {
                     Type::Int | Type::U32 | Type::I32 => out.push_str(
                         "print(if result == 0 then \"0\" else string.format(\"%.0f\", result))\n",
                     ),
                     Type::Number => out.push_str("print(string.format(\"%.17g\", result))\n"),
-                    Type::Nominal(_) => {
-                        let names = self
-                            .declarations
-                            .iter()
-                            .map(|d| {
-                                format!(
-                                    "[{}] = '{}'",
-                                    match d.id {
-                                        Type::Nominal(id) => id,
-                                        _ => unreachable!(),
-                                    },
-                                    d.name.text
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        writeln!(out, "local names: {{[number]: string}} = {{{names}}}").unwrap();
-                        out.push_str(include_str!("nominal_display.luau"));
+                    Type::Applied(_) | Type::Nominal(_) => {
+                        out.push_str(&self.display_result(f.result));
                     }
+                    Type::Param => unreachable!(),
                     Type::Bool => out.push_str("print(tostring(result))\n"),
                 }
             }
         }
+        if emitter.snapshots {
+            out.insert_str(mutation_offset, include_str!("snapshot.luau"));
+        }
+        if emitter.mutation_runtime {
+            out.insert_str(mutation_offset, include_str!("mutation.luau"));
+        }
         out.insert_str(header_len, &emitter.runtime());
-        Ok(out)
+        Ok((out, emitter.copies))
     }
 }

@@ -1,0 +1,9 @@
+fn allowed(b: int) -> int uses fails {
+    var outer = 1
+    if let x = {
+        var fresh = 2
+        fresh = div_floor[10, b]
+        fresh
+    } { outer = x } else { outer = 3 }
+    outer
+}

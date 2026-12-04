@@ -1,4 +1,6 @@
 mod nominal;
+#[path = "parse/generic.rs"]
+mod schemes;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -33,7 +35,7 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
                 while bytes.get(i).is_some_and(u8::is_ascii_digit) {
                     i += 1;
                 }
-                if bytes.get(i) == Some(&b'.') {
+                if bytes.get(i) == Some(&b'.') && !out.last().is_some_and(|t: &Token| t.s == ".") {
                     i += 1;
                     while bytes.get(i).is_some_and(u8::is_ascii_digit) {
                         i += 1;
@@ -75,12 +77,14 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
                 ));
             }
             i += 1;
-        } else if ["..", "=>", "::", "->", "==", "!=", "<=", ">=", "&&", "||"]
-            .iter()
-            .any(|op| src[start..].starts_with(op))
+        } else if [
+            "??", "..", "=>", "::", "->", "==", "!=", "<=", ">=", "&&", "||",
+        ]
+        .iter()
+        .any(|op| src[start..].starts_with(op))
         {
             i += 1;
-        } else if !b".{}():,;+-*/!<=>".contains(&b) {
+        } else if !b".{}[]():,;+-*/!<=>".contains(&b) {
             let end = start + src[start..].chars().next().unwrap().len_utf8();
             return Err(error("E0001", Span { start, end }, "unexpected character"));
         }
@@ -97,8 +101,13 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
 }
 
 struct Parser<'a> {
+    map_keys: Vec<(Type, Span)>,
+    aliases: std::collections::HashMap<String, generic::Alias>,
+    declared_aliases: std::collections::HashMap<String, generic::Alias>,
+    dense: bool,
     tokens: Vec<Token<'a>>,
     at: usize,
+    applied: Vec<Applied>,
     types: std::collections::HashMap<String, Type>,
 }
 impl<'a> Parser<'a> {
@@ -142,6 +151,11 @@ impl<'a> Parser<'a> {
                     | "if"
                     | "else"
                     | "let"
+                    | "inout"
+                    | "var"
+                    | "option"
+                    | "uses"
+                    | "fails"
                     | "test"
                     | "assert"
                     | "true"
@@ -162,7 +176,54 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
-        if self.take("int") {
+        if self.take("(") {
+            let fields = self.list(")", |p| p.ty())?;
+            if fields.len() < 2 {
+                return Err(self.expected("at least two tuple components"));
+            }
+            return Ok(Applied::intern(&mut self.applied, Applied::Tuple(fields)));
+        }
+        if self.take("Array") {
+            self.expect("<")?;
+            let start = self.peek().span.start;
+            let item = self.ty()?;
+            let span = Span {
+                start,
+                end: self.tokens[self.at - 1].span.end,
+            };
+            generic::element(item, &self.applied, span)?;
+            self.dense |= item == Type::Param;
+            self.close_angle()?;
+            return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
+        }
+        if matches!(self.peek().s, "Option" | "Result" | "Map") {
+            let constructor = self.peek().s;
+            self.at += 1;
+            self.expect("<")?;
+            let start = self.peek().span.start;
+            let first = self.ty()?;
+            if constructor == "Map" {
+                self.map_keys.push((
+                    first,
+                    Span {
+                        start,
+                        end: self.tokens[self.at - 1].span.end,
+                    },
+                ));
+            }
+            let shape = if constructor == "Option" {
+                Applied::Option(first)
+            } else {
+                self.expect(",")?;
+                if constructor == "Map" {
+                    Applied::Map(first, self.ty()?)
+                } else {
+                    Applied::Result(first, self.ty()?)
+                }
+            };
+            self.close_angle()?;
+            Ok(Applied::intern(&mut self.applied, shape))
+        } else if self.take("int") {
             Ok(Type::Int)
         } else if self.take("number") {
             Ok(Type::Number)
@@ -174,6 +235,24 @@ impl<'a> Parser<'a> {
             Ok(Type::Bool)
         } else {
             let n = self.name()?;
+            if let Some(alias) = self.aliases.get(&n.text).copied() {
+                if !alias.generic {
+                    return Ok(alias.body);
+                }
+                self.expect("<")?;
+                let start = self.peek().span.start;
+                let arg = self.ty()?;
+                let span = Span {
+                    start,
+                    end: self.tokens[self.at - 1].span.end,
+                };
+                self.close_angle()?;
+                if alias.dense {
+                    generic::element(arg, &self.applied, span)?;
+                    self.dense |= arg == Type::Param;
+                }
+                return generic::substitute(alias.body, arg, &mut self.applied, span);
+            }
             self.types
                 .get(&n.text)
                 .copied()
@@ -186,7 +265,9 @@ impl<'a> Parser<'a> {
         let mut statements = Vec::new();
         let mut value = None;
         while self.peek().s != "}" {
-            if self.take("let") {
+            if matches!(self.peek().s, "let" | "var") {
+                let mutable = self.peek().s == "var";
+                self.at += 1;
                 let name = self.name()?;
                 let ty = if self.take(":") {
                     Some(self.ty()?)
@@ -194,12 +275,51 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
-                statements.push(Statement::Let(name, ty, self.expr(0)?));
+                let e = self.expr(0)?;
+                statements.push(if mutable {
+                    Statement::Var(name, ty, e)
+                } else {
+                    Statement::Let(name, ty, e)
+                });
             } else if self.take("assert") {
                 statements.push(Statement::Assert(self.expr(0)?));
             } else {
-                value = Some(Box::new(self.expr(0)?));
-                break;
+                let e = self.expr(0)?;
+                if matches!(&e.kind, ExprKind::Field(_, n) if n.text == "set") && self.take("(") {
+                    let ExprKind::Field(base, _) = e.kind else {
+                        unreachable!()
+                    };
+                    let place = Place::from_expr(&base)
+                        .ok_or_else(|| error("E0211", base.span, "set requires a mutable place"))?;
+                    let key = self.expr(0)?;
+                    self.expect(",")?;
+                    let value = self.expr(0)?;
+                    self.expect(")")?;
+                    statements.push(Statement::MapSet(place, key, value, Default::default()));
+                } else if self.take("=") {
+                    let place = Place::from_expr(&e)
+                        .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
+                    statements.push(Statement::Assign(place, self.expr(0)?));
+                } else if matches!(
+                    e.kind,
+                    ExprKind::Call(..) | ExprKind::Instantiate(..) | ExprKind::Bracket(..)
+                ) && self.peek().s != "}"
+                {
+                    statements.push(Statement::Discard(e));
+                } else {
+                    match e.kind {
+                        ExprKind::If(c, a, b) if a.value.is_none() && b.value.is_none() => {
+                            statements.push(Statement::If(None, *c, a, b))
+                        }
+                        ExprKind::IfLet(n, c, a, b) if a.value.is_none() && b.value.is_none() => {
+                            statements.push(Statement::If(Some(n), *c, a, b))
+                        }
+                        _ => {
+                            value = Some(Box::new(e));
+                            break;
+                        }
+                    }
+                }
             }
             self.take(";");
         }
@@ -213,22 +333,75 @@ impl<'a> Parser<'a> {
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
         let t = self.peek();
-        let kind = if self.take("match") {
+        let kind = if self.take("[") {
+            ExprKind::Array(self.list("]", |p| p.expr(0))?)
+        } else if self.take("inout") {
+            let root = self.name()?;
+            let mut fields = Vec::new();
+            while self.take(".") {
+                fields.push(self.name()?);
+            }
+            ExprKind::Inout(Place { root, fields })
+        } else if self.take("try") {
+            ExprKind::Try(Box::new(self.expr(7)?))
+        } else if matches!(t.s, "Some" | "None" | "Ok" | "Err") {
+            self.at += 1;
+            let name = Name {
+                text: t.s.into(),
+                span: t.span,
+            };
+            let args = if t.s == "None" {
+                vec![]
+            } else {
+                self.expect("(")?;
+                self.list(")", |p| p.expr(0))?
+            };
+            ExprKind::Variant(name, args)
+        } else if self.take("match") {
             self.match_expr()?
         } else if self.take("if") {
+            let binding = if self.take("let") {
+                let n = self.name()?;
+                self.expect("=")?;
+                Some(n)
+            } else {
+                None
+            };
             let cond = self.expr(0)?;
             let yes = self.block()?;
             self.expect("else")?;
             let no = self.block()?;
-            ExprKind::If(Box::new(cond), yes, no)
+            if let Some(n) = binding {
+                ExprKind::IfLet(n, Box::new(cond), yes, no)
+            } else {
+                ExprKind::If(Box::new(cond), yes, no)
+            }
+        } else if self.take("option") {
+            let b = self.block()?;
+            ExprKind::OptionBlock(Box::new(Expr {
+                span: b.span,
+                ty: None,
+                kind: ExprKind::Block(b),
+            }))
+        } else if self.peek().s == "{" {
+            ExprKind::Block(self.block()?)
         } else if self.take("!") {
             ExprKind::Not(Box::new(self.expr(7)?))
         } else if self.take("-") {
             ExprKind::Neg(Box::new(self.expr(7)?))
         } else if self.take("(") {
             let e = self.expr(0)?;
-            self.expect(")")?;
-            e.kind
+            if self.take(",") {
+                let mut fields = vec![e];
+                fields.extend(self.list(")", |p| p.expr(0))?);
+                if fields.len() < 2 {
+                    return Err(self.expected("at least two tuple components"));
+                }
+                ExprKind::Tuple(fields)
+            } else {
+                self.expect(")")?;
+                e.kind
+            }
         } else if self.take("true") {
             ExprKind::Bool(true)
         } else if self.take("false") {
@@ -262,20 +435,26 @@ impl<'a> Parser<'a> {
             }
         } else {
             let name = self.name()?;
-            if let Some(&ty) = self.types.get(&name.text) {
-                self.construct(ty)?
-            } else if self.take("(") {
-                let mut args = Vec::new();
-                if self.peek().s != ")" {
-                    loop {
-                        args.push(self.expr(0)?);
-                        if !self.take(",") {
-                            break;
-                        }
-                    }
-                }
+            if name.text == "Map" && self.take("(") {
                 self.expect(")")?;
-                ExprKind::Call(name, args)
+                ExprKind::EmptyMap
+            } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {
+                self.construct(ty)?
+            } else if self.explicit_call() {
+                self.expect("<")?;
+                let start = self.peek().span.start;
+                let arg = self.ty()?;
+                let span = Span {
+                    start,
+                    end: self.tokens[self.at - 1].span.end,
+                };
+                self.expect(">")?;
+                self.expect("(")?;
+                ExprKind::Instantiate(name, arg, span, self.list(")", |p| p.expr(0))?)
+            } else if self.take("(") {
+                ExprKind::Call(name, self.list(")", |p| p.expr(0))?)
+            } else if self.take("[") {
+                ExprKind::Bracket(name, self.list("]", |p| p.expr(0))?)
             } else {
                 ExprKind::Name(name)
             }
@@ -288,12 +467,33 @@ impl<'a> Parser<'a> {
             },
             ty: None,
         };
-        while self.take(".") {
-            let field = self.name()?;
-            let kind = ExprKind::Field(Box::new(left), field);
+        while matches!(self.peek().s, "." | "[") {
+            let start = left.span.start;
+            let kind = if self.take("[") {
+                if self.take("]") {
+                    ExprKind::ExtractOption(Box::new(left))
+                } else {
+                    let key = self.expr(0)?;
+                    self.expect("]")?;
+                    ExprKind::MapGet(Box::new(left), Box::new(key), Default::default())
+                }
+            } else {
+                self.expect(".")?;
+                let t = self.peek();
+                let field = if t.s.bytes().all(|b| b.is_ascii_digit()) && !t.s.is_empty() {
+                    self.at += 1;
+                    Name {
+                        text: t.s.into(),
+                        span: t.span,
+                    }
+                } else {
+                    self.name()?
+                };
+                ExprKind::Field(Box::new(left), field)
+            };
             left = Expr {
                 span: Span {
-                    start: t.span.start,
+                    start,
                     end: self.tokens[self.at - 1].span.end,
                 },
                 ty: None,
@@ -331,14 +531,31 @@ impl<'a> Parser<'a> {
                 ty: None,
             };
         }
+        if min == 0 && self.take("??") {
+            let right = self.expr(0)?;
+            let span = Span {
+                start: left.span.start,
+                end: right.span.end,
+            };
+            left = Expr {
+                kind: ExprKind::Default(Box::new(left), Box::new(right)),
+                span,
+                ty: None,
+            };
+        }
         Ok(left)
     }
 }
 
 pub(super) fn module(src: &str) -> Result<(Module, Vec<(Name, Name)>)> {
-    module_at(src, 0)
+    module_at(src, 0, Vec::new(), &Default::default())
 }
-pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, Name)>)> {
+pub(super) fn module_at(
+    src: &str,
+    offset: usize,
+    applied: Vec<Applied>,
+    available: &std::collections::HashMap<(String, String), generic::Alias>,
+) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
     for w in tokens
@@ -352,6 +569,11 @@ pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, 
     }
     let mut declarations = Vec::new();
     let mut p = Parser {
+        map_keys: vec![],
+        aliases: Default::default(),
+        declared_aliases: Default::default(),
+        dense: false,
+        applied,
         types,
         tokens,
         at: 0,
@@ -379,7 +601,18 @@ pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, 
             p.expect("::")?;
             let function = p.name()?;
             p.expect(";")?;
-            imports.push((alias, function));
+            if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
+                if !ty.public {
+                    return Err(error("E0402", function.span, "private type alias"));
+                }
+                if p.types.contains_key(&function.text)
+                    || p.aliases.insert(function.text.clone(), ty).is_some()
+                {
+                    return Err(error("E0202", function.span, "duplicate imported type"));
+                }
+            } else {
+                imports.push((alias, function));
+            }
         } else if p.take("test") {
             let t = p.peek();
             if !t.s.starts_with('"') {
@@ -396,18 +629,26 @@ pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, 
             });
         } else {
             let public = p.take("pub");
+            if p.take("type") {
+                p.alias(public)?;
+                continue;
+            }
             if matches!(p.peek().s, "record" | "enum") {
                 declarations.push(p.declaration()?);
                 continue;
             }
             p.expect("fn")?;
             let name = p.name()?;
+            let param = p.parameter()?;
+            p.dense = false;
             p.expect("(")?;
             let mut params = Vec::new();
+            let mut inout = Vec::new();
             if p.peek().s != ")" {
                 loop {
                     let param = p.name()?;
                     p.expect(":")?;
+                    inout.push(p.take("inout"));
                     params.push((param, p.ty()?));
                     if !p.take(",") {
                         break;
@@ -417,6 +658,10 @@ pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, 
             p.expect(")")?;
             p.expect("->")?;
             let result = p.ty()?;
+            let fails = p.take("uses");
+            if fails {
+                p.expect("fails")?;
+            }
             let mut requires = Vec::new();
             while p.take("requires") {
                 requires.push(p.expr(0)?);
@@ -425,21 +670,33 @@ pub(super) fn module_at(src: &str, offset: usize) -> Result<(Module, Vec<(Name, 
             while p.take("ensures") {
                 ensures.push(p.expr(0)?);
             }
+            let body = p.block()?;
+            if let Some(param) = &param {
+                p.types.remove(&param.text);
+            }
             functions.push(Function {
+                generic: param.is_some(),
+                dense: p.dense,
                 requires,
                 ensures,
+                propagates: false,
                 checked_entry: false,
+                fails,
                 source: None,
                 public,
                 name,
                 params,
+                inout,
                 result,
-                body: p.block()?,
+                body,
             });
         }
     }
     Ok((
         Module {
+            applied: p.applied,
+            map_keys: p.map_keys,
+            aliases: p.declared_aliases,
             identity: Arc::default(),
             declarations,
             project: false,

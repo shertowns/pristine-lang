@@ -1,0 +1,4 @@
+use middle::Optional;
+use middle::forward;
+type Item = Optional<int>;
+pub fn invalid(x: Item) -> bool { let batch = forward<Item>(x); true }

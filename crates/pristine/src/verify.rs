@@ -173,6 +173,9 @@ impl Encoding {
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
+        if f.fails {
+            return Err(unknown("unsupported failable function"));
+        }
         let env = f
             .params
             .iter()
@@ -265,7 +268,7 @@ impl Predicate<'_> {
     fn evaluate(&self, module: &Module, f: &Function, args: &[Value]) -> Result<Value> {
         match self {
             Self::Named(p) => module.invoke(p, args),
-            Self::Clause(e) => module.eval(e, &bindings(f, args)),
+            Self::Clause(e) => module.eval_clause(e, bindings(f, args)),
         }
     }
 
@@ -289,6 +292,9 @@ fn prove(
     requires: &[Predicate],
     ensures: &[Predicate],
 ) -> Check<Outcome> {
+    if f.generic {
+        return Err(unknown("generic functions require instantiation"));
+    }
     sort(f.result)?;
     if f.params.len() > 64 || requires.len() + ensures.len() > 64 {
         return Err(unknown("scalar signature or clause budget exceeded"));

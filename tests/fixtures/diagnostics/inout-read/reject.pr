@@ -1,0 +1,7 @@
+record Pair { first: int, second: int }
+fn read(a: int, b: inout int) -> int { a }
+fn f()->int {
+var pair = Pair { first: 1, second: 2 }
+read(pair.first,
+        inout pair.first)
+}

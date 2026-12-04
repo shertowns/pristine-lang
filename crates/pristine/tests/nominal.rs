@@ -33,3 +33,48 @@ fn aggregate_arguments_require_the_owning_module() {
         "E0301"
     );
 }
+
+#[test]
+fn stored_options_and_results() {
+    let source = include_str!("fixtures/options.pr");
+    let module = compile(source).unwrap();
+    module.run_tests().unwrap();
+    let args = module
+        .parse_args("read", &["Some(Some(false))".into()])
+        .unwrap();
+    assert_eq!(module.run("read", &args).unwrap(), pristine::Value::Int(3));
+    assert_eq!(
+        module
+            .parse_args("read", &["Some(Err(false))".into()])
+            .unwrap_err()
+            .code,
+        "E0301"
+    );
+    assert!(matches!(
+        pristine::verify::verify(&module, "mapped", Default::default()),
+        pristine::verify::Outcome::Unknown(_)
+    ));
+    let nested = module
+        .run("nested", &[pristine::Value::Bool(true)])
+        .unwrap();
+    assert_eq!(nested.to_string(), "Some(None)");
+    assert_eq!(
+        module.run("read", std::slice::from_ref(&nested)).unwrap(),
+        pristine::Value::Int(1)
+    );
+    assert_eq!(
+        compile(source)
+            .unwrap()
+            .run("read", &[nested])
+            .unwrap_err()
+            .code,
+        "E0301"
+    );
+    assert_eq!(
+        module
+            .run("mapped", &[pristine::Value::Bool(false)])
+            .unwrap()
+            .to_string(),
+        "Err(None)"
+    );
+}

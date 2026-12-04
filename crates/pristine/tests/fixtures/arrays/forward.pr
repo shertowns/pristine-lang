@@ -1,0 +1,7 @@
+use base::Dense;
+use base::Maybe;
+use base::singleton;
+pub type Batch<T> = Dense<T>;
+pub type Optional<T> = Maybe<T>;
+pub fn forward<T>(x: T) -> Batch<T> { singleton<T>(x) }
+pub fn probe<T>(x: T) -> bool { let batch = singleton<T>(x); true }

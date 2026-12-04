@@ -1,0 +1,52 @@
+record Count { n: int }
+record Pair { left: Count, right: Count }
+pub fn inc(n: inout int) -> int { n = n + 1; n }
+pub fn bump(c: inout Count) -> int { inc(inout c.n) }
+fn forward(c: inout Count) -> int { bump(inout c) }
+fn both(a: inout Count, b: inout Count) -> int {
+    bump(inout a); bump(inout b)
+}
+fn clear(p: inout Pair) -> int {
+    p = Pair { left: Count { n: 9 }, right: Count { n: 9 } }
+    5
+}
+pub fn panic_after(n: inout int) -> int { inc(inout n); assert false; n }
+pub fn fail_after(n: inout int) -> int uses fails { inc(inout n); mod[1, 0] }
+fn error_result(n: inout int) -> Result<int, bool> {
+    inc(inout n); let failed: Result<int,bool> = Err(false); Ok(try failed)
+}
+test "records and exclusive disjoint fields" {
+    var p = Pair { left: Count { n: 0 }, right: Count { n: 1 } }
+    forward(inout p.left);
+    let old = p
+    both(inout p.left, inout p.right);
+    assert old.left.n == 1 && old.right.n == 1
+    assert p.left.n == 2 && p.right.n == 2
+    p.left.n = clear(inout p)
+    assert p.left.n == 5 && p.right.n == 9
+    let retained = p.left
+    p.left.n = 6
+    assert retained.n == 5
+}
+test "failure context and Result write-back" {
+    var x = 0
+    assert error_result(inout x) == Err(false)
+    assert x == 1
+    assert ({ var n = 0; inc(inout n); n } ?? 42) == 1
+    assert ({ var n = 0; fail_after[inout n] } ?? 42) == 42
+}
+pub fn initial()->Count { Count { n: 7 } }
+pub fn reset_count(c: inout Count)->int { c = Count { n: 0 }; c.n }
+pub fn retain_count(c: inout Count)->Count { c }
+test "retained root and shared children" {
+    var r = Count { n: 1 }
+    let old = r
+    bump(inout r);
+    assert old.n == 1 && r.n == 2
+    var pair = Pair { left: r, right: r }
+    forward(inout pair.left);
+    assert pair.left.n == 3 && pair.right.n == 2 && r.n == 2
+}
+pub fn read_int(n: inout int)->int { n }
+pub fn read_optional(n: inout Option<int>)->Option<int> { n }
+pub fn write_and_read(n: inout int)->int { inc(inout n); n }

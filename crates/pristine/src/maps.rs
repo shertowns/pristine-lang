@@ -1,0 +1,129 @@
+use super::*;
+use std::collections::{BTreeMap, HashMap};
+
+/// Each path selects a scalar leaf of the statically checked key type.
+#[derive(Debug, Default)]
+pub(super) struct KeyPaths(Vec<(Vec<String>, bool)>);
+
+impl KeyPaths {
+    pub fn build(
+        ty: Type,
+        types: &[Applied],
+        declarations: &HashMap<usize, Declaration>,
+        span: Span,
+    ) -> Result<Self> {
+        fn visit(
+            ty: Type,
+            types: &[Applied],
+            declarations: &HashMap<usize, Declaration>,
+            seen: &mut Vec<Type>,
+            path: &mut Vec<String>,
+            out: &mut KeyPaths,
+        ) -> Option<()> {
+            if seen.contains(&ty) {
+                return None;
+            }
+            seen.push(ty);
+            let fields: Vec<(String, Type)> = match ty {
+                Type::Int | Type::U32 | Type::I32 | Type::Bool => {
+                    out.0.push((path.clone(), false));
+                    vec![]
+                }
+                Type::Nominal(id) => match &declarations.get(&id)?.shape {
+                    Shape::Enum(variants) if variants.iter().all(|v| v.1.is_empty()) => {
+                        out.0.push((path.clone(), true));
+                        vec![]
+                    }
+                    Shape::Record(fields) => {
+                        fields.iter().map(|(n, t)| (n.text.clone(), *t)).collect()
+                    }
+                    _ => return None,
+                },
+                Type::Applied(id) => match &types[id] {
+                    Applied::Tuple(ts) => ts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (i.to_string(), *t))
+                        .collect(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            for (name, t) in fields {
+                path.push(name);
+                visit(t, types, declarations, seen, path, out)?;
+                path.pop();
+            }
+            seen.pop();
+            Some(())
+        }
+        let mut paths = Self::default();
+        visit(
+            ty,
+            types,
+            declarations,
+            &mut vec![],
+            &mut vec![],
+            &mut paths,
+        )
+        .ok_or_else(|| error("E0220", span, "map key must implement Key"))?;
+        Ok(paths)
+    }
+    pub fn leaves(&self) -> impl Iterator<Item = (&[String], bool)> {
+        self.0.iter().map(|(p, tag)| (p.as_slice(), *tag))
+    }
+    pub fn luau(&self, key: &str, ty: Type) -> String {
+        let mut components = Vec::new();
+        for (fields, tag) in self.leaves() {
+            let mut expr = "k".to_owned();
+            for f in fields {
+                expr.push_str(".f_");
+                expr.push_str(f);
+            }
+            if tag {
+                expr.push_str(".tag");
+            }
+            components.push(expr);
+        }
+        if components.is_empty() {
+            components.push("true".into());
+        }
+        format!(
+            "(function(k: {}): {{any}} return {{{}}} end)({key})",
+            ty.luau(),
+            components.join(", ")
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Component {
+    Integer(i64),
+    Bool(bool),
+    Tag(String),
+}
+
+impl Component {
+    pub fn luau(&self) -> String {
+        match self {
+            Self::Integer(n) => n.to_string(),
+            Self::Bool(b) => b.to_string(),
+            Self::Tag(t) => format!("'{t}'"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MapValue {
+    pub(super) ty: Type,
+    pub(super) module: Arc<()>,
+    pub(super) entries: BTreeMap<Vec<Component>, Value>,
+}
+
+impl PartialEq for MapValue {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.module, &other.module)
+            && self.ty == other.ty
+            && self.entries == other.entries
+    }
+}

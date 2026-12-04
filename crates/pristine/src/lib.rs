@@ -2,6 +2,9 @@
 mod check;
 mod emit;
 mod eval;
+mod failure;
+mod generic;
+mod maps;
 mod nominal;
 pub mod numeric;
 mod parse;
@@ -37,6 +40,8 @@ fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnost
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
+    Param,
+    Applied(usize),
     Nominal(usize),
     Int,
     Number,
@@ -44,11 +49,40 @@ pub enum Type {
     U32,
     Bool,
 }
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Applied {
+    Array(Type),
+    Map(Type, Type),
+    Tuple(Vec<Type>),
+    Option(Type),
+    Result(Type, Type),
+}
+impl Applied {
+    fn intern(types: &mut Vec<Self>, shape: Self) -> Type {
+        let id = types.iter().position(|t| *t == shape).unwrap_or_else(|| {
+            types.push(shape);
+            types.len() - 1
+        });
+        Type::Applied(id)
+    }
+    fn of(ty: Type, types: &[Self]) -> Option<Self> {
+        if let Type::Applied(id) = ty {
+            Some(types[id].clone())
+        } else {
+            None
+        }
+    }
+    fn boxed(&self, types: &[Self]) -> bool {
+        matches!(self, Self::Option(inner) if matches!(Self::of(*inner, types), Some(Self::Option(_))))
+    }
+}
 impl Type {
     fn luau(self) -> String {
         match self {
+            Self::Param => "P",
             Self::Int | Self::Number | Self::I32 | Self::U32 => "number",
             Self::Bool => "boolean",
+            Self::Applied(id) => return format!("G_{id}"),
             Self::Nominal(id) => return format!("T_{id}"),
         }
         .into()
@@ -76,6 +110,15 @@ enum Op {
 }
 #[derive(Debug)]
 enum ExprKind {
+    Array(Vec<Expr>),
+    Instantiate(Name, Type, Span, Vec<Expr>),
+    ExtractOption(Box<Expr>),
+    EmptyMap,
+    MapGet(Box<Expr>, Box<Expr>, maps::KeyPaths),
+    Tuple(Vec<Expr>),
+    Inout(Place),
+    Variant(Name, Vec<Expr>),
+    Try(Box<Expr>),
     Construct(
         Type,
         Option<Name>,
@@ -89,6 +132,12 @@ enum ExprKind {
     Bool(bool),
     Name(Name),
     Call(Name, Vec<Expr>),
+    Bracket(Name, Vec<Expr>),
+    Primitive(failure::Primitive, Vec<Expr>),
+    IfLet(Name, Box<Expr>, Block, Block),
+    Default(Box<Expr>, Box<Expr>),
+    OptionBlock(Box<Expr>),
+    Block(Block),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
@@ -100,9 +149,43 @@ struct Expr {
     span: Span,
     ty: Option<Type>,
 }
+#[derive(Clone, Debug)]
+struct Place {
+    root: Name,
+    fields: Vec<Name>,
+}
+impl Place {
+    fn overlaps(&self, other: &Self) -> bool {
+        self.root.text == other.root.text
+            && self
+                .fields
+                .iter()
+                .zip(&other.fields)
+                .all(|(a, b)| a.text == b.text)
+    }
+    fn from_expr(expr: &Expr) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::Name(n) => Some(Self {
+                root: n.clone(),
+                fields: Vec::new(),
+            }),
+            ExprKind::Field(base, field) => {
+                let mut place = Self::from_expr(base)?;
+                place.fields.push(field.clone());
+                Some(place)
+            }
+            _ => None,
+        }
+    }
+}
 #[derive(Debug)]
 enum Statement {
+    MapSet(Place, Expr, Expr, maps::KeyPaths),
     Let(Name, Option<Type>, Expr),
+    Var(Name, Option<Type>, Expr),
+    Assign(Place, Expr),
+    Discard(Expr),
+    If(Option<Name>, Expr, Block, Block),
     Assert(Expr),
 }
 #[derive(Debug)]
@@ -113,14 +196,19 @@ struct Block {
 }
 #[derive(Debug)]
 struct Function {
+    generic: bool,
+    dense: bool,
     source: Option<Arc<SourceFile>>,
     public: bool,
     name: Name,
     params: Vec<(Name, Type)>,
+    inout: Vec<bool>,
     result: Type,
     requires: Vec<Expr>,
     ensures: Vec<Expr>,
+    propagates: bool,
     checked_entry: bool,
+    fails: bool,
     body: Block,
 }
 #[derive(Debug)]
@@ -131,7 +219,10 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    map_keys: Vec<(Type, Span)>,
+    aliases: std::collections::HashMap<String, generic::Alias>,
     identity: Arc<()>,
+    applied: Vec<Applied>,
     declarations: Vec<Declaration>,
     project: bool,
     functions: Vec<Function>,
@@ -148,7 +239,7 @@ pub fn compile(source: &str) -> Result<Module> {
             "imports require a project directory",
         ));
     }
-    check::module(&mut module, Default::default(), "")?;
+    check::module(&mut module, Default::default(), "", &[])?;
     Ok(module)
 }
 pub use emit::EmitTarget;

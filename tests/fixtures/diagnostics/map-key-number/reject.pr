@@ -1,0 +1,2 @@
+record Measurement { x: number }
+fn table(m: Map<Measurement, bool>) -> bool { true }

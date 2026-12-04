@@ -1,0 +1,2 @@
+fn f(v: Result<int,bool>)->Result<int,bool> {
+ Ok(try v) }

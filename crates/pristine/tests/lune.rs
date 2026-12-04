@@ -124,3 +124,35 @@ fn fighter_inline_tests() {
         run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{script}]==], {{optimizationLevel = {level}}}))()"));
     }
 }
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn option_and_result_representations() {
+    let m = compile(include_str!("fixtures/options.pr")).unwrap();
+    for level in 0..=2 {
+        let suite = m.emit(EmitTarget::Tests, Some(level)).unwrap();
+        let module = m.emit(EmitTarget::Module, Some(level)).unwrap();
+        let script = format!(
+            "{suite}\nlocal api = (function()\n{module}end)()\n{}",
+            r#"
+assert(api.identity(false) == false and api.identity(nil) == nil)
+assert(not pcall(api.identity, 0))
+assert(api.read(nil) == 0 and not pcall(api.read, {}))
+assert(not pcall(api.accepts, {tag="Ok", p_0=0}))
+assert(not pcall(api.accepts, api.source(true)))
+assert(table.isfrozen(api.nested(true)) and table.isfrozen(api.mapped(false)))
+"#
+        );
+        run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{script}]==], {{optimizationLevel = {level}}}))()"));
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn composite_maps_and_option_extraction() {
+    let m = compile(include_str!("fixtures/maps.pr")).unwrap();
+    for level in 0..=2 {
+        let suite = m.emit(EmitTarget::Tests, Some(level)).unwrap();
+        run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{suite}]==], {{optimizationLevel = {level}}}))()"));
+    }
+}

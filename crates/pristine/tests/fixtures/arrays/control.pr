@@ -1,0 +1,9 @@
+use middle::Batch;
+use middle::Optional;
+use middle::forward;
+use middle::probe;
+type Item = int;
+pub fn batch(x: Item) -> Batch<Item> { forward<Item>(x) }
+pub fn check_batch(x: Batch<Item>) -> bool { x == [7] }
+pub fn check_nested(x: Batch<Batch<Item>>) -> bool { x == [[7]] }
+test "forwarded native array" { assert check_batch(batch(7)); assert probe(7) }

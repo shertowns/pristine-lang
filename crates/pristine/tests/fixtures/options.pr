@@ -1,0 +1,38 @@
+record Item { flag: Option<bool> }
+enum Level { Value(value: Option<int>) }
+pub fn nested(x: bool) -> Option<Option<bool>> {
+    if x { Some(None) } else { Some(Some(false)) }
+}
+pub fn read(x: Option<Option<bool>>) -> int {
+    match x {
+        None => 0,
+        Some(inner) => match inner { None => 1, Some(flag) => if flag { 2 } else { 3 } }
+    }
+}
+pub fn source(x: bool) -> Result<bool, Option<int>> {
+    if x { Ok(false) } else { Err(None) }
+}
+pub fn mapped(x: bool) -> Result<Option<int>, Option<int>> {
+    let v = try source(x)
+    assert !v
+    Ok(Some(0))
+}
+pub fn accepts(x: Result<Option<int>, Option<int>>) -> bool {
+    match x { Err(e) => e == None, Ok(v) => v == Some(0) }
+}
+pub fn identity(x: Option<bool>) -> Option<bool> { x }
+test "stored options and results" {
+    let empty: Option<Option<bool>>=None
+    assert read(empty) == 0
+    assert read(nested(true)) == 1
+    assert read(nested(false)) == 3
+    assert nested(true) != nested(false)
+    assert nested(false) != nested(true)
+    assert accepts(mapped(true)) && accepts(mapped(false))
+    let absent = Item { flag: None }
+    let prior = Item { flag: Some(false) }
+    assert absent != prior && prior != absent
+    assert Item {flag: None, ..prior} == absent
+    let level = Level.Value(None)
+    assert level != Level.Value(Some(0))
+}

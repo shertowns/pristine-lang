@@ -3,27 +3,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const SOURCE: &str = r#"
-pub fn product()->u32 { 0xffffffff * 0xffffffff }
-pub fn signed(x:i32)->i32 { x + 1 }
-pub fn twice(x:number)->number { x * 2 }
-pub fn times_three(x:int)->int { x * 3 }
-pub fn ratio(a:int,b:int)->number { if b == 0 { 0.0 } else { a / b } }
-pub fn quotient(a:number,b:number)->number { if b != 0 { a / b } else { 0 } }
-fn identity(x:u32)->u32 { x }
-test "scalar arithmetic" {
-    let a: u32 = 0xffffffff
-    let s: i32 = -2147483648
-    let half = 1 / 2
-    assert a + 1 == 0 && 0 - a == 1
-    assert product() == 1 && -a == identity(1)
-    assert signed(2147483647) == s && -s == s
-    assert s - 1 == 2147483647 && s * -1 == s
-    assert 0 < product() && half == 0.5
-    assert ratio(3, 2) == 1.5 && quotient(0.75, 0.5) == 1.5
-    assert twice(0.25) + 0.125 - 0.125 == half
-}
-"#;
+const SOURCE: &str = include_str!("fixtures/numeric.pr");
 
 #[test]
 fn typed_literals_calls_and_guards() {
@@ -73,7 +53,7 @@ fn typed_literals_calls_and_guards() {
             "E0207",
         ),
         ("fn f()->number { 1 / -0.0 }", "E0207"),
-        ("fn f(x:int)->int { div_floor[x,2] }", "E0001"),
+        ("fn f(x:int)->int { div_floor[x,2] }", "E0209"),
     ] {
         assert_eq!(compile(src).err().unwrap().code, code, "{src}");
     }

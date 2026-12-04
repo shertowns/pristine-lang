@@ -1,0 +1,6 @@
+record Pair { first: int, second: int }
+fn inc(a: inout int) -> int { a = a+1; a }
+fn f()->int {
+var pair = Pair { first: 1, second: 2 }
+{ inc(inout pair.first) } ?? 0
+}

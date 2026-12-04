@@ -1,0 +1,7 @@
+record Pair { first: int, second: int }
+fn both(a: inout int, b: inout Pair) -> int { a }
+fn f()->int {
+var pair = Pair { first: 1, second: 2 }
+var other = 0
+both(inout other, inout pair)
+}

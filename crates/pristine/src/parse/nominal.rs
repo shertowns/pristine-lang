@@ -1,6 +1,6 @@
 use super::*;
 impl Parser<'_> {
-    fn list<T>(
+    pub(super) fn list<T>(
         &mut self,
         end: &str,
         mut item: impl FnMut(&mut Self) -> Result<T>,

@@ -188,3 +188,123 @@ fn same_named_records_belong_to_their_package() {
     assert_eq!(d["span"]["start"], start);
     assert_eq!(d["span"]["end"], start + "Fighter { hp:2 }".len());
 }
+
+#[path = "support/luau_analyze.rs"]
+mod luau_analyze;
+
+#[test]
+fn strict_luau_cross_package_exports() {
+    let project = fixture();
+    let emitted = success(cli(project.path(), "emit", &[]));
+    luau_analyze::check("cross-package", &emitted);
+}
+
+#[test]
+fn imported_failable_functions_keep_their_effect_and_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    package(
+        &dir.path().join("math"),
+        "quotients",
+        "",
+        "pub fn divide(a:int,b:int)->int uses fails { div_floor[a,b] }",
+    );
+    let source = "use math::divide; pub fn run(b:int)->int { divide[10,b] ?? -1 } test \"import\" { assert run(2)==5 && run(0)==-1 }";
+    package(dir.path(), "app", "math={path='math'}", source);
+    for backend in ["reference", "lune"] {
+        success(cli(dir.path(), "test", &["--backend", backend]));
+    }
+    fs::write(
+        dir.path().join("src/lib.pr"),
+        source.replace("divide[10,b]", "divide(10,b)"),
+    )
+    .unwrap();
+    let out = cli(dir.path(), "check", &["--json"]);
+    assert!(!out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stderr).unwrap()["code"],
+        "E0209"
+    );
+}
+
+#[test]
+fn nested_generic_types_cross_project_calls() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    package(
+        &dir.join("child"),
+        "child",
+        "",
+        "pub fn get(v: Option<bool>) -> Result<Option<bool>, int> { Ok(v) }",
+    );
+    package(dir, "root", "lib={path='child'}", "use lib::get; pub fn run() -> Result<Option<Option<bool>>,int> { let x = try get(Some(false)); Ok(Some(x)) }");
+    assert_eq!(
+        success(cli(dir, "run", &["run"])),
+        "Ok(Some(Some(false)))\n"
+    );
+}
+
+#[test]
+fn imported_inout_writes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    package(
+        &dir.path().join("lib"),
+        "math",
+        "",
+        "pub fn inc(n: inout int)->int { n=n+1; n }",
+    );
+    package(
+        dir.path(),
+        "app",
+        "math={path='lib'}",
+        "use math::inc; pub fn run()->int { var n=1; inc(inout n); n }",
+    );
+    for backend in ["reference", "lune"] {
+        assert_eq!(
+            success(cli(dir.path(), "run", &["run", "--backend", backend])),
+            "2\n"
+        );
+    }
+}
+
+#[test]
+fn linked_maps_preserve_the_dependency_key_type() {
+    let dir = tempfile::tempdir().unwrap();
+    package(
+        &dir.path().join("dep"),
+        "dep",
+        "",
+        r#"
+        record Cell { row:int, column:int }
+        pub fn key()->Cell { Cell{row:7,column:1} }
+        pub fn empty()->Map<Cell,int> { Map() }
+    "#,
+    );
+    package(
+        dir.path(),
+        "app",
+        "dep={path='dep'}",
+        r#"
+        use dep::empty;
+        use dep::key;
+        record Cell { row:int, column:int }
+        pub fn result()->int {
+            var m = empty()
+            m.set(key(), 42)
+            m[key()] ?? 0
+        }
+    "#,
+    );
+    for backend in ["reference", "lune"] {
+        assert_eq!(
+            success(cli(dir.path(), "run", &["result", "--backend", backend])),
+            "42\n"
+        );
+    }
+    luau_analyze::check("cross-package-map", &success(cli(dir.path(), "emit", &[])));
+    let file = dir.path().join("src/lib.pr");
+    let source = fs::read_to_string(&file)
+        .unwrap()
+        .replace("m.set(key()", "m.set(Cell{row:7,column:1}");
+    fs::write(file, source).unwrap();
+    assert!(!cli(dir.path(), "check", &[]).status.success());
+}

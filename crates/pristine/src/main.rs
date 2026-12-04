@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 const HELP: &str = "pristine resolve PROJECT [--offline]
 pristine check FILE_OR_PROJECT [--json]
 pristine verify FILE_OR_PROJECT [--json]
-pristine emit FILE_OR_PROJECT [-o OUTPUT] [--optimize 0|1|2]
+pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--backend reference|lune] [--optimize 0|1|2]
 
@@ -136,6 +136,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut json = false;
     let mut backend = None;
     let mut optimize = None;
+    let mut copy_report = false;
     let mut output = None;
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
@@ -156,6 +157,7 @@ fn execute() -> std::result::Result<(), String> {
                     _ => return Err("optimization level must be 0, 1 or 2".into()),
                 })
             }
+            "--copy-report" if command == "emit" => copy_report = true,
             "-o" | "--output" if command == "emit" && output.is_none() => {
                 output = Some(args.next().ok_or("missing output file")?)
             }
@@ -209,7 +211,14 @@ fn execute() -> std::result::Result<(), String> {
             println!("{output}");
         }
         "emit" => {
-            let code = m.emit(EmitTarget::Module, optimize).map_err(diag)?;
+            let (code, copies) = m
+                .emit_with_copy_report(EmitTarget::Module, optimize)
+                .map_err(diag)?;
+            if copy_report {
+                for site in copies {
+                    eprintln!("{site}");
+                }
+            }
             if let Some(p) = output {
                 fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
             } else {

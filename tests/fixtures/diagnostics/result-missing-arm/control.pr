@@ -1,0 +1,1 @@
+fn f(v: Result<int,bool>)->int { match v { Ok(n) => n, Err(e) => 0 } }

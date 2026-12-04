@@ -1,0 +1,60 @@
+enum Side { Left, Right }
+record Cell { column: int, hot: bool }
+record Board { entries: Map<(Cell, Side), Option<bool>> }
+
+pub fn board() -> Board {
+    var b = Board { entries: Map() }
+    let left = Side.Left
+    let a = (Cell { hot: false, column: 7 }, left)
+    let equal = (Cell { column: 7, hot: false }, Side.Left)
+    let other = (a.0, Side.Right)
+    b.entries.set(a, None)
+    let old = b
+    b.entries.set(equal, Some(false))
+    b.entries.set(other, Some(true))
+    assert if let stored = old.entries[equal] { stored == None } else { false }
+    assert if let stored = b.entries[a] { !(stored[] ?? true) } else { false }
+    assert if let stored = b.entries[other] { stored[] ?? false } else { false }
+    assert if let stored = old.entries[other] { false } else { true }
+    b
+}
+pub fn extract(x: Option<bool>) -> bool { x[] ?? true }
+test "component keys and stored absence" {
+    let b = board()
+    let x = Cell { column: 7, hot: false }
+    assert if let v = b.entries[(x, Side.Left)] { v == Some(false) } else { false }
+    assert if let v = b.entries[(Cell { hot:true, ..x }, Side.Left)] { false } else { true }
+    var m: Map<bool,int> = Map()
+    m.set(false, 0)
+    let before = m
+    m.set(false, 2)
+    assert (before[false] ?? 9) == 0 && (m[false] ?? 9) == 2
+    let pair = ((true, 4), 8)
+    assert pair.0.1 == 4 && pair.1 == 8
+    let present: Option<Option<bool>> = Some(None)
+    assert if let inner = present[] { inner == None } else { false }
+    assert extract(None) && !extract(Some(false))
+    let fresh = option {
+        var temp: Map<int,int> = Map()
+        temp.set(3, 5)
+        temp[3]
+    }
+    assert fresh == Some(5)
+}
+
+test "present None differs from a present empty array" {
+    var m: Map<int, Option<Array<int>>> = Map()
+    m.set(0, None)
+    let before = m
+    m.set(0, Some([]))
+    assert m != before && before != m
+}
+
+test "integral key components and mutable input" {
+    var m: Map<(i32, u32, Cell), bool> = Map()
+    var c = Cell { hot: true, column: 7 }
+    m.set((-1, 0xffffffff, c), false)
+    c.column = 8
+    assert (m[(-1, 0xffffffff, Cell {hot: true, column: 7})] ?? true) == false
+    assert (m[(-1, 0xffffffff, c)] ?? true) == true
+}
