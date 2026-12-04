@@ -78,13 +78,42 @@ local active: {[thread]: ActiveTask} = {}
 -- payload guard observes it again during exception cleanup.
 local payloadDrops: {[any]: Step} = setmetatable({}, {__mode = "k"}) :: any
 
+--@profile_guards
+-- Only exits raised by the language's control operators bypass panic capture.
+local profiling: {[thread]: boolean} = {}
+local controlExits: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+local function controlExit(value: any): any
+    if profiling[coroutine.running()] then controlExits[value] = true end
+    return value
+end
+
+local function profileError(reason: any): any
+    if type(reason) == "table" and controlExits[reason] then return reason end
+    return capture(reason)
+end
+
+local function profileCall(body: () -> any, onError: ((any) -> any)?): (boolean, any)
+    local thread = coroutine.running()
+    local previous = profiling[thread]
+    profiling[thread] = true
+    local ok, value = xpcall(body, onError or profileError)
+    profiling[thread] = previous
+    return ok, value
+end
+
+local function guarded(body: () -> any): (boolean, any)
+    if profiling[coroutine.running()] then return xpcall(body, profileError) end
+    return pcall(body)
+end
+--@end_profile_guards
+
 local function protected(body: () -> any, cleanup: Step): any
-	local ok, value = pcall(body)
+	local ok, value = guarded(body)
 	-- A cancellation can enter this guard before the task driver starts its
 	-- finalizers. Nested record and receiver drops must still finish.
 	local current = active[coroutine.running()]
 	local masked = current and current.mask(true)
-	local released, fault = pcall(function() cleanup(); return true end)
+	local released, fault = guarded(function() cleanup(); return true end)
 	if current then current.mask(masked == true) end
 	if not released then
 		if ok and type(value) == "table" and payloadDrops[value] then
@@ -828,9 +857,13 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
         end,
 		valid = function(handle: any, kind: number | string) return kinds[handle] == kind end,
 		group = function(race: boolean, works: {Work<any>}) return group(enqueue, stepElections, race, works) end,
+		profileCall = profileCall,
+		guarded = guarded,
+		controlExit = controlExit,
+		capture = capture,
 		captureWork = captureWork,
 		forReceiver = forReceiver,
-		loopExit = function(stop: boolean): any error(if stop then loopBreak else loopContinue, 0) end,
+		loopExit = function(stop: boolean): any error(controlExit(if stop then loopBreak else loopContinue), 0) end,
 		brandNative = function(token: any, kind: string, value: any)
             assert(payloadDrops[token] and value ~= nil)
             nativeResources[token] = {kind=kind, value=value}

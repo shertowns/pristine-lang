@@ -4,6 +4,8 @@ Working copy of the design doc, settled after 17 review rounds, 2026-12-02. Subs
 
 ## Design overview
 
+For runnable examples and commands supported in this checkout, start with the [compiler basics index](compiler-cli.md).
+
 Rust and Cargo build the host compiler and command-line tools. The compiler emits typed Luau modules for Roblox. There is no self-hosting or bootstrap compiler. Each running realm has one runtime entry that initializes its crates and owns their shared lifetime. A project can use a generated startup script or call the same entry explicitly from its own script.
 
 | v1 package | Responsibility |
@@ -486,7 +488,7 @@ Agents have never seen this language, so it has to be learnable from context and
 - **Familiar syntax:** close to Rust, which has lots of training data, but with no lifetimes, no `unsafe` and no macro_rules. Verse ideas keep Rust-shaped spelling: `if let x = f[y]` rather than `if (X := F[Y])`.
 - **One way to do things:** no implicit conversions, no overloading, and one formatter with no options. Bans with a cost, such as no shadowing and no `_` on same-crate enums, are provisional.
 - **A spec that fits in context:** the kernel spec plus the standard-library index, within the 40k-token target. Each crate also publishes a generated API summary for agents to read.
-- **Basics index:** a searchable entry for each common task gives its package, signature, effects and a minimal example, from collection iteration to mounting a view or updating a stored key. An optional exact-duplicate lint points to both copies and leaves extraction to the author.
+- **[Basics index](compiler-cli.md#find-a-working-example):** a searchable entry for each common task gives its package, signature, effects and a minimal example, from collection iteration to mounting a view or updating a stored key. An optional exact-duplicate lint points to both copies and leaves extraction to the author.
 - **Worked examples** cover the choices agents face most: failure versus `Option`, `Result` or panic; where a Scope lives; which Instance fact to check; how to write an authorizer.
 - **Diagnostics an agent can act on:**
     - JSON output with stable error codes and machine-applicable suggested edits, including missing effects up the call chain and moving yielding work out of a no-yield callback

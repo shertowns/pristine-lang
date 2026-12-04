@@ -895,6 +895,7 @@ impl Checker {
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
             ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
+            ExprKind::ProfileScope(_, body) => self.anchor(body, locals),
             ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
@@ -1237,6 +1238,19 @@ impl Checker {
             }
             ExprKind::UiBuilder => Type::Ui(UiType::Builder),
             ExprKind::Unit => Type::Unit,
+            ExprKind::ProfileScope(label, body) => {
+                matches_type(self.expr(label, locals, Some(Type::String))?, Type::String, label.span)?;
+                let capture = self.callback_capture(locals);
+                let outer = self.context.clone();
+                self.context.context = outer.context.max(Context::NoYield);
+                self.context.invocation.remove(&Effect::Yields);
+                self.context.invocation.remove(&Effect::Awaits);
+                let result = self.enclosing_result.take();
+                let checked = self.expr(body, &capture, hint);
+                self.enclosing_result = result;
+                self.context = outer;
+                checked?
+            }
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
             ExprKind::RemoteSend(_, request, payload) => {

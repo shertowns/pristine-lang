@@ -1,5 +1,6 @@
 use super::*;
 mod realm;
+mod profile;
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -16,6 +17,7 @@ struct Emitter<'a> {
     applied: &'a [Applied],
     helpers: HashSet<String>,
     failure_runtime: bool,
+    profile_runtime: bool,
     location: String,
     checked_caller: bool,
     checked_returns: HashSet<String>,
@@ -652,6 +654,11 @@ impl Emitter<'_> {
             return raw;
         }
         match &e.kind {
+            ExprKind::ProfileScope(label, body) => {
+                self.profile_runtime = true;
+                format!("profile_scope({}, function(): {} return {} end)", self.expr(label),
+                    body.ty.unwrap().annotation(self.applied), self.expr(body))
+            }
             ExprKind::ReleaseRecord(n) => format!(
                 "(function() (v_{} :: any).drop(); return true end)()",
                 n.text
@@ -1669,6 +1676,9 @@ impl Module {
                         out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
                     }
                 }
+                if emitter.profile_runtime && part.is_none() {
+                    out.push_str("    [\"$profileEvents\"] = profile_events,\n    [\"$profileCalls\"] = profile_calls,\n");
+                }
                 if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
                 if self.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
@@ -1779,7 +1789,10 @@ impl Module {
         if emitter.mutation_runtime {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
+        let control = emitter.failure_runtime || self.functions.iter().any(|f| f.propagates);
+        let task_host = self.has_scopes || self.has_engine;
         out.insert_str(header_len, &emitter.runtime());
+        out.insert_str(header_len, &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control));
         if self.has_asset_types { out.insert_str(header_len, &self.assets.luau()); }
         Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default()))
     }

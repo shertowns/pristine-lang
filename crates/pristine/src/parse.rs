@@ -512,7 +512,7 @@ impl<'a> Parser<'a> {
                     e.kind,
                     ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
                         | ExprKind::Call(..)
-                        | ExprKind::Sleep(..) | ExprKind::RemoteSend(..)
+                        | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
@@ -706,6 +706,20 @@ impl<'a> Parser<'a> {
                         Ok(Expr { span: body.span, kind: ExprKind::EventHandler(param, body), ty: None })
                     } else {p.expr(0)}
                 })?)
+            } else if name.text == "profile" && self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "scope") {
+                self.at += 2;
+                self.expect("(")?;
+                let label = self.expr(0)?;
+                self.expect(",")?;
+                self.expect("||")?;
+                let mut body = self.expr(0)?;
+                if let ExprKind::Block(block) = &mut body.kind {
+                    block.value.get_or_insert_with(|| Box::new(Expr {
+                        kind: ExprKind::Unit, span: block.span, ty: None,
+                    }));
+                }
+                self.expect(")")?;
+                ExprKind::ProfileScope(Box::new(label), Box::new(body))
             } else if name.text == "sleep" && self.take("(") {
                 self.has_scopes = true;
                 let seconds = self.expr(0)?;
@@ -1168,6 +1182,7 @@ pub(super) fn module_at(
             has_analytics: p.has_analytics,
             analytics_events: Default::default(),
             model_scene: Default::default(),
+            profile_events: Default::default(),
             model_players: Default::default(),
             resource_counts: Default::default(),
             signal_handlers: Default::default(),

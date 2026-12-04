@@ -493,6 +493,18 @@ type Eval<T> = std::result::Result<T, Exit>;
 type Evaluation<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Eval<T>> + 'a>>;
 
 impl Module {
+    /// Calls to this label since the last trace drain, including calls that panicked.
+    pub fn profile_calls(&self, label: &str) -> usize {
+        self.profile_events.borrow().iter()
+            .filter(|(phase, name)| phase == "begin" && name == label)
+            .count()
+    }
+
+    /// Drain the reference host's ordered marker trace. Each begin is one call.
+    pub fn take_profile_events(&self) -> Vec<(String, String)> {
+        self.profile_events.take()
+    }
+
     fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
         Value::Aggregate(Arc::new(Aggregate {
             module: self.identity.clone(),
@@ -1172,6 +1184,13 @@ impl Module {
                 let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
                 self.remote_outbox.borrow_mut().push((name.text.clone(), data));
                 Value::Unit
+            }
+            ExprKind::ProfileScope(label, body) => {
+                let Value::String(label) = self.eval(label, env).await? else { unreachable!() };
+                self.profile_events.borrow_mut().push(("begin".into(), label.clone()));
+                let result = self.eval(body, env).await;
+                self.profile_events.borrow_mut().push(("end".into(), label));
+                result?
             }
             ExprKind::Sleep(seconds) => {
                 let duration = match self.eval(seconds, env).await? {

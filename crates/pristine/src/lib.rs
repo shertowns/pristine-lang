@@ -186,6 +186,7 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    ProfileScope(Box<Expr>, Box<Expr>),
     Scene(contracts::Scene),
     Asset(AssetKind, String, String),
     ConstructionBound(Bounds, String, Box<Expr>),
@@ -393,6 +394,7 @@ pub struct Module {
     has_ui: bool,
     has_analytics: bool,
     model_scene: std::cell::RefCell<Option<ModelInstance>>,
+    profile_events: std::cell::RefCell<Vec<(String, String)>>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
     initializers: std::collections::BTreeMap<std::path::PathBuf, String>,

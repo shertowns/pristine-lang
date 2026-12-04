@@ -8,7 +8,7 @@ local function map_get(root: any, path: {any}): any
     local node = root
     for _, key in path do
         node = node[key]
-        if node == nil then error(failure, 0) end
+        if node == nil then error(profile_guards().controlExit(failure), 0) end
     end
     if node == present_none then return nil end
     return node

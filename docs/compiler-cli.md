@@ -1,18 +1,39 @@
-# Running the pure compiler
+# Pristine compiler basics index
 
-From the repository root, build the CLI and check the sample debit module. Install the pinned Lune runtime for the Luau commands.
+From the repository root, build the CLI and put it on this shell's path. Check a module, run one call, then run its inline assertions on the reference interpreter.
 
 ```sh
 cargo build --locked -p pristine
-tools/setup-lune.sh
-sample=crates/pristine/tests/fixtures/debit.pr
-target/debug/pristine check "$sample"
-target/debug/pristine run "$sample" debit 10 10
-target/debug/pristine test "$sample" --backend lune
-target/debug/pristine emit "$sample" -o debit.luau
+export PATH="$PWD/target/debug:$PATH"
+fixtures=crates/pristine/tests/fixtures
+pristine check "$fixtures/debit.pr"
+pristine run "$fixtures/debit.pr" debit 10 10
+pristine test "$fixtures/debit.pr"
 ```
 
-The example call prints `0`. The two inline assertions cover exact balance and a price one unit over. The emitted module exports `debit` and omits the inline tests. Its public functions expect inputs of the declared source types.
+The call prints `0` for an exact-balance purchase. Both tests pass, including the case where the price exceeds the balance by one. To prove the rule across the declared input range, use the [debit fixture with contracts](../crates/pristine/tests/fixtures/contracts/debit.pr). With Z3 installed, this command reports `V0000` for the postcondition under the two preconditions.
+
+```sh
+pristine verify "$fixtures/contracts/debit.pr"
+```
+
+### Find a working example
+
+| Task | Start here from the repository root |
+| --- | --- |
+| Check or build a Roblox place | Set `content=examples/content-contracts`. Run `pristine check "$content" --rojo "$content/content.project.json"` to check placement. Use `pristine build "$content" --rojo "$content/content.project.json" -o map.rbxlx` to write the linked place. [Rojo setup and realm bootstrap](#building-a-local-roblox-place) |
+| Declare map content | See how `scene lobby`, `asset pin` and `config radius` provide typed accessors. Looking up the scene requires `reads` and returns an option. [Source](../examples/content-contracts/src/lib.pr) · [Manifest and placement details](../examples/content-contracts/README.md) |
+| Update one durable key and review its schema | `pristine check examples/durable-purchase` validates the release baseline and migration fixtures. `pristine store-lock examples/durable-purchase` prints a candidate schema lock to stdout for review. [Durable purchase and release workflow](../examples/durable-purchase/README.md) |
+| Send and serve a typed request | Start with the shared request schema and client send, then bind the server authorizer and commit or durable transition. [Typed transport](#shared-remote-requests) · [Server bindings](#serving-a-remote-in-a-checked-place) |
+| Record optional gameplay analytics | The server game emits after a confirmed purchase, outside the retryable update. The adapter tests exercise retry and offline recording. [Optional package](../std/analytics/src/lib.pr) · [Runnable tests](../crates/pristine/tests/adapters.rs) |
+| Receive task messages | `pristine run "$fixtures/tasks/receiver_loop.pr" cycle` prints `121`. Follow the receiver through its loop and cleanup. [Source](../crates/pristine/tests/fixtures/tasks/receiver_loop.pr) · [Channels and oneshots](#channels-and-oneshots) |
+| Run a property with a reproducible seed | `pristine test "$fixtures/properties/pass.pr" --seed 42` runs an inline test and a property over generated values. [Property fixture](../crates/pristine/tests/fixtures/properties/pass.pr) |
+| Inspect exported guarantees | `pristine guarantees "$fixtures/contracts/debit.pr"` lists the ordinary export's clauses as advisory. Use `guarantee-diff` to compare snapshots or projects. [Report fields and comparison commands](#public-guarantee-summaries-and-version-comparisons) |
+| Mount keyed UI or profile a function | Build the [keyed UI project](../examples/keyed-ui/src/lib.pr) with `pristine build examples/keyed-ui --rojo examples/keyed-ui/scores.project.json -o scores.rbxlx`. Run the [profiling example](../examples/profile/scoreboard.pr) with `pristine test examples/profile/scoreboard.pr`. |
+
+### Module commands and runtimes
+
+The reference interpreter runs source calls and tests locally. Lune runs emitted Luau. A Rojo build links modules and the realm bootstrap into a place for Roblox. The checkout's setup scripts pin [Lune 0.11.2](../tools/setup-lune.sh) for Luau execution and [luau-analyze 0.720](../tools/setup-luau-analyze.sh) for integration tests that check generated code.
 
 | Command | Behavior |
 | --- | --- |
@@ -20,9 +41,11 @@ The example call prints `0`. The two inline assertions cover exact balance and a
 | `check INPUT [--json]` | Parse and type-check the module and its tests. The first diagnostic goes to stderr with a stable code and a half-open UTF-8 byte span. Lines and columns start at one. |
 | `emit INPUT [--copy-report] [-o OUTPUT] [--optimize 0\|1\|2]` | Write a typed Luau module to stdout or the specified path. Only public functions appear in the export table. |
 | `run INPUT FUNCTION [ARG ...] [--backend reference\|lune]` | Invoke a named function with arguments parsed according to its declared parameter types. Print its result using source constructor names. |
-| `test INPUT [--backend reference\|lune]` | Run the inline tests. A failed assertion or integer overflow exits unsuccessfully. |
+| `test INPUT [--seed U64] [--backend reference\|lune]` | Run inline tests and properties. A failed assertion or integer overflow exits unsuccessfully. |
 
 The default execution backend is `reference`. With `--backend lune`, both execution commands accept `--optimize 0`, `1` or `2` for testing. Ordinary emission omits optimization and native directives. The CLI uses `PRISTINE_LUNE` when set, then the checkout's `tools/.bin/lune`, then `lune` on PATH.
+
+Run `pristine test examples/profile/scoreboard.pr` on either backend to exercise a named MicroProfiler scope. A linked build calls Roblox's marker hooks when available. Standalone Luau modules expose `module["$profileCalls"](label)` and the ordered `module["$profileEvents"]` trace for host tests. Each event is a pair containing `"begin"` or `"end"` and the label. The Rust reference module exposes `profile_calls(label)` and `take_profile_events()`.
 
 ## Package projects
 
@@ -66,7 +89,7 @@ Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a
 
 An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.
 
-Use `in no_yield` or `in frame` after the effects to publish a stronger context guarantee. An ordinary effectful signature defaults to `serial`. Pure signatures and signatures with only `fails` default to `frame`. Both restricted contexts exclude `yields` and `awaits`. A frame function can call other frame functions. The current source subset rejects recursion and has no loop syntax.
+Use `in no_yield` or `in frame` after the effects to publish a stronger context guarantee. An ordinary effectful signature defaults to `serial`. Pure signatures and signatures with only `fails` default to `frame`. Both restricted contexts exclude `yields` and `awaits`. A frame function can call other frame functions. The checker rejects recursive calls. A receiver loop such as `for event in rx { ... }` may suspend while waiting for a message and requires a yielding context.
 
 Set `capabilities = ["reads", "datastore"]` under `[crate]` to bound the authority of each function and inline test. Imported calls charge the callee's transitive authority. For example, a pure wrapper that handles a failable call still requires the manifest capability `fails` when invoked. Importing the wrapper alone incurs no charge. An omitted capability list permits `fails` for compatibility with existing projects. Standalone source files have no manifest bound.
 
