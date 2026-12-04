@@ -37,7 +37,7 @@ impl Checker {
                 span,
                 match schema {
                     HostSchema::Decoder => "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
-                    HostSchema::Factory => "host factory requires scalar data, native geometry or color, plain records, dense arrays or scalar-keyed maps",
+                    HostSchema::Factory => "host factory requires scalar data, native geometry or color, plain records, dense arrays or scalar-keyed maps; Option is supported only on record fields",
                     HostSchema::NativeResult => "native record result requires scalar data or plain records",
                 },
             )
@@ -63,7 +63,13 @@ impl Checker {
                     return Err(invalid());
                 }
                 for (_, field) in fields {
-                    self.check_host_schema(schema, *field, span, path, checked)?;
+                    // A missing record key represents None. It cannot represent
+                    // a missing array element or distinguish nested options.
+                    let ty = match (schema, Applied::of(*field, &self.applied)) {
+                        (HostSchema::Factory, Some(Applied::Option(inner))) => inner,
+                        _ => *field,
+                    };
+                    self.check_host_schema(schema, ty, span, path, checked)?;
                 }
             }
             Type::Applied(id) if schema != HostSchema::NativeResult => {

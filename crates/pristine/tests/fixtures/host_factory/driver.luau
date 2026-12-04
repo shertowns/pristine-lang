@@ -17,8 +17,18 @@ local function plain(value, keys)
 end
 
 local function original(config)
-    plain(config, {"engine", "backup", "catalog", "tubes", "slots", "enabled"})
-    for _, engine in {config.engine, config.backup} do
+    plain(config, {"engine", "backup", "catalog", "tubes", "slots", "enabled", "schedule", "automatic", "spare"})
+    assert(config.automatic == false)
+    plain(config.schedule, {1, 2, 3})
+    for _, i in {1, 3} do
+        local row = config.schedule[i]
+        plain(row, {"kind", "coins"})
+        assert(row.kind == "coins" and row.coins == 0)
+    end
+    local tokens = config.schedule[2]
+    plain(tokens, {"kind", "tokens"})
+    assert(tokens.kind == "tokens" and tokens.tokens == 3)
+    for _, engine in {config.engine, config.backup, config.spare} do
         plain(engine, {"governor", "gears"})
         plain(engine.governor, {"maxRPM"})
         plain(engine.gears, {1, 2})
@@ -42,6 +52,16 @@ end
 local edited = api.newConfig()
 local before = api.newConfig()
 original(edited)
+local first = edited.schedule[1]
+first.kind = "tokens"
+first.coins = nil
+first.tokens = 9
+plain(first, {"kind", "tokens"})
+assert(first.tokens == 9 and edited.schedule[3].kind == "coins" and edited.schedule[3].coins == 0)
+table.remove(edited.schedule, 2)
+assert(#edited.schedule == 2)
+edited.spare.gears[1] = 8
+assert(edited.spare.gears[1] == 8 and edited.engine.gears[1] == 2)
 edited.catalog.standard.speed = 120
 assert(edited.catalog.standard.speed == 120 and edited.tubes[1].speed == 80)
 edited.catalog.standard = nil

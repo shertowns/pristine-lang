@@ -60,6 +60,10 @@ fn factory_rejects_unsupported_shapes_producers_and_name_collisions() {
     let ordinary = "fn defaults() -> int { 1 }";
     for (control, export, code) in [
         ("record Tree { children: Array<Tree> } fn defaults() -> Tree { Tree { children: [] } }", "newConfig", "E0240"),
+        ("record Node { child: Option<Node> } fn defaults() -> Node { Node { child: None } }", "newConfig", "E0240"),
+        ("record Row { count: Option<Option<int>> } fn defaults() -> Row { Row { count: None } }", "newConfig", "E0240"),
+        ("fn defaults() -> Option<int> { Some(1) }", "newConfig", "E0240"),
+        ("fn defaults() -> Map<string, Option<int>> { Map() }", "newConfig", "E0240"),
         ("opaque record Secret {} fn defaults() -> Array<Secret> { [] }", "newConfig", "E0240"),
         ("resource Token { deinit {} } resource record Kit { token: Token } fn defaults() -> Kit { let token = Token.new(); Kit { token } }", "newConfig", "E0240"),
         ("fn defaults() -> Map<(int,int),int> { Map() }", "newConfig", "E0240"),

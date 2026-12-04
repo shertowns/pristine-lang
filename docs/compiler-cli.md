@@ -836,6 +836,21 @@ Records use their source field names. Arrays use one-based indices. Maps support
 
 The producer must be a pure nongeneric source function with no parameters. Pristine callers use the typed producer. Luau callers use the factory exported by the standalone module or linked root. Calling the factory again produces an independent catalog. Public record constants continue to export frozen defaults.
 
+A record field of type `Option<T>` lets a writable row omit a key. For example, one schedule can contain both coin days and token days.
+
+```pristine
+record Reward { kind: string, coins: Option<int>, tokens: Option<int> }
+fn rewardDays() -> Array<Reward> {
+    [
+        Reward { kind: "coins", coins: Some(5), tokens: None },
+        Reward { kind: "tokens", coins: None, tokens: Some(1) }
+    ]
+}
+pub factory newSchedule = rewardDays;
+```
+
+`api.newSchedule()` returns `{{kind="coins", coins=5}, {kind="tokens", tokens=1}}`. Each call creates a fresh array and fresh rows. `None` omits the field, and `Some(value)` materializes its payload, including `false`, zero, and mutable copies of nested tables. The producer chooses which fields go with each `kind`. Optional fields accept one option layer around any supported required field type. Factory roots, array elements, and map values must have a required type.
+
 ### Decoding ordinary Luau data
 
 Declare a public host decoder in the root module to import saved data or other ordinary Luau values. The exported function returns a typed snapshot on success and `nil` for malformed input.

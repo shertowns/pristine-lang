@@ -40,7 +40,13 @@ fn materialize(module: &Module, ty: Type, value: &str, shapes: &mut Vec<Type>, o
             body.push_str("    return {\n");
             for (name, field_ty) in fields {
                 let field = &name.text;
-                let item = materialize(module, *field_ty, &format!("v.f_{field}"), shapes, out);
+                let source = format!("v.f_{field}");
+                let item = if let Some(Applied::Option(inner)) = Applied::of(*field_ty, &module.applied) {
+                    let present = materialize(module, inner, &source, shapes, out);
+                    format!("if {source} == nil then nil else {present}")
+                } else {
+                    materialize(module, *field_ty, &source, shapes, out)
+                };
                 writeln!(body, "        [\"{field}\"] = {item},").unwrap();
             }
             body.push_str("    }\n");

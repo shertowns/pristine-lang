@@ -1,13 +1,17 @@
 record Governor { maxRPM: int }
 record EngineSettings { governor: Governor, gears: Array<int> }
 record Torpedo { speed: number, offset: Vector3, mount: CFrame, tint: Color3 }
+record Reward { kind: string, coins: Option<int>, tokens: Option<int> }
 record Config {
     engine: EngineSettings,
     backup: EngineSettings,
     tubes: Array<Torpedo>,
     catalog: Map<string, Torpedo>,
     slots: Map<int, string>,
-    enabled: Map<bool, bool>
+    enabled: Map<bool, bool>,
+    schedule: Array<Reward>,
+    automatic: Option<bool>,
+    spare: Option<EngineSettings>
 }
 
 pub const STOCK: Governor = Governor { maxRPM: 4000 };
@@ -27,9 +31,12 @@ fn defaults() -> Config {
     var enabled: Map<bool, bool> = Map();
     enabled.set(false, false);
     let engine = EngineSettings { governor: STOCK, gears: [2, 4] };
+    let coins = Reward { kind: "coins", coins: Some(0), tokens: None };
+    let tokens = Reward { kind: "tokens", coins: None, tokens: Some(3) };
     Config {
         engine: engine, backup: engine, tubes: [torpedo, torpedo],
-        catalog: catalog, slots: slots, enabled: enabled
+        catalog: catalog, slots: slots, enabled: enabled,
+        schedule: [coins, tokens, coins], automatic: Some(false), spare: Some(engine)
     }
 }
 
