@@ -18,14 +18,14 @@ pub struct Report {
     pub normal_return_assumptions: Vec<ReturnAssumption>,
 }
 
-fn report(module: &Module, f: &Function) -> Report {
+fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report {
     let name = f.source.as_ref().map_or(f.name.text.as_str(), |s| {
         &s.text[f.name.span.start..f.name.span.end]
     });
     let mut attached = Vec::new();
     let mut model = Vec::new();
     let mut normal_return_assumptions = Vec::new();
-    let (status, code, span, mut message) = match declared(module, f) {
+    let (status, code, span, mut message) = match cache::declared(cache, module, f) {
         Outcome::Proved => (
             "proved",
             "V0000",
@@ -116,10 +116,11 @@ fn report(module: &Module, f: &Function) -> Report {
 
 impl Module {
     pub fn verify_contracts(&self) -> Vec<Report> {
+        let cache = std::cell::OnceCell::new();
         self.functions
             .iter()
             .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty())
-            .map(|f| report(self, f))
+            .map(|f| report(self, f, cache.get_or_init(|| cache::Cache::open(self)).as_ref()))
             .collect()
     }
 
@@ -142,8 +143,9 @@ impl Module {
         for f in &mut self.functions[offset..] {
             f.checked_entry = true;
         }
+        let cache = cache::Cache::open(self);
         for f in &self.functions[offset..] {
-            let r = report(self, f);
+            let r = report(self, f, cache.as_ref());
             if r.status != "proved" {
                 return Err(Box::new(r));
             }

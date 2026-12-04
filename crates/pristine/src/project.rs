@@ -158,6 +158,10 @@ impl Build<'_> {
         self.declaration_ranges
             .insert(directory.to_owned(), first..self.output.declarations.len());
         self.output.tests.extend(module.tests);
+        // Hash exactly the source snapshot and resolved imports used by this build,
+        // including packages that export only types.
+        self.output.proof_inputs.add(format!("{package:?}").as_bytes());
+        self.output.proof_inputs.add(source.text.as_bytes());
         if package.verify {
             self.output.verify_package(offset).map_err(InputError::Verification)?;
         }
@@ -198,6 +202,8 @@ pub(crate) fn compile_graph(
             ..Default::default()
         },
     };
+    build.output.proof_inputs.add(b"project");
+    build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     build.package(&graph.root)?;
     Ok((build.output, build.declaration_ranges))
 }

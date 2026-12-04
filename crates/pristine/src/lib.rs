@@ -353,6 +353,7 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    proof_inputs: verify::cache::Inputs,
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
     native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
@@ -395,6 +396,8 @@ pub fn compile(source: &str) -> Result<Module> {
         None,
         packages::Realm::Shared,
     )?;
+    module.proof_inputs.add(b"standalone");
+    module.proof_inputs.add(source.as_bytes());
     Ok(module)
 }
 pub use emit::EmitTarget;

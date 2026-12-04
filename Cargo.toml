@@ -1,3 +1,7 @@
 [workspace]
 members = ["crates/pristine", "crates/pristine-packages"]
 resolver = "2"
+
+# Proof-cache lookups fingerprint the compiler and solver executables.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod accounts;
+pub(crate) mod cache;
 mod aggregate;
 mod float;
 mod report;

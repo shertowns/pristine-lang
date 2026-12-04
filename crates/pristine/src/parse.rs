@@ -1068,6 +1068,7 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            proof_inputs: Default::default(),
             proof_assumptions: Default::default(),
             native_modules: Default::default(),
             player_handlers: Default::default(),

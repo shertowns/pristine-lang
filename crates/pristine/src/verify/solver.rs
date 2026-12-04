@@ -1,11 +1,34 @@
 use super::*;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+pub(super) fn executable() -> PathBuf {
+    let name = format!("z3{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|p| p.join(&name))
+                .find(|p| p.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+pub(super) fn timeout_ms() -> Check<u32> {
+    match std::env::var_os("PRISTINE_Z3_TIMEOUT_MS") {
+        None => Ok(3000),
+        Some(ms) => ms
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| unknown("invalid PRISTINE_Z3_TIMEOUT_MS")),
+    }
+}
+
 fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
-    let executable = "z3";
+    let timeout = timeout_ms()?;
     // Z3's process-wide deadline also bounds parsing and model generation.
-    let mut child = Command::new(executable)
+    let mut child = Command::new(executable())
         .args(["-in", "-smt2", "-T:5"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -14,7 +37,7 @@ fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
         .map_err(|e| unknown(format!("starting Z3: {e}")))?;
     let written = write!(
         child.stdin.take().unwrap(),
-        "(set-option :timeout 3000)\n{script}(assert {assertion})\n(check-sat)\n{commands}\n"
+        "(set-option :timeout {timeout})\n{script}(assert {assertion})\n(check-sat)\n{commands}\n"
     );
     let output = child
         .wait_with_output()
