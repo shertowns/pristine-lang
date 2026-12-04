@@ -504,6 +504,24 @@ The game owns library loading, version selection and the behavior of the supplie
 
 A reviewed server adapter can also acquire host closures for one session. The ability example snapshots two numeric callbacks behind a sealed handle, revokes both when the lease closes, and detects attempted yields during synchronous reentry. [AbilityContext integration](../examples/ability-context/README.md)
 
+#### Returning one observation from a native call
+
+Use a record result when several host reads belong to one nonyielding call.
+
+```pristine
+record Observation { hp: number, floor: number }
+native fn observe() -> Observation uses writes;
+
+pub fn margin() -> number uses writes {
+    let sample = observe()
+    sample.hp - sample.floor
+}
+```
+
+In a linked adapter, return an ordinary Luau table such as `{ hp = 12.5, floor = 3 }`. Pristine calls the adapter once, reads the required source-named fields, and copies them into a frozen typed record before the caller resumes. Extra keys are ignored. A missing field, a metatable, or an invalid value such as an infinite `hp` raises `invalid native result`. The reviewed adapter is responsible for taking both readings without yielding. The example uses the injected library’s `writes` capability.
+
+Result fields can be booleans, strings, bytes, finite numeric types, or nested plain records. The record schema must be nonrecursive. For standalone modules, declare `pub decoder decodeObservation: Observation;` and call it from the host with the sampled table. It returns a typed snapshot on success or `nil` for malformed data. [Linked observation test](../crates/pristine/tests/fixtures/adapters/observation.pr) · [Host decoder syntax](#decoding-ordinary-luau-data)
+
 ### Source-owned tasks
 
 A function with an omitted return type returns unit. A local owner created by

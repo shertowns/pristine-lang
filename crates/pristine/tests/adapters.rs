@@ -430,3 +430,44 @@ fn catalog_packages_allow_external_paths_and_reject_host_injection() {
     fs::write(root.join("native-review.json"), review.to_string()).unwrap();
     reject(&root, "only catalog externs");
 }
+
+fn reviewed_sensor(root: &Path, source: &str) {
+    let body = "return {observe=function(host: any) return host.observe() end, accepted=function(host: any) host.accepted() end}";
+    package(root, "observations", "server", "'writes'", "", source);
+    fs::write(root.join("sensor.luau"), body).unwrap();
+    let review = json!({".":{
+        "interface_sha256":digest(source),
+        "host_library":{"name":"Sensor","realm":"server","capability":"writes"},
+        "modules":[{"path":"sensor.luau","sha256":digest(body),"imports":{},"init_authority":[]}]
+    }});
+    fs::write(root.join("native-review.json"), review.to_string()).unwrap();
+}
+
+#[test]
+fn reviewed_server_native_copies_plain_record_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    reviewed_sensor(root, include_str!("fixtures/adapters/observation.pr"));
+    let place = json!({"name":"observations","tree":{"$className":"DataModel",
+        "ServerScriptService":{"Bootstrap":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},
+        "ServerStorage":{"Observations":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module observations"}}}
+    }});
+    fs::write(root.join("place.project.json"), place.to_string()).unwrap();
+    build_run(root, include_str!("fixtures/adapters/observation.luau"), "place.rbxlx");
+}
+
+#[test]
+fn reviewed_native_record_results_exclude_unsupported_shapes_and_signatures() {
+    let dir = tempfile::tempdir().unwrap();
+    for (signature, reason) in [
+        ("opaque record Secret {} native fn observe() -> Secret uses writes;", "native record result"),
+        ("opaque record Secret {} record View { secret: Secret } native fn observe() -> View uses writes;", "native record result"),
+        ("record View { hp: atom<number> } native fn observe() -> View uses writes;", "native record result"),
+        ("record View { hps: Array<number> } native fn observe() -> View uses writes;", "native record result"),
+        ("record View { hp: number } native fn observe(view: View) uses writes;", "unsupported native signature"),
+        ("record View { hp: number } native fn observe() -> View uses writes, yields;", "unsupported native signature"),
+    ] {
+        reviewed_sensor(dir.path(), signature);
+        reject(dir.path(), reason);
+    }
+}

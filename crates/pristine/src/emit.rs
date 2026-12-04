@@ -1789,6 +1789,7 @@ impl Module {
             check_sites: report.then(Vec::new),
             ..Default::default()
         };
+        let mut decoder_shapes = Vec::new();
         emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
@@ -1844,7 +1845,12 @@ impl Module {
             }
             emitter.proofs = release_checks::Proofs::for_body(f);
             let mut body = if f.native {
-                native::body(f, &self.applied, emitter.guard(f.result, "value"),
+                let record_decoder = if !f.native_client && matches!(f.result, Type::Nominal(_)) {
+                    Some(decoder::emit_type(f.result, None, self, &mut emitter, &mut decoder_shapes, &mut out))
+                } else {
+                    None
+                };
+                native::body(f, &self.applied, emitter.guard(f.result, "value"), record_decoder,
                     native_module.is_some_and(|n| n.host_library.is_some()))
             } else { emitter.block(&f.body, "    ") };
             if !f.native && f.result == Type::Unit && f.body.value.is_none() {
@@ -1982,7 +1988,7 @@ impl Module {
                 {
                     out.push_str("functions.f_start()\n");
                 }
-                let decoders = decoder::emit(self, &mut emitter, &mut out);
+                let decoders = decoder::emit_exports(self, &mut emitter, &mut decoder_shapes, &mut out);
                 let factories = factory::emit(self, &mut out);
                 out.push_str("return {\n");
                 for constant in self.constants.iter().filter(|c| c.public) {

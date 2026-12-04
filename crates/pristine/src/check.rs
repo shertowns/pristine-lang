@@ -297,7 +297,14 @@ impl Checker {
             self.acquires = f.result == Type::Owner(OwnerKind::Connection);
             return native::client::check(f, &self.applied, &self.declarations, self.first_local_declaration);
         }
-        if f.native { return native::check_signature(f, &self.applied,&self.declarations); }
+        if f.native {
+            return native::check_signature(f, &self.applied, &self.declarations, || {
+                self.check_host_schema(
+                    decoder::HostSchema::NativeResult, f.result, f.name.span,
+                    &mut Vec::new(), &mut Vec::new(),
+                )
+            });
+        }
         self.bound = f.bound;
         if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
             return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));

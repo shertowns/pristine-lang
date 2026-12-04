@@ -2,12 +2,12 @@ use super::*;
 
 /// Each supported shape has one decoder. Nil denotes rejection, so false and
 /// zero are ordinary successful values. The checker rejects recursive decoder schemas.
-pub(super) fn emit(module: &Module, emitter: &mut Emitter<'_>, out: &mut String) -> String {
-    if module.decoders.is_empty() {
-        return String::new();
-    }
-    out.push_str("local host_decode: {(any) -> any} = {}\n");
-    let mut shapes = Vec::new();
+pub(super) fn emit_exports(
+    module: &Module,
+    emitter: &mut Emitter<'_>,
+    shapes: &mut Vec<(Type, u32)>,
+    out: &mut String,
+) -> String {
     let mut exports = String::new();
     for decoder in &module.decoders {
         let id = emit_type(
@@ -18,7 +18,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter<'_>, out: &mut String)
             }),
             module,
             emitter,
-            &mut shapes,
+            shapes,
             out,
         );
         writeln!(
@@ -31,7 +31,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter<'_>, out: &mut String)
     exports
 }
 
-fn emit_type(
+pub(super) fn emit_type(
     ty: Type,
     max_entries: Option<u32>,
     module: &Module,
@@ -42,6 +42,9 @@ fn emit_type(
     let max_entries = max_entries.unwrap_or(DEFAULT_DECODER_MAP_ENTRIES);
     if let Some(i) = shapes.iter().position(|t| *t == (ty, max_entries)) {
         return i + 1;
+    }
+    if shapes.is_empty() {
+        out.push_str("local host_decode: {(any) -> any} = {}\n");
     }
     let id = shapes.len() + 1;
     shapes.push((ty, max_entries));

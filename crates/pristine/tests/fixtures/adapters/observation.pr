@@ -1,0 +1,16 @@
+record Status { grounded: bool, label: string }
+record Observation { hp: number, floor: int, status: Status }
+
+native fn observe() -> Observation uses writes;
+native fn accepted() uses writes;
+
+pub fn capture() -> Observation uses writes {
+    let observation = observe()
+    accepted()
+    observation
+}
+
+pub fn hp(o: Observation) -> number { o.hp }
+pub fn floor_number(o: Observation) -> int { o.floor }
+pub fn grounded(o: Observation) -> bool { o.status.grounded }
+pub fn label(o: Observation) -> string { o.status.label }

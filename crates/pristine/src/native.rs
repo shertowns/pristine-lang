@@ -80,6 +80,7 @@ pub(super) fn check_signature(
     f: &Function,
     types: &[Applied],
     declarations: &std::collections::HashMap<usize, Declaration>,
+    check_record_result: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let input = |t: Type| scalar(t) || matches!(t,Type::Nominal(id) if declarations[&id].opaque);
     let bad = || error("E0240", f.name.span, "unsupported native signature");
@@ -163,6 +164,11 @@ pub(super) fn check_signature(
         {
             return Err(bad());
         }
+    }
+    if matches!(f.result, Type::Nominal(_))
+        && !f.native_wait && !f.effects.invocation.contains(&Effect::Yields)
+    {
+        return check_record_result();
     }
     if f.result != Type::Unit
         && !scalar(f.result)
@@ -355,7 +361,7 @@ pub(super) fn review(
     })
 }
 
-pub(super) fn body(f: &Function, types: &[Applied], guard: String, injected: bool) -> String {
+pub(super) fn body(f: &Function, types: &[Applied], guard: String, record_decoder: Option<usize>, injected: bool) -> String {
     if f.native_client { return client::body(f,types); }
     let mut prelude = String::new();
     let mut args = f
@@ -444,6 +450,8 @@ pub(super) fn body(f: &Function, types: &[Applied], guard: String, injected: boo
     };
     if f.result == Type::Unit {
         format!("{prelude}    {call}\n    return true\n")
+    } else if let Some(id) = record_decoder {
+        format!("{prelude}    local raw = {call}\n    local value = host_decode[{id}](raw)\n    assert(value ~= nil, 'invalid native result')\n    return value\n")
     } else {
         format!("{prelude}    local value = {call}\n    assert({guard}, 'invalid native result')\n    return value\n")
     }

@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum HostSchema {
     Decoder,
     Factory,
+    NativeResult,
 }
 
 impl Checker {
@@ -25,6 +26,7 @@ impl Checker {
                 match schema {
                     HostSchema::Decoder => "host decoder requires a nonrecursive data schema",
                     HostSchema::Factory => "host factory requires a nonrecursive data schema",
+                    HostSchema::NativeResult => "native record result requires a nonrecursive data schema",
                 },
             ));
         }
@@ -36,6 +38,7 @@ impl Checker {
                 match schema {
                     HostSchema::Decoder => "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
                     HostSchema::Factory => "host factory requires scalar data, native geometry or color, plain records, dense arrays or scalar-keyed maps",
+                    HostSchema::NativeResult => "native record result requires scalar data or plain records",
                 },
             )
         };
@@ -63,7 +66,7 @@ impl Checker {
                     self.check_host_schema(schema, *field, span, path, checked)?;
                 }
             }
-            Type::Applied(id) => {
+            Type::Applied(id) if schema != HostSchema::NativeResult => {
                 let item = match self.applied[id] {
                     Applied::Array(item) | Applied::Map(Type::String | Type::Bytes, item) => item,
                     Applied::Map(Type::Int | Type::I32 | Type::U32 | Type::Bool, item)
