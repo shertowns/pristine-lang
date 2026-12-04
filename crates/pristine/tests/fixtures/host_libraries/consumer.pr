@@ -1,0 +1,9 @@
+use adapter::mark;
+resource View { deinit uses writes { mark("dispose"); } }
+fn init(app: AppScope) uses writes {
+    let view = View.new()
+    app.own(view)
+    mark("root");
+}
+pub fn start() uses writes { mark("start"); }
+pub fn advance() -> int uses writes in no_yield { mark("advance") }

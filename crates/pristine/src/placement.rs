@@ -41,7 +41,7 @@ impl<'a> Part<'a> {
         matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
     }
 
-    pub fn write_prelude(&self, code: &mut String, analytics: bool) {
+    pub fn write_prelude(&self, code: &mut String, analytics: bool, bound_startup: bool) {
         if self.root {
             code.push_str(include_str!("nominal_state.luau"));
             code.push_str(include_str!("maps_state.luau"));
@@ -61,7 +61,14 @@ impl<'a> Part<'a> {
                 writeln!(code, "local instrument = blockedWaitDiagnostic({ms} / 1000, task.delay, task.cancel, warn)").unwrap();
                 instrument = "instrument";
             }
-            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument})").unwrap();
+            let register_abort = if bound_startup {
+                code.push_str("local abortStartup: () -> () = function() end\n");
+                "function(abort) abortStartup = abort end"
+            } else {
+                "nil"
+            };
+            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, {register_abort})").unwrap();
+            if bound_startup { code.push_str("return realm_runtime.startBound(function(): any\n"); }
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values}\n");
             if self.realm == Realm::Server {
                 if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }

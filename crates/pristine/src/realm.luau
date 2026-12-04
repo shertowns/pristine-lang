@@ -7,7 +7,8 @@ type Report = (Panic) -> ()
 -- own takes the disposer with its resource captured. Only the bootstrap has
 -- the root owner. The client supplies no native shutdown registrar.
 local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step) -> ())?, report: Report,
-    instrument: ((submit: (any) -> any, handler: () -> number?) -> (any) -> any)?)
+    instrument: ((submit: (any) -> any, handler: () -> number?) -> (any) -> any)?,
+    registerAbort: ((Step) -> ())?)
     local root = runtime.newScope(enqueue)
     local spawner = root.spawner()
     local completions: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
@@ -85,6 +86,14 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
         if not ok then report(fault) end
     end
 
+    if registerAbort then
+        registerAbort(function()
+            if sealed then return end -- ordinary shutdown already owns the drain
+            sealed = true
+            table.clear(handlers)
+            closeRoot()
+        end)
+    end
     if bindNative then bindNative(shutdown) end
     return table.freeze({
         app = app,
@@ -109,4 +118,12 @@ local function formatPanic(first: Panic): string
     return table.concat(lines, "\n")
 end
 
-return {new = newRealm, formatPanic = formatPanic}
+local function startBound(start: () -> any, abort: Step, runtime: any): any
+    local ok, result = xpcall(start, runtime.capture)
+    if ok then return result end
+    local released, fault = xpcall(function() abort(); return true end, runtime.capture)
+    if not released then table.insert(result.attached, fault) end
+    error(formatPanic(result), 0)
+end
+
+return {new = newRealm, formatPanic = formatPanic, startBound = startBound}

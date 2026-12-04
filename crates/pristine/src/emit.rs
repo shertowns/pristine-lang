@@ -1405,12 +1405,43 @@ impl Module {
         }
         out.push_str("--!strict\n");
         let client_catalog = self.native_modules.values().any(|n| n.client_catalog);
-        if self.native_modules.values().any(|n| !n.client_catalog) {
-            let part = part.ok_or_else(|| error("E0240", Span {start:0,end:0}, "native module requires a linked build"))?;
-            if let Some(native) = self.native_modules.get(&part.source).filter(|n| !n.client_catalog) { out.push_str(&native.code); }
+        if self.native_modules.values().any(|n| !n.client_catalog) && part.is_none() {
+            return Err(error("E0240", Span {start:0,end:0}, "native module requires a linked build"));
+        }
+        let native_module = part.and_then(|p| self.native_modules.get(&p.source))
+            .filter(|n| !n.client_catalog);
+        let host_inputs: std::collections::BTreeSet<_> = self.native_modules.values()
+            .filter_map(|n| n.host_library.as_ref().map(|lib| lib.name.as_str())).collect();
+        let bind_root = !host_inputs.is_empty() && part.is_some_and(|p| p.root);
+        let defer_native = !host_inputs.is_empty() && native_module.is_some();
+        if let Some(native) = native_module {
+            // The compiled adapter must have no lexical access to the injected
+            // objects, realm state or engine host, even during initialization.
+            if defer_native {
+                out.push_str("local function loadReviewedNative()\n");
+                out.push_str(&native.code);
+                out.push_str("return native_api, native_values\nend\n");
+            } else {
+                out.push_str(&native.code);
+            }
+        }
+        if bind_root {
+            out.push_str(include_str!("native/bind_host.luau"));
+            out.push_str("return hostModule({");
+            for name in host_inputs {
+                write!(out, "[{}]=true,", strings::luau_literal(name)).unwrap();
+            }
+            out.push_str("}, function(host_libraries: {[string]: any}): any\n");
         }
         if let Some(part) = part {
-            part.write_prelude(&mut out, self.has_analytics);
+            part.write_prelude(&mut out, self.has_analytics, bind_root);
+            if bind_root { out.push_str("state.hostLibraries = host_libraries\n"); }
+            if defer_native {
+                out.push_str("local native_api, native_values = loadReviewedNative()\n");
+            }
+            if let Some(lib) = native_module.and_then(|n| n.host_library.as_ref()) {
+                writeln!(out, "local injected_library: any = state.hostLibraries[{}]", strings::luau_literal(&lib.name)).unwrap();
+            }
             if self.has_ui && part.root {
                 out.push_str(include_str!("ui_roblox.luau"));
                 out.push_str(include_str!("ui.luau"));
@@ -1705,7 +1736,10 @@ impl Module {
                 }
             }
             emitter.proofs = release_checks::Proofs::for_body(f);
-            let mut body = if f.native { native::body(f,&self.applied,emitter.guard(f.result, "value")) } else { emitter.block(&f.body, "    ") };
+            let mut body = if f.native {
+                native::body(f, &self.applied, emitter.guard(f.result, "value"),
+                    native_module.is_some_and(|n| n.host_library.is_some()))
+            } else { emitter.block(&f.body, "    ") };
             if !f.native && f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
             }
@@ -1855,7 +1889,7 @@ impl Module {
                 if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
-                    if part.is_some_and(|p| self.native_modules.get(&p.source).is_some_and(|n| !n.client_catalog)) {
+                    if native_module.is_some_and(|n| n.host_library.is_none()) {
                         out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
                     }
                 }
@@ -1975,6 +2009,7 @@ impl Module {
         if task_entry {
             out.push_str("end)\n");
         }
+        if bind_root { out.push_str("end, abortStartup, task_runtime)\nend)\n"); }
         if emitter.snapshots {
             out.insert_str(mutation_offset, include_str!("snapshot.luau"));
         }

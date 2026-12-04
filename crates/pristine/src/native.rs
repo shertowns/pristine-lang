@@ -13,7 +13,42 @@ struct Review {
     interface_sha256: String,
     modules: Vec<ReviewedModule>,
     net_modules_sha256: Option<String>,
+    host_library: Option<HostLibrary>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HostLibrary {
+    pub name: String,
+    pub realm: packages::Realm,
+    pub capability: String,
+}
+
+impl HostLibrary {
+    fn check(&self, realm: packages::Realm, functions: &[Function]) -> std::result::Result<(), String> {
+        if !matches!(realm, packages::Realm::Server | packages::Realm::Client)
+            || self.realm != realm
+        {
+            return Err("host library requires a matching server or client realm".into());
+        }
+        let mut bytes = self.name.bytes();
+        if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err("invalid host library name".into());
+        }
+        let cap = Effect::capability(&self.capability)
+            .filter(|e| matches!(e, Effect::Reads | Effect::Writes | Effect::Io(_)))
+            .ok_or("invalid host library capability")?;
+        for f in functions.iter().filter(|f| f.native) {
+            if !f.effects.invocation.contains(&cap) || !f.effects.authority.contains(&cap) {
+                return Err(format!("native operation '{}' requires host library capability '{cap}' in invocation and authority", f.name.text));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewedModule {
@@ -103,6 +138,20 @@ pub(super) fn check_signature(
             }
             continue;
         }
+        if let Some(callback) = Callable::of(*t, types) {
+            // Review admits callable parameters only for injected libraries. The
+            // extern charges their full bound even if the adapter retains them.
+            if callback.slot.is_some() || !callback.params.is_empty()
+                || !matches!(callback.result, Type::Bool | Type::Unit)
+                || callback.effects.context < Context::NoYield
+                || callback.effects.authority.iter().any(|e| matches!(e, Effect::Fails | Effect::Awaits))
+                || f.effects.check_call(&callback.effects).is_err()
+                || !callback.effects.authority.is_subset(&f.effects.authority)
+            {
+                return Err(error("E0240", n.span, "invalid native callback signature or effect bound"));
+            }
+            continue;
+        }
         if *t == Type::Realm(RealmType::Panic) || input(*t) || matches!(Applied::of(*t,types),Some(Applied::Option(t)) if scalar(t)) {
             continue;
         }
@@ -130,6 +179,7 @@ pub(super) fn check_signature(
 
 pub(super) struct Reviewed {
     pub client_catalog: bool,
+    pub host_library: Option<HostLibrary>,
     pub code: String,
     pub modules: BTreeMap<String,String>,
 }
@@ -140,33 +190,57 @@ pub(super) fn review(
     source: &SourceFile,
     realm: packages::Realm,
     functions: &[Function],
+    types: &[Applied],
 ) -> std::result::Result<Reviewed, String> {
-    if functions.iter().any(|f| f.native_client) {
-        if realm != packages::Realm::Client || functions.iter().any(|f| f.native && !f.native_client) {
+    let catalog = functions.iter().any(|f| f.native_client);
+    let client_net = functions.iter().any(|f| f.native_net.is_some());
+    // Catalog externs use compiler-owned code and may be located outside the
+    // root. All source-reviewed modules require a root-relative review entry.
+    let key = directory.strip_prefix(root).ok().and_then(Path::to_str)
+        .map(|s| if s.is_empty() { "." } else { s });
+    if key.is_none() && !catalog {
+        return Err("native package must be inside root".into());
+    }
+    let review = if let Some(key) = key {
+        match std::fs::read(root.join("native-review.json")) {
+            Ok(bytes) => serde_json::from_slice::<BTreeMap<String, Review>>(&bytes)
+                .map_err(|e| e.to_string())?.remove(key),
+            Err(e) if catalog && e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("missing root native review: {e}")),
+        }
+    } else {
+        None
+    };
+    if catalog {
+        if realm != packages::Realm::Client || functions.iter().any(|f| f.native && !f.native_client)
+            || review.is_some_and(|r| r.host_library.is_some())
+        {
             return Err("native client bindings require a client package with only catalog externs".into());
         }
-        return Ok(Reviewed { client_catalog: true, code: include_str!("native/client.luau").into(), modules: BTreeMap::new() });
+        return Ok(Reviewed {
+            client_catalog: true,
+            host_library: None,
+            code: include_str!("native/client.luau").into(),
+            modules: BTreeMap::new(),
+        });
     }
-    let client_net = functions.iter().any(|f| f.native_net.is_some());
-    if client_net {
+    let review = review.ok_or("package has no root native review")?;
+    if let Some(lib) = &review.host_library {
+        if client_net || review.net_modules_sha256.is_some() {
+            return Err("host library cannot be combined with native net".into());
+        }
+        lib.check(realm, functions)?;
+    } else if client_net {
         if realm != packages::Realm::Client || functions.iter().any(|f| f.native && f.native_net.is_none()) {
             return Err("native net requires a client package with only reviewed net externs".into());
         }
     } else if realm != packages::Realm::Server {
         return Err("native module requires server realm".into());
+    } else if functions.iter().filter(|f| f.native).flat_map(|f| &f.params)
+        .any(|(_, ty)| Callable::of(*ty, types).is_some())
+    {
+        return Err("native callbacks require a reviewed host library".into());
     }
-    let manifest = std::fs::read(root.join("native-review.json"))
-        .map_err(|e| format!("missing root native review: {e}"))?;
-    let reviews: BTreeMap<String, Review> =
-        serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
-    let key = directory
-        .strip_prefix(root)
-        .map_err(|_| "native package must be inside root")?
-        .to_str()
-        .ok_or("invalid path")?;
-    let review = reviews
-        .get(if key.is_empty() { "." } else { key })
-        .ok_or("package has no root native review")?;
     if format!("{:x}", Sha256::digest(source.text.as_bytes())) != review.interface_sha256 {
         return Err("native interface digest mismatch".into());
     }
@@ -273,16 +347,34 @@ pub(super) fn review(
         index + 1
     ));
     code.push_str("local native_values: {[any]: any} = setmetatable({}, {__mode='k'}) :: any\n");
-    Ok(Reviewed { client_catalog: false, code, modules: review.modules.iter().map(|m|(m.path.clone(),m.sha256.clone())).collect() })
+    Ok(Reviewed {
+        client_catalog: false,
+        host_library: review.host_library,
+        code,
+        modules: review.modules.into_iter().map(|m| (m.path, m.sha256)).collect(),
+    })
 }
 
-pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
+pub(super) fn body(f: &Function, types: &[Applied], guard: String, injected: bool) -> String {
     if f.native_client { return client::body(f,types); }
+    let mut prelude = String::new();
     let mut args = f
         .params
         .iter()
         .map(|(n, t)| {
-            if *t == Type::Realm(RealmType::Panic) {format!("state.formatPanic(v_{})",n.text)} else if matches!(t, Type::Nominal(_)) {
+            if let (Type::Applied(id), Some(c)) = (t, Callable::of(*t, types)) {
+                let name = &n.text;
+                let bound = id + 1;
+                let result = if c.result == Type::Bool {
+                    "assert(type(result) == 'boolean', 'invalid native callback result'); return result"
+                } else {
+                    "assert(result == true, 'invalid native callback result')"
+                };
+                prelude.push_str(&format!("    local cb_{name} = callable_body(v_{name}, -{bound})\n"));
+                format!("function(...: any) assert(select('#', ...) == 0, 'invalid native callback arguments'); local result = cb_{name}(); {result} end")
+            } else if *t == Type::Realm(RealmType::Panic) {
+                format!("state.formatPanic(v_{})", n.text)
+            } else if matches!(t, Type::Nominal(_)) {
                 format!("assert(native_values[v_{}])", n.text)
             } else {
                 format!("v_{}", n.text)
@@ -320,6 +412,13 @@ pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
     if consume.is_some() {
         args[0] = "resource".into();
     }
+    if injected {
+        args.insert(0, "injected_library".into());
+        if acquire {
+            prelude.push_str("    local cancelled = task_state.cancelProbe()\n");
+            args.push("cancelled".into());
+        }
+    }
     let call = format!("native_api.{name}({})", args.join(", "));
     if let Some(tx) = out {
         let kind = sink(f.params.last().unwrap().1, types).unwrap().abi_tag();
@@ -329,7 +428,7 @@ pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
         } else {
             "local value = entry.value".into()
         };
-        return format!("    local entry = task_state.engine(function() return {call} end, function(v: any) if v then v.close() end end)\n    if entry == nil then {tx}.dispose(); return nil end\n    if entry.value == nil or entry.resource == nil then entry.close(); error('invalid native acquisition') end\n    {marshal}\n    if not ({guard}) then entry.close(); error('invalid native acquisition value') end\n    local item = {tx}.transfer({{take = function() return entry.close end}})\n    task_state.brandNative(item, {kind}, entry.resource)\n    local accepted = {tx}.send(item)\n    if not accepted then item.close(); return nil end\n    return value\n");
+        return format!("{prelude}    local entry = task_state.engine(function() return {call} end, function(v: any) if v then v.close() end end)\n    if entry == nil then {tx}.dispose(); return nil end\n    if entry.value == nil or entry.resource == nil then entry.close(); error('invalid native acquisition') end\n    {marshal}\n    if not ({guard}) then entry.close(); error('invalid native acquisition value') end\n    local item = {tx}.transfer({{take = function() return entry.close end}})\n    task_state.brandNative(item, {kind}, entry.resource)\n    local accepted = {tx}.send(item)\n    if not accepted then item.close(); return nil end\n    return value\n");
     }
     let call = if !f.native_wait && f.effects.invocation.contains(&Effect::Yields) {
         format!("task_state.engine(function() return {call} end, function() end)")
@@ -344,8 +443,8 @@ pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
         call
     };
     if f.result == Type::Unit {
-        format!("    {call}\n    return true\n")
+        format!("{prelude}    {call}\n    return true\n")
     } else {
-        format!("    local value = {call}\n    assert({guard}, 'invalid native result')\n    return value\n")
+        format!("{prelude}    local value = {call}\n    assert({guard}, 'invalid native result')\n    return value\n")
     }
 }

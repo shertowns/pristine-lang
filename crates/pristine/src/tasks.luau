@@ -68,7 +68,7 @@ local function cell<T>(enqueue: Enqueue): (() -> T, (T) -> ())
 	return read, publish
 end
 
-type ActiveTask = {checkpoint: Step, ctx: Context, mask: (boolean) -> boolean, onCancel: (Step?) -> ()}
+type ActiveTask = {checkpoint: Step, cancelled: () -> boolean, ctx: Context, mask: (boolean) -> boolean, onCancel: (Step?) -> ()}
 local active: {[thread]: ActiveTask} = {}
 
 -- A ready notification never transfers a payload. The receiver checks for
@@ -548,7 +548,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 		table.insert(children, cancel)
 		local thread = coroutine.create(function()
 			local owner = coroutine.running()
-			active[owner] = {checkpoint = checkpoint, ctx = ctx, onCancel = function(action)
+			active[owner] = {checkpoint = checkpoint, cancelled = function() return stopping and not cleaning end, ctx = ctx, onCancel = function(action)
 				if not cleaning then
 					interrupt = action
 					if stopping and action then action() end
@@ -901,6 +901,12 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		end,
 		engine = function<T>(call: () -> T, abandon: (T) -> ()): T
 			return engineCall(enqueue, call, abandon)
+		end,
+		cancelProbe = function(): () -> boolean
+			-- The library may poll on a different coroutine from its caller.
+			local current = active[coroutine.running()]
+			if current then return current.cancelled end
+			return function() return false end
 		end,
 	}
 end

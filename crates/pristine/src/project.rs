@@ -78,7 +78,7 @@ impl Build<'_> {
         )
         .map_err(located)?;
         if module.functions.iter().any(|f| f.native) {
-            let native = native::review(&self.graph.root, directory, &source, package.realm, &module.functions).map_err(InputError::Load)?;
+            let native = native::review(&self.graph.root, directory, &source, package.realm, &module.functions, &module.applied).map_err(InputError::Load)?;
             self.output.native_modules.insert(source.path.clone(), native);
             module.has_scopes = true;
         }

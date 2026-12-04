@@ -42,6 +42,7 @@ Build the current checkout for features added after the `0.1.0` binary, includin
 - [Language design](docs/language-design.md) — why snapshots preserve earlier values, how task cancellation interacts with engine calls, and which contracts the verifier can prove.
 - [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
 - [Live sync with Rojo](docs/compiler-cli.md#live-sync-into-an-existing-studio-place) — build the current source checkout and use `pristine emit-tree` to update linked scripts in an existing Studio place.
+- [Use an existing Luau library](docs/compiler-cli.md#using-an-initialized-luau-library) — bind a server or client library during game startup. The [ProfileStore example](examples/profile-store-interop/README.md) keeps the existing key, profile object and save layout.
 - [Acceptance tests](docs/acceptance-tests.md) — commands to reproduce the release checks or run a single case. The [formal model](formal/README.md) lists the Lean theorems and their assumptions.
 
 Install Lune 0.11.2 for `--backend lune`, Rojo 7 for place builds, or Z3 for contract verification. From a source checkout, [the Lune setup script](tools/setup-lune.sh) installs the pinned runner. The Roblox integration suite runs generated places under Lune with simulated services. Live Studio and production DataStore behavior need separate validation.

@@ -1,0 +1,5 @@
+native fn step(label: string, ready: fn() -> bool in no_yield) -> int uses writes in no_yield;
+
+fn ready() -> bool in no_yield { true }
+pub fn mark(label: string) -> int uses writes in no_yield { step(label, ready) }
+fn init(app: AppScope) uses writes { mark("dependency"); }

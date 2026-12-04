@@ -1,0 +1,12 @@
+{
+  "name": "ProfileStoreInterop",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "Bootstrap": { "$path": "slots/Bootstrap.server.luau" }
+    },
+    "ServerStorage": {
+      "Profiles": { "$path": "slots/Profiles.luau" }
+    }
+  }
+}

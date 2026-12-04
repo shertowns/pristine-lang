@@ -106,6 +106,10 @@ fn reviewed_client_native_requests_typed_send() {
     fs::write(root.join("check.luau"), CHECK).unwrap();
     let manifest = root.join("native-review.json");
     let original = review(NET, NATIVE);
+    let mut mixed = original.clone();
+    mixed["."]["host_library"] = json!({"name":"Wire","realm":"client","capability":"remotes"});
+    fs::write(&manifest, mixed.to_string()).unwrap();
+    reject(root, "host library cannot be combined with native net");
     fs::write(&manifest, original.to_string()).unwrap();
     let mut place: Value =
         serde_json::from_str(include_str!("fixtures/placement/custom.project.json")).unwrap();
@@ -344,4 +348,85 @@ assert(#api["$analyticsEvents"]() == 1)
             .output()
             .unwrap(),
     );
+}
+
+#[test]
+fn injected_native_checks_realm_effects_and_callback_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let dep = root.join("adapter");
+    let source = "native fn sample(cb: fn() -> bool uses reads in no_yield authority(writes), done: fn() in no_yield) -> bool uses reads in no_yield authority(writes);
+        pub fn probe(cb: fn() -> bool uses reads in no_yield authority(writes), done: fn() in no_yield) -> bool uses reads in no_yield { sample(cb, done) }";
+    let consumer = "use adapter::probe; fn yes() -> bool {true} fn done() {} pub fn entry() -> bool uses reads in no_yield {probe(yes, done)}";
+    let body = "return {sample=function(lib, cb, done) done(); return lib.read() and cb() end}";
+    let host = json!({"name":"Metrics_2","realm":"server","capability":"reads"});
+    let file = root.join("native-review.json");
+    let write = |src: &str, host: &Value| {
+        fs::write(dep.join("src/lib.pr"), src).unwrap();
+        let review = json!({"adapter":{"interface_sha256":digest(src),"host_library":host,
+            "modules":[{"path":"adapter/read.luau","sha256":digest(body),"imports":{},"init_authority":[]}]}});
+        fs::write(&file, review.to_string()).unwrap();
+    };
+    for realm in ["server", "client"] {
+        package(root, "consumer", realm, "'reads','writes'", "[dependencies]\nadapter={path='adapter'}", consumer);
+        package(&dep, "adapter", realm, "'reads','writes'", "", source);
+        fs::write(dep.join("read.luau"), body).unwrap();
+        let mut host = host.clone();
+        host["realm"] = realm.into();
+        write(source, &host);
+        success(cli(root, &["check", "."]));
+    }
+    package(root, "consumer", "server", "'reads'", "[dependencies]\nadapter={path='adapter'}", consumer);
+    package(&dep, "adapter", "server", "'reads','writes'", "", source);
+    write(source, &host);
+    reject(root, "lacks capability 'writes'");
+    for (before, after) in [
+        ("fn() -> bool", "fn(int) -> bool"),
+        ("fn() -> bool", "fn() -> int"),
+        ("authority(writes),", "authority(fails),"),
+        ("authority(writes),", "authority(awaits),"),
+        ("uses reads in no_yield authority(writes),", "uses reads in serial authority(writes),"),
+        ("-> bool uses reads in no_yield authority(writes);", "-> bool uses reads in no_yield;"),
+    ] {
+        write(&source.replacen(before, after, 1), &host);
+        reject(root, "invalid native callback");
+    }
+    write("native fn no_access() in no_yield authority(reads);", &host);
+    reject(root, "requires host library capability");
+    write(source, &Value::Null);
+    reject(root, "native callbacks require a reviewed host library");
+    for (field, value, reason) in [
+        ("realm", "shared", "matching server or client realm"),
+        ("realm", "client", "matching server or client realm"),
+        ("name", "9Store", "invalid host library name"),
+        ("name", "métrics", "invalid host library name"),
+        ("capability", "yields", "invalid host library capability"),
+    ] {
+        let mut changed = host.clone();
+        changed[field] = value.into();
+        write(source, &changed);
+        reject(root, reason);
+    }
+    write(source, &host);
+    let mut review: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    review["adapter"]["modules"][0]["init_authority"] = json!(["reads"]);
+    fs::write(&file, review.to_string()).unwrap();
+    reject(root, "effectful native initialization is unsupported");
+}
+
+
+#[test]
+fn catalog_packages_allow_external_paths_and_reject_host_injection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    let source = include_str!("../../../std/client/src/lib.pr");
+    package(&dir.path().join("catalog"), "catalog", "client", "'reads','writes'", "", source);
+    package(&root, "app", "client", "", "[dependencies]\ncatalog={path='../catalog'}", "");
+    success(cli(&root, &["check", "."]));
+
+    package(&root, "app", "client", "'reads','writes'", "", source);
+    let review = json!({".":{"interface_sha256":digest(source),"modules":[],
+        "host_library":{"name":"Gui","realm":"client","capability":"reads"}}});
+    fs::write(root.join("native-review.json"), review.to_string()).unwrap();
+    reject(&root, "only catalog externs");
 }

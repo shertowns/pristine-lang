@@ -271,7 +271,14 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                 NativePromise {
                     resolved_types: type_sources.signature(&module, f),
                     signature,
-                    evidence: if f.native_client { "reviewed compiler client binding" } else { "trusted native-review.json" }.into(),
+                    evidence: if let Some(lib) = &module.native_modules[&src.path].host_library {
+                        format!("trusted native-review.json with host-supplied {} ({:?} realm, capability {})",
+                            lib.name, lib.realm, lib.capability)
+                    } else if f.native_client {
+                        "reviewed compiler client binding".into()
+                    } else {
+                        "trusted native-review.json".into()
+                    },
                     reviewed_modules: module.native_modules[&src.path].modules.clone(),
                     reviewed_code_sha256: format!(
                         "{:x}",
