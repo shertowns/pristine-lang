@@ -37,7 +37,7 @@ impl Checker {
                 span,
                 match schema {
                     HostSchema::Decoder => "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
-                    HostSchema::Factory => "host factory requires scalar data, native geometry or color, plain records, dense arrays or scalar-keyed maps; Option is supported only on record fields",
+                    HostSchema::Factory => "host factory requires scalar data, a supported Roblox datatype, plain records, dense arrays or scalar-keyed maps; Option is supported only on record fields",
                     HostSchema::NativeResult => "native record result requires scalar data or plain records",
                 },
             )
@@ -52,8 +52,7 @@ impl Checker {
             | Type::Bytes
             | Type::String
             | Type::Bool => (),
-            Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose | spatial::Kind::Color)
-                if schema == HostSchema::Factory => (),
+            Type::Spatial(kind) if schema == HostSchema::Factory && kind.factory_type().is_some() => (),
             Type::Nominal(id) => {
                 let d = &self.declarations[&id];
                 let Shape::Record(fields) = &d.shape else {

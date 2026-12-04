@@ -1492,6 +1492,7 @@ impl Module {
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
             ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
                 .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
+            ExprKind::RobloxEnum(kind, code) => Value::Spatial(spatial::SpatialValue::Enum(*kind, *code)),
             ExprKind::Asset(_, _, uri) => Value::String(uri.clone()),
             ExprKind::String(s) => Value::String(s.clone()),
             ExprKind::Bool(b) => Bool(*b),

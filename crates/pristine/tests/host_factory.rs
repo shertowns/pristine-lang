@@ -56,6 +56,31 @@ fn factory_exports_mutable_native_configs_from_module_and_package() {
 }
 
 #[test]
+fn ui_and_particle_defaults_assign_to_native_properties() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/native-ui-defaults");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::create_dir(path.join("src")).unwrap();
+    fs::copy(example.join("defaults.pr"), path.join("src/lib.pr")).unwrap();
+    fs::write(path.join("pristine.toml"),
+        "[crate]\nname='defaults'\nversion='1.0.0'\nrealm='server'\n").unwrap();
+    fs::write(path.join("place.project.json"), r#"{"name":"defaults","tree":{"$className":"DataModel",
+        "ServerScriptService":{"Bootstrap":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},
+        "ServerStorage":{"Defaults":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module defaults"}}}
+    }}"#).unwrap();
+    let cli = || Command::new(env!("CARGO_BIN_EXE_pristine"));
+    success(cli().current_dir(path).args(["test", "src/lib.pr"]));
+    success(cli().current_dir(path).args(["emit", "src/lib.pr", "-o", "defaults.luau"]));
+    success(cli().current_dir(path).args(["build", ".", "--rojo", "place.project.json", "-o", "defaults.rbxlx"]));
+    luau_analyze::check("native-ui-defaults", &fs::read_to_string(path.join("defaults.luau")).unwrap());
+    let lune = std::env::var_os("PRISTINE_LUNE").map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+    for output in ["defaults.luau", "defaults.rbxlx"] {
+        success(Command::new(&lune).current_dir(path).arg("run").arg(example.join("smoke.luau")).arg(output));
+    }
+}
+
+#[test]
 fn factory_rejects_unsupported_shapes_producers_and_name_collisions() {
     let ordinary = "fn defaults() -> int { 1 }";
     for (control, export, code) in [

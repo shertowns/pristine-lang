@@ -22,7 +22,7 @@ pub(super) fn emit(module: &Module, out: &mut String) -> String {
 fn materialize(module: &Module, ty: Type, value: &str, shapes: &mut Vec<Type>, out: &mut String) -> String {
     match ty {
         Type::Spatial(kind) => {
-            let name = kind.name();
+            let name = kind.factory_type().expect("checked native factory type");
             return format!("(assert(engine.spatial.to{name}({value}), 'invalid native {name} in factory'))");
         }
         Type::Nominal(_) | Type::Applied(_) => (),

@@ -9,9 +9,41 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         assert(type(x) == "number" and math.abs(x) < math.huge, "R0001: nonfinite spatial component")
         return x
     end
+    local roundingBuffer = buffer.create(4)
+    local function validateKeypoint(a: Components, i: number)
+        for j = i, i+2 do
+            buffer.writef32(roundingBuffer, 0, a[j])
+            a[j] = buffer.readf32(roundingBuffer, 0)
+        end
+        local time, value, envelope = a[i], a[i+1], a[i+2]
+        assert(time >= 0 and time <= 1 and math.abs(value) < math.huge
+            and envelope >= 0 and envelope < math.huge, "R0001: invalid NumberSequenceKeypoint components")
+    end
     local function seal(kind: string, a: Components): Components
-        for _, x in a do finite(x) end
-        if kind == "Color3" then
+        if kind == "NumberSequenceKeypoint" then
+            assert(#a == 3, "R0001: invalid NumberSequenceKeypoint components")
+            validateKeypoint(a, 1)
+        elseif kind == "NumberSequence" then
+            assert(#a >= 6 and #a <= 60 and #a % 3 == 0, "R0001: NumberSequence requires 2..20 keypoints")
+            for i = 1, #a, 3 do validateKeypoint(a, i) end
+            assert(a[1] == 0 and a[#a-2] == 1, "R0001: NumberSequence must start at 0 and end at 1")
+            for i = 4, #a, 3 do
+                assert(a[i] >= a[i-3], "R0001: NumberSequence times must be nondecreasing")
+            end
+        else
+            for _, x in a do finite(x) end
+        end
+        if kind == "Vector2" or kind == "UDim" or kind == "UDim2" then
+            assert(#a == (if kind == "UDim2" then 4 else 2), "invalid layout components")
+            for i, component in a do
+                if kind ~= "Vector2" and i % 2 == 0 then
+                    assert(component == math.floor(component) and component >= -2147483648
+                        and component <= 2147483647, "R0001: UDim offset exceeds signed 32-bit range")
+                else
+                    assert(math.abs(component) <= 3.4028234663852886e38, "R0001: layout component exceeds native range")
+                end
+            end
+        elseif kind == "Color3" then
             assert(#a == 3, "invalid Color3")
             for _, channel in a do
                 assert(channel >= 0 and channel <= 255 and channel == math.floor(channel),
@@ -28,6 +60,15 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         kinds[a] = kind
         return table.freeze(a)
+    end
+    local function nativeEnum(kind: string, code: number): any
+        return assert(geometryTypes().Enum[kind]:FromValue(code), "unknown Roblox enum value")
+    end
+    local function exportEnum(kind: string)
+        return function(value: any): any
+            if kinds[value] ~= kind then return nil end
+            return nativeEnum(kind, value[1])
+        end
     end
     local function vector(x: number, y: number, z: number): Components
         return seal("Vector3", {x,y,z})
@@ -179,13 +220,67 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             return nativeFrame(p)
         end),
         valid = function(v: any,k: string): boolean return kinds[v] == k end,
+        font = function(family: string, weight: Components, style: Components): any
+            assert(kinds[weight] == "FontWeight" and kinds[style] == "FontStyle", "invalid Font settings")
+            local value = {family = family, weight = weight[1], style = style[1]}
+            kinds[value] = "Font"
+            return table.freeze(value)
+        end,
+        toFont = function(value: any): any
+            if kinds[value] ~= "Font" then return nil end
+            local fonts = assert(geometryTypes().Font, "native Font construction requires the host Font datatype")
+            return fonts.new(value.family, nativeEnum("FontWeight", value.weight), nativeEnum("FontStyle", value.style))
+        end,
         fromVector3 = importNative("Vector3", fromVector),
         fromCFrame = importNative("CFrame", fromFrame),
+        vector2 = function(x: number, y: number) return seal("Vector2", {x,y}) end,
+        udim = function(s: number, o: number) return seal("UDim", {s,o}) end,
+        udim2 = function(xs: number, xo: number, ys: number, yo: number)
+            return seal("UDim2", {xs,xo,ys,yo})
+        end,
+        toVector2 = exportNative("Vector2", function(v: Components)
+            return geometryTypes().Vector2.new(v[1], v[2])
+        end),
+        toUDim = exportNative("UDim", function(v: Components)
+            return geometryTypes().UDim.new(v[1], v[2])
+        end),
+        toUDim2 = exportNative("UDim2", function(v: Components)
+            return geometryTypes().UDim2.new(v[1], v[2], v[3], v[4])
+        end),
+        numberKeypoint = function(time: number, value: number, envelope: number)
+            return seal("NumberSequenceKeypoint", {time, value, envelope})
+        end,
+        numberSequence = function(points: {Components})
+            assert(#points >= 2 and #points <= 20, "R0001: NumberSequence requires 2..20 keypoints")
+            local parts: Components = {}
+            for i = 1, #points do
+                local p = points[i]
+                assert(kinds[p] == "NumberSequenceKeypoint", "R0001: expected NumberSequenceKeypoint")
+                table.move(p, 1, 3, #parts+1, parts)
+            end
+            return seal("NumberSequence", parts)
+        end,
+        toNumberSequenceKeypoint = exportNative("NumberSequenceKeypoint", function(p: Components)
+            return geometryTypes().NumberSequenceKeypoint.new(p[1], p[2], p[3])
+        end),
+        toNumberSequence = exportNative("NumberSequence", function(parts: Components)
+            local native = geometryTypes()
+            local points = {}
+            for i = 1, #parts, 3 do
+                table.insert(points, native.NumberSequenceKeypoint.new(parts[i], parts[i+1], parts[i+2]))
+            end
+            return native.NumberSequence.new(points)
+        end),
         rgb = function(r: number, g: number, b: number) return seal("Color3", {r,g,b}) end,
         toColor3 = exportNative("Color3", function(rgb: Components)
             local colors = assert(geometryTypes().Color3, "native Color3 construction requires the host Color3 datatype")
             return colors.fromRGB(rgb[1], rgb[2], rgb[3])
         end),
+        toEasingStyle = exportEnum("EasingStyle"),
+        toEasingDirection = exportEnum("EasingDirection"),
+        toKeyCode = exportEnum("KeyCode"),
+        toFontWeight = exportEnum("FontWeight"),
+        toFontStyle = exportEnum("FontStyle"),
         toVector3 = toVector3,
         toCFrame = toCFrame,
         vector = vector, pose = pose, position = position,

@@ -21,6 +21,16 @@ MEMBERS = {
 EXCERPT = Path(__file__).with_name("api.json")
 
 
+def enum_catalog(dump):
+    families = {"EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle"}
+    rows = []
+    for family in dump["Enums"]:
+        if family["Name"] in families:
+            for item in family["Items"]:
+                rows.append([family["Name"], item["Value"], item["Name"], *item.get("LegacyNames", [])])
+    return "".join(" ".join(map(str, row)) + "\n" for row in rows)
+
+
 def extract(raw):
     if hashlib.sha256(raw).hexdigest() != DIGEST:
         raise ValueError(f"expected pinned Studio dump from {URL} ({DIGEST})")
@@ -41,9 +51,13 @@ if __name__ == "__main__":
     parser.add_argument("dump", type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    excerpt = extract(args.dump.read_bytes())
+    raw = args.dump.read_bytes()
+    excerpt = extract(raw)
+    enums = enum_catalog(json.loads(raw))
+    enum_path = EXCERPT.with_name("enum_items.txt")
     if args.check:
-        if excerpt != EXCERPT.read_text():
+        if excerpt != EXCERPT.read_text() or enums != enum_path.read_text():
             parser.exit(1, "checked excerpt differs from pinned deployment\n")
     else:
         EXCERPT.write_text(excerpt)
+        enum_path.write_text(enums)

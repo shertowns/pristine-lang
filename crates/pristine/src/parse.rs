@@ -309,7 +309,10 @@ impl<'a> Parser<'a> {
             self.has_asset_types = true;
             self.at += 1;
             Ok(Type::Asset(kind))
-        } else if let Some(kind) = spatial::Kind::named(self.peek().s) {
+        } else if let Some(kind) = spatial::Kind::named(self.peek().s).filter(|kind| {
+            matches!(kind, spatial::Kind::Vector | spatial::Kind::Pose | spatial::Kind::Color | spatial::Kind::Hit)
+                || !(self.types.contains_key(self.peek().s) || self.aliases.contains_key(self.peek().s))
+        }) {
             self.at += 1;
             self.has_engine = true;
             self.has_spatial = true;

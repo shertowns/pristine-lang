@@ -1252,6 +1252,7 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
             ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
             ExprKind::Scene(scene) => scene.emit(),
             ExprKind::String(s) => strings::luau_literal(s),

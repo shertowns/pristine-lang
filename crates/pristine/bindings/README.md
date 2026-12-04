@@ -27,6 +27,8 @@ python3 crates/pristine/bindings/extract.py /tmp/pristine-api.json --check
 
 To review a new deployment, update the upstream identity in the extractor, reproduce the excerpt, check the selected member records and inheritance against the documentation, and update the review and its digest in the compiler. Every build of the catalog checks both input digests.
 
+The same extractor reproduces the [enum item catalog](enum_items.txt) from that deployment. Each row gives the family, integer value, canonical source spelling, and any legacy spellings. The compiler checks literals such as `Enum.EasingStyle.Quad` against these rows. A writable factory resolves the item by family and value through the host's native `Enum`. [UI and particle factory fixture](../../../examples/native-ui-defaults/defaults.pr)
+
 ## Compiler interface and native admission
 
 `pristine::bindings::lookup(receiver, member, access)` returns a reviewed description. Access is one of `call`, `read`, `write`, `connect`, or `install`. Callback installation is reserved for its reviewed adapter. Unknown classes and members fail lookup. `Binding::contract()` and `Callback::contract()` return the compiler's shared effect and context types. Callback authority contributes to the call's authority bound. `Binding::check_ordinary(realm)` checks static wrapper eligibility, including property security and the adapter requirement inherited by every operation on a protected receiver.

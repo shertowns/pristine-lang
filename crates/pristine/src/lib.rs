@@ -202,6 +202,7 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    RobloxEnum(spatial::Kind, i32),
     ProfileScope(Box<Expr>, Box<Expr>),
     Scene(contracts::Scene),
     Asset(AssetKind, String, String),

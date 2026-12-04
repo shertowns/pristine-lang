@@ -836,6 +836,25 @@ Records use their source field names. Arrays use one-based indices. Maps support
 
 The producer must be a pure nongeneric source function with no parameters. Pristine callers use the typed producer. Luau callers use the factory exported by the standalone module or linked root. Calling the factory again produces an independent catalog. Public record constants continue to export frozen defaults.
 
+Factories can also supply native Roblox property values for UI and particles.
+
+| Pristine expression | Luau factory result |
+|---|---|
+| `Engine.vector2(0.17, 0.11)` | A `Vector2` suitable for `GuiObject.AnchorPoint` |
+| `Engine.udim(0.5, 0)`, `Engine.udim2(1, -8, 0, 24)` | A `UDim` for `UICorner.CornerRadius` and a `UDim2` for `GuiObject.Size` |
+| `Enum.EasingStyle.Quad`, `Enum.EasingDirection.Out`, `[Enum.KeyCode.W]` | Native enum items of the declared families, including items inside arrays |
+| `Engine.font(family, Enum.FontWeight.Bold, Enum.FontStyle.Italic)` | A `Font` for `TextLabel.FontFace`, with the supplied family URI, weight, and style |
+| `Engine.numberKeypoint(time, value, envelope)`, `Engine.numberSequence(points)` | A `NumberSequenceKeypoint` or a `NumberSequence` suitable for `ParticleEmitter.Size` |
+
+Dimension offsets are signed 32-bit integers. Vector2 components and dimension scales must fit the finite binary32 range. Enum literals are compile-checked against the five families shown above (`EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`). Particle curves accept 2–20 keypoints with nondecreasing times, finite values, and nonnegative envelopes. After binary32 rounding the endpoint times must be exactly zero and one.
+
+Run the [factory fixture](../examples/native-ui-defaults/defaults.pr) and its [property-assignment smoke test](../examples/native-ui-defaults/smoke.luau) from the repository root.
+
+```sh
+cargo run --locked -p pristine -- emit examples/native-ui-defaults/defaults.pr -o /tmp/ui-defaults.luau
+tools/.bin/lune run examples/native-ui-defaults/smoke.luau /tmp/ui-defaults.luau
+```
+
 A record field of type `Option<T>` lets a writable row omit a key. For example, one schedule can contain both coin days and token days.
 
 ```pristine

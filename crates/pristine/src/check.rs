@@ -227,6 +227,7 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    uses_roblox_enum: bool,
     constants: HashMap<String, constants::Constant>,
     constant_records: HashSet<usize>,
     remote_uses: std::collections::BTreeSet<String>,
@@ -951,7 +952,18 @@ impl Checker {
     }
     // A literal-only arithmetic tree takes its type from a concrete operand
     // or an annotation. Already-typed bindings and calls keep their own type.
+    fn roblox_enum_path<'a>(&self, e: &'a Expr, locals: &Locals) -> Option<(&'a Name, &'a Name)> {
+        let ExprKind::Field(base, item) = &e.kind else { return None };
+        let ExprKind::Field(root, family) = &base.kind else { return None };
+        let ExprKind::Name(n) = &root.kind else { return None };
+        (n.text == "Enum" && !locals.types.contains_key(&n.text) && !self.constants.contains_key(&n.text))
+            .then_some((family, item))
+    }
+
     fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
+        if let Some((family, _)) = self.roblox_enum_path(e, locals) {
+            return spatial::Kind::enum_family(&family.text).map(Type::Spatial);
+        }
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
             ExprKind::RemoteEvent(_, _, remote::Op::SendTo, _) => Some(Type::Unit),
@@ -1051,6 +1063,7 @@ impl Checker {
                 .field_type(self.anchor(base, locals)?, n, base.span)
                 .ok(),
             ExprKind::Scene(scene) => Some(scene.result),
+            ExprKind::RobloxEnum(kind, _) => Some(Type::Spatial(*kind)),
             ExprKind::Asset(kind, ..) => Some(Type::Asset(*kind)),
             ExprKind::String(_) => Some(Type::String),
             ExprKind::Bool(_) | ExprKind::Not(_) | ExprKind::Bin(..) => Some(Type::Bool),
@@ -1082,6 +1095,14 @@ impl Checker {
     }
 
     fn expr_in_scope(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        if let Some((family, item)) = self.roblox_enum_path(e, locals) {
+            let kind = spatial::Kind::enum_family(&family.text).ok_or_else(||
+                error("E0204", family.span, format!("unknown Roblox enum family {}", family.text)))?;
+            let code = kind.enum_code(&item.text).ok_or_else(||
+                error("E0204", item.span, format!("unknown Roblox enum item Enum.{}.{}", family.text, item.text)))?;
+            e.kind = ExprKind::RobloxEnum(kind, code);
+            self.uses_roblox_enum = true;
+        }
         if let ExprKind::Call(n, args) = &mut e.kind {
             if n.text == "old"
                 && (locals.post_snapshots.is_some() || !self.functions.contains_key("old"))
@@ -1708,6 +1729,7 @@ impl Checker {
                 ty
             }
             ExprKind::Scene(scene) => { scene.check(self.realm, e.span)?; scene.result },
+            ExprKind::RobloxEnum(kind, _) => Type::Spatial(*kind),
             ExprKind::Asset(kind, ..) => Type::Asset(*kind),
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
@@ -1867,6 +1889,7 @@ pub(super) fn module(
         constants::Constant::collect_types(&constant.value, &mut constant_records)?;
     }
     let mut c = Checker {
+        uses_roblox_enum: false,
         constants,
         constant_records,
         remote_uses: Default::default(),
@@ -2123,6 +2146,8 @@ pub(super) fn module(
     for f in &mut m.functions {
         f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);
     }
+    m.has_engine |= c.uses_roblox_enum;
+    m.has_spatial |= c.uses_roblox_enum;
     m.applied = c.applied;
     Ok(())
 }
