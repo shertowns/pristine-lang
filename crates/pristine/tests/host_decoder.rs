@@ -76,3 +76,84 @@ fn host_decoders_are_explicit_data_only_exports() {
         assert!(pristine::compile(source).is_err(), "{source}");
     }
 }
+
+fn emit(path: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .arg("emit")
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+fn emitted(path: &Path) -> Vec<u8> {
+    let output = emit(path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn imported_decoder_limit_emits_the_same_bound_as_its_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("limits/src")).unwrap();
+    fs::write(
+        root.join("pristine.toml"),
+        "[crate]\nname='app'\nversion='1.0.0'\n[dependencies]\nlimits={path='limits'}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("limits/pristine.toml"),
+        "[crate]\nname='limits'\nversion='1.0.0'\n",
+    )
+    .unwrap();
+    let provider = root.join("limits/src/lib.pr");
+    let consumer = root.join("src/lib.pr");
+    let limit = "const LIMIT: u32 = 4294967295;";
+    fs::write(&provider, format!("pub {limit}")).unwrap();
+    let source = "use limits::LIMIT; pub decoder decode: Map<string,int> max_entries LIMIT;";
+    fs::write(&consumer, source).unwrap();
+    let named = emitted(root);
+    fs::write(
+        &consumer,
+        source.replace("max_entries LIMIT", "max_entries 4294967295"),
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(named).unwrap(),
+        String::from_utf8(emitted(root)).unwrap()
+    );
+
+    fs::write(&consumer, source).unwrap();
+    fs::write(&provider, limit).unwrap();
+    let private = emit(root);
+    assert!(!private.status.success());
+    let diagnostic = String::from_utf8_lossy(&private.stderr);
+    assert!(
+        diagnostic.contains("private") && diagnostic.contains("LIMIT"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn decoder_limit_rejects_invalid_constants_and_runtime_values() {
+    for (declaration, bound, code, rejected) in [
+        ("const LIMIT: int = -1;", "LIMIT", "E0240", "LIMIT"),
+        ("const LIMIT: int = 4294967296;", "LIMIT", "E0240", "LIMIT"),
+        ("const LIMIT: number = 2.0;", "LIMIT", "E0240", "LIMIT"),
+        ("const LIMIT: bool = true;", "LIMIT", "E0240", "LIMIT"),
+        ("", "MISSING", "E0204", "MISSING"),
+        ("fn limit() -> int { 2 }", "limit", "E0204", "limit"),
+        ("fn limit() -> int { 2 }", "limit()", "E0002", "("),
+    ] {
+        let source =
+            format!("{declaration}\npub decoder decode: Map<string,int> max_entries {bound};");
+        let err = pristine::compile(&source).err().expect("invalid bound accepted");
+        assert_eq!(err.code, code, "{source}");
+        assert_eq!(&source[err.span.start..err.span.end], rejected, "{source}");
+    }
+}

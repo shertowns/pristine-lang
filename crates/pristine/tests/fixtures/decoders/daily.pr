@@ -10,8 +10,10 @@ pub fn valid(d: DailyRewards) -> bool {
 pub fn count(d: DailyRewards) -> int { d.claimedCount }
 
 pub decoder decodeInventory: Map<string,int>;
-pub decoder decodeSmall: Map<string,int> max_entries 2;
-pub decoder decodeEmpty: Map<string,int> max_entries 0;
+pub decoder decodeSmall: Map<string,int> max_entries SMALL_LIMIT;
+const SMALL_LIMIT: i32 = 2;
+const EMPTY_LIMIT: int = 0;
+pub decoder decodeEmpty: Map<string,int> max_entries EMPTY_LIMIT;
 pub decoder decodeLegacy: Map<string,DailyRewards> max_entries 2000;
 pub decoder decodeFlags: Array<Map<string,bool>>;
 pub fn quantity(items: Map<string,int>, key: string) -> int { items[key] ?? -1 }

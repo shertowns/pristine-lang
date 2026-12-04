@@ -797,12 +797,13 @@ record DailyRewards { claimedCount: int, lastClaimDay: int }
 pub decoder decodeDaily: DailyRewards;
 pub decoder decodeNames: Array<string>;
 pub decoder decodeInventory: Map<string,int>;
-pub decoder decodeLegacyCounts: Map<bytes,int> max_entries 2000;
+pub const MAX_TREASURE_STACKS: int = 2000
+pub decoder decodeLegacyCounts: Map<bytes,int> max_entries MAX_TREASURE_STACKS;
 pub fn count(d: DailyRewards) -> int { d.claimedCount }
 ```
 
 In Luau, `api.count(assert(api.decodeDaily({claimedCount=1, lastClaimDay=20000})))` returns `1`. Record decoding reads required fields by their source names and ignores extra fields. Arrays require exactly the integer keys from 1 through their length. Records, arrays and dictionaries accept ordinary tables without metatables. The decoder copies nested data before freezing it. Decoder schemas must be nonrecursive. Supported leaf types are booleans, UTF-8 strings, byte strings, finite numbers, checked numeric refinements, measured numbers, and exact integers. Application rules such as a seven-day claim limit belong in Pristine, after decoding. [Reward example and rejection cases](../crates/pristine/tests/fixtures/decoders/daily.luau)
 
-Each dictionary accepts up to 2000 entries by default. A top-level map declaration can set its own inclusive limit with `max_entries N`, where `N` is an unsigned 32-bit decimal literal. Nested maps each use the default limit. The decoder checks the key set and count before copying values. A malformed key or value rejects the whole dictionary.
+Each dictionary accepts up to 2000 entries by default. A top-level map can set its inclusive limit with a decimal literal or an `int`, `i32`, or `u32` constant in the range `0..=4294967295`. A limit of zero accepts only an empty dictionary. To share the cap across packages, export the constant from its defining package, import it with `use config::MAX_TREASURE_STACKS;`, and use the imported name after `max_entries`. The compiler embeds its value in the decoder. Nested maps each use the default limit. The decoder checks the key set and count before copying values. A malformed key or value rejects the whole dictionary.
 
 Use `Map<string,T>` for UTF-8 keys and `Map<bytes,T>` for arbitrary Luau string keys, including legacy identifiers containing invalid UTF-8. Both preserve embedded NULs and compare keys by their exact bytes. For example, `api.decodeInventory({Pearl=3})` returns a frozen Pristine map that can be passed directly to a function expecting `Map<string,int>`.

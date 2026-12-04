@@ -12,7 +12,10 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter<'_>, out: &mut String)
     for decoder in &module.decoders {
         let id = emit_type(
             decoder.ty,
-            decoder.max_entries,
+            decoder.max_entries.as_ref().map(|limit| match limit {
+                DecoderLimit::Count(count) => *count,
+                DecoderLimit::Constant(_) => unreachable!("checked decoder limit"),
+            }),
             module,
             emitter,
             &mut shapes,

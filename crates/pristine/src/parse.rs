@@ -1114,10 +1114,15 @@ pub(super) fn module_at(
                 p.expect(":")?;
                 let ty = p.ty()?;
                 let max_entries = if p.take("max_entries") {
-                    let limit = p.peek().s.parse::<u32>()
-                        .map_err(|_| p.expected("an unsigned 32-bit decimal entry limit"))?;
-                    p.at += 1;
-                    Some(limit)
+                    if let Ok(count) = p.peek().s.parse::<u32>() {
+                        p.at += 1;
+                        Some(DecoderLimit::Count(count))
+                    } else {
+                        let name = p.name().map_err(|_| {
+                            p.expected("an unsigned 32-bit decimal entry limit or integer constant name")
+                        })?;
+                        Some(DecoderLimit::Constant(name))
+                    }
                 } else { None };
                 p.expect(";")?;
                 decoders.push(HostDecoder { name, ty, max_entries });

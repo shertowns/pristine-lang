@@ -396,10 +396,15 @@ struct Test {
 }
 const DEFAULT_DECODER_MAP_ENTRIES: u32 = 2000;
 
+enum DecoderLimit {
+    Count(u32),
+    Constant(Name),
+}
+
 struct HostDecoder {
     name: Name,
     ty: Type,
-    max_entries: Option<u32>,
+    max_entries: Option<DecoderLimit>,
 }
 
 #[derive(Default)]

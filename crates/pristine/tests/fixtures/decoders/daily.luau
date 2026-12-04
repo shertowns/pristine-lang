@@ -35,6 +35,7 @@ for level = 0, 2 do
     local inventory = {["雪\0"] = 0, [""] = 3}
     local snapshot = assert(api.decodeSmall(table.freeze(inventory)))
     assert(table.isfrozen(snapshot) and api.quantity(snapshot, "雪\0") == 0 and api.quantity(snapshot, "") == 3)
+    assert(api.decodeSmall({a=0, b=1, c=2}) == nil)
     local updated = api.restock(snapshot, "Pearl", 2)
     assert(api.quantity(updated, "Pearl") == 2 and api.quantity(snapshot, "Pearl") == -1)
     assert(api.decodeInventory(snapshot) == nil and api.decodeInventory(meta) == nil)

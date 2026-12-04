@@ -1953,6 +1953,22 @@ pub(super) fn module(
         constants::Constant::collect_types(&constant.value, &mut c.constant_records)?;
         c.constants.insert(name.clone(), constant.clone());
     }
+    for decoder in &mut m.decoders {
+        if let Some(DecoderLimit::Constant(name)) = &decoder.max_entries {
+            let constant = c.constants.get(&name.text).ok_or_else(|| {
+                error("E0204", name.span, format!("unknown max_entries constant '{}'", name.text))
+            })?;
+            let (Type::Int | Type::I32 | Type::U32, ExprKind::Int(n)) =
+                (constant.ty, &constant.value.kind)
+            else {
+                return Err(error("E0240", name.span, "max_entries requires an int, i32, or u32 constant"));
+            };
+            let count = u32::try_from(*n).map_err(|_| {
+                error("E0240", name.span, "max_entries constant must be in 0..=4294967295")
+            })?;
+            decoder.max_entries = Some(DecoderLimit::Count(count));
+        }
+    }
     for (index, f) in m.functions.iter().enumerate() {
         if c.constants.contains_key(&f.name.text) {
             return Err(error("E0202", f.name.span, "function conflicts with constant name"));
