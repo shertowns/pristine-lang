@@ -1,0 +1,11 @@
+type ItemId = u32
+type RequestId = int
+remote BuyItem {
+    request: { item: ItemId, request_id: RequestId }
+    limits: { depth: 1, elements: 2, bytes: 12, rate: 2 per 10 s }
+}
+record Entry { label: string, active: bool }
+remote Batch {
+    request: { rows: Array<Entry>, id: i32 }
+    limits: { depth: 3, elements: 8, bytes: 21, rate: 1 per 1 s }
+}

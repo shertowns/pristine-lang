@@ -1,0 +1,145 @@
+-- Check UTF-8 directly in the engine buffer. readstring would allocate before preflight.
+local function wire_utf8(data: buffer, pos: number, stop: number)
+    while pos < stop do
+        local first = buffer.readu8(data, pos)
+        pos += 1
+        if first >= 128 then
+            assert(first >= 194 and first <= 244, "utf8")
+            local extra = if first < 224 then 1 elseif first < 240 then 2 else 3
+            assert(pos + extra <= stop, "utf8")
+            local second = buffer.readu8(data, pos)
+            assert((first ~= 224 or second >= 160) and (first ~= 237 or second < 160)
+                and (first ~= 240 or second >= 144) and (first ~= 244 or second < 144), "utf8")
+            for _ = 1, extra do
+                local b = buffer.readu8(data, pos)
+                assert(b >= 128 and b < 192, "utf8")
+                pos += 1
+            end
+        end
+    end
+end
+
+local function wire_codec(schema: any, bytes: number, depth: number, elements: number)
+    -- Same traversal measures, writes, validates or constructs. Only the final
+    -- decode pass may create a request value, after checking the whole frame.
+    local function walk(data: buffer?, input: any, reading: boolean, build: boolean): (number, any)
+        local pos, left = 0, elements
+        local stop = if data then buffer.len(data) else bytes
+        local function reserve(n: number): number
+            local start = pos
+            pos += n
+            assert(pos <= stop, "bytes")
+            return start
+        end
+        local function charge(n: number)
+            assert(n <= left, "elements")
+            left -= n
+        end
+        local function length(n: number): number
+            local at = reserve(4)
+            if reading then return buffer.readu32(data :: buffer, at) end
+            assert(n <= 4294967295, "length")
+            if data then buffer.writeu32(data, at, n) end
+            return n
+        end
+        local function visit(s: any, v: any, level: number): any
+            local k = s.kind
+            if k == "record" or k == "array" then
+                assert(level <= depth, "depth")
+                if not reading then assert(type(v) == "table" and getmetatable(v) == nil, "table") end
+                if k == "record" then
+                    charge(#s.fields)
+                    local result: any = if build then {} else nil
+                    for _, field in s.fields do
+                        local child = visit(field.schema, if reading then nil else rawget(v, field.key), level+1)
+                        if build then result[field.key] = child end
+                    end
+                    if build then return seal(s.id, result) end
+                else
+                    local n = length(if reading then 0 else rawlen(v))
+                    charge(n)
+                    if not reading then
+                        local count = 0
+                        for key in next, v do
+                            count += 1
+                            assert(count <= n and type(key) == "number" and key%1 == 0 and key >= 1 and key <= n, "array")
+                        end
+                        assert(count == n, "array")
+                    end
+                    local result: any = if build then table.create(n) else nil
+                    for i = 1, n do
+                        local child = visit(s.item, if reading then nil else rawget(v, i), level+1)
+                        if build then result[i] = child end
+                    end
+                    if build then return table.freeze(result) end
+                end
+                return nil
+            elseif k == "string" then
+                if not reading then assert(type(v) == "string", "string") end
+                local n = length(if reading then 0 else #v)
+                local at = reserve(n)
+                if reading then
+                    if build then return buffer.readstring(data :: buffer, at, n) end
+                    wire_utf8(data :: buffer, at, at+n)
+                else
+                    assert(utf8.len(v) ~= nil, "utf8")
+                    if data then buffer.writestring(data, at, v) end
+                end
+                return nil
+            elseif k == "bool" then
+                local at = reserve(1)
+                if reading then
+                    local b = buffer.readu8(data :: buffer, at)
+                    assert(b <= 1, "bool")
+                    return b == 1
+                end
+                assert(type(v) == "boolean", "bool")
+                if data then buffer.writeu8(data, at, if v then 1 else 0) end
+                return nil
+            end
+            local wide = k == "number" or k == "int"
+            local at = reserve(if wide then 8 else 4)
+            if reading then
+                if wide then v = buffer.readf64(data :: buffer, at)
+                elseif k == "i32" then v = buffer.readi32(data :: buffer, at)
+                else v = buffer.readu32(data :: buffer, at) end
+            end
+            assert(type(v) == "number" and math.abs(v) < math.huge, "number")
+            if k == "number" then
+                assert(s.lo == nil or (v >= s.lo and v <= s.hi), "refinement")
+            else
+                local lo, hi = -9007199254740991, 9007199254740991
+                if k == "i32" then lo, hi = -2147483648, 2147483647
+                elseif k == "u32" then lo, hi = 0, 4294967295 end
+                assert(v % 1 == 0 and v >= lo and v <= hi, "integer")
+            end
+            if k == "int" and v == 0 then
+                assert(not reading or 1/v > 0, "integer")
+                v = 0
+            end
+            if data and not reading then
+                if wide then buffer.writef64(data, at, v)
+                elseif k == "i32" then buffer.writei32(data, at, v)
+                else buffer.writeu32(data, at, v) end
+            end
+            return v
+        end
+        local result = visit(schema, input, 1)
+        if reading then assert(pos == stop, "trailing bytes") end
+        return pos, result
+    end
+    return {
+        encode = function(value: any): buffer
+            local size = walk(nil, value, false, false)
+            local data = buffer.create(size)
+            walk(data, value, false, false)
+            return data
+        end,
+        decode = function(data: buffer): any
+            assert(typeof(data) == "buffer" and buffer.len(data) <= bytes, "bytes")
+            walk(data, nil, true, false)
+            local _, result = walk(data, nil, true, true)
+            return result
+        end,
+    }
+end

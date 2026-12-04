@@ -13,6 +13,7 @@ pub(super) struct Declaration {
     pub shape: Shape,
     pub resource: bool,
     pub opaque: bool,
+    pub wire_fields: bool,
 }
 #[derive(Debug, Clone)]
 pub(super) struct Arm {

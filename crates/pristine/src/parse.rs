@@ -1,4 +1,5 @@
 mod effects;
+mod remote_decl;
 mod nominal;
 #[path = "parse/generic.rs"]
 mod schemes;
@@ -293,7 +294,7 @@ impl<'a> Parser<'a> {
         } else if self.take("bool") {
             Ok(Type::Bool)
         } else {
-            let n = self.name()?;
+            let n = self.qualified_name()?;
             if let Some(alias) = self.aliases.get(&n.text).copied() {
                 if !alias.generic {
                     return Ok(alias.body);
@@ -494,7 +495,7 @@ impl<'a> Parser<'a> {
                     e.kind,
                     ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
                         | ExprKind::Call(..)
-                        | ExprKind::Sleep(..)
+                        | ExprKind::Sleep(..) | ExprKind::RemoteSend(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
@@ -656,8 +657,16 @@ impl<'a> Parser<'a> {
         } else if self.take("impl") {
             self.implementation()?
         } else {
-            let name = self.name()?;
-            if let Some(realm) = self.realm_expression(&name)? {
+            let name = self.qualified_name()?;
+            if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "send")
+                && self.types.contains_key(&format!("{}.Request", name.text)) {
+                let request = self.types[&format!("{}.Request", name.text)];
+                self.at += 2;
+                self.expect("(")?;
+                let payload = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::RemoteSend(name, request, Box::new(payload))
+            } else if let Some(realm) = self.realm_expression(&name)? {
                 ExprKind::Realm(realm)
             } else if name.text == "parent_to" && self.take("(") {
                 self.has_engine = true;
@@ -873,11 +882,15 @@ pub(super) fn module_at(
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
-    for (i,w) in tokens.windows(2).enumerate().filter(|(_,w)| matches!(w[0].s,"record"|"enum"))
-    {
+    for (i, w) in tokens.windows(2).enumerate() {
+        let is_remote = w[0].s == "remote"
+            && w[1].s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && tokens.get(i + 2).is_some_and(|t| t.s == "{");
+        if !is_remote && !matches!(w[0].s, "record" | "enum") { continue; }
         if i > 0 && tokens[i-1].s == "resource" && tokens.get(i+3).is_some_and(|t| matches!(t.s,"deinit"|"async")) { continue; }
         let id = Type::Nominal(offset + types.len());
-        if types.insert(w[1].s.into(), id).is_some() {
+        let key = if is_remote { format!("{}.Request", w[1].s) } else { w[1].s.into() };
+        if types.insert(key, id).is_some() {
             return Err(error("E0202", w[1].span, "duplicate type"));
         }
     }
@@ -903,6 +916,7 @@ pub(super) fn module_at(
         tokens,
         at: 0,
     };
+    let mut remotes = Vec::new();
     let mut imports = Vec::new();
     let mut functions = Vec::new();
     let mut tests = Vec::new();
@@ -919,7 +933,11 @@ pub(super) fn module_at(
             p.expect("::")?;
             let function = p.name()?;
             p.expect(";")?;
-            if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
+            if let Some(alias_ty) = available.get(&(alias.text.clone(), format!("{}.Request", function.text))) {
+                if p.types.insert(format!("{}.Request", function.text), alias_ty.body).is_some() {
+                    return Err(error("E0202", function.span, "duplicate remote import"));
+                }
+            } else if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
                 if !ty.public {
                     return Err(error("E0402", function.span, "private type alias"));
                 }
@@ -959,6 +977,12 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if p.take("remote") {
+                let (remote, decl) = p.remote_declaration()?;
+                declarations.push(decl);
+                remotes.push(remote);
+                continue;
+            }
             if p.take("opaque") {
                 if p.peek().s == "record" {
                     let mut decl=p.declaration()?;
@@ -1068,6 +1092,7 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            remotes, transport_realm: None, remote_outbox: Default::default(),
             proof_inputs: Default::default(),
             proof_assumptions: Default::default(),
             native_modules: Default::default(),

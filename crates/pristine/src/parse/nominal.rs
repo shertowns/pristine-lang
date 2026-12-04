@@ -15,7 +15,7 @@ impl Parser<'_> {
         self.expect(end)?;
         Ok(items)
     }
-    fn fields(&mut self, end: &str) -> Result<Fields> {
+    pub(super) fn fields(&mut self, end: &str) -> Result<Fields> {
         self.list(end, |p| {
             let n = p.name()?;
             p.expect(":")?;
@@ -40,7 +40,7 @@ impl Parser<'_> {
                 Ok((n, fields))
             })?)
         };
-        Ok(Declaration { id, name, shape, resource: false, opaque:false })
+        Ok(Declaration { id, name, shape, resource: false, opaque:false, wire_fields:false })
     }
     pub(super) fn construct(&mut self, ty: Type) -> Result<ExprKind> {
         if self.take("{") {

@@ -24,6 +24,7 @@ mod failure;
 mod generic;
 mod maps;
 mod native;
+mod remote;
 mod nominal;
 pub mod numeric;
 mod quantity;
@@ -177,6 +178,7 @@ enum ExprKind {
     ConstructionBound(Bounds, String, Box<Expr>),
     Sin(Box<Expr>),
     Sleep(Box<Expr>),
+    RemoteSend(Name, Type, Box<Expr>),
     LoopExit(bool),
     Realm(RealmExpr),
     Unit,
@@ -353,6 +355,9 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    remotes: Vec<remote::Remote>,
+    remote_outbox: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
+    transport_realm: Option<packages::Realm>,
     proof_inputs: verify::cache::Inputs,
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
     native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,

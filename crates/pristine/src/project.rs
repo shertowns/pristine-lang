@@ -151,6 +151,15 @@ impl Build<'_> {
         self.output.has_realm |= module.has_realm;
         self.output.has_engine |= module.has_engine;
         self.output.has_scopes |= module.has_scopes;
+        if root && package.capabilities.contains(&Effect::Io("remotes")) {
+            self.output.transport_realm = Some(package.realm);
+        }
+        for remote in module.remotes {
+            if self.output.remotes.iter().any(|r| r.name.text == remote.name.text) {
+                return Err(located(error("E0202", remote.name.span, "duplicate remote endpoint name in project")));
+            }
+            self.output.remotes.push(remote);
+        }
         self.output.functions.extend(module.functions);
         self.output.applied = module.applied;
         let first = self.output.declarations.len();

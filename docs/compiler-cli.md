@@ -242,6 +242,30 @@ Within a speculative initializer, the left side of `??`, an `option` block or a 
 
 CLI integer arguments accept decimal and `0x` hexadecimal. For `number` parameters use finite decimal input, optionally with an exponent. Exported Luau functions validate parameter types and ranges on entry.
 
+## Shared remote requests
+
+A shared crate declares the request and its limits. A client crate imports the remote, declares the `remotes` capability in its manifest, and sends a request from a function with the `io(remotes)` effect.
+
+```rust
+// shared schema crate
+remote BuyItem {
+    request: { item: u32, request_id: int }
+    limits: { depth: 1, elements: 2, bytes: 12, rate: 5 per 10 s }
+}
+
+// client crate
+use schema::BuyItem;
+pub fn buy(item: u32, id: int) uses io(remotes) {
+    BuyItem.send(BuyItem.Request { item, request_id: id })
+}
+```
+
+For a linked place, install a `RemoteEvent` at `ReplicatedStorage.Remotes.BuyItem` and make it available before the first send. The generated client adapter resolves it on first use. For a standalone emitted client module, the trusted host calls `api["$remotes"].BuyItem.installSender(event)` before invoking game code. The adapter also supplies `sender(event)`, which returns a typed send function.
+
+For a server root with the `remotes` capability, `api["$remotes"].BuyItem.receiver(event, clock, accept)` returns the event connection. Supply a monotonic clock in seconds. The adapter takes the player from the engine callback and calls `accept(player.UserId, request)` after rate admission and full validation. Each connection tracks a sliding window per user ID. An in-budget buffer with malformed contents consumes one admission. Oversized buffers, non-buffers and calls with extra arguments are dropped before admission. The host owns the connection and disconnects it when finished.
+
+All roots can call `encode(request)` and `decode(buffer)` on the generated endpoint for local computation. Both raise an error on invalid input. The reference module provides `encode_remote`, `decode_remote` and `take_remote_frames` for deterministic hosts. The request layout uses declaration order, little-endian i32/u32, binary64 for finite numbers and exact integers, one byte for a boolean, and a u32 length before each UTF-8 string or dense array. The decoder enforces numeric refinements. The root record has depth one. Every record field and array slot consumes one element, including a slot containing another aggregate. String lengths count bytes. The decoder checks the complete frame before constructing records, arrays or strings.
+
 ## Compiler tests
 
 ```sh

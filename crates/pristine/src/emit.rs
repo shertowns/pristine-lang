@@ -728,6 +728,7 @@ impl Emitter<'_> {
                     }
                 }
             }
+            ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
             ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}byte {}')", self.expr(seconds), self.location, e.span.start),
             ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
             ExprKind::Unit => "true".into(),
@@ -1230,6 +1231,7 @@ impl Module {
         }
         if let Some(part) = part {
             part.write_prelude(&mut out);
+            if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
         }
         if self.has_realm { out.push_str(if part.is_some() { "local realm_host: any = state.realm\n" } else { "local realm_host: any = nil\n" }); }
         if self.has_scopes || self.has_engine {
@@ -1367,6 +1369,14 @@ impl Module {
                 )
                 .unwrap();
             }
+        }
+        let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
+        if emit_remotes {
+            remote::emit(self, &mut out, part.is_some(), !matches!(target, Target::Module));
+            // Dependency initializers may call a client sender.
+            if let Some(part) = part { part.write_requires(&mut out); }
+        } else if !self.remotes.is_empty() {
+            out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\n");
         }
         let composite_sets = self.applied.iter().enumerate()
             .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
@@ -1601,6 +1611,7 @@ impl Module {
                     out.push_str("functions.f_start()\n");
                 }
                 out.push_str("return {\n");
+                if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
                     if part.is_some_and(|p| self.native_modules.contains_key(&p.source)) {

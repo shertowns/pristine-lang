@@ -427,7 +427,9 @@ impl Checker {
         let Type::Nominal(id) = t else {
             return Err(error("E0201", base, "expected record"));
         };
-        let Some(Shape::Record(fs)) = self.local_declaration(id).map(|d| &d.shape) else {
+        let accessible = self.declarations.get(&id)
+            .filter(|d| id >= self.first_local_declaration || d.wire_fields);
+        let Some(Shape::Record(fs)) = accessible.map(|d| &d.shape) else {
             return Err(error("E0201", base, "expected local record"));
         };
         fs.iter()
@@ -878,7 +880,7 @@ impl Checker {
     fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
-            ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
+            ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
             ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
@@ -1214,6 +1216,19 @@ impl Checker {
             ExprKind::Unit => Type::Unit,
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
+            ExprKind::RemoteSend(_, request, payload) => {
+                if self.realm != packages::Realm::Client {
+                    return Err(error("E0252", e.span, "sending a remote requires a client crate"));
+                }
+                let io = Effects::from([Effect::Io("remotes")]);
+                let contract = EffectContract {
+                    invocation: io.clone(), authority: io, context: Context::NoYield,
+                };
+                self.charge(&contract, locals, e.span)?;
+                let actual = self.expr(payload, locals, Some(*request))?;
+                matches_type(actual, *request, payload.span)?;
+                Type::Unit
+            }
             ExprKind::Sleep(seconds) => {
                 self.charge(&tasks::scope_contract(), locals, e.span)?;
                 if !matches!(self.expr(seconds, locals, None)?, Type::Number | Type::Int) {
@@ -1741,6 +1756,15 @@ pub(super) fn module(
             unreachable!()
         };
         c.declarations.insert(id, d.clone());
+    }
+    for remote in &m.remotes {
+        if realm != packages::Realm::Shared {
+            return Err(error("E0252", remote.name.span, "declare the remote schema in a shared crate"));
+        }
+        let records = remote.validate(&c.declarations, &c.applied)?;
+        for decl in &mut m.declarations {
+            if matches!(decl.id, Type::Nominal(id) if records.contains(&id)) { decl.wire_fields = true; }
+        }
     }
     c.validate_shared_types(&m.shared_types)?;
     for &(key, span) in &m.map_keys {

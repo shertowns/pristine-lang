@@ -73,6 +73,9 @@ impl<'a> Part<'a> {
             )
             .unwrap();
         }
+    }
+
+    pub fn write_requires(&self, code: &mut String) {
         for target in &self.requires {
             writeln!(code, "require({target})(state)").unwrap();
         }

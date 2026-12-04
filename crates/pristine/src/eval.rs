@@ -246,7 +246,7 @@ impl Value {
         }
     }
 
-    fn valid(&self, ty: Type, module: &Module) -> bool {
+    pub(super) fn valid(&self, ty: Type, module: &Module) -> bool {
         match (self, ty) {
             (Self::SourceTask(v), ty) => v.valid(module, ty),
             (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => token.0.valid_connection(&module.identity),
@@ -1152,6 +1152,12 @@ impl Module {
                         Err(value) => self.variant_value(ty, "Err", Some(value)),
                     },
                 }
+            }
+            ExprKind::RemoteSend(name, _, payload) => {
+                let value = self.eval(payload, env).await?;
+                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
+                self.remote_outbox.borrow_mut().push((name.text.clone(), data));
+                Value::Unit
             }
             ExprKind::Sleep(seconds) => {
                 let duration = match self.eval(seconds, env).await? {
