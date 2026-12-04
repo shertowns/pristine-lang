@@ -20,6 +20,7 @@ impl Parser<'_> {
         {
             return Err(error("E0202", name.span, "duplicate type name"));
         }
+        self.declaration_types.push((ty, name.span));
         self.declared_aliases.insert(name.text, alias);
         Ok(())
     }
@@ -41,6 +42,7 @@ impl Parser<'_> {
                 "signal requires a no_yield callback returning unit",
             ));
         }
+        self.declaration_types.push((ty, name.span));
         if self.signals.insert(name.text, ty).is_some() {
             return Err(error("E0202", name.span, "duplicate signal"));
         }

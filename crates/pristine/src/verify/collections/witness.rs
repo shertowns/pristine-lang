@@ -46,6 +46,7 @@ fn witness_constraint(
     types: &mut Vec<Type>,
 ) -> Check<()> {
     let term = match ty {
+        Type::String => format!("(text {})", scalar(&mut machine.enc, types, Type::Int)?),
         Type::Int | Type::Bool => scalar(&mut machine.enc, types, ty)?,
         Type::Nominal(i) => {
             let Shape::Record(fs) = &machine.m.declarations[i].shape else {
@@ -62,6 +63,12 @@ fn witness_constraint(
                 let a = scalar(&mut machine.enc, types, Type::Int)?;
                 let key = if k == Type::Int {
                     a
+                } else if matches!(Applied::of(k, &machine.m.applied), Some(Applied::Tuple(ts)) if ts[1] == Type::String)
+                {
+                    format!(
+                        "(textPair {a} (text {}))",
+                        scalar(&mut machine.enc, types, Type::Int)?
+                    )
                 } else {
                     format!("(pair {a} {})", scalar(&mut machine.enc, types, Type::Int)?)
                 };
@@ -87,6 +94,10 @@ fn witness_value(m: &Module, t: Type, values: &mut impl Iterator<Item = Value>) 
     let missing = || unknown("invalid collection counterexample");
     match t {
         Type::Int | Type::Bool => values.next().ok_or_else(missing),
+        Type::String => match values.next() {
+            Some(Value::Int(id)) => Ok(Value::String(id.to_string())),
+            _ => Err(missing()),
+        },
         Type::Nominal(i) => {
             let d = &m.declarations[i];
             let Shape::Record(fs) = &d.shape else {
@@ -104,22 +115,30 @@ fn witness_value(m: &Module, t: Type, values: &mut impl Iterator<Item = Value>) 
                 let Some(Value::Bool(has)) = values.next() else {
                     return Err(missing());
                 };
-                let mut parts = Vec::new();
-                for _ in 0..if k == Type::Int { 1 } else { 2 } {
-                    let Some(Value::Int(n)) = values.next() else {
-                        return Err(missing());
-                    };
-                    parts.push(n);
-                }
+                let types = match Applied::of(k, &m.applied) {
+                    Some(Applied::Tuple(ts)) => ts,
+                    _ => vec![k],
+                };
+                let parts = types
+                    .into_iter()
+                    .map(|t| witness_value(m, t, values))
+                    .collect::<Check<Vec<_>>>()?;
                 if matches!(m.applied[i], Applied::Set(_)) {
                     let member = if k == Type::Int {
-                        Value::Int(parts[0])
+                        parts[0].clone()
                     } else {
-                        m.tuple_value(k, parts.into_iter().map(Value::Int).collect())
+                        m.tuple_value(k, parts)
                     };
                     return Ok(m.set_value(t, has.then_some(member).into_iter().collect()));
                 }
-                let key = parts.into_iter().map(maps::Component::Integer).collect();
+                let key = parts
+                    .into_iter()
+                    .map(|v| match v {
+                        Value::Int(n) => maps::Component::Integer(n),
+                        Value::String(s) => maps::Component::Text(s),
+                        _ => unreachable!("checked collection key"),
+                    })
+                    .collect();
                 let value = values.next().ok_or_else(missing)?;
                 let mut entries = std::collections::BTreeMap::new();
                 if has {

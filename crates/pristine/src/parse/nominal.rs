@@ -20,6 +20,7 @@ impl Parser<'_> {
             let n = p.name()?;
             p.expect(":")?;
             let ty = p.ty()?;
+            p.declaration_types.push((ty, n.span));
             Ok((n, p.inline_refinement(ty)?))
         })
     }

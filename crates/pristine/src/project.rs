@@ -160,12 +160,14 @@ impl Build<'_> {
         if root && package.capabilities.contains(&Effect::Io("remotes")) {
             self.output.transport_realm = Some(package.realm);
         }
-        for remote in module.remotes {
+        for mut remote in module.remotes {
+            remote.source = Some(source.clone());
             if self.output.remotes.iter().any(|r| r.name.text == remote.name.text) {
                 return Err(located(error("E0202", remote.name.span, "duplicate remote endpoint name in project")));
             }
             self.output.remotes.push(remote);
         }
+        self.output.serves.extend(module.serves);
         self.output.functions.extend(module.functions);
         self.output.applied = module.applied;
         let first = self.output.declarations.len();
@@ -220,11 +222,26 @@ pub(crate) fn compile_graph(
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     build.package(&graph.root)?;
+    if !build.output.serves.is_empty() {
+        guarantees::source_names(graph, &graph.root, String::new(), &mut build.output.source_routes, &mut Vec::new());
+        for (dir, ids) in &build.declaration_ranges {
+            let file = &build.output.source_routes[&dir.join("src/lib.pr")];
+            build.output.serve_type_sources.extend(ids.clone().map(|id| (id, file.clone())));
+        }
+    }
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root)).map_err(InputError::Source)?;
     let root = &graph.packages[&graph.root];
     if let Some(config) = &root.store {
         build.output.configure_store(&graph.root, config, root.release).map_err(InputError::Load)?;
     }
     build.output.release = root.release;
+    for binding in &build.output.serves {
+        if !build.output.remotes.iter().any(|r| r.request == binding.request && r.name.text == binding.endpoint.text) {
+            return Err(InputError::Load(format!("unknown served remote {}", binding.endpoint.text)));
+        }
+        if matches!(binding.backend, serve::Backend::Store { .. }) && build.output.store_binding.is_none() {
+            return Err(InputError::Load("durable serve requires a configured [store]".into()));
+        }
+    }
     Ok((build.output, build.declaration_ranges))
 }

@@ -102,6 +102,7 @@ pub(crate) fn contract_tokens(src: &str) -> Result<Vec<&str>> {
 }
 
 struct Parser<'a> {
+    declaration_types: Vec<(Type, Span)>,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
     has_analytics: bool,
@@ -905,6 +906,7 @@ pub(super) fn module_at(
     let mut declarations = Vec::new();
     let mut p = Parser {
         module_id,
+        declaration_types: vec![],
         signals: Default::default(),
         has_analytics: false,
         has_asset_types: false,
@@ -926,12 +928,15 @@ pub(super) fn module_at(
         tokens,
         at: 0,
     };
+    let mut serves = Vec::new();
     let mut remotes = Vec::new();
     let mut imports = Vec::new();
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     while !p.peek().s.is_empty() {
-        if p.take("use") {
+        if p.take("serve") {
+            serves.push(p.serve_binding()?);
+        } else if p.take("use") {
             let alias = if p.peek().s.starts_with('"') {
                 let alias = strings::literal(p.peek().s, 0)?.0;
                 let span = p.peek().span;
@@ -1001,6 +1006,7 @@ pub(super) fn module_at(
                 if p.peek().s == "record" {
                     let mut decl=p.declaration()?;
                     if !matches!(&decl.shape,Shape::Record(fields) if fields.is_empty()) {return Err(error("E0240",decl.name.span,"opaque record cannot expose fields"));}
+                    if public { p.declaration_types.push((decl.id, decl.name.span)); }
                     decl.opaque=true;
                     declarations.push(decl);
                     continue;
@@ -1014,6 +1020,7 @@ pub(super) fn module_at(
                 if p.peek().s == "record" && p.tokens.get(p.at+1).is_some_and(|n| p.types.contains_key(n.s)) {
                     p.has_scopes = true;
                     let mut declaration = p.declaration()?;
+                    if public { p.declaration_types.push((declaration.id, declaration.name.span)); }
                     declaration.resource = true;
                     declarations.push(declaration);
                 } else { functions.push(p.resource_declaration()?); }
@@ -1032,7 +1039,9 @@ pub(super) fn module_at(
                 continue;
             }
             if matches!(p.peek().s, "record" | "enum") {
-                declarations.push(p.declaration()?);
+                let d = p.declaration()?;
+                if public { p.declaration_types.push((d.id, d.name.span)); }
+                declarations.push(d);
                 continue;
             }
             let native = p.take("native");
@@ -1086,6 +1095,7 @@ pub(super) fn module_at(
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                references: Vec::new(),
                 config: None,
                 signature_end,
                 native,
@@ -1118,6 +1128,10 @@ pub(super) fn module_at(
         Module {
             has_asset_types: p.has_asset_types,
             assets: Default::default(),
+            serve_type_sources: Default::default(),
+            source_routes: Default::default(),
+            declaration_types: p.declaration_types,
+            serves,
             store_binding: None,
             store_authorized: false,
             release: false,

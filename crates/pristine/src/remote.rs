@@ -6,6 +6,8 @@ use std::fmt::Write;
 mod reference;
 
 pub(super) struct Remote {
+    pub source: Option<Arc<SourceFile>>,
+    pub declaration: Span,
     pub name: Name,
     pub request: Type,
     pub bytes: u32,

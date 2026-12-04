@@ -225,6 +225,7 @@ impl Parser<'_> {
         let body = self.block()?;
         self.expect("}")?;
         Ok(Function {
+            references: Vec::new(),
             config: None,
             signature_end: name.span.end,
             native: false, native_wait: false, native_net: None,

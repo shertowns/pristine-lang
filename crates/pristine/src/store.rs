@@ -175,6 +175,17 @@ impl Module {
         }
         let state = initial.result;
         let change = callback(&schema.transition)?;
+        for binding in &self.serves {
+            if let serve::Backend::Store { transition, .. } = &binding.backend {
+                if schema.transition != transition.text
+                    || change.params.get(1).map(|p| p.1) != Some(binding.request)
+                {
+                    return Err(
+                        "served store transition must match schema and remote request type".into(),
+                    );
+                }
+            }
+        }
         let Some(Applied::Tuple(items)) = Applied::of(change.result, &self.applied) else {
             return Err("store transition returns (Option<State>, Outcome)".into());
         };

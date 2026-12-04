@@ -28,6 +28,7 @@ mod maps;
 mod native;
 mod analytics;
 mod remote;
+mod serve;
 mod nominal;
 pub mod numeric;
 mod quantity;
@@ -329,6 +330,7 @@ struct Block {
 }
 #[derive(Debug, Clone)]
 struct Function {
+    references: Vec<(Span, String)>,
     config: Option<(String, Bounds)>,
     signature_end: usize,
     native: bool,
@@ -365,8 +367,12 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    serve_type_sources: std::collections::BTreeMap<usize, String>,
+    source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
+    declaration_types: Vec<(Type, Span)>,
     has_asset_types: bool,
     assets: contracts::Assets,
+    serves: Vec<serve::Binding>,
     store_binding: Option<String>,
     store_authorized: bool,
     release: bool,

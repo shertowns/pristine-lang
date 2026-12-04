@@ -204,6 +204,64 @@ pub fn compare(old: &Summary, new: &Summary) -> Diff {
         diff.compatibility.insert(name.clone(), verdict);
     }
     for key in old
+        .endpoints
+        .keys()
+        .chain(new.endpoints.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let name = format!("serve {key}");
+        let evidence = |e: &Endpoint| {
+            let callbacks = e
+                .callbacks
+                .iter()
+                .map(|(role, c)| (role, &c.text))
+                .collect::<BTreeMap<_, _>>();
+            let helpers = e
+                .clause_helpers
+                .iter()
+                .map(|(name, c)| (name, &c.text))
+                .collect::<BTreeMap<_, _>>();
+            json!({
+                "backend": e.backend,
+                "schema": e.schema.text,
+                "schema_file": e.schema.source.file,
+                "callbacks": callbacks,
+                "callback_types": e.callback_types,
+                "clause_helpers": helpers,
+                "transition_status": e.transition_status,
+                "sender_identity": e.sender_identity,
+                "publication": e.publication
+            })
+        };
+        let a = old.endpoints.get(key);
+        let b = new.endpoints.get(key);
+        let start = diff.changes.len();
+        diff.change(
+            &name,
+            "endpoint evidence",
+            json!(a.map(evidence)),
+            json!(b.map(evidence)),
+        );
+        diff.clauses(
+            &name,
+            "requires",
+            a.map_or(&[], |e| e.requires.as_slice()),
+            b.map_or(&[], |e| e.requires.as_slice()),
+        );
+        diff.clauses(
+            &name,
+            "ensures",
+            a.map_or(&[], |e| e.ensures.as_slice()),
+            b.map_or(&[], |e| e.ensures.as_slice()),
+        );
+        if diff.changes.len() != start {
+            diff.compatibility.insert(
+                name,
+                Verdict::new("unestablished", "endpoint contract or evidence changed"),
+            );
+        }
+    }
+    for key in old
         .trusted_native
         .keys()
         .chain(new.trusted_native.keys())

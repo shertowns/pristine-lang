@@ -54,6 +54,7 @@ impl Parser<'_> {
         {
             return Err(error("E0202", name.span, "duplicate type name"));
         }
+        self.declaration_types.push((body, name.span));
         self.declared_aliases.insert(name.text, alias);
         Ok(())
     }

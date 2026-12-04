@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod diff;
+mod endpoints;
+pub use endpoints::Endpoint;
 mod types;
 pub use diff::compare;
 
@@ -71,6 +73,8 @@ pub struct NativePromise {
 pub struct Summary {
     pub format: String,
     pub functions: BTreeMap<String, Export>,
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, Endpoint>,
     pub trusted_native: BTreeMap<String, NativePromise>,
 }
 
@@ -121,7 +125,7 @@ fn scalar(ty: Type) -> Option<String> {
 }
 
 // Name package sources by their import route, even for cached git checkouts.
-fn source_names(
+pub(crate) fn source_names(
     graph: &packages::Resolution,
     dir: &Path,
     prefix: String,
@@ -192,6 +196,9 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
     };
     let mut summary = Summary {
         format: FORMAT.into(),
+        endpoints: module.serves.iter().zip(module.verify_serves())
+            .map(|(binding, report)| (binding.endpoint.text.clone(), report.endpoint.unwrap()))
+            .collect(),
         functions: BTreeMap::new(),
         trusted_native: BTreeMap::new(),
     };
@@ -423,6 +430,7 @@ impl Summary {
                 }
             }
         }
+        for (name, endpoint) in &self.endpoints { out.push_str(&endpoint.readable(name)); }
         for (key, n) in &self.trusted_native {
             writeln!(
                 out,

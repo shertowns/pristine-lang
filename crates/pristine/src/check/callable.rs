@@ -216,6 +216,7 @@ impl Checker {
                     "inline handler requires one event parameter",
                 ));
             };
+            self.check_grant_scope(parameter, param.span)?;
             let mut capture = self.callback_capture(locals);
             capture.nonzero.clear();
             bind(&mut capture, param, parameter)?;

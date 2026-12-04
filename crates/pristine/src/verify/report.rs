@@ -11,6 +11,7 @@ pub struct ReturnAssumption {
 
 /// Result for one source declaration. Model values follow parameter order.
 pub struct Report {
+    pub endpoint: Option<guarantees::Endpoint>,
     pub function: String,
     pub model: Vec<(String, Value)>,
     pub status: &'static str,
@@ -21,23 +22,39 @@ pub struct Report {
 /// Machine-readable entry values from a reproduced counterexample.
 pub fn model_json(value: &Value) -> serde_json::Value {
     match value {
+        Value::String(s) => s.clone().into(),
         Value::Bool(b) => (*b).into(),
         Value::Int(i) => (*i).into(),
         Value::Number(x) => (*x).into(),
         Value::Aggregate(tuple) if tuple.is_tuple() => {
             tuple.fields().iter().map(|(_, v)| model_json(v)).collect()
         }
-        Value::Aggregate(record) => record.fields().iter()
+        Value::Aggregate(record) => record
+            .fields()
+            .iter()
             .map(|(name, field)| (name.clone(), model_json(field)))
-            .collect::<serde_json::Map<_,_>>().into(),
-        Value::Map(map) => map.entries.iter().map(|(key, value)| {
-            let parts: Vec<_> = key.iter().map(|component| match component {
-                maps::Component::Integer(n) => serde_json::json!(n),
-                _ => unreachable!("unsupported solver key"),
-            }).collect();
-            let key = if parts.len() == 1 { parts[0].clone() } else { parts.into() };
-            serde_json::json!({"key": key, "value": model_json(value)})
-        }).collect(),
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Map(map) => map
+            .entries
+            .iter()
+            .map(|(key, value)| {
+                let parts: Vec<_> = key
+                    .iter()
+                    .map(|component| match component {
+                        maps::Component::Text(s) => serde_json::json!(s),
+                        maps::Component::Integer(n) => serde_json::json!(n),
+                        _ => unreachable!("unsupported solver key"),
+                    })
+                    .collect();
+                let key = if parts.len() == 1 {
+                    parts[0].clone()
+                } else {
+                    parts.into()
+                };
+                serde_json::json!({"key": key, "value": model_json(value)})
+            })
+            .collect(),
         Value::Set(set) => set.members().iter().map(model_json).collect(),
         _ => unreachable!("unsupported solver model value"),
     }
@@ -131,6 +148,7 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
     let mut diagnostic = error(code, span, format!("{name}: {message}")).at(&f.source);
     diagnostic.attached = attached;
     Report {
+        endpoint: None,
         function: name.into(),
         model,
         status,
@@ -142,10 +160,71 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
 impl Module {
     pub fn verify_contracts(&self) -> Vec<Report> {
         let cache = std::cell::OnceCell::new();
-        self.functions
+        let mut reports: Vec<_> = self
+            .functions
             .iter()
-            .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty())
-            .map(|f| report(self, f, cache.get_or_init(|| cache::Cache::open(self)).as_ref()))
+            .filter(|f| {
+                !f.name.text.starts_with(serve::TRANSITION_PREFIX)
+                    && (!f.requires.is_empty() || !f.ensures.is_empty())
+            })
+            .map(|f| {
+                report(
+                    self,
+                    f,
+                    cache.get_or_init(|| cache::Cache::open(self)).as_ref(),
+                )
+            })
+            .collect();
+        reports.extend(self.verify_serves());
+        reports
+    }
+
+    pub(crate) fn verify_serves(&self) -> Vec<Report> {
+        let cache = std::cell::OnceCell::new();
+        self.serves
+            .iter()
+            .map(|b| {
+                let transition = b
+                    .transition()
+                    .and_then(|symbol| self.functions.iter().find(|f| f.name.text == symbol))
+                    .filter(|f| !f.ensures.is_empty());
+                let name = format!("serve {}", b.endpoint.text);
+                let mut r = if let Some(f) = transition {
+                    report(
+                        self,
+                        f,
+                        cache.get_or_init(|| cache::Cache::open(self)).as_ref(),
+                    )
+                } else {
+                    Report {
+                        function: name.clone(),
+                        status: "unestablished",
+                        model: vec![],
+                        normal_return_assumptions: vec![],
+                        endpoint: None,
+                        diagnostic: error(
+                            "V0004",
+                            b.endpoint.span,
+                            "no declared endpoint transition contract",
+                        )
+                        .at(&self
+                            .functions
+                            .iter()
+                            .find(|f| f.name.text == b.callback().text)
+                            .unwrap()
+                            .source),
+                    }
+                };
+                let endpoint = guarantees::Endpoint::from_binding(self, b, transition, r.status);
+                r.function = name;
+                r.diagnostic.message = format!(
+                    "{}\n{}",
+                    r.diagnostic.message,
+                    endpoint.readable(&b.endpoint.text)
+                );
+                r.endpoint = Some(endpoint);
+                r
+            })
             .collect()
     }
 
@@ -166,7 +245,8 @@ impl Module {
             }
         }
         for f in &mut self.functions[offset..] {
-            f.checked_entry = true;
+            // Endpoint eligibility is a proof premise. Ineligible requests still reach authorize.
+            f.checked_entry = !f.name.text.starts_with(serve::TRANSITION_PREFIX);
         }
         let cache = cache::Cache::open(self);
         for f in &self.functions[offset..] {
@@ -174,7 +254,8 @@ impl Module {
             if r.status != "proved" {
                 return Err(Box::new(r));
             }
-            self.proof_assumptions.insert(f.name.text.clone(), r.normal_return_assumptions);
+            self.proof_assumptions
+                .insert(f.name.text.clone(), r.normal_return_assumptions);
         }
 
         Ok(())

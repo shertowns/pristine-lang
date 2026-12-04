@@ -266,6 +266,32 @@ For a server root with the `remotes` capability, `api["$remotes"].BuyItem.receiv
 
 All roots can call `encode(request)` and `decode(buffer)` on the generated endpoint for local computation. Both raise an error on invalid input. The reference module provides `encode_remote`, `decode_remote` and `take_remote_frames` for deterministic hosts. The request layout uses declaration order, little-endian i32/u32, binary64 for finite numbers and exact integers, one byte for a boolean, and a u32 length before each UTF-8 string or dense array. The decoder enforces numeric refinements. The root record has depth one. Every record field and array slot consumes one element, including a slot containing another aggregate. String lengths count bytes. The decoder checks the complete frame before constructing records, arrays or strings.
 
+### Serving a remote in a checked place
+
+Import the shared endpoint before declaring its binding in the server root. For an atom, declare the `remotes` and `writes` capabilities.
+
+```rust
+use schema::BuyItem;
+serve BuyItem { state: open_shop, authorize: authorize_buy, commit: commit_buy }
+```
+
+The root calls `open_shop() -> atom<Shop>` once per state initializer and shares that atom across bindings naming it. The receiver calls `authorize_buy(sender: int, req: BuyItem.Request, shop: Shop) -> Result<Purchase,Deny>` inside the transaction. An `Ok` passes its server-local nominal grant directly to `commit_buy(p: Purchase, shop: inout Shop)`. Both callbacks must be private, pure, nonyielding source functions. Only the binding may invoke them. Source code may use the grant type within these two functions. Other signatures and expressions reject it, including through records, containers and function values. For example, a helper can compute affordability from a balance or calculate a price from the item. A helper taking the grant itself is rejected. The checker also recursively excludes the grant from the published state and denial. A successful commit publishes once and replies on the same event with `("Ok", true)`. Denial replies with `("Err", denial)`. A panic discards the draft. [Atom source fixture](../crates/pristine/tests/fixtures/serve/atom.pr)
+
+An atom binding can carry `requires` and `ensures` clauses immediately after its closing brace. Clauses refer to `state` (the transaction draft), `sender` (the authenticated user ID), `req`, and, in postconditions, `result` and `old(state.field)`. The compiler builds a private transition from the bound callbacks and passes that function to the atom runtime. Preconditions describe the inputs covered by the proof. Other requests still reach the authorizer.
+
+Run `pristine verify PROJECT` to prove the declared clauses. The purchase fixture covers success, the exact debit and inventory map updates, and insertion of the sender-scoped receipt. `pristine guarantees PROJECT` identifies the linked schema, callbacks, clause helpers and evidence. `guarantee-diff` compares that evidence across versions. A plain binding reports its transition as unestablished. Sender identity and the atom runtime’s rollback and publication behavior are trusted runtime guarantees.
+
+For durable storage, declare `remotes`, `datastore`, and `yields`, configure the project’s `[store]` schema, and name its pure transition in the binding.
+
+```rust
+use schema::BuyItem;
+serve BuyItem { store: accounts, key: sender.user_id, transition: purchase }
+```
+
+Here `accounts` names the Roblox DataStore. The adapter formats the authenticated user ID as a decimal key and submits the update to the server app scope. The compiler checks that the schema selects `purchase` and that its second argument is the imported request type. Each store attempt runs the transition against that attempt’s decoded account. The transition implements receipt lookup, payload conflict detection, authorization and commit. The example records the outcome with the debit and inventory change. Only `Confirmed` sends `("Confirmed", outcome)` to the originating player session. A client can retry an ambiguous update with the same request ID. [Durable source fixture](../crates/pristine/tests/fixtures/serve/durable.pr)
+
+Both `check PROJECT --rojo FILE` and `build PROJECT --rojo FILE -o PLACE.rbxlx` require one `RemoteEvent` named for each served endpoint in the `ReplicatedStorage.Remotes` folder. The generated bootstrap owns and disconnects each listener. The client calls `BuyItem.send(request)`. Only the pinned server adapter receives the engine player and accesses the Store handle.
+
 ## Compiler tests
 
 ```sh

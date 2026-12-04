@@ -122,6 +122,7 @@ impl Parser<'_> {
         };
         self.expect(";")?;
         Ok(Function {
+            references: Vec::new(),
             config,
             signature_end: self.tokens[self.at - 1].span.end,
             native: false,

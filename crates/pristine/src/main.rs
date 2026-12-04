@@ -76,6 +76,7 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
     if !report.normal_return_assumptions.is_empty() {
         row["normal_return_assumptions"] = serde_json::json!(report.normal_return_assumptions);
     }
+    if let Some(endpoint) = report.endpoint { row["endpoint"] = serde_json::json!(endpoint); }
     row["function"] = report.function.into();
     row["status"] = report.status.into();
     if report.status == "refuted" {

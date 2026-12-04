@@ -224,6 +224,8 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    references: Vec<(Span, String)>,
+    serve_scope: serve::GrantScope,
     address_taken: HashSet<String>,
     acquires: bool,
     realm: packages::Realm,
@@ -279,6 +281,11 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
 }
 impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
+        self.references.clear();
+        self.serve_scope.enter(&f.name.text);
+        for ty in f.params.iter().map(|p| p.1).chain([f.result]).chain(f.bound) {
+            self.check_grant_scope(ty, f.name.span)?;
+        }
         realm::check_init(f)?;
         if f.native { return native::check_signature(f, &self.applied,&self.declarations); }
         self.bound = f.bound;
@@ -379,18 +386,23 @@ impl Checker {
         self.context = f.effects.clone();
         self.enclosing_result = Some(f.result);
         locals.connection_result = f.result == Type::Owner(OwnerKind::Connection);
+        self.serve_scope.enter_generated_body();
         let result = self.block(&mut f.body, locals, Some(f.result))?;
         let span = f.body.value.as_ref().map_or(f.body.span, |v| v.span);
         if result.is_none() && f.result != Type::Unit {
             return Err(error("E0203", span, "expected a block result"));
         }
         matches_type(result.unwrap_or(Type::Unit), f.result, span)?;
+        f.references = std::mem::take(&mut self.references);
         f.propagates = std::mem::take(&mut self.propagates);
         self.enclosing_result = None;
         f.dense |= std::mem::take(&mut self.dense);
         Ok(())
     }
     fn ready_signature(&mut self, n: &Name) -> Result<Signature> {
+        if self.serve_scope.reserved(n) {
+            return Err(error("E0251", n.span, "serve callback is callable only by the generated receiver"));
+        }
         let sig = self
             .functions
             .get(&n.text)
@@ -403,6 +415,7 @@ impl Checker {
                 "recursive calls require a termination measure and are unsupported",
             ));
         }
+        self.references.push((n.span, sig.symbol.clone()));
         Ok(sig.clone())
     }
 
@@ -990,6 +1003,12 @@ impl Checker {
     }
 
     fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        let ty = self.expr_in_scope(e, locals, hint, accept_connection)?;
+        self.check_grant_scope(ty, e.span)?;
+        Ok(ty)
+    }
+
+    fn expr_in_scope(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
         if let ExprKind::Call(n, args) = &mut e.kind {
             if n.text == "old"
                 && (locals.post_snapshots.is_some() || !self.functions.contains_key("old"))
@@ -1704,6 +1723,8 @@ impl Signature {
     }
 }
 
+mod serve;
+
 pub(super) fn module(
     m: &mut Module,
     imports: HashMap<String, Signature>,
@@ -1713,6 +1734,8 @@ pub(super) fn module(
     realm: packages::Realm,
 ) -> Result<()> {
     let mut c = Checker {
+        references: vec![],
+        serve_scope: serve::GrantScope::from_module(m)?,
         address_taken: HashSet::new(),
         acquires: false,
         realm,
@@ -1761,6 +1784,7 @@ pub(super) fn module(
         };
         c.declarations.insert(id, d.clone());
     }
+    for &(ty, span) in &m.declaration_types { c.check_grant_scope(ty, span)?; }
     for remote in &m.remotes {
         if realm != packages::Realm::Shared {
             return Err(error("E0252", remote.name.span, "declare the remote schema in a shared crate"));
@@ -1840,6 +1864,16 @@ pub(super) fn module(
             stack.pop();
         }
     }
+    c.serve_scope.leave();
+    let mut served = HashSet::new();
+    for binding in &m.serves {
+        if !served.insert(&binding.endpoint.text) { return Err(error("E0251", binding.endpoint.span, "duplicate serve binding")); }
+        c.check_serve(binding, prefix, capabilities)?;
+        if let Some(f) = c.serve_transition(binding)? {
+            m.order.push(m.functions.len());
+            m.functions.push(f);
+        }
+    }
     c.bound = None;
     let mut names = HashSet::new();
     // Tests have ordinary serial entry points and no BindToClose handler.
@@ -1861,6 +1895,7 @@ pub(super) fn module(
         if let Some(params) = &t.params {
             c.context.invocation.clear();
             for (name, ty) in params {
+                c.check_grant_scope(*ty, name.span)?;
                 property::validate(*ty, name, &c.declarations, &c.applied)?;
                 bind(&mut locals, name, *ty)?;
             }

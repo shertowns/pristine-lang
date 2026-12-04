@@ -286,6 +286,32 @@ fn validate_scene(document: &Document<'_>, scene: &crate::contracts::Scene) -> R
     Ok(())
 }
 
+fn served_event_slot(document: &Document<'_>, name: &str) -> Result<()> {
+    let path = [
+        ("ReplicatedStorage", "ReplicatedStorage"),
+        ("Remotes", "Folder"),
+        (name, "RemoteEvent"),
+    ];
+    let mut parent = document.root_element();
+    for (instance, expected) in path {
+        let mut matches = parent.children().filter(|n| {
+            n.has_tag_name("Item") && if expected == "ReplicatedStorage" {
+                class(*n) == expected
+            } else {
+                prop_text(*n, "Name") == Some(instance)
+            }
+        });
+        let Some(child) = matches.next() else {
+            return Err(format!("serve {name}: missing {instance} in ReplicatedStorage.Remotes.{name}"));
+        };
+        if class(child) != expected || matches.next().is_some() {
+            return Err(format!("serve {name}: expected exactly one {expected} named {instance}"));
+        }
+        parent = child;
+    }
+    Ok(())
+}
+
 fn slots(document: &Document<'_>) -> Result<(BTreeMap<String, Slot>, Slot)> {
     let mut modules = BTreeMap::new();
     let mut bootstrap = None;
@@ -409,6 +435,9 @@ pub fn build_with_diagnostics(
     }
     let (slots, bootstrap) = slots(&document).map_err(err)?;
     bootstrap.bootstrap(root.realm).map_err(err)?;
+    for binding in &module.serves {
+        served_event_slot(&document, &binding.endpoint.text).map_err(err)?;
+    }
     let mut replacements = Vec::new();
     for package in graph.packages.values() {
         let slot = slots

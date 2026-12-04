@@ -37,7 +37,7 @@ fn ite(c: &str, a: &str, b: &str) -> String {
 }
 fn supported_key(m: &Module, t: Type) -> bool {
     t == Type::Int
-        || matches!(Applied::of(t,&m.applied),Some(Applied::Tuple(ts)) if ts==&[Type::Int,Type::Int])
+        || matches!(Applied::of(t,&m.applied),Some(Applied::Tuple(ts)) if ts==&[Type::Int,Type::Int] || ts==&[Type::Int,Type::String])
 }
 impl Machine<'_> {
     fn require(&mut self, path: &str, condition: &str) {
@@ -50,6 +50,7 @@ impl Machine<'_> {
     }
     fn sort(&mut self, t: Type) -> Check<String> {
         let (id, variants) = match t {
+            Type::String => return Ok("Text".into()),
             Type::Int => return Ok("Int".into()),
             Type::Bool | Type::Unit => return Ok("Bool".into()),
             Type::Nominal(i) => {
@@ -82,6 +83,9 @@ impl Machine<'_> {
                     return Ok(format!("(Array {} Bool)", self.sort(*k)?))
                 }
                 Applied::Tuple(ts) if ts == &[Type::Int, Type::Int] => return Ok("Pair".into()),
+                Applied::Tuple(ts) if ts == &[Type::Int, Type::String] => {
+                    return Ok("TextPair".into())
+                }
                 Applied::Result(ok, err) => (
                     format!("R{i}"),
                     vec![
@@ -208,7 +212,14 @@ impl Machine<'_> {
                 let (i, j, _) = self.field(e.ty.unwrap(), n)?;
                 format!("(fieldN{i}_{j} {})", self.expr(e, env, path)?)
             }
-            ExprKind::Tuple(es) => app("pair", &self.args(es, env, path)?),
+            ExprKind::Tuple(es) => {
+                let ctor = if self.sort(ty)? == "TextPair" {
+                    "textPair"
+                } else {
+                    "pair"
+                };
+                app(ctor, &self.args(es, env, path)?)
+            }
             ExprKind::Construct(Type::Nominal(i), None, fs, None) => {
                 let mut args = Vec::new();
                 for (n, x) in fs {
@@ -548,7 +559,7 @@ impl Machine<'_> {
 
         match ty {
             Type::Int => writeln!(self.enc.script, "(assert {})", range(v)).unwrap(),
-            Type::Bool | Type::Unit => (),
+            Type::Bool | Type::Unit | Type::String => (),
             Type::Nominal(i) => {
                 let Shape::Record(fields) = &self.m.declarations[i].shape else {
                     return Err(unknown("unsupported input enum"));
@@ -585,7 +596,13 @@ pub(super) fn prove(m: &Module, f: &Function) -> Check<Outcome> {
         stack: vec![f.name.text.clone()],
         returns: "true".into(),
     };
-    machine.enc.script.push_str("(declare-datatypes () ((Cell absent (present (amount Int))) (Pair (pair (first Int) (second Int)))))\n");
+    // Text is opaque here: equality and membership are its only supported operations.
+    // Distinct integer labels give replayable representatives for text equivalence classes.
+    machine.enc.script.push_str(concat!(
+        "(declare-datatypes () ((Text (text (textId Int)))))\n",
+        "(declare-datatypes () ((TextPair (textPair (user Int) (id Text)))))\n",
+        "(declare-datatypes () ((Cell absent (present (amount Int))) (Pair (pair (first Int) (second Int)))))\n",
+    ));
     let mut env = Frame::new();
     let mut inputs = Vec::new();
     for (p, t) in &f.params {

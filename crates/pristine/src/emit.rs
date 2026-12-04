@@ -1622,6 +1622,7 @@ impl Module {
             Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
             Target::Module => {
                 if let Some(binding) = &self.store_binding { out.push_str(binding); }
+                if part.is_some() { serve::emit(self, &mut out); }
                 if part.is_some()
                     && self
                         .functions

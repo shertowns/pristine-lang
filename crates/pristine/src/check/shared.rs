@@ -1,7 +1,7 @@
 use super::*;
 
 impl Checker {
-    fn check_data(&self, item: Type, span: Span, transaction: bool) -> Result<()> {
+    pub(super) fn check_data(&self, item: Type, span: Span, transaction: bool) -> Result<()> {
         fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>, transaction: bool) -> bool {
             if seen.contains(&t) {
                 return true;
@@ -131,6 +131,32 @@ impl Checker {
         self.check_data(item, value.span, false)?;
         self.state_effect(Effect::Writes, locals, value.span)?;
         Ok(Applied::intern(&mut self.applied, Applied::Atom(item)))
+    }
+
+    pub(super) fn transform_body(
+        &mut self, param: &Name, body: &mut Expr, item: Type, expected: Option<Type>,
+        locals: &Locals, contract: EffectContract,
+    ) -> Result<Type> {
+        let mut scope = self.callback_capture(locals);
+        bind(&mut scope, param, item)?;
+        let saved = std::mem::replace(&mut self.context, contract);
+        let outer_acquires = std::mem::take(&mut self.acquires);
+        let outer_result = self.enclosing_result.take();
+        let outer_authority = std::mem::take(&mut self.authority);
+        let result = self.expr(body, &scope, expected);
+        let acquired = std::mem::replace(&mut self.acquires, outer_acquires);
+        let authorized = self.authority.is_subset(&self.context.authority);
+        self.authority.extend(outer_authority);
+        self.context = saved;
+        self.enclosing_result = outer_result;
+        let actual = result?;
+        if acquired {
+            return Err(error("E0222", body.span, "transformation may acquire a resource or register a callback"));
+        }
+        if !authorized {
+            return Err(error("E0222", body.span, "transformation exceeds its permitted effects"));
+        }
+        Ok(actual)
     }
 
     pub(super) fn shared_method(
@@ -264,43 +290,13 @@ impl Checker {
                     ));
                 };
                 let expected = if atom { item } else { Type::Bool };
-                let mut scope = self.callback_capture(locals);
-                bind(&mut scope, param, item)?;
-                let saved = self.context.clone();
-                let outer_acquires = std::mem::take(&mut self.acquires);
-                let outer_result = self.enclosing_result.take();
-                let outer_authority = std::mem::take(&mut self.authority);
-                self.context = EffectContract {
-                    context: Context::NoYield.max(saved.context),
-                    ..Default::default()
+                let effects = if atom { Effects::new() } else {
+                    self.context.invocation.intersection(&Effects::from([Effect::Reads])).copied().collect()
                 };
-                if !atom {
-                    self.context.invocation = saved
-                        .invocation
-                        .intersection(&Effects::from([Effect::Reads]))
-                        .copied()
-                        .collect();
-                    self.context.authority = self.context.invocation.clone();
-                }
-                let actual = self.expr(body, &scope, Some(expected))?;
-                if self.acquires {
-                    return Err(error(
-                        "E0222",
-                        body.span,
-                        "transformation may acquire a resource or register a callback",
-                    ));
-                }
-                self.acquires = outer_acquires;
-                if !self.authority.is_subset(&self.context.authority) {
-                    return Err(error(
-                        "E0222",
-                        body.span,
-                        "transformation exceeds its permitted effects",
-                    ));
-                }
-                self.authority.extend(outer_authority);
-                self.context = saved;
-                self.enclosing_result = outer_result;
+                let actual = self.transform_body(param, body, item, Some(expected), locals, EffectContract {
+                    context: Context::NoYield.max(self.context.context),
+                    authority: effects.clone(), invocation: effects,
+                })?;
                 matches_type(actual, expected, body.span)?;
                 if atom {
                     self.state_effect(Effect::Writes, locals, op.span)?;
