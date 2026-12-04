@@ -7,6 +7,7 @@ mod generic;
 mod maps;
 mod nominal;
 pub mod numeric;
+pub mod tasks;
 mod parse;
 mod strings;
 use nominal::*;
