@@ -31,6 +31,7 @@ mod quantity;
 pub use quantity::Bounds;
 mod parse;
 mod strings;
+mod store;
 pub mod tasks;
 use nominal::*;
 pub mod placement;
@@ -355,6 +356,10 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    store_binding: Option<String>,
+    store_authorized: bool,
+    release: bool,
+    pub(crate) store_schema: Option<String>,
     remotes: Vec<remote::Remote>,
     remote_outbox: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
     transport_realm: Option<packages::Realm>,

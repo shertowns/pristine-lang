@@ -1092,6 +1092,10 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            store_binding: None,
+            store_authorized: false,
+            release: false,
+            store_schema: None,
             remotes, transport_realm: None, remote_outbox: Default::default(),
             proof_inputs: Default::default(),
             proof_assumptions: Default::default(),

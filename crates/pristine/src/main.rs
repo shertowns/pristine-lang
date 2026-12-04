@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 mod guarantee_cli;
 
 const HELP: &str = "pristine resolve PROJECT [--offline]
+pristine store-lock PROJECT
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write
 pristine check FILE_OR_PROJECT [--json]
@@ -18,7 +19,7 @@ pristine verify FILE_OR_PROJECT [--json]
 pristine guarantees FILE_OR_PROJECT [--json]
 pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
-pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
+pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--backend reference|lune] [--optimize 0|1|2]
 
@@ -150,7 +151,7 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build"
+        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
@@ -160,6 +161,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut backend = None;
     let mut optimize = None;
     let mut copy_report = false;
+    let mut store_schema = None;
     let mut output = None;
     let mut rojo = None;
     let mut dev_blocked_wait_ms = None;
@@ -190,6 +192,9 @@ fn execute() -> std::result::Result<(), String> {
                     Some(args.next().and_then(|n| n.parse().ok()).ok_or(
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
                     )?);
+            }
+            "--store" if command == "emit" && store_schema.is_none() => {
+                store_schema = Some(args.next().ok_or("--store requires a schema file")?);
             }
             "--copy-report" if command == "emit" => copy_report = true,
             "--rojo" if matches!(command.as_str(), "check" | "build") && rojo.is_none() => {
@@ -230,8 +235,13 @@ fn execute() -> std::result::Result<(), String> {
         )
         .map_err(input_error);
     }
-    let m = compile_input(&path).map_err(input_error)?;
+    let mut m = compile_input(&path).map_err(input_error)?;
+    if let Some(schema) = store_schema {
+        let source = fs::read_to_string(&schema).map_err(|e| format!("{schema}: {e}"))?;
+        m.bind_store(&source)?;
+    }
     match command.as_str() {
+        "store-lock" => println!("{}", m.store_lock()?),
         "verify" => {
             let reports = m.verify_contracts();
             if reports.is_empty() {

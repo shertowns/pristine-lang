@@ -1611,6 +1611,7 @@ impl Module {
         match target {
             Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
             Target::Module => {
+                if let Some(binding) = &self.store_binding { out.push_str(binding); }
                 if part.is_some()
                     && self
                         .functions
@@ -1620,6 +1621,9 @@ impl Module {
                     out.push_str("functions.f_start()\n");
                 }
                 out.push_str("return {\n");
+                if self.store_binding.is_some() {
+                    out.push_str("    [\"$store\"] = bind_store,\n    [\"$robloxStore\"] = bind_roblox_store,\n");
+                }
                 if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");

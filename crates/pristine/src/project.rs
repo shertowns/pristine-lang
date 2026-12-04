@@ -151,6 +151,10 @@ impl Build<'_> {
         self.output.has_realm |= module.has_realm;
         self.output.has_engine |= module.has_engine;
         self.output.has_scopes |= module.has_scopes;
+        if root {
+            self.output.store_authorized = package.realm == packages::Realm::Server
+                && [Effect::Io("datastore"), Effect::Yields].iter().all(|e| package.capabilities.contains(e));
+        }
         if root && package.capabilities.contains(&Effect::Io("remotes")) {
             self.output.transport_realm = Some(package.realm);
         }
@@ -214,5 +218,10 @@ pub(crate) fn compile_graph(
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     build.package(&graph.root)?;
+    let root = &graph.packages[&graph.root];
+    if let Some(config) = &root.store {
+        build.output.configure_store(&graph.root, config, root.release).map_err(InputError::Load)?;
+    }
+    build.output.release = root.release;
     Ok((build.output, build.declaration_ranges))
 }

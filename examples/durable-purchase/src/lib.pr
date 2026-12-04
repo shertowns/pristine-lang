@@ -1,0 +1,33 @@
+enum Outcome { Granted(balance: int, count: int), Conflict, Denied }
+record Receipt { item: string, outcome: Outcome }
+record Account { balance: int, counts: Map<string, int>, receipts: Map<string, Receipt> }
+record WalletV1 { coins: int }
+record Request { id: string, item: string }
+
+pub fn initial() -> Account { Account { balance: 20, counts: Map(), receipts: Map() } }
+pub fn migrate(old: WalletV1) -> Account {
+    assert old.coins >= 0
+    Account { balance: old.coins, counts: Map(), receipts: Map() }
+}
+pub fn request(id: string, item: string) -> Request { Request { id, item } }
+
+fn authorize(item: string, balance: int) -> bool {
+    item == "potion" && balance >= 4
+}
+
+pub fn purchase(account: Account, req: Request) -> (Option<Account>, Outcome) {
+    if let receipt = account.receipts[req.id] {
+        let outcome = if receipt.item == req.item { receipt.outcome } else { Outcome.Conflict };
+        (None, outcome)
+    } else {
+        var next = account
+        let outcome = if authorize(req.item, account.balance) {
+            let count = (account.counts[req.item] ?? 0) + 1
+            next.balance = account.balance - 4
+            next.counts.set(req.item, count)
+            Outcome.Granted(next.balance, count)
+        } else { Outcome.Denied }
+        next.receipts.set(req.id, Receipt { item: req.item, outcome });
+        (Some(next), outcome)
+    }
+}
