@@ -1184,6 +1184,7 @@ impl Module {
                 Value::Unit
             }
             ExprKind::LoopExit(stop) => return Err(Exit::Loop(*stop)),
+            ExprKind::UiBuilder => return Err(error("E0301", e.span, "UI requires the Luau client runtime").into()),
             ExprKind::Unit => Value::Unit,
             ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
                 module: self.identity.clone(),
@@ -1261,7 +1262,7 @@ impl Module {
                 Type::Number | Type::Measured(_) | Type::Refined(_) => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
-                Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
+                Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
                 | Type::String | Type::Asset(_)
                 | Type::Param

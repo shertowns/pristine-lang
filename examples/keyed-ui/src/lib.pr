@@ -1,0 +1,72 @@
+use ui::builder;
+
+record Score { id: int, name: string, points: string }
+
+signal selected: fn() uses writes in no_yield;
+
+fn select_row() uses writes in no_yield { selected.emit() }
+
+fn score_row(score: Score) -> UiView in no_yield authority(writes) {
+    let ui = builder()
+    ui.row().child(ui.text(score.name)).child(ui.text(score.points)).on_input(select_row)
+}
+
+fn board(scores: Array<Score>) -> UiView in no_yield authority(writes) {
+    let ui = builder()
+    ui.column().padding(8).child(ui.text("Scores")).keyed_rows(scores, |score| score.id, |score| score_row(score))
+}
+
+pub fn initial(surface: UiSurface) -> bool uses writes {
+    surface.update(board([Score { id: 8, name: "Ada", points: "5" },
+                          Score { id: 9, name: "Lin", points: "3" }]))
+}
+
+pub fn reordered(surface: UiSurface) -> bool uses writes {
+    surface.update(board([Score { id: 9, name: "Lin", points: "7" },
+                          Score { id: 8, name: "Ada", points: "5" }]))
+}
+
+pub fn duplicate(surface: UiSurface) -> bool uses writes {
+    surface.update(board([Score { id: 9, name: "Wrong", points: "0" },
+                          Score { id: 9, name: "Again", points: "0" }]))
+}
+
+pub fn removed(surface: UiSurface) -> bool uses writes {
+    surface.update(board([Score { id: 8, name: "Ada", points: "5" }]))
+}
+
+pub fn surface() -> UiSurface uses writes { builder().surface() }
+
+pub fn mount(s: UiSurface) -> Connection uses writes { s.mount() }
+
+pub fn scoped() uses reads, writes {
+    let scope = Scope.new()
+    let s = surface()
+    let mounted = mount(s)
+    scope.own(mounted)
+    assert initial(s)
+    dispose(scope)
+    assert !removed(s)
+}
+
+fn retry(s: UiSurface, delay: number) -> bool uses writes, yields {
+    sleep(delay)
+    initial(s)
+}
+
+fn init(app: AppScope) uses writes, yields {
+    let s = surface()
+    let mounted = mount(s)
+    app.own(mounted)
+    if initial(s) {
+        assert reordered(s)
+    } else {
+        match detach(app) {
+            if retry(s, 0.1) || retry(s, 0.5) || retry(s, 2.0) || retry(s, 5.0) {
+                assert reordered(s)
+            } else {}
+        } {
+            Ok(_) => (), Err(work) => dispose(work),
+        };
+    }
+}

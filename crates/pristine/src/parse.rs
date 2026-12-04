@@ -105,6 +105,7 @@ struct Parser<'a> {
     declaration_types: Vec<(Type, Span)>,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
+    has_ui: bool,
     has_analytics: bool,
     has_asset_types: bool,
     has_engine: bool,
@@ -278,6 +279,14 @@ impl<'a> Parser<'a> {
                 self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
             }
             Ok(ty)
+        } else if let Some(kind) = match self.peek().s {
+            "UiBuilder" => Some(UiType::Builder), "UiView" => Some(UiType::View),
+            "UiSurface" => Some(UiType::Surface), _ => None,
+        } {
+            self.at += 1;
+            self.has_ui = true;
+            self.has_scopes = true;
+            Ok(Type::Ui(kind))
         } else if self.take("AppScope") {
             self.has_realm = true;
             Ok(Type::Realm(RealmType::AppScope))
@@ -674,6 +683,10 @@ impl<'a> Parser<'a> {
                 let payload = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::RemoteSend(name, request, Box::new(payload))
+            } else if name.text == "UiCore" {
+                self.has_ui = true;
+                self.has_scopes = true;
+                ExprKind::UiBuilder
             } else if let Some(realm) = self.realm_expression(&name)? {
                 ExprKind::Realm(realm)
             } else if name.text == "parent_to" && self.take("(") {
@@ -757,6 +770,16 @@ impl<'a> Parser<'a> {
         matches!(self.peek().s, "." | "[" | "(" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
     }
 
+    fn transform_argument(&mut self) -> Result<Expr> {
+        if !self.take("|") {
+            return self.expr(0);
+        }
+        let param = self.name()?;
+        self.expect("|")?;
+        let body = self.expr(0)?;
+        Ok(Expr { span: body.span, kind: ExprKind::Transform(param, Box::new(body)), ty: None })
+    }
+
     fn expr_postfix(&mut self, mut left: Expr, min: u8) -> Result<Expr> {
         while matches!(self.peek().s, "." | "[" | "(") {
             let start = left.span.start;
@@ -791,13 +814,12 @@ impl<'a> Parser<'a> {
                         if self.take(",") { args.push(self.expr(0)?); }
                         self.expect(")")?;
                         args
-                    } else if matches!(field.text.as_str(), "update" | "filter") && self.take("|") {
-                        let param = self.name()?;
-                        self.expect("|")?;
-                        let body = self.expr(0)?;
-                        let span = body.span;
+                    } else if field.text == "keyed_rows" {
+                        self.list(")", |p| p.transform_argument())?
+                    } else if matches!(field.text.as_str(), "update" | "filter") && self.peek().s == "|" {
+                        let transform = self.transform_argument()?;
                         self.expect(")")?;
-                        vec![Expr { kind: ExprKind::Transform(param, Box::new(body)), span, ty: None }]
+                        vec![transform]
                     } else { self.list(")", |p| p.expr(0))? };
                     if let ExprKind::Name(n) = &left.kind {
                         if let Some(ty) = self.signals.get(&n.text) {
@@ -908,6 +930,7 @@ pub(super) fn module_at(
         module_id,
         declaration_types: vec![],
         signals: Default::default(),
+        has_ui: false,
         has_analytics: false,
         has_asset_types: false,
         has_engine: false,
@@ -1141,6 +1164,7 @@ pub(super) fn module_at(
             proof_assumptions: Default::default(),
             native_modules: Default::default(),
             player_handlers: Default::default(),
+            has_ui: p.has_ui,
             has_analytics: p.has_analytics,
             analytics_events: Default::default(),
             model_scene: Default::default(),

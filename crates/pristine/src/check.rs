@@ -1,5 +1,6 @@
 mod arithmetic;
 mod shared;
+mod ui;
 mod records;
 mod owners;
 #[path = "check/callable.rs"]
@@ -894,7 +895,7 @@ impl Checker {
         match &e.kind {
             ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
             ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
-            ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
+            ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
             | ExprKind::FunctionValue(..)
@@ -1234,6 +1235,7 @@ impl Checker {
                 }
                 Type::Unit
             }
+            ExprKind::UiBuilder => Type::Ui(UiType::Builder),
             ExprKind::Unit => Type::Unit,
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
@@ -1266,7 +1268,8 @@ impl Checker {
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {
                 let ty = self.expr(base, locals, None)?;
-                if let Some(result) = self.shared_method(ty, method, args, locals)? { result }
+                if let Type::Ui(kind) = ty { self.ui_method(kind, method, args, locals)? }
+                else if let Some(result) = self.shared_method(ty, method, args, locals)? { result }
                 else { self.indirect_typed(base, ty, Some(method), args, locals)? }
             }
             ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
@@ -1733,6 +1736,9 @@ pub(super) fn module(
     capabilities: Option<&Effects>,
     realm: packages::Realm,
 ) -> Result<()> {
+    if m.has_ui && realm != packages::Realm::Client {
+        return Err(error("E0231", Span { start: 0, end: 0 }, "UI requires a client package"));
+    }
     let mut c = Checker {
         references: vec![],
         serve_scope: serve::GrantScope::from_module(m)?,

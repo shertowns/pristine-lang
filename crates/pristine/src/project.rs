@@ -149,6 +149,7 @@ impl Build<'_> {
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
         self.output.has_realm |= module.has_realm;
+        self.output.has_ui |= module.has_ui;
         self.output.has_analytics |= module.has_analytics;
         self.output.has_asset_types |= module.has_asset_types;
         self.output.has_engine |= module.has_engine;

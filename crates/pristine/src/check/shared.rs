@@ -9,7 +9,7 @@ impl Checker {
             seen.push(t);
             match t {
                 Type::Engine(_) if transaction => false,
-                Type::Realm(_)
+                Type::Ui(_) | Type::Realm(_)
                 | Type::Param
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,

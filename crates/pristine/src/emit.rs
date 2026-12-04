@@ -170,7 +170,7 @@ impl Emitter<'_> {
             Type::Number | Type::Measured(_) | Type::Refined(_) => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
+            Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
             | Type::Asset(_) | Type::String
             | Type::Param
@@ -210,6 +210,7 @@ impl Emitter<'_> {
             Type::Owner(kind) => format!("task_state.valid({v}, {})",kind.abi_tag()),
             Type::Realm(RealmType::Spawner(mask)) => format!("task_state.valid({v}, 'spawner:{mask}')"),
             Type::Realm(RealmType::AppScope) => format!("(realm_host ~= nil and {v} == realm_host.app)"),
+            Type::Ui(kind) => format!("ui_runtime.valid({v}, '{kind:?}')"),
             Type::Realm(_) => "false".into(),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
@@ -732,6 +733,7 @@ impl Emitter<'_> {
             ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
             ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}byte {}')", self.expr(seconds), self.location, e.span.start),
             ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
+            ExprKind::UiBuilder => "ui_runtime.builder".into(),
             ExprKind::Unit => "true".into(),
             ExprKind::FunctionValue(n) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
@@ -766,6 +768,16 @@ impl Emitter<'_> {
                     if composite_set(&self.applied[id]).is_some() { "value_set" } else { "shared" }
                 } else { unreachable!() };
                 format!("{runtime}.{}({values})", op.text)
+            }
+            ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
+                let mut values = vec![self.expr(base)];
+                for arg in args {
+                    values.push(if arg.ty.is_some_and(|ty| matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))) {
+                        self.checked_callable(arg)
+                    } else { self.expr(arg) });
+                }
+                let call = format!("ui_runtime.{}({})", op.text, values.join(", "));
+                if op.text == "mount" { format!("task_state.connection({call})") } else { call }
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
@@ -1094,7 +1106,7 @@ impl Module {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
                 Type::String | Type::Asset(_) => value.to_owned(),
-                Type::Realm(_) => "'<realm value>'".into(),
+                Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
                 Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
                 Type::Unit => "'()'".into(),
                 Type::Bool | Type::Param => format!("tostring({value})"),
@@ -1234,7 +1246,22 @@ impl Module {
         }
         if let Some(part) = part {
             part.write_prelude(&mut out, self.has_analytics);
+            if self.has_ui && part.root {
+                out.push_str(include_str!("ui_roblox.luau"));
+                out.push_str(include_str!("ui.luau"));
+                out.push_str("state.ui = ui_runtime\n");
+            }
             if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
+        }
+        if self.has_ui {
+            match part {
+                None => {
+                    out.push_str(include_str!("ui_fake.luau"));
+                    out.push_str(include_str!("ui.luau"));
+                }
+                Some(p) if !p.root => out.push_str("local ui_runtime = state.ui\n"),
+                _ => (),
+            }
         }
         if self.has_realm { out.push_str(if part.is_some() { "local realm_host: any = state.realm\n" } else { "local realm_host: any = nil\n" }); }
         if self.has_scopes || self.has_engine {
@@ -1642,6 +1669,7 @@ impl Module {
                         out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
                     }
                 }
+                if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
                 if self.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
                 }
@@ -1735,7 +1763,7 @@ impl Module {
                     }
                     Type::Param => unreachable!(),
                     Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
-                    Type::Realm(_) => out.push_str("print('<realm value>')\n"),
+                    Type::Ui(_) | Type::Realm(_) => out.push_str("print('<realm value>')\n"),
                     Type::Owner(_) | Type::Engine(_) => out.push_str("print('<Instance>')\n"),
                     Type::Unit => out.push_str("print('()')\n"),
                     Type::Bool => out.push_str("print(tostring(result))\n"),

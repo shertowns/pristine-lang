@@ -74,6 +74,7 @@ fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnost
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
+    Ui(UiType),
     Asset(AssetKind),
     Realm(RealmType),
     Owner(OwnerKind),
@@ -126,6 +127,9 @@ impl Applied {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UiType { Builder, View, Surface }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
     AppScope,
     Spawner(u16),
@@ -146,7 +150,7 @@ impl Type {
     fn luau(self) -> String {
         match self {
             Self::Owner(_) => "any",
-            Self::Realm(_) => "any",
+            Self::Ui(_) | Self::Realm(_) => "any",
             Self::Engine(_) => "EngineHandle",
             Self::Asset(kind) => kind.name(),
             Self::Unit => "true",
@@ -187,6 +191,7 @@ enum ExprKind {
     ConstructionBound(Bounds, String, Box<Expr>),
     Sin(Box<Expr>),
     Sleep(Box<Expr>),
+    UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),
     LoopExit(bool),
     Realm(RealmExpr),
@@ -385,6 +390,7 @@ pub struct Module {
     native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
+    has_ui: bool,
     has_analytics: bool,
     model_scene: std::cell::RefCell<Option<ModelInstance>>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
