@@ -20,7 +20,7 @@ The bound handler sends `Shutdown` **before** awaiting the coordinator. If regis
 
 ## Lease protocol
 
-The offline policy exercises five guarantees required of a live adapter. [Lease implementation](../examples/player-sessions/lease.luau) · [Lease schedules](../crates/pristine/tests/fixtures/sessions/schedules.luau) · [Stage 2 acceptance criteria](acceptance-tests.md)
+The offline policy exercises five guarantees required of a live adapter. [Lease implementation](../examples/player-sessions/lease.luau) · [Lease schedules](../crates/pristine/tests/fixtures/sessions/schedules.luau) · [Release test commands](acceptance-tests.md#run-a-specific-case)
 
 1. **Acquisition and snapshot.** Install a fresh, globally unique token only on an unlocked row or after its expiry plus the takeover margin. Read the profile from that acquisition's committed snapshot. A reconnect then sees any save committed before it acquired the lock.
 2. **Write decision and fencing.** On every save, renewal or release callback, including conflict retries, sample the clock and ownership guard against the current row before running the pure transform. Authorize only while loss is unlatched, the clock is strictly before the holder deadline, the stored token matches and the stored expiry is still in the future. A decision before the deadline may commit later. If a successor commits first, the version conflict forces a fresh decision that refuses the stale write.

@@ -37,8 +37,8 @@ The call prints `0`. These commands work with the binary alone.
 ## Language and tools
 
 - [Language and CLI guide](docs/compiler-cli.md) — implemented syntax, types, ownership, tasks, package manifests, commands, and runnable examples. Start with the [source subset](docs/compiler-cli.md#source-subset).
-- [Language design](docs/language-design.md) — why the language works this way, its design goals, and open questions.
+- [Language design](docs/language-design.md) — why snapshots preserve earlier values, how task cancellation interacts with engine calls, and which contracts the verifier can prove.
 - [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
-- [Acceptance tests](docs/acceptance-tests.md) and [formal model](formal/README.md) — the behaviors exercised by the test suites and the subset modeled in Lean.
+- [Acceptance tests](docs/acceptance-tests.md) — commands to reproduce the release checks or run a single case. The [formal model](formal/README.md) lists the Lean theorems and their assumptions.
 
 Install Lune 0.11.2 for `--backend lune`, Rojo 7 for place builds, or Z3 for contract verification. From a source checkout, [the Lune setup script](tools/setup-lune.sh) installs the pinned runner. The Roblox integration suite runs generated places under Lune with simulated services. Live Studio and production DataStore behavior need separate validation.

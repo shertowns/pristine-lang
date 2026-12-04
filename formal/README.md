@@ -1,4 +1,4 @@
-# Stage 5 sequential kernel
+# Sequential kernel proofs
 
 From the repository root, run `./formal/check.sh` with Elan or the pinned Lean and Lake binaries on PATH. The project uses Lean 4.24.0 and its bundled libraries. The script builds the proofs and executable, compares six execution traces with a checked-in fixture, and verifies the transitive axiom report. To run the corresponding existing Rust interpreter regression, use:
 

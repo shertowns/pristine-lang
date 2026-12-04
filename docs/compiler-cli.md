@@ -1,6 +1,6 @@
-# Pristine compiler basics index
+# Pristine language and CLI guide
 
-From the repository root, build the CLI and put it on this shell's path. Check a module, run one call, then run its inline assertions on the reference interpreter.
+For a first standalone program using the release binary, see the [quickstart](../README.md#try-it). To follow the examples below from the repository root, build the CLI and put it on this shell’s path. Check a module, run one call, then run its inline assertions on the reference interpreter.
 
 ```sh
 cargo build --locked -p pristine
@@ -17,7 +17,7 @@ The call prints `0` for an exact-balance purchase. Both tests pass, including th
 pristine verify "$fixtures/contracts/debit.pr"
 ```
 
-### Find a working example
+## Find a working example
 
 | Task | Start here from the repository root |
 | --- | --- |
@@ -33,7 +33,7 @@ pristine verify "$fixtures/contracts/debit.pr"
 | Inspect exported guarantees | `pristine guarantees "$fixtures/contracts/debit.pr"` lists the ordinary export's clauses as advisory. Use `guarantee-diff` to compare snapshots or projects. [Report fields and comparison commands](#public-guarantee-summaries-and-version-comparisons) |
 | Mount keyed UI or profile a function | Build the [keyed UI project](../examples/keyed-ui/src/lib.pr) with `pristine build examples/keyed-ui --rojo examples/keyed-ui/scores.project.json -o scores.rbxlx`. Run the [profiling example](../examples/profile/scoreboard.pr) with `pristine test examples/profile/scoreboard.pr`. |
 
-### Module commands and runtimes
+## Module commands and runtimes
 
 The reference interpreter runs source calls and tests locally. Lune runs emitted Luau. A Rojo build links modules and the realm bootstrap into a place for Roblox. The checkout's setup scripts pin [Lune 0.11.2](../tools/setup-lune.sh) for Luau execution and [luau-analyze 0.720](../tools/setup-luau-analyze.sh) for integration tests that check generated code.
 
@@ -41,43 +41,33 @@ The reference interpreter runs source calls and tests locally. Lune runs emitted
 | --- | --- |
 | `resolve PROJECT [--offline]` | Resolve the path and git package graph rooted at the directory containing `pristine.toml`. Offline replay uses the existing lock and cached checkouts. |
 | `check INPUT [--json]` | Parse and type-check the module and its tests. The first diagnostic goes to stderr with a stable code and a half-open UTF-8 byte span. Lines and columns start at one. |
-| `emit INPUT [--copy-report] [-o OUTPUT] [--optimize 0\|1\|2]` | Write a typed Luau module to stdout or the specified path. Only public functions appear in the export table. |
+| `emit INPUT [--copy-report] [-o OUTPUT] [--optimize 0\|1\|2]` | Write a typed Luau module to stdout or the specified path. Public source functions appear in the export table alongside any runtime hooks required by the module. |
 | `run INPUT FUNCTION [ARG ...] [--backend reference\|lune]` | Invoke a named function with arguments parsed according to its declared parameter types. Print its result using source constructor names. |
 | `test INPUT [--seed U64] [--backend reference\|lune]` | Run inline tests and properties. A failed assertion or integer overflow exits unsuccessfully. |
 
-The default execution backend is `reference`. With `--backend lune`, both execution commands accept `--optimize 0`, `1` or `2` for testing. Ordinary emission omits optimization and native directives. The CLI uses `PRISTINE_LUNE` when set, then the checkout's `tools/.bin/lune`, then `lune` on PATH.
+The default execution backend is `reference`. With `--backend lune`, both execution commands accept `--optimize 0`, `1` or `2` for testing. Ordinary emission omits optimization and native directives. A downloaded CLI uses `lune` on `PATH` unless you set `PRISTINE_LUNE` to an executable. A binary run from the checkout’s `target/debug` or `target/release` also looks for the pinned `tools/.bin/lune` before searching `PATH`.
 
 Run `pristine test examples/profile/scoreboard.pr` on either backend to exercise a named MicroProfiler scope. A linked build calls Roblox's marker hooks when available. Standalone Luau modules expose `module["$profileCalls"](label)` and the ordered `module["$profileEvents"]` trace for host tests. Each event is a pair containing `"begin"` or `"end"` and the label. The Rust reference module exposes `profile_calls(label)` and `take_profile_events()`.
 
 ## Package projects
 
-An absolute local Git origin keeps its locked revision when the project moves. Relative origins move with the project. The resolver upgrades format-1 locks in place, including offline when the lock matches the cached graph. If you already moved a format-1 lock and the resolver cannot identify its absolute origin, migrate it from the original directory or pin the intended commit with `rev`.
+Pass a project directory to compile its `pristine.toml` and the `src/lib.pr` of each resolved package. Passing a single `.pr` file selects standalone compilation. A project import such as `use math::answer;` names a public declaration through the dependency alias in the importing package's manifest.
 
-Pass the project directory as `INPUT` to resolve its `pristine.toml` and compile `src/lib.pr` from every package in the graph. Passing a source file selects standalone compilation. For example, a project can declare a local package under the alias `math`:
+The placement fixture has a client root and a local dependency declared as `math = { path = "math" }`. The dependency's `answer()` returns `41`. The root's `start()` calls it and adds one. Try it without building a place.
 
-```toml
-[crate]
-name = "shop"
-version = "0.1.0"
-
-[dependencies]
-math = { path = "../arithmetic" }
+```sh
+project=crates/pristine/tests/fixtures/placement
+pristine check "$project"
+pristine run "$project" start
 ```
 
-With `pub fn debit(balance: int, price: int) -> int` defined in the dependency's `src/lib.pr`, the root's `src/lib.pr` can contain:
+The call prints `42`. Project `test` runs each package's inline tests once. Project `emit` exposes the root's public functions. A quoted alias such as `use "math-utils"::debit;` permits dependency names containing a hyphen. [Root manifest](../crates/pristine/tests/fixtures/placement/pristine.toml) · [Dependency source](../crates/pristine/tests/fixtures/placement/math/src/lib.pr)
 
-```pristine
-use math::debit;
-pub fn checkout(balance: int) -> int { debit(balance, 2) }
-```
-
-Run `pristine run . checkout 5` from the project directory to print `3`. Each import binds one public function under its declared name. Its alias comes from the importing package's own manifest. Quote aliases that are not source identifiers, as in `use "math-utils"::debit;`. Dependencies may import their own dependencies. Function and import names must be distinct within each module.
-
-Project `check` checks all resolved source modules and their inline tests. Project `test` runs each module's tests once. Project `emit` writes one standalone pure Luau module whose exports are the root's public functions. Project `run` accepts those same entry points.
+Path and Git dependencies are recorded in `pristine.lock`. An absolute local Git origin keeps its locked revision when the project moves. Relative origins move with the project. Offline resolution requires the matching lock and cached Git checkouts. For a relocated format-1 lock whose origin cannot be identified, migrate it from the original directory or pin the commit with `rev`.
 
 ## Source subset
 
-A module contains `fn` or `pub fn` declarations and inline `test "name" { ... }` blocks. Function signatures accept scalars, local records and enums, and nested `Option<T>` and `Result<T, E>` types. Their final expression supplies the result. A function may call a later declaration. Recursive calls require future termination-checking support.
+A module contains `fn` or `pub fn` declarations and inline `test "name" { ... }` blocks. Function signatures accept scalars, local records and enums, and nested `Option<T>` and `Result<T, E>` types. Their final expression supplies the result. A function may call a later declaration. The checker rejects recursive calls.
 
 Blocks support immutable `let` bindings, mutable `var` bindings, assignment, optional type annotations and `assert` statements. Semicolons after statements are optional. Both arms of an `if ... { ... } else { ... }` expression return the same type. A binding is visible after its initializer, in its block and nested blocks.
 
@@ -101,7 +91,7 @@ Boolean operators include `!`, short-circuit `&&` and `||`. Parentheses group ex
 
 A `string` is a sequence of Unicode scalar values encoded as UTF-8. Both backends preserve the exact text, including NUL. Equality (`==` and `!=`) compares the bytes without Unicode normalization. Exported Luau functions validate incoming `string` values as UTF-8 to match the reference interpreter’s Rust `String`.
 
-Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run strings.pr echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
+Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run "$fixtures/strings.pr" echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
 
 ### Effects and authority
 
@@ -111,9 +101,10 @@ Use `in no_yield` or `in frame` after the effects to publish a stronger context 
 
 Set `capabilities = ["reads", "datastore"]` under `[crate]` to bound the authority of each function and inline test. Imported calls charge the callee's transitive authority. For example, a pure wrapper that handles a failable call still requires the manifest capability `fails` when invoked. Importing the wrapper alone incurs no charge. An omitted capability list permits `fails` for compatibility with existing projects. Standalone source files have no manifest bound.
 
-A callable type can publish a wider authority bound. For example, `type Installer = fn() -> int uses writes authority(io(datastore));` allows invocation to write and requires the caller's crate to have both `writes` and `datastore`. Returning or copying the installer preserves its bound. Assignments may widen the bound. On a named function, an explicit `authority(...)` checks the computed summary against the published ceiling. Without that clause the compiler computes the authority summary from the body.
+A callable type can publish a wider authority bound. Invoking `Installer` below may write and requires the caller’s crate to have both `writes` and `datastore`. Returning or copying the installer preserves its bound. Assignments may widen the bound. On a named function, an explicit `authority(...)` checks the computed summary against the published ceiling. Without that clause the compiler computes the authority summary from the body.
 
 ```pristine
+type Installer = fn() -> int uses writes authority(io(datastore));
 fn invoke<F: Installer>(f: F) -> int uses writes { f() }
 trait Install { fn install() -> int uses writes authority(io(datastore)); }
 fn as_object(f: Installer) -> dyn Install { impl Install { install = f } }
@@ -121,7 +112,7 @@ fn as_object(f: Installer) -> dyn Install { impl Install { install = f } }
 
 A bounded generic call charges its static bound. `as_object(f).install()` dispatches through the checked method slot. This subset supports single-method trait objects backed by concrete by-value functions. Callable parameters at exported Luau entry points accept compiler-issued values with compatible signatures.
 
-A package-private `signal changed: fn(int) uses io(datastore) in no_yield;` declares a synchronous event. `changed.connect(handler)` returns an affine `Connection` and charges the handler's latent authority. Bind the result and consume it with `dispose(c)`, `scope.own(c)`, or `app.own(c)`. Installers can return `Connection` through direct, generic, and trait calls. Migrate integer subscription parameters to consuming `Connection` parameters and replace `changed.disconnect(id)` with `dispose(c)`. Return a local connection by name or return the installer call directly. The caller takes over cleanup. A CLI entry or automatically invoked place `start` must consume any connection it acquires.
+A package-private `signal changed: fn(int) uses io(datastore) in no_yield;` declares a synchronous event. `changed.connect(handler)` returns an affine `Connection` and charges the handler's latent authority. Bind the result and consume it with `dispose(c)`, `scope.own(c)`, or `app.own(c)`. Installers can return `Connection` through direct, generic, and trait calls. Return a local connection by name or return the installer call directly. The caller takes over cleanup. A CLI entry or automatically invoked place `start` must consume any connection it acquires.
 
 `changed.emit(value)` invokes live handlers in registration order and charges the event's invocation and authority bounds. New registrations participate in the next emission. Synchronous recursive emission of the same active signal raises `R0005`. For single-argument events, `changed.connect(|value| { ... }, guard)` moves an optional local resource into the registration. The callback can capture immutable copyable bindings. The guard's synchronous cleanup may use `writes`. Disposing the connection prevents queued callbacks from starting. Any entered callback retains its captures until the last invocation exits, including on panic. Native Players registrations use the same delivery rule and accept a scope directly.
 
@@ -147,6 +138,8 @@ Fresh mutable record constructors provide unique backing. Taking an aggregate va
 ### Atoms and value sets
 
 An `atom<T>` is a copyable handle to shared state. Construct one with `atom(value)` or `atom<T>(value)`. An annotation supplies the type for `atom(None)` and `atom(Set.new())`. Construction, `set`, `update`, and `transact` require `writes`. A `get` requires `reads` and returns a snapshot. Handles can cross helper calls and be captured by tasks and Player callbacks.
+
+The following server-package functions track departure by player instance. Their package declares `reads` and `writes`.
 
 ```pristine
 fn mark(departing: atom<Set<Player>>, p: Player) uses writes in no_yield {
@@ -198,7 +191,7 @@ pub fn stored() -> bool {
 
 `Map()` constructs an empty map using its expected type. `m.set(k, v)` inserts or replaces a value on a mutable place. In a failure context the place must be fresh. A map read with `m[k]` succeeds for every present key, including a key storing `None`. A missing key fails. Bind a map before an update to retain its old contents.
 
-Stage 1 keys include `string`, `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. The Luau backend copies the nested tables along the updated key path and shares untouched branches.
+Value map keys include `string`, `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. The Luau backend copies the nested tables along the updated key path and shares untouched branches.
 
 ### Numeric expressions
 
@@ -246,7 +239,7 @@ Arithmetic on a bounded number yields the base numeric type. Use a cast
 to re-establish bounds on a computed value. The compiler checks refined
 scalar arguments at public and callable entries, and checks declared
 scalar results of reviewed native functions as soon as they return.
-Reviewed native code runs in the linked server Luau build.
+The linked Luau build runs reviewed native code. Ordinary native functions require a server package. A client can use the reviewed `native net(Endpoint)` adapter for scalar request forwarding.
 
 The five base units are `studs`, `s`, `rad`, `px`, and `scale`. Unit
 expressions accept products and quotients evaluated left to right, including
@@ -287,14 +280,19 @@ CLI integer arguments accept decimal and `0x` hexadecimal. For `number` paramete
 
 A shared crate declares the request and its limits. A client crate imports the remote, declares the `remotes` capability in its manifest, and sends a request from a function with the `io(remotes)` effect.
 
-```rust
-// shared schema crate
+In the shared schema package, declare the wire fields in order.
+
+```pristine
 remote BuyItem {
     request: { item: u32, request_id: int }
     limits: { depth: 1, elements: 2, bytes: 12, rate: 5 per 10 s }
 }
 
-// client crate
+```
+
+In the client package, declare the shared package as the `schema` dependency, then import the endpoint.
+
+```pristine
 use schema::BuyItem;
 pub fn buy(item: u32, id: int) uses io(remotes) {
     BuyItem.send(BuyItem.Request { item, request_id: id })
@@ -303,7 +301,7 @@ pub fn buy(item: u32, id: int) uses io(remotes) {
 
 For a linked place, install a `RemoteEvent` at `ReplicatedStorage.Remotes.BuyItem` and make it available before the first send. The generated client adapter resolves it on first use. For a standalone emitted client module, the trusted host calls `api["$remotes"].BuyItem.installSender(event)` before invoking game code. The adapter also supplies `sender(event)`, which returns a typed send function.
 
-For a server root with the `remotes` capability, `api["$remotes"].BuyItem.receiver(event, clock, accept)` returns the event connection. Supply a monotonic clock in seconds. The adapter takes the player from the engine callback and calls `accept(player.UserId, request)` after rate admission and full validation. Each connection tracks a sliding window per user ID. An in-budget buffer with malformed contents consumes one admission. Oversized buffers, non-buffers and calls with extra arguments are dropped before admission. The host owns the connection and disconnects it when finished.
+For a server root with the `remotes` capability, `api["$remotes"].BuyItem.receiver(event, clock, accept)` returns the event connection. Supply a monotonic clock in seconds. The adapter takes the player from the engine callback and calls `accept(player.UserId, request, player)` after rate admission and full validation. The third argument is the originating engine Player instance, so a reply can remain bound to that session after a reconnect. Each connection tracks a sliding window per user ID. An in-budget buffer with malformed contents consumes one admission. Oversized buffers, non-buffers and calls with extra arguments are dropped before admission. The host owns the connection and disconnects it when finished.
 
 All roots can call `encode(request)` and `decode(buffer)` on the generated endpoint for local computation. Both raise an error on invalid input. The reference module provides `encode_remote`, `decode_remote` and `take_remote_frames` for deterministic hosts. The request layout uses declaration order, little-endian i32/u32, binary64 for finite numbers and exact integers, one byte for a boolean, and a u32 length before each UTF-8 string or dense array. The decoder enforces numeric refinements. The root record has depth one. Every record field and array slot consumes one element, including a slot containing another aggregate. String lengths count bytes. The decoder checks the complete frame before constructing records, arrays or strings.
 
@@ -311,7 +309,7 @@ All roots can call `encode(request)` and `decode(buffer)` on the generated endpo
 
 A server sends to the original `Player` handle with `Correction.sendTo(player, request)`. `Trail.onServer(handle)` invokes a named `fn handle(player: Player, request: Trail.Request)` after validating the frame and admitting its sender. A client subscribes with `Correction.onClient(handle)` or a capturing `|request| { ... }`. Both return an affine `Connection` that can be explicitly disposed or transferred to a scope.
 
-```rust
+```pristine
 // Client startup can retain the subscription on its app scope.
 fn track(app: AppScope, latest: atom<Option<Correction.Request>>) uses writes, io(remotes) {
     let c = Correction.onClient(|r| { latest.set(Some(r)) })
@@ -329,12 +327,12 @@ The shared replication library tracks a generation and revision per owner stream
 
 Import the shared endpoint before declaring its binding in the server root. For an atom, declare the `remotes` and `writes` capabilities.
 
-```rust
+```pristine
 use schema::BuyItem;
-serve BuyItem { state: open_shop, authorize: authorize_buy, commit: commit_buy }
+serve BuyItem { state: open_shop, authorize: authorize, commit: commit }
 ```
 
-The root calls `open_shop() -> atom<Shop>` once per state initializer and shares that atom across bindings naming it. The receiver calls `authorize_buy(sender: int, req: BuyItem.Request, shop: Shop) -> Result<Purchase,Deny>` inside the transaction. An `Ok` passes its server-local nominal grant directly to `commit_buy(p: Purchase, shop: inout Shop)`. Both callbacks must be private, pure, nonyielding source functions. Only the binding may invoke them. Source code may use the grant type within these two functions. Other signatures and expressions reject it, including through records, containers and function values. For example, a helper can compute affordability from a balance or calculate a price from the item. A helper taking the grant itself is rejected. The checker also recursively excludes the grant from the published state and denial. A successful commit publishes once and replies on the same event with `("Ok", true)`. Denial replies with `("Err", denial)`. A panic discards the draft. [Atom source fixture](../crates/pristine/tests/fixtures/serve/atom.pr)
+The root calls `open_shop() -> atom<Shop>` once per state initializer and shares that atom across bindings naming it. The receiver calls `authorize(sender: int, req: BuyItem.Request, shop: Shop) -> Result<Purchase,Deny>` inside the transaction. An `Ok` passes its server-local nominal grant directly to `commit(p: Purchase, shop: inout Shop)`. Both callbacks must be private, pure, nonyielding source functions. Only the binding may invoke them. Source code may use the grant type within these two functions. Other signatures and expressions reject it, including through records, containers and function values. For example, a helper can compute affordability from a balance or calculate a price from the item. A helper taking the grant itself is rejected. The checker also recursively excludes the grant from the published state and denial. A successful commit publishes once and replies on the same event with `("Ok", true)`. Denial replies with `("Err", denial)`. A panic discards the draft. [Atom source fixture](../crates/pristine/tests/fixtures/serve/atom.pr)
 
 An atom binding can carry `requires` and `ensures` clauses immediately after its closing brace. Clauses refer to `state` (the transaction draft), `sender` (the authenticated user ID), `req`, and, in postconditions, `result` and `old(state.field)`. The compiler builds a private transition from the bound callbacks and passes that function to the atom runtime. Preconditions describe the inputs covered by the proof. Other requests still reach the authorizer.
 
@@ -342,7 +340,7 @@ Run `pristine verify PROJECT` to prove the declared clauses. The purchase fixtur
 
 For durable storage, declare `remotes`, `datastore`, and `yields`, configure the project’s `[store]` schema, and name its pure transition in the binding.
 
-```rust
+```pristine
 use schema::BuyItem;
 serve BuyItem { store: accounts, key: sender.user_id, transition: purchase }
 ```
@@ -353,12 +351,18 @@ Both `check PROJECT --rojo FILE` and `build PROJECT --rojo FILE -o PLACE.rbxlx` 
 
 ## Compiler tests
 
+Run source tests with the same seed on both execution backends. These commands exercise one inline assertion block and one property over generated inputs.
+
 ```sh
-cargo test --locked -p pristine
-cargo test --locked -p pristine -- --ignored
+pristine test "$fixtures/properties/pass.pr" --seed 42
+pristine test "$fixtures/properties/pass.pr" --seed 42 --backend lune
 ```
 
-Install the pinned Lune runtime before running the full suite. The default tests run the numeric and seeded differential suites. The second command adds CLI, package and export tests, including 86 scalar programs on seven input pairs at each optimization level. For CLI tests on a machine without Lune, run `cargo test --locked -p pristine --test cli`. The [debit evaluation](../evaluation/debit/README.md) has a separate behavioral oracle.
+Each invocation prints `2 tests passed`. The default seed is `1`. Each backend shrinks a failure by replacing one parameter or record field at a time and keeping the change only when it reproduces the same failure. The reported input is minimal among these single-field substitutions from the generated candidates. The printed replay command includes the seed. Emitted release modules omit the property runner.
+
+Generators cover unit, booleans, strings, the numeric types (including units and refinements), and transparent records of supported values. Each numeric leaf includes admissible boundary values. The runner visits the candidates for each leaf and then tries 32 seeded combinations when there are leaves. A property body is pure. Collections, enums, resources and callables have no generator in 0.1.0. [Source fixture](../crates/pristine/tests/fixtures/properties/pass.pr) · [Generation and shrinking tests](../crates/pristine/tests/properties.rs)
+
+To test the compiler itself, follow the [acceptance test commands](acceptance-tests.md). They list the external tools and include the opt-in backend tests.
 
 ## Building a local Roblox place
 
@@ -389,8 +393,6 @@ For a local `TaskScope`, `let handle = tasks.spawner()` borrows the open owner l
 
 A task can capture a copied spawner for a provably distinct local scope. Immutable direct copies retain the scope identity across owner moves. For helper parameters, returned handles and handles inside aggregates, the checker conservatively rejects a capture that could refer to the submission target. The check follows imported record and enum fields. Spawner submissions support the same endpoint moves as app submissions, including a oneshot sender or a receiver with synchronously disposable payloads. Scope owners and close-only receivers cannot be captured.
 
-
-
 The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The place artifact contains the linked sources. The Rojo source tree retains its markers. See the [custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json), [Rojo project format](https://rojo.space/docs/v7/project-format/), and [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations).
 
 ### Source-owned tasks
@@ -400,14 +402,14 @@ A function with an omitted return type returns unit. A local owner created by
 `uses yields`. Submit work with `spawn(tasks) { ... }` and consume the owner
 with `join(tasks)` or `close(tasks)` in its declaring block. Join waits for
 completion. Close requests cancellation and waits for cleanup. An exceptional
-exit closes each still-owned scope before propagating. This slice supports
+exit closes each still-owned scope before propagating. Task bodies support
 bound completions such as `let done = detach(tasks) { read_setting() }`, discarded completions, immutable task captures and immediate task-body
 `defer { ... }` blocks. Task and cleanup calls use the enclosing function's
 effect allowance, with `awaits` excluded.
 
 `sleep(seconds)` takes a nonnegative, finite duration in seconds and requires
 `yields`. The duration can be a `number` (including fractional seconds) or an
-`int`. Source durations use plain numeric values until unit types are available.
+`int`. For a quarter-second sleep, write `sleep(0.25)`. Passing a `number<s>` to this API is a type error.
 Zero seconds still suspends until a later scheduler turn. A negative duration panics with `R0002`. The reference scheduler advances its virtual clock
 to the earliest deadline when its ready queue empties. Executable Lune and
 linked place targets use the platform timer. A standalone module that calls
@@ -452,7 +454,7 @@ Declare a fieldless token before its use. A synchronous finalizer may read or
 write. An async finalizer carries its cleanup effects, including an implicit
 `yields`. Its declared authority must cover the helpers it calls.
 
-```rust
+```pristine
 resource Token { deinit { assert true } }
 resource Lease { async close uses io(datastore) { assert true } }
 
@@ -474,7 +476,7 @@ each field before the destructor, followed by a comma. Pass the fields to
 `.new(...)` in declaration order. The constructor evaluates each argument
 once, and the destructor reads the captured value by its field name.
 
-```rust
+```pristine
 resource ShutdownWait {
     finished: Completion<()>,
     async close uses awaits {

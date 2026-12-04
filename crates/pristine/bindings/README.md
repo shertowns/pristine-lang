@@ -1,4 +1,4 @@
-# Stage 2 Roblox binding catalog
+# Roblox binding catalog
 
 Generate the reviewed catalog or inspect a single operation offline.
 
@@ -37,7 +37,7 @@ Raw members are internal to native implementations. A package name, an effect an
 
 Ordinary source accepts nominal `Instance`, `Folder` and `AudioPlayer` handles. A native host passes an object through the emitted module's `["$engineHandle"]` function. It returns an opaque handle for an eligible concrete class or nil. The handle registry is shared across linked packages within a realm. Native identities are checked on each property access and method dispatch. Unreviewed and protected traversal results produce `None`.
 
-```rust
+```pristine
 pub fn find(root: Folder, name: string) -> Option<Instance> uses reads, yields {
     Engine.waitForChild(root, name, 1)
 }
@@ -57,7 +57,7 @@ In a generated place, a yielding binding consults the realm scheduler for the ru
 
 A successful clone arm must immediately consume the owner with `Engine.dispose(owner)` or `parent_to(owner, parent)`. Bind the destination to an ordinary local handle before cloning. The reviewed `Instance.Parent` write accepts a Folder or AudioPlayer destination, including one held as an Instance. Success returns a borrowed Instance with the same identity seen by child lookup. If the setter throws, the wrapper attempts to destroy the clone before propagating the error. A nil clone acquires nothing. For example:
 
-```rust
+```pristine
 pub fn copyTo(src: Folder, parent: Folder) -> Instance uses reads, writes in no_yield {
     match Engine.clone(src) {
         Some(owner) => parent_to(owner, parent),
@@ -80,7 +80,7 @@ Server source can enumerate a snapshot with `for p in Engine.getPlayers() { ... 
 
 `Engine.playerAdded(owner, handler)` and `Engine.playerRemoving(owner, handler)` take an open `Scope` or the realm's `AppScope`. Registration requires `writes`. A named function or `|p| { ... }` handler can read and write in `no_yield`. Its authority is charged to the registering crate. Inline handlers can capture a copyable channel sender. The binding catalog retains both raw removal parameters, including `reason: PlayerExitReason`. Source receives the opaque player handle. Closing the owner disconnects the native connection once and blocks later callback entry. A callback already on the stack runs to completion.
 
-The realm's linked server host resolves Players. Ordinary child traversal and upcasts cannot turn these handles into general Instance authority. The model accepts a host-provided roster, records kicks and can deliver a scripted host notification during enumeration. App-owned delivery uses the linked place. The source API currently has no first-class connection handle, exit reason argument or automatic join deduplication.
+The realm's linked server host resolves Players. Ordinary child traversal and upcasts cannot turn these handles into general Instance authority. The model accepts a host-provided roster, records kicks and can deliver a scripted host notification during enumeration. App-owned delivery uses the linked place. These two Players helpers register directly on the supplied owner. The removal handler receives only the `Player`. If setup also enumerates the roster, deduplicate additions by player instance as in the [session coordinator](../../../docs/player-sessions.md#admission-and-publication).
 
 Run `cargo test --locked --offline -p pristine --test players` to build the fixture place, check every generated script with the pinned strict analyzer and run the offline host schedules. [Server source](../tests/fixtures/bindings/players.pr) and [fake host](../tests/fixtures/bindings/players.luau)
 
@@ -88,7 +88,7 @@ Run `cargo test --locked --offline -p pristine --test players` to build the fixt
 
 `Engine.under(child, ancestor)` checks strict, transitive ancestry between ordinary handles. Both operands can have type `Instance`, `Folder` or `AudioPlayer`. In a server crate, `Engine.character(player)` reads the pinned `Player.Character` property and returns an `Option<Model>`. The adapter accepts exact native Model identities. Nil and other classes produce `None`. Model handles are copyable and stay outside ordinary property access, upcasts, clone and child lookup.
 
-```rust
+```pristine
 pub fn labelCurrent(p: Player, candidate: Model, label: string) uses reads, writes {
     if Engine.currentCharacter(p, candidate) {
         Engine.renameCharacter(p, candidate, label)
@@ -99,7 +99,7 @@ pub fn labelCurrent(p: Player, candidate: Model, label: string) uses reads, writ
 `Engine.renameUnder(child, ancestor, label)` likewise requires a successful `Engine.under(child, ancestor)` guard. Both rename operations set the reviewed Name property and verify the relationship again at dispatch. A direct positive guard proves the ordered pair of named locals for its branch. A saved boolean, a copy into another binding or a field access carries no proof. Bind incoming `inout` values to locals before guarding them. Rebinding either operand, passing it as `inout`, calling a function with `writes`, `yields` or `awaits`, or entering a callback requires a fresh check. Loop bodies start with fresh relationship checks for each iteration. A guarded rename itself uses `writes`. Immutable class checks survive intervening writes and suspension.
 
 
-## Stage 4 adapter entry points
+## Reviewed remote and analytics adapters
 
 A client package can declare `native net(BuyItem) fn submit(item: u32, request_id: int) uses io(remotes);` after importing the shared `BuyItem` schema. The scalar parameter names, order and types must match its request fields. The reviewed Luau function receives those values and a final zero-argument callback. Calling the callback requests one send of the original values when the native function returns successfully. The generated wrapper dispatches through the typed sender and its bounded codec. A callback retained beyond that invocation has no transport authority.
 
