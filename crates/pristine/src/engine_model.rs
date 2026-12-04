@@ -47,6 +47,10 @@ impl ModelInstance {
         }))
     }
 
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn player(name: &str, user_id: i64) -> Self {
         let mut player = Self::new("Player", name, vec![], false, false);
         Arc::get_mut(&mut player.0).unwrap().user_id = Some(user_id);

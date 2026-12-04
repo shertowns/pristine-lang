@@ -1,3 +1,5 @@
+mod shared;
+mod records;
 mod owners;
 #[path = "check/callable.rs"]
 mod callables;
@@ -5,6 +7,7 @@ mod callables;
 mod handles;
 #[path = "check/generic.rs"]
 mod instantiation;
+mod spawner;
 mod task_scope;
 mod realm;
 mod channel;
@@ -20,8 +23,17 @@ struct CaptureCandidate {
     used: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Access {
+    Read,
+    Write,
+}
+
 #[derive(Clone, Default)]
 struct Locals {
+    // Only immutable direct copies of a locally allocated scope have a known origin.
+    scope_origins: HashMap<String, usize>,
+    forbidden_spawners: HashSet<String>,
     scopes: HashMap<String, tasks::ScopeState>,
     owner_types: HashMap<String, OwnerKind>,
     incoming: Vec<Name>,
@@ -29,7 +41,11 @@ struct Locals {
     endpoints: HashMap<String, channels::Endpoint>,
     // Shared across nested blocks while resolving a submitted task's free endpoints.
     capture_uses: HashMap<String, CaptureCandidate>,
+    receiver_outer: Option<HashSet<String>>,
     task_defer: bool,
+    arm_result: bool,
+    arm_places: HashMap<String, std::rc::Rc<std::cell::Cell<Option<Access>>>>,
+    arm_owners: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     captured_places: HashSet<String>,
     loans: Vec<Place>,
     types: HashMap<String, Type>,
@@ -38,6 +54,27 @@ struct Locals {
     // Each mutable binding records the failure depth at its introduction.
     places: HashMap<String, usize>,
     failure_depth: usize,
+}
+
+// A branch that leaves the iteration never reaches its following statement.
+fn exits_iteration(block: &Block) -> bool {
+    fn exits(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::LoopExit(_) => true,
+            ExprKind::CheckedPayload(inner) => exits(inner),
+            ExprKind::Block(body) => exits_iteration(body),
+            ExprKind::If(_, yes, no) | ExprKind::IfLet(_, _, yes, no) => {
+                exits_iteration(yes) && exits_iteration(no)
+            }
+            ExprKind::Match(_, arms) => arms.iter().all(|arm| exits_iteration(&arm.body)),
+            _ => false,
+        }
+    }
+    block.value.as_deref().is_some_and(exits) || block.statements.iter().any(|stmt| match stmt {
+        Statement::Discard(expr) => exits(expr),
+        Statement::If(_, _, yes, no) => exits_iteration(yes) && exits_iteration(no),
+        _ => false,
+    })
 }
 
 fn literal_number(e: &Expr) -> Option<f64> {
@@ -50,6 +87,14 @@ fn literal_number(e: &Expr) -> Option<f64> {
 }
 
 impl Locals {
+    fn require_open(&self, n: &Name) -> Result<()> {
+        tasks::require_open(&self.scopes, n)?;
+        if let Some(used) = self.arm_owners.get(&n.text) {
+            used.set(true);
+        }
+        Ok(())
+    }
+
     fn record_endpoint_use(&self, n: &Name) {
         if let Some(candidate) = self.capture_uses.get(&n.text).filter(|c| !c.shadowed) {
             candidate.used.set(true);
@@ -157,6 +202,7 @@ impl Locals {
 
 #[derive(Clone)]
 pub(super) struct Signature {
+    native: bool,
     acquires: bool,
     bound: Option<Type>,
     generic: bool,
@@ -185,6 +231,13 @@ struct Checker {
     authority: Effects,
 }
 
+fn check_deinit_effects(authority: &Effects, acquires: bool, span: Span) -> Result<()> {
+    if acquires || authority.iter().any(|e| !matches!(e, Effect::Reads | Effect::Writes)) {
+        return Err(error("E0232", span, "deinit may only read or write and cannot acquire or register resources"));
+    }
+    Ok(())
+}
+
 fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
     if actual != expected {
         return Err(error(
@@ -196,7 +249,7 @@ fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
     Ok(())
 }
 fn consume_owner(n: &Name, owned: &[Name], locals: &mut Locals) -> Result<()> {
-    tasks::require_open(&locals.scopes, n)?;
+    locals.require_open(n)?;
     if !owned.iter().any(|local| local.text == n.text) {return Err(error("E0232", n.span,"move the owner in its declaring block"));}
     locals.scopes.insert(n.text.clone(), tasks::ScopeState::Closed);
     Ok(())
@@ -217,12 +270,16 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
 impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
         realm::check_init(f)?;
+        if f.native { return native::check_signature(f, &self.applied,&self.declarations); }
         self.bound = f.bound;
-        if resource::is_affine(f.result, &self.applied, &self.declarations) {
+        if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) {
             return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));
         }
+        if self.owned_record(f.result) && (f.generic || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
+            return Err(error("E0232",f.name.span,"owned record result requires unconditional concrete transfer"));
+        }
         for (n,t) in &f.params {
-            if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !(matches!(t,Type::Owner(_)) && !f.generic && f.params.len()==1 && f.result==Type::Unit) {
+            if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !self.owned_record(*t) && !(matches!(t,Type::Owner(_)) && !f.generic && f.params.len()==1 && f.result==Type::Unit) {
                 return Err(error("E0232",n.span,"expected a single concrete consuming owner parameter"));
             }
         }
@@ -238,6 +295,13 @@ impl Checker {
         }
         let mut locals = Locals::default();
         for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
+            if self.owned_record(*ty) {
+                if f.generic || *inout || f.params.len()!=1 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails) {
+                    return Err(error("E0232",p.span,"record requires a single unconditional consuming parameter"));
+                }
+                self.bind_payload(&mut locals,p,*ty)?;
+                continue;
+            }
             if let Some(Applied::Endpoint(kind,item,one))=Applied::of(*ty,&self.applied) {
                 if *inout || !f.requires.is_empty() || !f.ensures.is_empty() {return Err(error("E0230",p.span,"endpoint requires an unconditional by-value parameter"));}
                 self.check_channel_payload(item,p.span)?;
@@ -354,6 +418,7 @@ impl Checker {
     fn writable_place(&self, place: &Place, locals: &Locals) -> Result<Type> {
         locals.available(place, place.root.span)?;
         let mut ty = locals.writable(&place.root)?;
+        if let Some(access) = locals.arm_places.get(&place.root.text) { access.set(Some(Access::Write)); }
         if matches!(ty, Type::Engine(_)) {
             locals.instance_facts.invalidate(&place.root);
         }
@@ -380,7 +445,7 @@ impl Checker {
             },
             Type::Applied(id) => Some(match self.applied[id] {
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
-                Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
+                Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
                     return None
                 }
                 Applied::Result(t, e) => vec![variant("Ok", Some(t)), variant("Err", Some(e))],
@@ -414,17 +479,40 @@ impl Checker {
         matches_type(self.expr(&mut value, locals, Some(v))?, v, value.span)?;
         Ok(Some(Statement::MapSet(place, key, value, paths)))
     }
+    fn branch_endpoints(locals:&Locals, owners:&[Name])->Vec<Name> {
+        owners.iter().filter(|n| {
+            if locals.shadows_capture(n) { return false; }
+            let ep=locals.endpoints[&n.text];
+            !ep.consumed && !ep.copyable() && matches!(ep.kind,channels::Kind::Sender|channels::Kind::Payload)
+        }).cloned().collect()
+    }
     fn block(
         &mut self,
         b: &mut Block,
-        mut locals: Locals,
+        locals: Locals,
         hint: Option<Type>,
     ) -> Result<Option<Type>> {
+        self.block_moves(b, locals, hint, &[], &mut HashSet::new())
+    }
+
+    fn block_moves(&mut self, b: &mut Block, mut locals: Locals, hint: Option<Type>,
+        inherited: &[Name], moved: &mut HashSet<String>) -> Result<Option<Type>> {
         let can_defer = std::mem::take(&mut locals.task_defer);
+        let arm_result = std::mem::take(&mut locals.arm_result);
         let mut owned = std::mem::take(&mut locals.incoming);
-        for n in &owned { self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?; }
+        for n in &owned { if locals.arm_owners.contains_key(&n.text) { continue; } self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?; }
         let mut channel_owners = std::mem::take(&mut locals.incoming_endpoints);
+        channel_owners.extend_from_slice(inherited);
+        for n in &channel_owners {
+            let ep=locals.endpoints[&n.text];
+            if !locals.capture_uses.contains_key(&n.text) && ep.kind==channels::Kind::Payload && self.owned_record(ep.item) { self.record_effects(ep.item,&locals,n.span)?; }
+        }
         for s in &mut b.statements {
+            let mutable_record = match s { Statement::Var(n,_,_) => Some(n.clone()), _ => None };
+            if self.record_statement(s,&mut locals,&mut owned,&mut channel_owners)? {
+                if let Some(n)=mutable_record {locals.places.insert(n.text,locals.failure_depth);}
+                continue;
+            }
             if matches!(s, Statement::Channel(..)) { self.acquires = true; }
             if self.channel_statement(s, &mut locals, &mut channel_owners, &owned)? { continue; }
             if let Statement::Discard(e) = s {
@@ -435,10 +523,11 @@ impl Checker {
             }
             let mutable = matches!(s, Statement::Var(..));
             match s {
-                Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
+                Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
                 Statement::ForPlayers(n, roster, body) => {
                     self.expr(roster, &locals, None)?;
                     let mut inner = locals.clone();
+                    inner.receiver_outer = None;
                     bind(&mut inner, n, Type::Engine(HandleClass::Player))?;
                     if self.block(body, inner, None)?.is_some_and(|ty| ty != Type::Unit) {
                         return Err(error("E0201", body.span, "player loop requires a unit body"));
@@ -447,9 +536,15 @@ impl Checker {
                 }
                 Statement::OpenScope(n, kind, cleanup) => {
                     self.acquire_owner(n, *kind, cleanup.as_mut(), &mut locals, &mut owned)?;
+                    if matches!(kind, OwnerKind::Task(_)) {
+                        locals.scope_origins.insert(n.text.clone(), n.span.start);
+                    }
                 }
                 Statement::MoveOwner(new, old) => {
                     consume_owner(old, &owned, &mut locals)?;
+                    if let Some(origin) = locals.scope_origins.get(&old.text).copied() {
+                        locals.scope_origins.insert(new.text.clone(), origin);
+                    }
                     locals.introduce_owner(new, locals.owner_types[&old.text], &mut owned)?;
                 }
                 Statement::Own(parent, child) if locals.types.get(&parent.text) == Some(&Type::Realm(RealmType::AppScope)) => {
@@ -457,16 +552,122 @@ impl Checker {
                 }
                 Statement::Own(parent, child) => self.scope_own(parent, child, &mut locals, &owned)?,
                 Statement::PassOwner(op,n) => self.pass_owner(op,n,&mut locals,&owned)?,
-                Statement::Spawn(n, body) => {
+                Statement::Branch(n, body, moved) => {
+                    self.charge(&tasks::scope_contract(), &locals, n.span)?;
+                    locals.require_open(n)?;
+                    let ty = self.arm(
+                        n.span,
+                        body,
+                        &mut locals,
+                        &channel_owners,
+                        &owned,
+                        moved,
+                        Some(Type::Unit),
+                        true,
+                        None,
+                    )?;
+                    matches_type(ty, Type::Unit, body.span)?;
+                }
+                Statement::Group {
+                    race,
+                    arms,
+                    bindings,
+                    hint: annotation,
+                    types,
+                } => {
+                    let span = arms[0].0.span;
+                    self.charge(&tasks::scope_contract(), &locals, span)?;
+                    self.acquires = true;
+                    let tail_hint = bindings
+                        .first()
+                        .filter(|n| n.text.starts_with("0group_"))
+                        .and(hint);
+                    let tuple_hints = match tail_hint.and_then(|t| Applied::of(t, &self.applied)) {
+                        Some(Applied::Tuple(items)) => items,
+                        _ => vec![],
+                    };
+                    let mut accesses = HashMap::new();
+                    for (index, (body, moved)) in arms.iter_mut().enumerate() {
+                        let expected = if *race {
+                            annotation.or(tail_hint).or_else(|| types.first().copied())
+                        } else {
+                            tuple_hints.get(index).copied()
+                        };
+                        let ty = self.arm(
+                            body.span,
+                            body,
+                            &mut locals,
+                            &channel_owners,
+                            &owned,
+                            moved,
+                            expected,
+                            true,
+                            Some(&mut accesses),
+                        )?;
+                        if let Some(t) = expected {
+                            matches_type(ty, t, body.span)?;
+                        }
+                        if bindings.is_empty() {
+                            matches_type(ty, Type::Unit, body.span)?;
+                        }
+                        if resource::is_affine(ty, &self.applied, &self.declarations)
+                            && !matches!(ty, Type::Owner(_))
+                            && !self.owned_record(ty)
+                            && self.token_kind(ty).is_none()
+                        {
+                            return Err(error(
+                                "E0232",
+                                body.span,
+                                "unsupported structured result ownership",
+                            ));
+                        }
+                        types.push(ty);
+                    }
+                    if !*race
+                        && tail_hint == Some(Type::Unit)
+                        && types.iter().all(|t| *t == Type::Unit)
+                    {
+                        if let Some(value) = &mut b.value {
+                            value.kind = ExprKind::Unit;
+                        }
+                    }
+                    for (name, ty) in bindings.iter().zip(types) {
+                        if let Type::Owner(kind) = *ty {
+                            self.charge(&kind.contract(), &locals, name.span)?;
+                            locals.introduce_owner(name, kind, &mut owned)?;
+                        } else if self.owned_record(*ty) || self.token_kind(*ty).is_some() {
+                            if let Some(kind) = self.token_kind(*ty) {
+                                self.charge(&kind.contract(), &locals, name.span)?;
+                            } else { self.record_effects(*ty, &locals, name.span)?; }
+                            channel::introduce(
+                                &mut locals,
+                                &mut channel_owners,
+                                name,
+                                channels::Endpoint {
+                                    kind: channels::Kind::Payload,
+                                    item: *ty,
+                                    one: false,
+                                    consumed: false,
+                                },
+                            )?;
+                        } else {
+                            bind(&mut locals, name, *ty)?;
+                        }
+                    }
+                }
+                Statement::Spawn(n, body, moved) => {
                     if !matches!(locals.owner_types.get(&n.text),Some(OwnerKind::Task(_))) {return Err(error("E0232", n.span,"spawn requires a task scope"));}
-                    self.spawn(n, body, &locals)?;
+                    self.spawn(n, body, &mut locals, &channel_owners, moved)?;
+                }
+                Statement::LexicalDeinit(span, body) => {
+                    self.lexical_deinit(*span, body, &locals)?;
                 }
                 Statement::Defer(span, body) => {
                     self.defer(*span, body, &locals, can_defer)?;
                 }
                 Statement::Drain(n, cancel) => {
                     if let Some(kind) = locals.owner_types.get(&n.text) { if !kind.close_only() || (!*cancel && !matches!(kind, OwnerKind::Task(_))) {return Err(error("E0232",n.span,"invalid cleanup operation for this owner"));} }
-                    tasks::require_open(&locals.scopes, n)?;
+                    locals.require_open(n)?;
                     if !owned.iter().any(|o| o.text == n.text) {
                         return Err(error(
                             "E0230",
@@ -484,6 +685,11 @@ impl Checker {
                         matches_type(ty, *expected, e.span)?;
                     }
                     bind(&mut locals, name, ty)?;
+                    if !mutable && matches!(ty, Type::Realm(RealmType::Spawner(_))) {
+                        if let Some(origin) = locals.spawner_origin(e) {
+                            locals.scope_origins.insert(name.text.clone(), origin);
+                        }
+                    }
                     if mutable {
                         locals
                             .places
@@ -493,8 +699,19 @@ impl Checker {
                 Statement::MapSet(..) => unreachable!("map writes are lowered during checking"),
                 Statement::If(binding, c, a, b) => {
                     let (yes, no) = self.branch_scopes(binding.as_ref(), c, &locals)?;
-                    self.block(a, yes, None)?;
-                    self.block(b, no, None)?;
+                    let available = Self::branch_endpoints(&locals, &channel_owners);
+                    let mut left = HashSet::new();
+                    let mut right = HashSet::new();
+                    self.block_moves(a, yes, None, &available, &mut left)?;
+                    self.block_moves(b, no, None, &available, &mut right)?;
+                    let fallthrough = if locals.receiver_outer.is_some() && exits_iteration(a) {
+                        right
+                    } else if left == right || locals.receiver_outer.is_some() && exits_iteration(b) {
+                        left
+                    } else {
+                        return Err(error("E0230", c.span, "both branches must consume the same endpoints"));
+                    };
+                    for name in fallthrough { locals.endpoints.get_mut(&name).unwrap().consumed = true; }
                 }
                 Statement::Assign(name, e) => {
                     let ty = self.writable_place(name, &locals)?;
@@ -508,7 +725,24 @@ impl Checker {
                 }
             }
         }
-        if let Some(e) = b.value.as_mut() { self.channel_consume(e, &mut locals, &channel_owners,&owned)?; }
+        let hint = hint.or_else(|| {
+            if !arm_result {
+                return None;
+            }
+            let e = b.value.as_ref()?;
+            let ty = match &e.kind {
+                ExprKind::Name(n) => locals.endpoints.get(&n.text)?.item,
+                ExprKind::Construct(ty, ..) => *ty,
+                _ => self.anchor(e, &locals)?,
+            };
+            self.owned_record(ty).then_some(ty)
+        });
+        if let Some(e) = b.value.as_mut() {
+            if arm_result {
+                self.arm_tail(e, hint, &mut locals, &owned)?;
+            }
+            if !self.record_tail(e,hint,&mut locals,&owned,&channel_owners)? { self.channel_consume(e, &mut locals, &channel_owners,&owned)?; }
+        }
         let value = b
             .value
             .as_mut()
@@ -516,10 +750,22 @@ impl Checker {
             .transpose()?;
         for owner in &channel_owners {
             if locals.shadows_capture(owner) { continue; }
+            if inherited.iter().any(|n| n.text == owner.text && n.span == owner.span) {
+                if locals.endpoints[&owner.text].consumed {moved.insert(owner.text.clone());}
+                continue;
+            }
             let ep = locals.endpoints[&owner.text];
             if let Some(candidate) = locals.capture_uses.get(&owner.text).filter(|c| c.declaration == owner.span.start) {
                 if ep.consumed { candidate.used.set(true); }
                 if !candidate.used.get() { continue; }
+                if ep.kind == channels::Kind::Payload && self.owned_record(ep.item) {
+                    self.record_effects(ep.item, &locals, owner.span)?;
+                }
+                if ep.kind == channels::Kind::Receiver {
+                    if let Some(kind) = self.token_kind(ep.item) {
+                        self.charge(&kind.contract(), &locals, owner.span)?;
+                    }
+                }
             }
             if ep.obligation() || ep.kind==channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations) {
                 let message = match ep.kind {
@@ -531,6 +777,17 @@ impl Checker {
             }
         }
         for n in owned {
+            if let Some(used) = locals.arm_owners.get(&n.text) {
+                if locals.scopes[&n.text] == tasks::ScopeState::Open && used.get() {
+                    return Err(error("E0230", n.span,"captured owner must be consumed by its arm"));
+                }
+                if locals.scopes[&n.text] == tasks::ScopeState::Closed {
+                    used.set(true);
+                    self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?;
+                }
+                continue;
+            }
+            if n.text.starts_with("0branches_") { continue; }
             if locals.scopes[&n.text] == tasks::ScopeState::Open {
                 return Err(if matches!(locals.owner_types[&n.text],OwnerKind::Task(_)) {error("E0230", n.span, "TaskScope must be closed or joined")} else { error("E0232",n.span,"resource must be consumed") });
             }
@@ -562,8 +819,8 @@ impl Checker {
     // or an annotation. Already-typed bindings and calls keep their own type.
     fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         match &e.kind {
-            ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
-            ExprKind::Unit => Some(Type::Unit),
+            ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
+            ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
             ExprKind::Realm(..) | ExprKind::PlayerHandler(..) | ExprKind::Engine(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
@@ -578,7 +835,7 @@ impl Checker {
                 Applied::Result(ok, _) => Some(ok),
                 _ => None,
             },
-            ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
+            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
             ExprKind::ExtractOption(base) => {
                 match Applied::of(self.anchor(base, locals)?, &self.applied)? {
                     Applied::Option(v) => Some(v),
@@ -651,6 +908,11 @@ impl Checker {
         })
     }
     fn expr(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>) -> Result<Type> {
+        if let ExprKind::Name(n) | ExprKind::Bracket(n, _) | ExprKind::Call(n, _) = &e.kind {
+            if locals.forbidden_spawners.contains(&n.text) {
+                return Err(error("E0230", n.span, "task cannot capture its own spawner"));
+            }
+        }
         match &e.kind {
             ExprKind::Name(n) | ExprKind::Call(n, _) | ExprKind::Bracket(n, _)
                 if locals.captured_places.contains(&n.text) =>
@@ -663,6 +925,8 @@ impl Checker {
             }
             _ => {}
         }
+        if matches!(e.kind,ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)) { return Ok(e.ty.unwrap()); }
+        if self.owner_map_contains(e,locals)? {return Ok(Type::Bool);}
         if let Some(ty) = self.channel_expr(e, locals)? { e.ty = Some(ty); return Ok(ty); }
         if let ExprKind::Call(op, args) = &e.kind {
             if matches!(op.text.as_str(), "close" | "join")
@@ -672,11 +936,12 @@ impl Checker {
             }
         }
         if let ExprKind::Name(n) = &e.kind {
+            if let Some(access) = locals.arm_places.get(&n.text) { access.set(access.get().max(Some(Access::Read))); }
             if locals.endpoints.contains_key(&n.text) {
                 return Err(error("E0230", n.span, "channel endpoint cannot be copied into a value"));
             }
             if locals.scopes.contains_key(&n.text) {
-                tasks::require_open(&locals.scopes, n)?;
+                locals.require_open(n)?;
                 return Err(error("E0230", n.span, "resource owner cannot be copied"));
             }
         }
@@ -795,15 +1060,36 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let mut ty = match &mut e.kind {
-            ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => unreachable!(),
+            ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => unreachable!(),
+            ExprKind::LoopExit(_) => {
+                let outer = locals.receiver_outer.as_ref().ok_or_else(|| error("E0230",e.span,"loop exit requires a receiver loop"))?;
+                if locals.endpoints.iter().any(|(n,ep)| !outer.contains(n) && (ep.obligation() || ep.kind == channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations)))
+                    || locals.scopes.iter().any(|(n,s)| !outer.contains(n) && *s == tasks::ScopeState::Open) {
+                    return Err(error("E0230",e.span,"consume iteration owners before leaving the iteration"));
+                }
+                Type::Unit
+            }
             ExprKind::Unit => Type::Unit,
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::PlayerHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
+            ExprKind::Sleep(seconds) => {
+                self.charge(&tasks::scope_contract(), locals, e.span)?;
+                if !matches!(self.expr(seconds, locals, None)?, Type::Number | Type::Int) {
+                    return Err(error("E0201", seconds.span, "sleep requires numeric seconds"));
+                }
+                Type::Unit
+            }
             ExprKind::Engine(op, args) => self.engine(*op, args, locals, e.span, false)?,
             ExprKind::FunctionValue(n) => self.function_value(n, hint)?,
             ExprKind::Invoke(base, args) => self.indirect(base, None, args, locals)?,
+            ExprKind::Atom(item, value) => self.new_atom(*item, value, locals, hint)?,
+            ExprKind::InoutTransform(_) | ExprKind::Transform(..) => return Err(error("E0201", e.span, "unexpected transformation")),
+            ExprKind::EmptySet => hint.filter(|t| matches!(Applied::of(*t,&self.applied), Some(Applied::Set(_))))
+                .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {
-                self.indirect(base, Some(method), args, locals)?
+                let ty = self.expr(base, locals, None)?;
+                if let Some(result) = self.shared_method(ty, method, args, locals)? { result }
+                else { self.indirect_typed(base, ty, Some(method), args, locals)? }
             }
             ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
             ExprKind::Implement(ty, base) => {
@@ -995,6 +1281,7 @@ impl Checker {
             }
             ExprKind::Construct(t, variant, args, base) => {
                 let Type::Nominal(id) = t else { unreachable!() };
+                if self.declarations[id].opaque { return Err(error("E0240",e.span,"opaque value requires native acquisition")); }
                 let shape = &self.declarations[id].shape;
                 let fields = match (shape, variant) {
                     (Shape::Record(fs), None) => fs,
@@ -1079,6 +1366,9 @@ impl Checker {
                     let mut scope = locals.clone();
                     for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
                         bind(&mut scope, b, *ty)?;
+                    }
+                    if scope.receiver_outer.is_some() && arm.body.value.is_none() && result.or(hint)==Some(Type::Unit) {
+                        arm.body.value=Some(Box::new(Expr {kind:ExprKind::Unit,span:arm.body.span,ty:None}));
                     }
                     let ty = self.value_block(&mut arm.body, scope, result.or(hint))?;
                     if let Some(r) = result {
@@ -1243,6 +1533,7 @@ impl Signature {
     pub(super) fn imported(f: &Function) -> Self {
         Self {
             acquires: f.acquires,
+            native: f.native,
             bound: f.bound,
             generic: f.generic,
             dense: f.dense,
@@ -1312,6 +1603,7 @@ pub(super) fn module(
         };
         c.declarations.insert(id, d.clone());
     }
+    c.validate_shared_types(&m.shared_types)?;
     for &(key, span) in &m.map_keys {
         c.key_paths(key, span)?;
     }
@@ -1363,8 +1655,8 @@ pub(super) fn module(
             }
             function.effects.authority.append(&mut c.authority);
             function.acquires = c.acquires;
-            if function.deinit && (function.acquires || function.effects.authority.iter().any(|e| !matches!(e, Effect::Reads | Effect::Writes))) {
-                return Err(error("E0232", function.name.span, "deinit may only read or write and cannot acquire or register resources"));
+            if function.deinit {
+                check_deinit_effects(&function.effects.authority, function.acquires, function.name.span)?;
             }
             check_capabilities(
                 &function.effects.authority,

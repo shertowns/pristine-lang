@@ -1,0 +1,75 @@
+fn handoff(handle: Spawner, out: OneshotSender<int>) uses writes {
+    let copy = handle
+    match detach(copy) {
+        out.send(42);
+    } {
+        Ok(done) => {},
+        Err(work) => dispose(work),
+    };
+}
+
+pub fn accepted() -> int uses writes, yields {
+    let tasks = TaskScope.new()
+    let handle = tasks.spawner()
+    let copied = handle
+    let (out, rx) = oneshot<int>()
+    handoff(copied, out)
+    join(tasks)
+    let result = rx.finish()
+    match result { Some(value) => value, None => 0 }
+}
+
+pub fn joined() -> bool uses writes, yields {
+    let tasks = TaskScope.new()
+    let copy = tasks.spawner()
+    join(tasks)
+    let (out, rx) = oneshot<int>()
+    match spawn(copy) { out.send(17); } {
+        Ok(done) => { assert false },
+        Err(work) => dispose(work),
+    };
+    let observed = rx.receive()
+    rx.finish();
+    match observed { None => true, Some(_) => false }
+}
+
+pub fn closed() -> bool uses writes, yields {
+    let tasks = TaskScope.new()
+    let handle = tasks.spawner()
+    close(tasks)
+    let (out, rx) = oneshot<int>()
+    handoff(handle, out)
+    let observed = rx.receive()
+    rx.finish();
+    match observed { None => true, Some(_) => false }
+}
+
+pub fn joining() -> bool uses writes, yields {
+    let tasks = TaskScope.new()
+    let handle = tasks.spawner()
+    let copy = handle
+    let driver = TaskScope.new()
+    let (out, rx) = oneshot<int>()
+    spawn(driver) { handoff(copy, out) }
+    spawn(tasks) {}
+    join(tasks)
+    join(driver)
+    let observed = rx.receive()
+    rx.finish();
+    match observed { None => true, Some(_) => false }
+}
+
+pub fn borrowed() -> Spawner<writes> uses writes, yields {
+    let owner = TaskScope<writes>.new()
+    let handle = owner.spawner()
+    join(owner)
+    handle
+}
+
+pub fn after_owner(handle: Spawner<writes>) -> bool uses writes, yields {
+    let (out, rx) = oneshot<int>()
+    match detach(handle) { out.send(7); } { Ok(_) => { assert false }, Err(work) => dispose(work) };
+    let observed = rx.receive()
+    rx.finish();
+    match observed { None => true, Some(_) => false }
+}

@@ -56,7 +56,7 @@ impl Checker {
                     _ => None,
                 };
                 if let Some(n) = scope_name {
-                    tasks::require_open(&locals.scopes, n)?;
+                    locals.require_open(n)?;
                     owner.ty = Some(Type::Owner(OwnerKind::Scope));
                 } else {
                     matches_type(

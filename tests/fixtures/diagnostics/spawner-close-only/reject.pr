@@ -1,0 +1,11 @@
+resource Ticket { async close {} }
+fn run() uses writes, yields {
+    let owner = TaskScope.new()
+    let handle = owner.spawner()
+    let (out, rx) = oneshot<Ticket>()
+    match detach(handle) {
+        match rx.finish() { Some(ticket) => close(ticket), None => {} };
+    } { Ok(_) => {}, Err(work) => dispose(work) };
+    out.dispose()
+    join(owner)
+}

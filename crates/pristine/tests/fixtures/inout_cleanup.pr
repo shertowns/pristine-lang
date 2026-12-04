@@ -1,0 +1,70 @@
+record Count { value: int }
+record State { scalar: int, nested: Count }
+
+fn edit(scalar: inout int, nested: inout Count, cancel: bool) uses yields {
+    scalar = scalar + 1
+    nested.value = nested.value + 1
+    if cancel {
+        sleep(7)
+        assert 90 == 91
+    } else { assert 70 == 71 }
+}
+fn relay(scalar: inout int, nested: inout Count, cancel: bool) uses yields {
+    edit(inout scalar, inout nested, cancel)
+}
+fn record_observation(seen: atom<int>, live: State, old: State, retain: bool) uses reads, writes in no_yield {
+    assert live.scalar == 11 && live.nested.value == 21
+    if retain { assert old.scalar == 10 && old.nested.value == 20 } else {}
+    seen.set(seen.get() + 1)
+}
+pub fn counter() -> atom<int> uses writes { atom(0) }
+pub fn count(seen: atom<int>) -> int uses reads { seen.get() }
+pub fn exercise(seen: atom<int>, retain: bool, forward: bool, cancel: bool) uses yields, reads, writes {
+    let owner = TaskScope.new()
+    let (ready, started) = channel<int>()
+    spawn(owner) {
+        var live = State { scalar: 10, nested: Count { value: 20 } }
+        let old = if retain { live } else { State { scalar: 0, nested: Count { value: 0 } } }
+        ready.send(1);
+        defer {
+            if cancel { record_observation(seen, live, old, retain); } else {}
+        }
+        resource { deinit {
+            if !cancel { record_observation(seen, live, old, retain); } else {}
+        } }
+        if forward {
+            relay(inout live.scalar, inout live.nested, cancel);
+        } else {
+            edit(inout live.scalar, inout live.nested, cancel);
+        }
+    }
+    let marker = started.receive()
+    assert marker == Some(1)
+    let rest = started.finish()
+    for unexpected in rest { assert unexpected != 1 }
+    close(owner)
+}
+
+pub fn deadline_order() -> int uses yields {
+    race { sleep(0.25); 9 } { sleep(0.125); 2 }
+}
+pub fn zero_suspends() -> int uses yields {
+    race { sleep(0); 1 } { 2 }
+}
+pub fn pause(seconds: number) uses yields { sleep(seconds) }
+
+pub fn cleanup_order() -> int uses reads, writes, yields {
+    let order = atom(0)
+    let owner = TaskScope.new()
+    spawn(owner) {
+        resource { deinit { order.set(order.get() * 10 + 3) } }
+        defer { order.set(order.get() * 10 + 1) }
+        resource { deinit { order.set(order.get() * 10 + 2) } }
+    }
+    join(owner)
+    order.get()
+}
+
+pub fn immediate_winner() -> int uses yields {
+    race { sleep(1); 1 } { 2 }
+}

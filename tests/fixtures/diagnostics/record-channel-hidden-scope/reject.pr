@@ -1,0 +1,5 @@
+resource record Session { tasks: TaskScope }
+fn f() uses writes {
+    let (tx, rx) = channel<Option<Session>>()
+    let queue = rx.finish()
+}

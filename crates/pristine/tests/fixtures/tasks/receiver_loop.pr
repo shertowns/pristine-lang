@@ -1,0 +1,140 @@
+resource Lease { async close {} }
+resource record Session { tasks: TaskScope, lease: OneshotReceiver<Lease> }
+enum Event { Joined(key: int), Left(key: int), Shutdown }
+
+fn loader(out: OneshotSender<Lease>) uses writes, yields {
+    let lease = Lease.new()
+    match out.send(lease) { Ok(_) => {}, Err(back) => close(back) };
+}
+fn saver(s: Session) uses writes, yields {
+    let Session { tasks, lease } = s
+    join(tasks)
+    match lease.finish() { Some(token) => close(token), None => { assert false } };
+}
+fn consume(events: Receiver<Event>) -> int uses writes, yields {
+    let savers = TaskScope.new()
+    var sessions: Map<int,Session> = Map.new()
+    var order = 0
+    for event in events {
+        match event {
+            Event.Joined(key) => {
+                if sessions.contains(key) { continue }
+                let tasks = TaskScope.new()
+                let (out, incoming) = oneshot<Lease>()
+                spawn(tasks) { loader(out) }
+                let session = Session { tasks, lease: incoming }
+                match sessions.insert(key,session) { Some(old) => detach(savers) { saver(old) }, None => {} };
+                order = order * 10 + key
+            },
+            Event.Left(key) => {
+                match sessions.take(key) { Some(s) => detach(savers) { saver(s) }, None => {} };
+                order = order * 10 + key
+            },
+            Event.Shutdown => break,
+        }
+    }
+    for (_, s) in sessions.drain() { detach(savers) { saver(s) } }
+    join(savers)
+    order
+}
+pub fn cycle() -> int uses writes, yields {
+    let (tx, rx) = channel<Event>()
+    let producer = TaskScope.new()
+    spawn(producer) {
+        tx.send(Event.Joined(1));
+        tx.send(Event.Joined(1));
+        tx.send(Event.Joined(2));
+        tx.send(Event.Left(1));
+        tx.send(Event.Shutdown);
+        tx.send(Event.Joined(9));
+    }
+    let order = consume(rx)
+    join(producer)
+    order
+}
+fn ready() -> Session uses writes, yields {
+    let tasks = TaskScope.new()
+    let (tx, rx) = oneshot<Lease>()
+    loader(tx)
+    Session { tasks, lease: rx }
+}
+pub fn cancel_record() uses writes, yields {
+    let savers = TaskScope.new()
+    let session = ready()
+    detach(savers) { assert false; saver(session) }
+    close(savers)
+}
+pub fn panic_record() uses writes, yields {
+    let savers = TaskScope.new()
+    let first = ready()
+    let second = ready()
+    detach(savers) { assert false; saver(first) }
+    detach(savers) { saver(second) }
+    join(savers)
+}
+pub fn cancel_sender() -> bool uses writes, yields {
+    let tasks = TaskScope.new()
+    let (out, rx) = oneshot<Lease>()
+    spawn(tasks) { loader(out) }
+    close(tasks)
+    let contents = rx.receive()
+    match contents { Some(v) => { close(v); assert false }, None => {} };
+    match rx.finish() { Some(v) => { close(v); assert false }, None => {} };
+    true
+}
+pub fn residual() uses writes, yields {
+    let (out, rx) = channel<Lease>()
+    let a = Lease.new()
+    match out.send(a) { Ok(_) => {}, Err(back) => close(back) };
+    let b = Lease.new()
+    match out.send(b) { Ok(_) => {}, Err(back) => close(back) };
+    for token in rx { close(token); break }
+    let c = Lease.new()
+    match out.send(c) { Ok(_) => { assert false }, Err(back) => close(back) };
+}
+fn one(tx: Sender<int>) uses writes { tx.send(1); }
+fn two(tx: Sender<int>) uses writes { one(tx); one(tx); }
+fn four(tx: Sender<int>) uses writes { two(tx); two(tx); }
+fn eight(tx: Sender<int>) uses writes { four(tx); four(tx); }
+fn sixteen(tx: Sender<int>) uses writes { eight(tx); eight(tx); }
+fn thirtytwo(tx: Sender<int>) uses writes { sixteen(tx); sixteen(tx); }
+
+pub fn handoff(extra: bool) -> int uses writes, yields {
+    let (tx, rx) = channel<int>()
+    let (mark, seen) = channel<int>()
+    let tasks = TaskScope.new()
+    spawn(tasks) { mark.send(1); }
+    thirtytwo(tx); sixteen(tx); eight(tx); four(tx); two(tx);
+    if extra { one(tx); } else {}
+    tx.send(0);
+    for value in rx { if value == 0 { break } }
+    let rest = seen.finish()
+    var ran = 0
+    for v in rest { ran = ran + v }
+    join(tasks)
+    ran
+}
+pub fn iteration_edges() uses writes, yields {
+    let (tx, rx) = channel<int>()
+    tx.send(0); tx.send(1);
+    for value in rx {
+        let session = ready()
+        if value == 0 { saver(session); continue }
+        saver(session);
+        break
+    }
+}
+pub fn cancel_parked() uses writes, yields {
+    let workers = TaskScope.new()
+    spawn(workers) {
+        let session = ready()
+        let (tx, rx) = channel<int>()
+        for value in rx { assert false; break }
+        saver(session);
+        assert false
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert true }
+    join(turn)
+    close(workers)
+}

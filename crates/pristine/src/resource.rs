@@ -71,7 +71,7 @@ impl OwnerKind {
     }
 }
 
-/// Fieldless tokens cannot contain a scope or receiver. Preserve that distinction
+/// Token destructor fields can hold completions, but cannot own a scope or receiver. Preserve that distinction
 /// through payloads so channels can admit tokens without admitting ownership cycles.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Ownership {
@@ -85,50 +85,57 @@ pub(crate) fn ownership(
     applied: &[Applied],
     declarations: &std::collections::HashMap<usize, Declaration>,
 ) -> Ownership {
-    fn visit(
-        ty: Type,
-        applied: &[Applied],
-        decls: &std::collections::HashMap<usize, Declaration>,
-        seen: &mut std::collections::HashSet<usize>,
-    ) -> Ownership {
-        use Ownership::*;
-        match ty {
-            Type::Owner(OwnerKind::Token { .. }) => Token,
-            Type::Owner(_) | Type::Engine(HandleClass::OwnedInstance) => OtherOwner,
-            Type::Applied(id) => match &applied[id] {
-                Applied::Array(t) | Applied::Option(t) => visit(*t, applied, decls, seen),
-                Applied::Map(k, v) | Applied::Result(k, v) => {
-                    visit(*k, applied, decls, seen).max(visit(*v, applied, decls, seen))
-                }
-                Applied::Tuple(ts) => ts
-                    .iter()
-                    .map(|t| visit(*t, applied, decls, seen))
-                    .max()
-                    .unwrap_or(Copyable),
-                Applied::Endpoint(kind, _, one) if *kind != channels::Kind::Sender || *one => {
-                    OtherOwner
-                }
-                Applied::Endpoint(..) | Applied::Callable(_) => Copyable,
-            },
-            Type::Nominal(id) if seen.insert(id) => {
-                decls.get(&id).map_or(Copyable, |d| match &d.shape {
-                    Shape::Record(fields) => fields
-                        .iter()
-                        .map(|(_, t)| visit(*t, applied, decls, seen))
-                        .max()
-                        .unwrap_or(Copyable),
-                    Shape::Enum(variants) => variants
-                        .iter()
-                        .flat_map(|(_, fields)| fields)
-                        .map(|(_, t)| visit(*t, applied, decls, seen))
-                        .max()
-                        .unwrap_or(Copyable),
-                })
+    classify(
+        ty,
+        applied,
+        &|id| declarations.get(&id),
+        &mut Default::default(),
+    )
+}
+
+fn classify<'a>(
+    ty: Type,
+    applied: &[Applied],
+    decls: &impl Fn(usize) -> Option<&'a Declaration>,
+    seen: &mut std::collections::HashSet<usize>,
+) -> Ownership {
+    use Ownership::*;
+    match ty {
+        Type::Owner(OwnerKind::Token { .. }) => Token,
+        Type::Owner(_) | Type::Engine(HandleClass::OwnedInstance) => OtherOwner,
+        Type::Applied(id) => match &applied[id] {
+            Applied::Atom(t) | Applied::Set(t) | Applied::Array(t) | Applied::Option(t) => {
+                classify(*t, applied, decls, seen)
             }
-            _ => Copyable,
-        }
+            Applied::Map(k, v) | Applied::Result(k, v) => {
+                classify(*k, applied, decls, seen).max(classify(*v, applied, decls, seen))
+            }
+            Applied::Tuple(ts) => ts
+                .iter()
+                .map(|t| classify(*t, applied, decls, seen))
+                .max()
+                .unwrap_or(Copyable),
+            Applied::Endpoint(kind, _, one) if *kind != channels::Kind::Sender || *one => {
+                OtherOwner
+            }
+            Applied::Endpoint(..) | Applied::Callable(_) => Copyable,
+        },
+        Type::Nominal(id) if decls(id).is_some_and(|d| d.resource) => OtherOwner,
+        Type::Nominal(id) if seen.insert(id) => decls(id).map_or(Copyable, |d| match &d.shape {
+            Shape::Record(fields) => fields
+                .iter()
+                .map(|(_, t)| classify(*t, applied, decls, seen))
+                .max()
+                .unwrap_or(Copyable),
+            Shape::Enum(variants) => variants
+                .iter()
+                .flat_map(|(_, fields)| fields)
+                .map(|(_, t)| classify(*t, applied, decls, seen))
+                .max()
+                .unwrap_or(Copyable),
+        }),
+        _ => Copyable,
     }
-    visit(ty, applied, declarations, &mut Default::default())
 }
 
 pub(crate) fn is_affine(
@@ -147,6 +154,19 @@ pub struct Counts {
 }
 
 impl Module {
+    pub(super) fn is_owned_record(&self, ty: Type) -> bool {
+        let Type::Nominal(id) = ty else { return false };
+        matches!(
+            self.declarations.get(id).map(|d| &d.shape),
+            Some(Shape::Record(_))
+        ) && classify(
+            ty,
+            &self.applied,
+            &|id| self.declarations.get(id),
+            &mut Default::default(),
+        ) != Ownership::Copyable
+    }
+
     /// Counts acquisitions, attempted finalizers and successful ownership transfers.
     pub fn resource_counts(&self) -> std::collections::BTreeMap<String, Counts> {
         self.resource_counts.borrow().clone()

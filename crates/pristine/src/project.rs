@@ -72,6 +72,11 @@ impl Build<'_> {
             &aliases,
         )
         .map_err(located)?;
+        if module.functions.iter().any(|f| f.native) {
+            let native = native::review(&self.graph.root, directory, &source, package.realm).map_err(InputError::Load)?;
+            self.output.native_modules.insert(source.path.clone(), native);
+            module.has_scopes = true;
+        }
         let mut imports = HashMap::new();
         for (alias, name) in declarations {
             let path = package.dependencies.get(&alias.text).ok_or_else(|| {

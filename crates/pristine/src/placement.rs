@@ -34,7 +34,8 @@ impl Part<'_> {
         if self.root {
             code.push_str(include_str!("nominal_state.luau"));
             code.push_str(include_str!("maps_state.luau"));
-            code.push_str(&crate::tasks::embedded_host("task.defer"));
+            code.push_str(include_str!("atom_state.luau"));
+            code.push_str(&crate::tasks::embedded_host(crate::tasks::Platform::Roblox));
             code.push_str("local realm_runtime = (function()\n");
             code.push_str(include_str!("realm.luau"));
             code.push_str("\nend)()\n");
@@ -50,11 +51,11 @@ impl Part<'_> {
                 instrument = "instrument";
             }
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument})").unwrap();
-            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none}\n");
+            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values}\n");
             if self.realm == Realm::Server {
                 code.push_str("state.playersService = function() return game:GetService('Players') end\n");
             }
-            code.push_str("state.task_state = task_state\nstate.realm = realm\n");
+            code.push_str("state.task_state = task_state\nstate.realm = realm\nstate.formatPanic = realm_runtime.formatPanic\n");
         } else {
             code.push_str("return function(state: any)\n");
             let name = luau_literal(self.name);

@@ -3,25 +3,14 @@ use super::*;
 impl Emitter<'_> {
     pub(super) fn realm_expr(&mut self, op: &RealmExpr, ty: Type) -> String {
         match op {
+            RealmExpr::Spawner(n) => format!("v_{}.spawner()", n.text),
             RealmExpr::Submit(owner, body, detach, moved) => {
-                let owner = self.expr(owner);
-                let mut emitted = self.scoped_block(body, "    ", true);
-                if body.value.is_none() {
-                    emitted.push_str("    return true\n");
-                }
-                let submit = if *detach { "detach" } else { "spawn" };
-                if !moved.is_empty() {
-                    let names: Vec<_> = moved.iter().map(|n| format!("v_{}", n.text)).collect();
-                    let mut bindings = String::new();
-                    for (i, name) in names.iter().enumerate() {
-                        writeln!(bindings, "    local {name}: any = moved[{}]", i + 1).unwrap();
-                    }
-                    return format!("({owner}).{submit}(task_state.captureWork({{{}}}, function(task_ctx: any, moved: {{any}})\n{bindings}{emitted}end))", names.join(", "));
-                }
-                format!(
-                    "({owner}).{submit}({{run = function(task_ctx: any)
-{emitted}end, drop = function() end}})"
-                )
+                let method = match owner.ty {
+                    Some(Type::Realm(RealmType::Spawner(_))) => "submit",
+                    _ if *detach => "detach",
+                    _ => "spawn",
+                };
+                format!("({}).{method}({})", self.expr(owner), self.work(body, moved, ""))
             }
             RealmExpr::Register(body) => {
                 let body = self.block(body, "    ");

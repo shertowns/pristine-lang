@@ -1,6 +1,8 @@
 --!strict
-local Policy = require('../../../../../examples/player-sessions/lease')
-type Record = Policy.Record
+-- The schedules check this structural host interface against the policy.
+type Record = {profile: number, token: string?, expiry: number}
+type Guard = {now: number, deadline: number, allowed: boolean}
+type Transform = (Record?, Guard) -> (Record?, string?)
 type Step = () -> ()
 type Timer = { due: number, run: Step, cancelled: boolean }
 type Hook = (string, string, string, number) -> ()
@@ -37,7 +39,7 @@ local function new()
 			assert(ok, tostring(err))
 		end
 	end
-	local function server(name: string, skew: number?): Policy.Host
+	local function server(name: string, skew: number?)
 		local offset = skew or 0
 		return {
 			now = function() return state.time + offset end,
@@ -45,10 +47,10 @@ local function new()
 				state.sequence += 1
 				return name .. '-' .. tostring(state.sequence)
 			end,
-			defer = function(run) at(state.time, run) end,
-			at = function(due, run) return at(due - offset, run) end,
+			defer = function(run: Step) at(state.time, run) end,
+			at = function(due: number, run: Step) return at(due - offset, run) end,
 			backoff = function() state.hook(name, 'backoff', 'wait', 0) end,
-			readSnapshot = function(profile)
+			readSnapshot = function(profile: number): (number?, string?)
 				state.hook(name, 'read', 'before', 0)
 				state.calls.read = (state.calls.read or 0) + 1
 				if (state.faults.read or 0) > 0 then
@@ -57,7 +59,7 @@ local function new()
 				end
 				return profile, nil
 			end,
-			update = function(key, op, sample, transform)
+			update = function(key: string, op: string, sample: (Record?) -> Guard, transform: Transform): (Record?, string?)
 				local id = name .. '.' .. op
 				state.calls[id] = (state.calls[id] or 0) + 1
 				state.hook(name, op, 'before', state.calls[id])

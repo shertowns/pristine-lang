@@ -1,0 +1,54 @@
+pub fn waves() -> int uses writes, yields {
+    let (left, first) = channel<int>()
+    let (right, second) = channel<int>()
+    race { let a = first.receive(); let r = first.finish(); 11 }
+         { let b = second.receive(); let r = second.finish(); 22 }
+         {
+            let s = TaskScope.new()
+            spawn(s) { left.send(1); }
+            right.send(1);
+            join(s)
+            33
+         }
+}
+
+pub fn reversed_waves() -> int uses writes, yields {
+    let (left, first) = channel<int>()
+    let (right, second) = channel<int>()
+    race { let a = first.receive(); let r = first.finish(); 11 }
+         { let b = second.receive(); let r = second.finish(); 22 }
+         {
+            let s = TaskScope.new()
+            spawn(s) { right.send(1); }
+            left.send(1);
+            join(s)
+            33
+         }
+}
+
+pub fn reversed_tie() -> int uses writes, yields {
+    let (left, first) = channel<int>()
+    let (right, second) = channel<int>()
+    let (hold, parked) = channel<int>()
+    race { let a = first.receive(); let r = first.finish(); 11 }
+         { let b = second.receive(); let r = second.finish(); 22 }
+         {
+            right.send(1);
+            left.send(1);
+            let block = parked.receive()
+            let r = parked.finish()
+            33
+         }
+}
+
+pub fn immediate_tie() -> int uses yields { race { 11 } { 22 } }
+
+pub fn nested_waves() -> int uses writes, yields {
+    let (hold, parked) = channel<int>()
+    race { waves() }
+         {
+            let block = parked.receive()
+            let r = parked.finish()
+            44
+         }
+}

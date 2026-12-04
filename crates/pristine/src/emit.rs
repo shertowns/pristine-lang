@@ -23,6 +23,10 @@ struct Emitter<'a> {
     copies: Vec<String>,
 }
 
+fn applied_id(e: &Expr) -> usize {
+    let Some(Type::Applied(id)) = e.ty else { unreachable!() };
+    id + 1
+}
 impl Emitter<'_> {
     fn root(&self, n: &Name) -> String {
         if self.inout.contains(&n.text) {
@@ -164,8 +168,9 @@ impl Emitter<'_> {
     fn guard(&mut self, ty: Type, v: &str) -> String {
         match ty {
             Type::Owner(kind) => format!("task_state.valid({v}, {})",kind.abi_tag()),
+            Type::Realm(RealmType::Spawner(mask)) => format!("task_state.valid({v}, 'spawner:{mask}')"),
             Type::Realm(RealmType::AppScope) => format!("(realm_host ~= nil and {v} == realm_host.app)"),
-            Type::Realm(RealmType::Completion) => format!("(realm_host ~= nil and realm_host.isCompletion({v}))"),
+            Type::Realm(RealmType::Completion) => format!("((realm_host ~= nil and realm_host.isCompletion({v})) or (task_state.valid ~= nil and task_state.valid({v}, 'completion')))"),
             Type::Realm(_) => "false".into(),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
@@ -184,7 +189,7 @@ impl Emitter<'_> {
                     "({v} == nil or (type({v}) == 'table' and nominal_types[{v}] == -{}))",
                     id + 1
                 ),
-                Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
+                Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
                     format!("type({v}) == 'table' and nominal_types[{v}] == -{}", id + 1)
                 }
             },
@@ -256,6 +261,22 @@ impl Emitter<'_> {
         self.scoped_block(b, indent, false)
     }
 
+    fn work(&mut self, task: &Block, moved: &[Name], indent: &str) -> String {
+        let mut body = self.scoped_block(task, &format!("{indent}    "), true);
+        if task.value.is_none() {
+            writeln!(body, "{indent}    return true").unwrap();
+        }
+        if moved.is_empty() {
+            return format!("{{run = function(task_ctx: any)\n{body}{indent}end, drop = function() end}}");
+        }
+        let names: Vec<_> = moved.iter().map(|n| format!("v_{}", n.text)).collect();
+        let mut bindings = String::new();
+        for (i, name) in names.iter().enumerate() {
+            writeln!(bindings, "{indent}    local {name}: any = moved[{}]", i + 1).unwrap();
+        }
+        format!("task_state.captureWork({{{}}}, function(task_ctx: any, moved: {{any}})\n{bindings}{body}{indent}end)", names.join(", "))
+    }
+
     fn scoped_block(&mut self, b: &Block, indent: &str, task_body: bool) -> String {
         let mut out = String::new();
         let mut owners = Vec::new();
@@ -280,6 +301,47 @@ impl Emitter<'_> {
                         )
                         .unwrap();
                     }
+                }
+                Statement::UnpackRecord(_, fields, source) => {
+                    for (field, binding) in fields {
+                        writeln!(
+                            out,
+                            "{indent}local v_{} = task_state.recordFields(v_{}).f_{}",
+                            binding.text, source.text, field.text
+                        )
+                        .unwrap();
+                    }
+                }
+                Statement::ForOwnerMap(key, item, map, body) => {
+                    writeln!(
+                        out,
+                        "{indent}task_state.withPayload(v_{}.drain(), function(queue: any)",
+                        map.text
+                    )
+                    .unwrap();
+                    writeln!(out, "{indent}for index = 1, queue.n do").unwrap();
+                    if let Some(key) = key {
+                        writeln!(out, "{indent}local v_{} = queue.keys[index]", key.text).unwrap();
+                    }
+                    writeln!(out, "{indent}local v_{} = queue[index]", item.text).unwrap();
+                    // A unit-valued tail belongs to the iteration, not the loop closure.
+                    writeln!(out, "{indent}local function iteration()").unwrap();
+                    out.push_str(&self.block(body, &format!("{indent}    ")));
+                    writeln!(
+                        out,
+                        "{indent}end\n{indent}iteration()\n{indent}end\n{indent}end)"
+                    )
+                    .unwrap();
+                }
+                Statement::DrainOwnerMap(n, src) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(
+                        out,
+                        "{indent}{prefix}task_state.withPayload(v_{}.drain(), function(v_{}: any)",
+                        src.text, n.text
+                    )
+                    .unwrap();
+                    owners.push(None);
                 }
                 Statement::MoveEndpoint(n, src) => {
                     let prefix = if b.value.is_some() { "return " } else { "" };
@@ -320,6 +382,14 @@ impl Emitter<'_> {
                     out.push_str(&self.block(body,&format!("{indent}    ")));
                     writeln!(out,"{indent}end").unwrap();
                 }
+                Statement::ForReceiver(n, src, body) => {
+                    writeln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text).unwrap();
+                    out.push_str(&self.block(body, &format!("{indent}    ")));
+                    if body.value.is_none() {
+                        writeln!(out, "{indent}    return true").unwrap();
+                    }
+                    writeln!(out, "{indent}end)").unwrap();
+                }
                 Statement::ForDrained(n, src, body) => {
                     writeln!(out, "{indent}for index = 1, v_{}.n do", src.text).unwrap();
                     writeln!(
@@ -339,6 +409,14 @@ impl Emitter<'_> {
                     else {writeln!(out,"{indent}functions.f_{}(v_{})", op.text,n.text).unwrap();}
                 }
                 Statement::OpenScope(n, kind, cleanup) => {
+                    let mut captures = Vec::new();
+                    if let Some((_, args)) = cleanup {
+                        for (index, arg) in args.iter().enumerate() {
+                            let capture = format!("cleanup_field_{index}");
+                            writeln!(out, "{indent}local {capture} = {}", self.expr(arg)).unwrap();
+                            captures.push(capture);
+                        }
+                    }
                     let prefix = if b.value.is_some() { "return " } else { "" };
                     writeln!(
                         out,
@@ -346,12 +424,23 @@ impl Emitter<'_> {
                         n.text, if b.value.is_none() { ": ()" } else { "" }
                     )
                     .unwrap();
-                    if let Some(op) = cleanup {writeln!(out,"{indent}v_{}.token('{}', function() functions.f_{}() end)",n.text, op.text, op.text).unwrap();}
+                    if let Some((op, _)) = cleanup {
+                        writeln!(out, "{indent}v_{}.token('{}', function() functions.f_{}({}) end)", n.text, op.text, op.text, captures.join(", ")).unwrap();
+                    }
                     owners.push(Some(kind.abi_tag()));
                 }
-                Statement::Spawn(n, task) => {
-                    let body = self.scoped_block(task, &format!("{indent}    "), true);
-                    writeln!(out, "{indent}v_{}.spawn({{run = function(task_ctx: any)\n{body}{indent}end, drop = function() end}}, \"R0002: TaskScope sealed at {}byte {}\")", n.text, self.location, n.span.start).unwrap();
+                Statement::Group { race, arms, bindings, .. } => {
+                    let works = arms.iter().map(|(body,moved)| self.work(body,moved,indent)).collect::<Vec<_>>().join(", ");
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(out,"{indent}{prefix}task_state.withPayload(task_state.group({race}, {{{works}}}), function(results: any)").unwrap();
+                    for (i, n) in bindings.iter().enumerate() {
+                        writeln!(out,"{indent}local v_{}: any = results[{}]",n.text,i+1).unwrap();
+                    }
+                    owners.push(None);
+                }
+                Statement::Branch(n, task, moved) | Statement::Spawn(n, task, moved) => {
+                    let work = self.work(task,moved,indent);
+                    writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}byte {}\")", n.text, self.location, n.span.start).unwrap();
                 }
                 Statement::Drain(n, cancel) => {
                     writeln!(
@@ -361,6 +450,13 @@ impl Emitter<'_> {
                         if *cancel { "close" } else { "join" }
                     )
                     .unwrap();
+                }
+                Statement::LexicalDeinit(_, cleanup) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let body = self.block(cleanup, &format!("{indent}    "));
+                    writeln!(out, "{indent}{prefix}task_state.owned(function(guard: any)").unwrap();
+                    writeln!(out, "{indent}guard.own(function()\n{body}{indent}end)").unwrap();
+                    owners.push(Some("-1".into()));
                 }
                 Statement::Defer(_, cleanup) => {
                     let body = self.block(cleanup, &format!("{indent}    "));
@@ -502,6 +598,57 @@ impl Emitter<'_> {
             return raw;
         }
         match &e.kind {
+            ExprKind::ReleaseRecord(n) => format!(
+                "(function() (v_{} :: any).drop(); return true end)()",
+                n.text
+            ),
+            ExprKind::MoveField(n) | ExprKind::MoveRecord(n) => {
+                format!("(v_{} :: any).move()", n.text)
+            }
+            ExprKind::OwnerMapContains(map, key, paths) => format!(
+                "v_{}.contains({})",
+                map.text,
+                paths.luau(&self.expr(key), key.ty.unwrap())
+            ),
+            ExprKind::OwnerMapNew => "task_state.ownerMap()".into(),
+            ExprKind::PackRecord(Type::Nominal(id), fields) => {
+                let mut out = String::from("(function(): any local fields: any = {}\n");
+                let mut keys = Vec::new();
+                for moved in [false, true] {
+                    for (n, arg) in fields
+                        .iter()
+                        .filter(|(_, e)| matches!(e.kind, ExprKind::MoveField(_)) == moved)
+                    {
+                        writeln!(out, "fields.f_{} = {}", n.text, self.expr(arg)).unwrap();
+                        if moved {
+                            keys.push(format!("'f_{}'", n.text));
+                        }
+                    }
+                }
+                write!(out,"return task_state.record(fields, {{{}}}, function(handle: any) seal({id}, handle) end) end)()",keys.join(", ")).unwrap();
+                out
+            }
+            ExprKind::PackRecord(..) => unreachable!(),
+            ExprKind::OwnerMapOp(map, op, key, paths, input, limit) => {
+                let raw = self.expr(key);
+                let path = paths.luau("raw", key.ty.unwrap());
+                let input = input
+                    .as_ref()
+                    .map_or_else(|| "nil".into(), |e| self.expr(e));
+                let limit = limit
+                    .as_ref()
+                    .map_or_else(|| "nil".into(), |v| self.expr(v));
+                let ty = e.ty.unwrap();
+                let Type::Applied(id) = ty else {
+                    unreachable!()
+                };
+                let call=format!("(function(raw: {}, limit: number?) return v_{}.edit(raw, {path}, {input}, limit) end)({raw}, {limit})",key.ty.unwrap().luau(),map.text);
+                if *op == maps::OwnerOp::TryInsert {
+                    format!("(function(): G_{id} local v = {call}; if v then return seal(-{}, {{tag='Err',p_0=v}} :: G_{id}) else return seal(-{}, {{tag='Ok',p_0=true}} :: G_{id}) end end)()",id+1,id+1)
+                } else {
+                    format!("(function(): {} local v = {call}; if v then return {} end; return nil end)()",ty.annotation(self.applied),self.some(ty,"v".into()))
+                }
+            }
             ExprKind::TransferredToken(tx, n) => format!("v_{}.transfer(v_{})", tx.text, n.text),
             ExprKind::ClosePayload(n) => format!("v_{}.close()", n.text),
             ExprKind::CheckedPayload(inner) => self.expr(inner),
@@ -529,6 +676,8 @@ impl Emitter<'_> {
                     }
                 }
             }
+            ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}byte {}')", self.expr(seconds), self.location, e.span.start),
+            ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
             ExprKind::Unit => "true".into(),
             ExprKind::FunctionValue(n) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
@@ -545,6 +694,14 @@ impl Emitter<'_> {
                     id + 1,
                     self.checked_callable(base)
                 )
+            }
+            ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
+            ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
+            ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
+            ExprKind::Transform(param, body) => format!("function(v_{}: any): any return {} end", param.text, self.expr(body)),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_) | Applied::Set(_))) => {
+                let values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>().join(", ");
+                format!("shared.{}({values})", op.text)
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
@@ -877,6 +1034,8 @@ impl Module {
                 Applied::Endpoint(..) => "return '<endpoint>'".into(),
                 Applied::Callable(_) => "return '<function>'".into(),
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
+                Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
+                Applied::Atom(_) => "return '<atom>'".into(),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
                 Applied::Option(t) => {
@@ -982,6 +1141,10 @@ impl Module {
             writeln!(out, "--!optimize {level}").unwrap();
         }
         out.push_str("--!strict\n");
+        if !self.native_modules.is_empty() {
+            let part = part.ok_or_else(|| error("E0240", Span {start:0,end:0}, "native module requires a linked build"))?;
+            if let Some(native) = self.native_modules.get(&part.source) { out.push_str(native); }
+        }
         if let Some(part) = part {
             part.write_prelude(&mut out);
         }
@@ -993,7 +1156,7 @@ impl Module {
                 // A standalone native module can receive the scheduler host after loading.
                 out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
             } else {
-                out.push_str(&tasks::embedded_host("require('@lune/task').defer"));
+                out.push_str(&tasks::embedded_host(tasks::Platform::Lune));
             }
         }
         if self.has_engine {
@@ -1058,7 +1221,7 @@ impl Module {
                         c.result.luau()
                     ),
                     Applied::Array(t) => format!("{{{}}}", t.luau()),
-                    Applied::Map(..) => "{[any]: any}".into(),
+                    Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) => "{[any]: any}".into(),
                     Applied::Tuple(ts) => format!(
                         "{{{}}}",
                         ts.iter()
@@ -1128,6 +1291,26 @@ impl Module {
             });
             out.push_str(include_str!("maps.luau"));
         }
+        if self.applied.iter().any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_))) {
+            if part.is_some() {
+                out.push_str("local atom_values = state.atom_values\n");
+            } else {
+                out.push_str(include_str!("atom_state.luau"));
+            }
+            out.push_str("local immutable_handles: {[number]: boolean} = {");
+            for (id, ty) in self.applied.iter().enumerate() {
+                if matches!(ty, Applied::Set(_) | Applied::Atom(_)) {
+                    write!(out, "[-{}] = true, ", id + 1).unwrap();
+                }
+            }
+            out.push_str("}\n");
+            if has_maps {
+                out.push_str("local atom_map_sizes = map_sizes\n");
+            } else {
+                out.push_str("local atom_map_sizes: {[any]: number}? = nil\n");
+            }
+            out.push_str(include_str!("shared.luau"));
+        }
         let mutation_offset = out.len();
         out.push_str(if part.is_some() {
             "local functions = state.functions\n"
@@ -1188,11 +1371,14 @@ impl Module {
                     .unwrap();
                 }
             }
-            let mut body = emitter.block(&f.body, "    ");
-            if f.result == Type::Unit && f.body.value.is_none() {
+            let mut body = if f.native { native::body(f,&self.applied,emitter.guard(f.result, "value")) } else { emitter.block(&f.body, "    ") };
+            if !f.native && f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
             }
             for (name, ty) in f.params.iter().rev() {
+                if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
+                    body=format!("    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n{body}    end)\n",name.text);
+                }
                 if matches!(Applied::of(*ty,&self.applied), Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
                 {
                     body = format!(
@@ -1203,7 +1389,7 @@ impl Module {
                     );
                 }
             }
-            if let Some((n,Type::Owner(_))) = f.params.first() {
+            if let Some((n,Type::Owner(_))) = f.params.first().filter(|_|!f.native) {
                 body = format!("    return v_{}.withOwner(function()\n{body}    end)\n",n.text);
             }
             if f.propagates {
@@ -1254,6 +1440,9 @@ impl Module {
                 out.push_str("return {\n");
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
+                    if part.is_some_and(|p| self.native_modules.contains_key(&p.source)) {
+                        out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
+                    }
                 }
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");

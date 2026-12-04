@@ -1,12 +1,120 @@
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn activation_block(&mut self) -> Result<Block> {
+        let outer = std::mem::take(&mut self.branches);
+        let parent = std::mem::replace(&mut self.activation, self.tokens[self.at].span.start);
+        let mut block = self.block()?;
+        if std::mem::replace(&mut self.branches, outer) {
+            let name = Name {
+                text: format!("0branches_{}", self.activation),
+                span: block.span,
+            };
+            block
+                .statements
+                .insert(0, Statement::OpenScope(name, OwnerKind::Task(0), None));
+        }
+        self.activation = parent;
+        Ok(block)
+    }
+
+    pub(super) fn group(&mut self, bindings: Vec<Name>, hint: Option<Type>) -> Result<Statement> {
+        let race = self.take("race");
+        if !race {
+            self.expect("sync")?;
+        }
+        self.has_scopes = true;
+        let mut arms = Vec::new();
+        let wrapped =
+            self.peek().s == "{" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") && {
+                let mut depth = 0;
+                let mut end = self.at + 1;
+                for token in &self.tokens[self.at + 1..] {
+                    end += 1;
+                    match token.s {
+                        "{" => depth += 1,
+                        "}" => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                self.tokens.get(end).is_some_and(|t| t.s == "{")
+            };
+        if wrapped {
+            self.expect("{")?;
+        }
+        while self.peek().s == "{" {
+            arms.push((self.activation_block()?, Vec::new()));
+        }
+        if wrapped {
+            self.expect("}")?;
+        }
+        if arms.len() < 2 {
+            return Err(self.expected("two or more task arms"));
+        }
+        if !race && !bindings.is_empty() && bindings.len() != arms.len() {
+            return Err(self.expected("one binding for every sync arm"));
+        }
+        Ok(Statement::Group {
+            race,
+            arms,
+            bindings,
+            hint,
+            types: Vec::new(),
+        })
+    }
+
+    pub(super) fn group_expression(mut group: Statement, span: Span) -> Expr {
+        let value = Some(Box::new(Self::group_value(&mut group,span)));
+        Expr { kind: ExprKind::Block(Block { statements: vec![group], value, span }), span, ty:None }
+    }
+
+    pub(super) fn group_value(group: &mut Statement, span: Span) -> Expr {
+        let Statement::Group {
+            race,
+            arms,
+            bindings,
+            ..
+        } = group
+        else {
+            unreachable!()
+        };
+        let mut fields = Vec::new();
+        for index in 0..if *race { 1 } else { arms.len() } {
+            let n = Name {
+                text: format!("0group_{}_{}", span.start, index),
+                span,
+            };
+            bindings.push(n.clone());
+            fields.push(Expr {
+                kind: ExprKind::Name(n),
+                span,
+                ty: None,
+            });
+        }
+        if *race {
+            fields.pop().unwrap()
+        } else {
+            Expr {
+                kind: ExprKind::Tuple(fields),
+                span,
+                ty: None,
+            }
+        }
+    }
+
     pub(super) fn owner_type(&mut self) -> Result<OwnerKind> {
         self.has_scopes = true;
         if self.take("Scope") {
             return Ok(OwnerKind::Scope);
         }
         self.expect("TaskScope")?;
+        Ok(OwnerKind::Task(self.task_bound()?))
+    }
+
+    pub(super) fn task_bound(&mut self) -> Result<u16> {
         let mut bound = Effects::new();
         if self.take("<") {
             bound = self.effect_list(false)?;
@@ -20,10 +128,10 @@ impl Parser<'_> {
             bound.remove(&Effect::Yields); // Every TaskScope already charges yields.
             self.close_angle()?;
         }
-        Ok(OwnerKind::Task(OwnerKind::mask(&bound)))
+        Ok(OwnerKind::mask(&bound))
     }
 
-    pub(super) fn owner_constructor(&mut self) -> Result<Option<(OwnerKind, Option<Name>)>> {
+    pub(super) fn owner_constructor(&mut self) -> Result<Option<(OwnerKind, Option<(Name, Vec<Expr>)>)>> {
         let start = self.at;
         let (kind, cleanup) = if matches!(self.peek().s, "Scope" | "TaskScope") {
             (self.owner_type()?, None)
@@ -37,8 +145,14 @@ impl Parser<'_> {
             self.at = start;
             return Ok(None);
         }
+        if self.opaque_resources.contains(self.tokens[start].s) { return Err(error("E0240",self.tokens[start].span,"opaque resource requires native acquisition")); }
         self.expect("(")?;
-        self.expect(")")?;
+        let cleanup = if let Some(name) = cleanup {
+            Some((name, self.list(")", |p| p.expr(0))?))
+        } else {
+            self.expect(")")?;
+            None
+        };
         Ok(Some((kind, cleanup)))
     }
 
@@ -46,6 +160,17 @@ impl Parser<'_> {
         self.take("record");
         let token = self.name()?;
         self.expect("{")?;
+        let mut fields = Vec::new();
+        while self.tokens.get(self.at + 1).is_some_and(|t| t.s == ":") {
+            let field = self.name()?;
+            self.expect(":")?;
+            let ty = self.ty()?;
+            if ty != Type::Realm(RealmType::Completion) {
+                return Err(error("E0201", field.span, "resource destructor field requires Completion<()>"));
+            }
+            fields.push((field, ty));
+            self.expect(",")?;
+        }
         let asynchronous = self.take("async");
         self.expect(if asynchronous { "close" } else { "deinit" })?;
         if self.take("(") {
@@ -100,13 +225,14 @@ impl Parser<'_> {
         let body = self.block()?;
         self.expect("}")?;
         Ok(Function {
+            native: false, native_wait: false,
             deinit: !asynchronous,
             acquires: false,
             public: false,
             source: None,
             name,
-            params: vec![],
-            inout: vec![],
+            inout: vec![false; fields.len()],
+            params: fields,
             body,
             effects,
             explicit_authority: true,
@@ -142,7 +268,7 @@ impl Parser<'_> {
             && ts[1].s == "("
             && ts[3].s == ")"
             && self.scope_names.iter().any(|n| n == ts[2].s)
-            && !matches!(ts[0].s, "spawn" | "close" | "join")
+            && !matches!(ts[0].s, "spawn" | "detach" | "close" | "join" | "Some" | "Ok" | "Err")
         {
             let op = self.name()?;
             self.at += 1;
@@ -159,7 +285,7 @@ impl Parser<'_> {
         left.s == "("
             && right.s == ")"
             && match op.s {
-                "spawn" => next.s == "{",
+                "spawn" | "detach" => next.s == "{",
                 "close" | "join" => self.scope_names.iter().any(|name| name == owner.s),
                 _ => false,
             }
@@ -171,8 +297,8 @@ impl Parser<'_> {
         self.expect("(")?;
         let owner = self.name()?;
         self.expect(")")?;
-        Ok(if op == "spawn" {
-            Statement::Spawn(owner, self.block()?)
+        Ok(if matches!(op, "spawn" | "detach") {
+            Statement::Spawn(owner, self.activation_block()?, Vec::new())
         } else {
             Statement::Drain(owner, op == "close")
         })

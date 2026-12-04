@@ -1,0 +1,290 @@
+//! Closed, root-reviewed Luau modules. The review pins both the declared ABI
+//! and the bytes emitted, including dependencies and module initialization.
+use super::*;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    interface_sha256: String,
+    modules: Vec<ReviewedModule>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedModule {
+    path: String,
+    sha256: String,
+    // Empty initialization authority is the only supported form.
+    init_authority: Vec<String>,
+    imports: BTreeMap<String, String>,
+}
+
+fn scalar(t: Type) -> bool {
+    matches!(t, Type::Bool | Type::Int | Type::String)
+}
+fn sink(t: Type, types: &[Applied]) -> Option<OwnerKind> {
+    match Applied::of(t, types) {
+        Some(Applied::Endpoint(
+            channels::Kind::Sender,
+            Type::Owner(
+                k @ OwnerKind::Token {
+                    asynchronous: true, ..
+                },
+            ),
+            true,
+        )) => Some(k),
+        _ => None,
+    }
+}
+pub(super) fn check_signature(
+    f: &Function,
+    types: &[Applied],
+    declarations: &std::collections::HashMap<usize, Declaration>,
+) -> Result<()> {
+    let input = |t: Type| scalar(t) || matches!(t,Type::Nominal(id) if declarations[&id].opaque);
+    let bad = || error("E0240", f.name.span, "unsupported native signature");
+    if f.public
+        || f.generic
+        || f.inout.contains(&true)
+        || !f.requires.is_empty()
+        || !f.ensures.is_empty()
+        || f.effects.invocation.contains(&Effect::Fails)
+        || f.effects.invocation.contains(&Effect::Awaits)
+        || matches!(f.name.text.as_str(), "init" | "start")
+    {
+        return Err(bad());
+    }
+    if f.native_wait
+        && (!f.effects.invocation.contains(&Effect::Yields)
+            || f.params.iter().any(|(_, t)| !input(*t)))
+    {
+        return Err(bad());
+    }
+    let mut names = std::collections::HashSet::new();
+    for (i, (n, t)) in f.params.iter().enumerate() {
+        if !names.insert(&n.text) {
+            return Err(bad());
+        }
+        if let Type::Owner(
+            k @ OwnerKind::Token {
+                asynchronous: true, ..
+            },
+        ) = *t
+        {
+            if i != 0
+                || !k.contract().invocation.is_subset(&f.effects.invocation)
+                || f.params.iter().skip(1).any(|(_, t)| !scalar(*t))
+            {
+                return Err(bad());
+            }
+            continue;
+        }
+        if *t == Type::Realm(RealmType::Panic) || input(*t) || matches!(Applied::of(*t,types),Some(Applied::Option(t)) if scalar(t)) {
+            continue;
+        }
+        let kind = sink(*t, types).ok_or_else(bad)?;
+        if i + 1 != f.params.len()
+            || !kind.contract().invocation.is_subset(&f.effects.invocation)
+            || !f.effects.invocation.contains(&Effect::Writes)
+            || !matches!(Applied::of(f.result,types),Some(Applied::Option(t)) if input(t))
+        {
+            return Err(bad());
+        }
+    }
+    if f.result != Type::Unit
+        && !scalar(f.result)
+        && !(matches!(Applied::of(f.result,types),Some(Applied::Option(t)) if input(t))
+            && f.params
+                .last()
+                .is_some_and(|(_, t)| sink(*t, types).is_some()))
+        && !matches!(Applied::of(f.result,types),Some(Applied::Option(t)) if scalar(t))
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+pub(super) fn review(
+    root: &Path,
+    directory: &Path,
+    source: &SourceFile,
+    realm: packages::Realm,
+) -> std::result::Result<String, String> {
+    if realm != packages::Realm::Server {
+        return Err("native module requires server realm".into());
+    }
+    let manifest = std::fs::read(root.join("native-review.json"))
+        .map_err(|e| format!("missing root native review: {e}"))?;
+    let reviews: BTreeMap<String, Review> =
+        serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
+    let key = directory
+        .strip_prefix(root)
+        .map_err(|_| "native package must be inside root")?
+        .to_str()
+        .ok_or("invalid path")?;
+    let review = reviews
+        .get(if key.is_empty() { "." } else { key })
+        .ok_or("package has no root native review")?;
+    if format!("{:x}", Sha256::digest(source.text.as_bytes())) != review.interface_sha256 {
+        return Err("native interface digest mismatch".into());
+    }
+    let mut code = String::from("local native_factories: {any} = {\n");
+    let mut initialize = String::from("local native_env = table.freeze({assert=assert,error=error,type=type,tostring=tostring,tonumber=tonumber,math=math,string=string,table=table,coroutine=coroutine,pairs=pairs,ipairs=ipairs,pcall=pcall,select=select})\nlocal reviewed: {any} = {}\n");
+    let mut ids = BTreeMap::new();
+    for (i, m) in review.modules.iter().enumerate() {
+        if !m.init_authority.is_empty() {
+            return Err("effectful native initialization is unsupported".into());
+        }
+        let path = root.join(&m.path);
+        let body =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if format!("{:x}", Sha256::digest(body.as_bytes())) != m.sha256 {
+            return Err(format!("native digest mismatch: {}", m.path));
+        }
+        let mut imports = m.imports.clone();
+        code.push_str("function(imports: {any}): any\n");
+        let mut args = Vec::new();
+        for line in body.lines() {
+            let words: Vec<_> = line
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .collect();
+            // The restricted form admits a literal module import on its own
+            // line. Deliberately reject indirect loading and environment APIs.
+            if let Some(word) = words.iter().find(|w| {
+                matches!(
+                    **w,
+                    "game"
+                        | "workspace"
+                        | "script"
+                        | "getfenv"
+                        | "setfenv"
+                        | "loadstring"
+                        | "_G"
+                        | "shared"
+                        | "debug"
+                        | "plugin"
+                        | "Game"
+                        | "Workspace"
+                )
+            }) {
+                return Err(format!("unsupported native global {word}"));
+            }
+            if words.contains(&"require") {
+                let (name, literal) = line
+                    .trim()
+                    .strip_prefix("local ")
+                    .and_then(|s| s.split_once(" = require("))
+                    .ok_or("dynamic native load")?;
+                let literal = literal.strip_suffix(')').ok_or("dynamic native load")?;
+                if !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    || literal.len() < 2
+                    || !matches!(literal.as_bytes()[0], b'\'' | b'"')
+                    || literal.as_bytes().first() != literal.as_bytes().last()
+                {
+                    return Err("dynamic native load".into());
+                }
+                let dep = imports
+                    .remove(&literal[1..literal.len() - 1])
+                    .ok_or("undeclared native dependency")?;
+                let id = ids.get(&dep).ok_or("native dependency missing or cyclic")?;
+                args.push(format!("reviewed[{}]", id + 1));
+                code.push_str(&format!("local {name} = imports[{}]\n", args.len()));
+            } else {
+                code.push_str(line);
+                code.push('\n');
+            }
+        }
+        if !imports.is_empty() || ids.insert(m.path.clone(), i).is_some() {
+            return Err("unused import or duplicate native module".into());
+        }
+        code.push_str("end,\n");
+        initialize.push_str(&format!(
+            "reviewed[{}] = assert(setfenv(native_factories[{}], native_env))({{{}}})\n",
+            i + 1,
+            i + 1,
+            args.join(", ")
+        ));
+    }
+    let index = review
+        .modules
+        .len()
+        .checked_sub(1)
+        .ok_or("empty native review")?;
+    code.push_str("}\n");
+    code.push_str(&initialize);
+    code.push_str(&format!(
+        "local native_api: any = reviewed[{}]\n",
+        index + 1
+    ));
+    code.push_str("local native_values: {[any]: any} = setmetatable({}, {__mode='k'}) :: any\n");
+    Ok(code)
+}
+
+pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
+    let mut args = f
+        .params
+        .iter()
+        .map(|(n, t)| {
+            if *t == Type::Realm(RealmType::Panic) {format!("state.formatPanic(v_{})",n.text)} else if matches!(t, Type::Nominal(_)) {
+                format!("assert(native_values[v_{}])", n.text)
+            } else {
+                format!("v_{}", n.text)
+            }
+        })
+        .collect::<Vec<_>>();
+    let acquire = f
+        .params
+        .last()
+        .is_some_and(|(_, t)| sink(*t, types).is_some());
+    let out = if acquire { args.pop() } else { None };
+    let name = f
+        .name
+        .text
+        .split_once('_')
+        .filter(|(index, _)| !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(f.name.text.as_str(), |(_, name)| name);
+    if f.native_wait {
+        args.push("task_state.wait".into());
+    }
+    let consume = f.params.first().and_then(|(n, t)| {
+        if let Type::Owner(k) = t {
+            Some((format!("v_{}", n.text), k.abi_tag()))
+        } else {
+            None
+        }
+    });
+    if consume.is_some() {
+        args[0] = "resource".into();
+    }
+    let call = format!("native_api.{name}({})", args.join(", "));
+    if let Some(tx) = out {
+        let kind = sink(f.params.last().unwrap().1, types).unwrap().abi_tag();
+        let marshal = if let Some(Applied::Option(Type::Nominal(id))) = Applied::of(f.result, types)
+        {
+            format!("local value = seal({id}, {{identity=newproxy(false)}})\n    native_values[value] = entry.value")
+        } else {
+            "local value = entry.value".into()
+        };
+        return format!("    local entry = task_state.engine(function() return {call} end, function(v: any) if v then v.close() end end)\n    if entry == nil then {tx}.dispose(); return nil end\n    if entry.value == nil or entry.resource == nil then entry.close(); error('invalid native acquisition') end\n    {marshal}\n    if not ({guard}) then entry.close(); error('invalid native acquisition value') end\n    local item = {tx}.transfer({{take = function() return entry.close end}})\n    task_state.brandNative(item, {kind}, entry.resource)\n    local accepted = {tx}.send(item)\n    if not accepted then item.close(); return nil end\n    return value\n");
+    }
+    let call = if !f.native_wait && f.effects.invocation.contains(&Effect::Yields) {
+        format!("task_state.engine(function() return {call} end, function() end)")
+    } else {
+        call
+    };
+    let call = if let Some((token, kind)) = consume {
+        format!(
+            "task_state.consumeNative({token}, {kind}, function(resource: any) return {call} end)"
+        )
+    } else {
+        call
+    };
+    if f.result == Type::Unit {
+        format!("    {call}\n    return true\n")
+    } else {
+        format!("    local value = {call}\n    assert({guard}, 'invalid native result')\n    return value\n")
+    }
+}

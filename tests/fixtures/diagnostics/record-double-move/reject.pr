@@ -1,0 +1,6 @@
+resource record Session { tasks: TaskScope }
+fn f(session: Session) uses yields {
+    let alias = move session
+    let second = move session
+    close(alias)
+}

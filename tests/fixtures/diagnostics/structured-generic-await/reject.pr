@@ -1,0 +1,6 @@
+type Observer = fn(Completion<()>) uses awaits;
+fn invoke<F: Observer>(f: F, c: Completion<()>) uses awaits { f(c) }
+fn wait(c: Completion<()>) uses awaits { let outcome = c.await() }
+fn work(c: Completion<()>) uses yields, awaits {
+    let first = race { invoke(wait, c); 1 } { 2 }
+}

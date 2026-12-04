@@ -3,7 +3,11 @@ use super::*;
 impl Parser<'_> {
     pub(super) fn realm_expression(&mut self, name: &Name) -> Result<Option<RealmExpr>> {
         let tokens = &self.tokens[self.at..];
-        let op = if name.text == "game"
+        let op = if matches!(tokens, [dot, method, left, right, ..] if dot.s == "." && method.s == "spawner" && left.s == "(" && right.s == ")") {
+            self.at += 4;
+            self.has_scopes = true;
+            RealmExpr::Spawner(name.clone())
+        } else if name.text == "game"
             && tokens
                 .iter()
                 .take(2)
@@ -13,7 +17,7 @@ impl Parser<'_> {
             self.at += 2;
             self.expect("(")?;
             self.expect("||")?;
-            let body = self.block()?;
+            let body = self.activation_block()?;
             self.expect(")")?;
             RealmExpr::Register(body)
         } else if matches!(name.text.as_str(), "spawn" | "detach")
@@ -24,7 +28,7 @@ impl Parser<'_> {
             self.expect(")")?;
             RealmExpr::Submit(
                 Box::new(owner),
-                self.block()?,
+                self.activation_block()?,
                 name.text == "detach",
                 Vec::new(),
             )

@@ -11,6 +11,8 @@ pub(super) struct Declaration {
     pub id: Type,
     pub name: Name,
     pub shape: Shape,
+    pub resource: bool,
+    pub opaque: bool,
 }
 #[derive(Debug, Clone)]
 pub(super) struct Arm {

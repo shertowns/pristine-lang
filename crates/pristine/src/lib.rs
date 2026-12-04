@@ -22,6 +22,7 @@ mod eval;
 mod failure;
 mod generic;
 mod maps;
+mod native;
 mod nominal;
 pub mod numeric;
 mod parse;
@@ -42,7 +43,7 @@ pub struct Span {
     pub start: usize,
     pub end: usize,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub source: Option<Arc<SourceFile>>,
@@ -79,6 +80,8 @@ pub enum Type {
 enum Applied {
     Endpoint(channels::Kind, Type, bool),
     Callable(Callable),
+    Atom(Type),
+    Set(Type),
     Array(Type),
     Map(Type, Type),
     Tuple(Vec<Type>),
@@ -107,6 +110,7 @@ impl Applied {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
     AppScope,
+    Spawner(u16),
     Admission,
     Completion,
     Work,
@@ -116,6 +120,7 @@ pub enum RealmType {
 
 #[derive(Clone, Debug)]
 enum RealmExpr {
+    Spawner(Name),
     Submit(Box<Expr>, Block, bool, Vec<Name>),
     Register(Block),
     Await(Box<Expr>),
@@ -161,6 +166,8 @@ enum Op {
 }
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Sleep(Box<Expr>),
+    LoopExit(bool),
     Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
@@ -168,6 +175,20 @@ enum ExprKind {
     TransferredToken(Name, Name),
     ClosePayload(Name),
     CheckedPayload(Box<Expr>),
+    MoveField(Name),
+    PackRecord(Type, Vec<(Name, Expr)>),
+    MoveRecord(Name),
+    ReleaseRecord(Name),
+    OwnerMapNew,
+    OwnerMapContains(Name, Box<Expr>, maps::KeyPaths),
+    OwnerMapOp(
+        Name,
+        maps::OwnerOp,
+        Box<Expr>,
+        maps::KeyPaths,
+        Option<Box<Expr>>,
+        Option<Box<Expr>>,
+    ),
     ChannelArg(Name),
     ChannelOp(Name, channels::Op, Vec<Expr>),
     FunctionValue(Name),
@@ -179,6 +200,10 @@ enum ExprKind {
     Array(Vec<Expr>),
     Instantiate(Name, Type, Span, Vec<Expr>),
     ExtractOption(Box<Expr>),
+    Atom(Option<Type>, Box<Expr>),
+    InoutTransform(Name),
+    EmptySet,
+    Transform(Name, Box<Expr>),
     EmptyMap,
     MapGet(Box<Expr>, Box<Expr>, maps::KeyPaths),
     Tuple(Vec<Expr>),
@@ -251,15 +276,22 @@ enum Statement {
     SenderCopy(Name, Name),
     MoveEndpoint(Name, Name),
     PayloadLet(Name, Expr),
+    UnpackRecord(Type, Vec<(Name, Name)>, Name),
+    DrainOwnerMap(Name, Name),
+    ForOwnerMap(Option<Name>, Name, Name, Block),
     FinishQueue(Name, Name, bool),
     ForPlayers(Name, Expr, Block),
+    ForReceiver(Name, Name, Block),
     ForDrained(Name, Name, Block),
-    OpenScope(Name, OwnerKind, Option<Name>),
+    OpenScope(Name, OwnerKind, Option<(Name, Vec<Expr>)>),
     Own(Name, Name),
     MoveOwner(Name, Name),
     PassOwner(Name, Name),
-    Spawn(Name, Block),
+    Spawn(Name, Block, Vec<Name>),
+    Branch(Name, Block, Vec<Name>),
+    Group { race: bool, arms: Vec<(Block, Vec<Name>)>, bindings: Vec<Name>, hint: Option<Type>, types: Vec<Type> },
     Drain(Name, bool), // true for close, false for join
+    LexicalDeinit(Span, Block),
     Defer(Span, Block),
     MapSet(Place, Expr, Expr, maps::KeyPaths),
     Let(Name, Option<Type>, Expr),
@@ -277,6 +309,8 @@ struct Block {
 }
 #[derive(Debug, Clone)]
 struct Function {
+    native: bool,
+    native_wait: bool,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
@@ -304,6 +338,7 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    native_modules: std::collections::BTreeMap<std::path::PathBuf, String>,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
@@ -313,6 +348,7 @@ pub struct Module {
     signal_handlers: std::cell::RefCell<std::collections::HashMap<String, callable::SignalState>>,
     has_scopes: bool,
     map_keys: Vec<(Type, Span)>,
+    shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     identity: Arc<()>,
     applied: Vec<Applied>,
@@ -331,6 +367,9 @@ pub fn compile(source: &str) -> Result<Module> {
             alias.span,
             "imports require a project directory",
         ));
+    }
+    if let Some(f) = module.functions.iter().find(|f| f.native) {
+        return Err(error("E0240", f.name.span, "native declaration requires a reviewed project"));
     }
     check::module(
         &mut module,

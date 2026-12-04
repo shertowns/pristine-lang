@@ -47,13 +47,17 @@ impl Checker {
         owners: &[Name],
         moved: &mut Vec<Name>,
     ) -> Result<()> {
-        matches_type(
-            self.expr(owner, locals, None)?,
-            Type::Realm(RealmType::AppScope),
-            owner.span,
-        )?;
+        let ty = self.expr(owner, locals, None)?;
+        let bound = match ty {
+            Type::Realm(RealmType::Spawner(mask)) => Some(OwnerKind::Task(mask)),
+            Type::Realm(RealmType::AppScope) => None,
+            _ => return Err(error("E0232", owner.span, "submission requires an AppScope or Spawner")),
+        };
         self.realm_write(owner.span, locals)?;
         let mut capture = self.callback_capture(locals);
+        if let Some(kind) = bound {
+            capture.forbidden_spawners = self.self_spawners(locals, owner, kind);
+        }
         for name in owners {
             if locals.shadows_capture(name) {
                 continue;
@@ -99,12 +103,15 @@ impl Checker {
                     return Err(error(
                         "E0230",
                         name.span,
-                        "app work cannot capture a close-only endpoint",
+                        if bound.is_some() { "spawner work cannot capture a close-only endpoint" } else { "app work cannot capture a close-only endpoint" },
                     ));
                 }
                 self.charge(&cleanup.contract(), locals, name.span)?;
             }
             moved.push(name.clone());
+        }
+        if let Some(OwnerKind::Task(mask)) = bound {
+            self.check_moved_spawners(moved, locals, mask)?;
         }
         for arm in arms
             .iter_mut()
@@ -153,6 +160,13 @@ impl Checker {
         span: Span,
     ) -> Result<Type> {
         match op {
+            RealmExpr::Spawner(n) => {
+                let Some(OwnerKind::Task(mask)) = locals.owner_types.get(&n.text) else {
+                    return Err(error("E0232", n.span, "spawner requires a TaskScope"));
+                };
+                locals.require_open(n)?;
+                Ok(Type::Realm(RealmType::Spawner(*mask)))
+            }
             RealmExpr::Submit(..) => Err(error(
                 "E0232",
                 span,

@@ -1,0 +1,90 @@
+resource Lease { async close { assert true } }
+resource record Session { user: int, tasks: TaskScope, lease: OneshotReceiver<Lease> }
+
+pub fn begin(user: int) -> Session uses writes, yields {
+    let tasks = TaskScope.new()
+    let (tx, rx) = oneshot<Lease>()
+    let token = Lease.new()
+    match tx.send(token) { Ok(done) => {}, Err(back) => close(back) };
+    Session { user, tasks, lease: rx }
+}
+
+pub fn finish(s: Session) -> int uses writes, yields {
+    let Session { user, tasks, lease } = s
+    close(tasks)
+    match lease.finish() { Some(token) => close(token), None => {} };
+    user
+}
+
+fn consume(s: Session) uses writes, yields { let user = finish(s) }
+fn forward(s: Session) -> Session uses writes, yields { s }
+
+pub fn sessions(first: Player, second: Player, again: Player) uses writes, yields {
+    var map: Map<Player,Session> = Map.new()
+    let one = begin(11)
+    let fresh = forward(one)
+    match map.insert(first, fresh) { Some(v) => { consume(v); assert false }, None => {} };
+    let two = begin(22)
+    let prior2 = map.insert(second, two)
+    match prior2 { Some(v) => { consume(v); assert false }, None => {} };
+    let three = begin(33)
+    let displaced = map.insert(again, three)
+    match displaced { Some(v) => { let user = finish(v); assert user == 11 }, None => { assert false } };
+    let four = begin(44)
+    let rejected = map.try_insert(first, four, 2)
+    match rejected { Ok(done) => { assert false }, Err(v) => { let user = finish(v); assert user == 44 } };
+    let taken = map.take(second)
+    match taken { Some(v) => { let user = finish(v); assert user == 22 }, None => { assert false } };
+    assert map.contains(first)
+    for (key, v) in map.drain() { let user = finish(v); assert key == again; assert user == 33 }
+}
+
+pub fn bounded() uses writes, yields {
+    var map: Map<int,Session> = Map()
+    match map.try_insert(1, begin(51), 1) {
+        Ok(done) => {}, Err(back) => { close(back); assert false },
+    };
+    match map.try_insert(2, begin(52), 1) {
+        Ok(done) => { assert false },
+        Err(back) => { let user = finish(back); assert user == 52 },
+    };
+    match map.take(2) { Some(back) => { close(back); assert false }, None => {} };
+    for (key, session) in map.drain() {
+        let user = finish(session)
+        assert user == 51
+        assert key == 1
+    }
+}
+
+pub fn unwind() uses writes, yields {
+    var map: Map<int,Session> = Map.new()
+    let a = begin(1)
+    let added = map.insert(1, a)
+    match added { Some(v) => consume(v), None => {} };
+    let b = begin(2)
+    let next = map.insert(2, b)
+    match next { Some(v) => consume(v), None => {} };
+    assert false
+    let rest = map.drain()
+    for v in rest { consume(v); }
+}
+
+resource First { deinit { assert 101 == 102 } }
+resource Last { deinit { assert 201 == 202 } }
+resource record Faults { early: First, late: Last }
+
+pub fn reverse_order() {
+    var map: Map<int,Faults> = Map.new()
+    let early = First.new()
+    let late = Last.new()
+    match map.insert(1, Faults { early, late }) {
+        Some(old) => { let Faults { early: x, late: y } = old; dispose(y); dispose(x); },
+        None => {},
+    };
+    assert 301 == 302
+    for (key, item) in map.drain() {
+        let Faults { early: x, late: y } = item
+        dispose(y)
+        dispose(x)
+    }
+}

@@ -1,10 +1,16 @@
 # Player sessions
 
-The server binding portion runs offline today. The tested source connects player callbacks to an app or ordinary scope, sends opaque players through a channel, enumerates the initial roster, reads a checked integer user ID, checks membership and calls Kick. In the generated place, a join during enumeration produced two deliveries of the same handle. Immediate removal observed the player under Players and deferred removal observed the player after unparenting. A new ancestry check observed changes across a write, a callback and a suspended engine call. Disposing an ordinary scope suppressed already queued delivery. Closing the app during an active callback let that callback finish and disconnected each remaining connection once. Session deduplication and the complete loader/save workflow below remain application work. [Executable binding fixture](../crates/pristine/tests/fixtures/bindings/players.pr) and [supported operations and limits](../crates/pristine/bindings/README.md#server-players-adapter)
+The runnable Pristine server project loads, publishes and saves player profiles against a reviewed offline lease adapter. A coordinator deduplicates player identity and gives each departing or remaining session its own saver scope. A failed saver retains its original panic while other players can still leave and save. Shutdown waits for outstanding save attempts and lease cleanup before the handler observes the coordinator's outcome. [Runnable example](../examples/player-sessions/README.md)
+
+The binding fixture exercises roster enumeration, removal before and after unparenting, ancestry changes across suspended calls and cleanup of scoped player connections. [Executable binding fixture](../crates/pristine/tests/fixtures/bindings/players.pr) and [supported operations and limits](../crates/pristine/bindings/README.md#server-players-adapter)
+
+The [owned-session fixture](../crates/pristine/tests/fixtures/records/sessions.pr) constructs a session from a user ID, a TaskScope and a oneshot lease receiver. Passing a session to a consuming helper or returning it transfers ownership. Within a block, `let next = move session` transfers it to another binding. A helper can unpack every field with `let Session { user, tasks, lease } = session` or release the whole session with `close(session)`.
+
+For a local `Map<Player, Session>`, `contains(player)` tests instance identity. `insert(player, session)` returns the displaced session as an Option and `take(player)` returns the removed session as an Option. `try_insert(player, session, limit)` returns `Ok(())` on insertion and `Err(session)` when the key already exists or the current entry count meets the supplied limit. `for (player, session) in sessions.drain()` consumes the map in insertion order. Each returned owner must be handled. Panic cleanup releases the remaining entries in reverse insertion order.
 
 This example uses the [ownership and cleanup rules](language-design.md#resources-and-cleanup). The [concurrency rules](language-design.md#concurrency-and-failure) define cancellation during a join. Stage 2 of the [acceptance tests](acceptance-tests.md) exercises the lease schedules.
 
-This is the add, load, remove and shutdown cycle a data service needs, including a player leaving while their profile loads and the same account rejoining before the old save finishes. Callbacks only send events; one long-running task owns every session.
+The following sketch shows the ownership transfers for a load, a departure and a reconnect during saving. It abbreviates saver supervision. The executable project isolates each saver and reaps completed saves through the event queue.
 
 ```rust
 enum SessionEvent { Joined(Player), Left(Player), Shutdown }

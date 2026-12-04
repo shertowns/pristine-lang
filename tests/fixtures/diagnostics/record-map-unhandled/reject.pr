@@ -1,0 +1,6 @@
+resource record Session { tasks: TaskScope }
+fn f(session: Session) uses yields {
+    var map: Map<int,Session> = Map()
+    let displaced = map.insert(1,session)
+    for value in map.drain() {close(value)}
+}

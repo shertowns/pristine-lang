@@ -1,6 +1,7 @@
 local fs = require("@lune/fs")
 local rbx = require("@lune/roblox")
 local luau = require("@lune/luau")
+local level = assert(tonumber(require("@lune/process").args[1]))
 local tree = rbx.deserializePlace(fs.readFile("output.rbxlx"))
 local queue, cache, kicks = {}, {}, {}
 local shutdown, onKick, onSnapshot
@@ -62,7 +63,7 @@ local env = {
     typeof = function(v) return if objects[v] then "Instance" else typeof(v) end,
 }
 local function load(inst)
-    return luau.load(inst.Source, {environment = env, injectGlobals = true, debugName = inst.Name})()
+    return luau.load(luau.compile(inst.Source, {optimizationLevel = level}), {environment = env, injectGlobals = true, debugName = inst.Name})()
 end
 env.require = function(target)
     local inst = target.instance
@@ -135,3 +136,45 @@ players.PlayerAdded.fire(false, p)
 while #queue > 0 do table.remove(queue, 1)() end
 shutdown()
 assert(disconnects == 4 and table.concat(kicks, ",") == "joined,joined,joined,callback finished")
+
+local replacement = table.clone(p)
+replacement.Parent = players
+objects[replacement] = true
+p.Parent = nil
+local d = api.marks()
+onSnapshot = function() players.PlayerRemoving.fire(false, p) end
+local prior = api.observed(d)
+local h2 = assert(wrapHandle(replacement))
+assert(api.member(prior, h) and not api.member(prior, h2))
+onSnapshot = function() players.PlayerRemoving.fire(false, replacement) end
+api.observed(d)
+api.prune(d)
+assert(not api.marked(d, h) and api.marked(d, h2))
+api.clear(d, h2)
+assert(not api.marked(d, h2) and api.member(prior, h))
+local c = api.counter()
+api.reset(c, 9007199254740991)
+assert(not pcall(api.increment, c))
+assert(api.count(c) == 9007199254740991)
+assert(not pcall(api.reset, {}, 2) and not pcall(api.marked, c, h))
+local external = {17}
+local batch = api.batch(external)
+local keep = api.items(batch)
+external[1] = 18
+api.replace_items(batch, external)
+external[1] = 19
+assert(keep[1] == 17 and api.items(batch)[1] == 18)
+assert(not pcall(function() keep[1] = 20 end))
+assert(not pcall(api.rollback, c) and api.count(c) == 9007199254740991)
+
+api.reset(c, 9)
+local worker = coroutine.create(function() api.increment_task(c) end)
+assert(coroutine.resume(worker))
+while #queue > 0 do table.remove(queue, 1)() end
+assert(coroutine.status(worker) == "dead" and api.count(c) == 10)
+local profile = api.optional()
+assert(api.current(profile) == nil)
+api.publish(profile, 0)
+assert(api.current(profile) == 0)
+api.revoke(profile)
+assert(api.current(profile) == nil)

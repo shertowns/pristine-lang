@@ -101,6 +101,24 @@ The emitted Luau ABI represents an `inout T` argument with `get: () -> T` and `s
 
 Fresh mutable record constructors provide unique backing. Taking an aggregate value from a mutable place freezes its reachable record backing. A later write shallow-clones each frozen record on the path it changes and reuses writable records. Run `pristine emit INPUT --copy-report -o output.luau` to see the source sites for conditional path copies, record-update copies and inout accessors on stderr. The report describes generated code. The actual number of path copies depends on which values have been shared at runtime.
 
+### Atoms and value sets
+
+An `atom<T>` is a copyable handle to shared state. Construct one with `atom(value)` or `atom<T>(value)`. An annotation supplies the type for `atom(None)` and `atom(Set.new())`. Construction, `set`, and `update` require `writes`. A `get` requires `reads` and returns a snapshot. Handles can cross helper calls and be captured by tasks and Player callbacks.
+
+```pristine
+fn mark(departing: atom<Set<Player>>, p: Player) uses writes in no_yield {
+    departing.update(|s| s.insert(p))
+}
+fn prune(departing: atom<Set<Player>>) uses reads, writes in no_yield {
+    let gone = departing.get().filter(|p| !Engine.underPlayers(p))
+    departing.update(|s| s.remove_all(gone))
+}
+```
+
+An update accepts a pure, nonyielding expression `|old| replacement` or a named pure `fn(inout T)`. It publishes once after the transformation returns. A panic discards even assignments made through the transformation's private inout argument. Payloads must be concrete copyable data. The checker rejects owners nested inside records or collections, open type parameters, realm handles, channel endpoints, and erased callables.
+
+`Set.new()` creates an empty value set. The supported key types are exact integers, strings, bools and borrowed Instance handles. `contains` tests membership. `insert`, `remove`, `remove_all`, and `filter` produce new sets and preserve existing snapshots. A filter predicate may read engine state. Player membership uses instance identity, including when a second Player joins with the same UserId.
+
 ### Stored options and results
 
 ```pristine
@@ -213,6 +231,11 @@ The place target supports these source forms. The ordinary source checker verifi
 
 An immediate app admission match in the endpoint's declaring block can move a receiver or a oneshot sender into the task. For example, `match detach(app) { run_sessions(rx) } { Ok(_) => (), Err(work) => dispose(work) }` transfers `rx` at work construction. Its separate copyable sender remains available to setup and callbacks. The task must consume the captured endpoint on its normal path. Rejection, cancellation before entry and panic all release any remaining captured handles through the same work disposer. Both submission forms enforce the same restrictions through a copied AppScope. Receivers of close-only payloads, mutable places and captured TaskScope owners are rejected. Dropping an unsent oneshot sender is synchronous regardless of its payload type. Sending a resource still requires its cleanup effects. The reference interpreter has no realm host. Standalone execution of realm operations, non-unit completions, arbitrary escaping closures and owning signal connection IDs through `app` remain outside this place target.
 
+For a local `TaskScope`, `let handle = tasks.spawner()` borrows the open owner long enough to obtain a copyable handle. A helper can take or return `Spawner`, or `Spawner<reads, writes>` for a scope with that cleanup bound. The bound travels with every copy and must match the helper signature. As with owned tasks, the checker charges submitted work and its cleanup at the submission site. Both the reference interpreter and emitted Luau accept an immediate admission match using `spawn(handle) { ... }` or `detach(handle) { ... }`. The work body returns unit. The `Err(work)` arm must call `dispose(work)` immediately. A handle remains usable after the owner leaves its block and returns rejected work once join or close starts.
+
+A task can capture a copied spawner for a provably distinct local scope. Immutable direct copies retain the scope identity across owner moves. For helper parameters, returned handles and handles inside aggregates, the checker conservatively rejects a capture that could refer to the submission target. The check follows imported record and enum fields. Spawner submissions support the same endpoint moves as app submissions, including a oneshot sender or a receiver with synchronously disposable payloads. Scope owners and close-only receivers cannot be captured.
+
+
 
 The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The place artifact contains the linked sources. The Rojo source tree retains its markers. See the [custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json), [Rojo project format](https://rojo.space/docs/v7/project-format/), and [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations).
 
@@ -227,6 +250,20 @@ exit closes each still-owned scope before propagating. This slice supports
 discarded completions, immutable task captures and immediate task-body
 `defer { ... }` blocks. Task and cleanup calls use the enclosing function's
 effect allowance, with `awaits` excluded.
+
+`sleep(seconds)` takes a nonnegative, finite duration in seconds and requires
+`yields`. The duration can be a `number` (including fractional seconds) or an
+`int`. Source durations use plain numeric values until unit types are available.
+Zero seconds still suspends until a later scheduler turn. A negative duration panics with `R0002`. The reference scheduler advances its virtual clock
+to the earliest deadline when its ready queue empties. Executable Lune and
+linked place targets use the platform timer. A standalone module that calls
+`sleep` uses `Tasks.host(enqueue, observe, timer)` with an optional observer. The timer receives the duration and a wake callback and returns a
+synchronous disconnect function. Cancellation disconnects the timer and queues
+one resumption for cleanup.
+
+A structured group requires `uses yields`. For example, `let first = race { a() } { b() }` binds one result, and `let (x, y) = sync { a() } { b() }` binds both in source order. Two or more arms are supported. A value-position `sync` can also produce a copyable tuple. For an owned result, bind the owner in the group's declaring block and consume it there. Arms can return a local resource, scope, owned record, or optional token. A `branch { ... }` has a unit body and belongs to the enclosing function or task activation, including when started inside a conditional.
+
+A group waits for every arm's cleanup. A race picks the earliest source arm completing in a tied scheduler step. The scheduler retains produced results until delivery and releases abandoned owners, including the selected winner if cleanup or cancellation prevents delivery. Joined arms may share scalar mutable bindings for reading or give one arm exclusive access. Background branches require immutable value captures or explicit ownership transfer. Compound mutable places and arbitrary affine result containers require further lowering.
 
 A standalone generated Luau module containing scopes exports
 `module["$setTaskHost"](Tasks.host(enqueue))`. The caller installs the host
@@ -248,6 +285,15 @@ Luau also retains attached cleanup panics and tracebacks.
 
 ### Source resources and cleanup
 
+Inside a block, `resource { deinit { ... } }` registers an anonymous synchronous
+resource with that block's owners. Its destructor can read live local places
+and call helpers within the enclosing read/write effect allowance. It cannot
+yield, acquire resources, or escape the block. When registered directly in a
+task body, it runs after task defers, in reverse order with the other owners.
+The inout cleanup fixture uses this destructor on panic and a task-body
+`defer` on cancellation. Named fieldless token destructors have no lexical
+access to their constructor's caller.
+
 Declare a fieldless token before its use. A synchronous finalizer may read or
 write. An async finalizer carries its cleanup effects, including an implicit
 `yields`. Its declared authority must cover the helpers it calls.
@@ -268,6 +314,27 @@ fn run() uses yields, io(datastore) {
     finish(tasks)
 }
 ```
+
+A named `resource` can store a `Completion<()>` for its destructor. Declare
+each field before the destructor, followed by a comma. Pass the fields to
+`.new(...)` in declaration order. The constructor evaluates each argument
+once, and the destructor reads the captured value by its field name.
+
+```rust
+resource ShutdownWait {
+    finished: Completion<()>,
+    async close uses awaits {
+        assert match finished.await() { Done(_) => true, Cancelled => false, Panicked(_) => false }
+    }
+}
+```
+
+Inside a registered `game.bind_to_close` handler,
+`let waiter = ShutdownWait.new(finished)` followed by `close(waiter)`
+waits for the task outcome. Transferring `waiter` to `app.own` raises
+`E0232` because root cleanup runs after the handlers settle. Constructing
+this resource in a spawned task raises `E0222` because unwinding could
+invoke the awaiting destructor.
 
 A token moves through `let other = move owner`, `scope.own(owner)`, or a
 direct call to a concrete, unit-returning helper with one by-value owner

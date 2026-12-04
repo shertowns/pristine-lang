@@ -2,10 +2,18 @@ signal observed: fn() in no_yield;
 fn noop() in no_yield {}
 pub fn tick() -> int uses writes { observed.connect(noop) }
 
-pub fn register(finished: Completion<()>) uses writes {
-    let registration = game.bind_to_close(|| {
+resource ShutdownWait {
+    finished: Completion<()>,
+    async close uses awaits {
         assert match finished.await() { Done(_) => true, Cancelled => false, Panicked(_) => false }
-        assert tick() == 1
+    }
+}
+
+pub fn register(app: AppScope, finished: Completion<()>) uses writes {
+    let registration = game.bind_to_close(|| {
+        let waiter = ShutdownWait.new(finished)
+        close(waiter)
+        assert tick() == 2
     })
     assert match registration { Ok(_) => true, Err(_) => false }
 }

@@ -2,6 +2,7 @@
 mod callables;
 pub(crate) mod players;
 mod scheduler;
+mod shared;
 mod channel;
 use super::*;
 use scheduler::{Actions, Scope, Task};
@@ -9,6 +10,9 @@ use std::collections::HashMap;
 use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    SourceTask(scheduler::SourceTaskValue),
+    Atom(shared::Atom),
+    Set(shared::Set),
     Sender(channel::Sender),
     ChannelToken(channel::Token),
     Engine(ModelInstance),
@@ -54,11 +58,14 @@ impl PartialEq for Aggregate {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SourceTask(_) => f.write_str("<task handle>"),
             Self::Sender(_) => f.write_str("<endpoint>"),
             Self::ChannelToken(_) => f.write_str("<resource>"),
             Self::Engine(_) => f.write_str("<Instance>"),
             Self::Unit => f.write_str("()"),
             Self::Callable(_) => f.write_str("<function>"),
+            Self::Atom(_) => f.write_str("<atom>"),
+            Self::Set(v) => write!(f, "Set(len = {})", v.len()),
             Self::Map(v) => write!(f, "Map(len = {})", v.entries.len()),
             Self::Array(v) => write!(
                 f,
@@ -122,10 +129,10 @@ impl fmt::Display for Value {
 impl Value {
     pub(super) fn contains_engine(&self) -> bool {
         match self {
-            Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
+            Self::Atom(_) | Self::Set(_) | Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
             Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
             Self::Array(items) => items.iter().any(Self::contains_engine),
-            Self::Map(m) => m.entries.values().any(Self::contains_engine),
+            Self::Map(m) => m.entries.iter().any(|(key,v)| key.iter().any(|k|matches!(k,maps::Component::Player(_))) || v.contains_engine()),
             _ => false,
         }
     }
@@ -224,19 +231,21 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_)
+            Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_)
             | Self::Callable(_)
             | Self::Unit
             | Self::String(_)
             | Self::Array(_)
             | Self::Bool(_)
             | Self::Aggregate(_)
-            | Self::Map(_) => unreachable!(),
+            | Self::Set(_) | Self::Atom(_) | Self::Map(_) => unreachable!(),
         }
     }
 
     fn valid(&self, ty: Type, module: &Module) -> bool {
         match (self, ty) {
+            (Self::SourceTask(v), ty) => v.valid(module, ty),
+            (Self::ChannelToken(token),Type::Nominal(_))=>token.0.valid_record(ty,&module.identity),
             (Self::Sender(sender),_)=>sender.ty==ty && Arc::ptr_eq(&sender.module,&module.identity),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
@@ -249,6 +258,8 @@ impl Value {
             (Self::Array(items), Type::Applied(id)) => {
                 matches!(module.applied[id],Applied::Array(t) if items.iter().all(|v|v.valid(t,module)))
             }
+            (Self::Atom(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
+            (Self::Set(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
             (Self::Map(v), _) => v.ty == ty && Arc::ptr_eq(&v.module, &module.identity),
             (Self::Aggregate(v), Type::Nominal(_) | Type::Applied(_)) => {
                 v.ty == ty && Arc::ptr_eq(&module.identity, &v.module)
@@ -438,6 +449,7 @@ impl FromIterator<(String, Value)> for Env {
     }
 }
 enum Exit {
+    Loop(bool),
     Cancelled,
     Failure(Diagnostic),
     Diagnostic(Diagnostic),
@@ -452,6 +464,7 @@ impl Exit {
     fn diagnostic(self) -> Diagnostic {
         match self {
             Self::Diagnostic(d) | Self::Failure(d) => d,
+            Self::Loop(_) => unreachable!("loop exit outside its receiver loop"),
             Self::Cancelled => unreachable!("cancellation outside a task"),
             Self::Propagate(_) => unreachable!("checked try outside function"),
         }
@@ -598,7 +611,15 @@ impl Module {
     }
     async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
         env.source.clone_from(&f.source);
+        if f.native { return Err(error("E0240", f.name.span, "reviewed native call requires linked Luau").at(&f.source).into()); }
         for (name, ty) in &f.params {
+            if matches!(ty,Type::Nominal(_)) {
+                if let Value::ChannelToken(token)=env.slots[&name.text].read() {
+                    let owner=token.0.move_handle();
+                    env.incoming.push(owner.clone());
+                    env.insert(name.text.clone(),Value::ChannelToken(channel::Token(owner)));
+                }
+            }
             if matches!(Applied::of(*ty,&self.applied),Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
             {
                 let moved = env.endpoint(name).move_owner();
@@ -625,7 +646,7 @@ impl Module {
             Err(Exit::Propagate(payload)) => Ok(self.variant_value(f.result, "Err", Some(payload))),
             Err(Exit::Diagnostic(d)) => Err(d.at(&f.source).into()),
             Err(Exit::Failure(d)) => Err(Exit::Failure(d.at(&f.source))),
-            Err(Exit::Cancelled) => Err(Exit::Cancelled),
+            Err(e @ (Exit::Cancelled | Exit::Loop(_))) => Err(e),
         }
     }
     async fn map_key(
@@ -635,9 +656,13 @@ impl Module {
         env: &Env,
     ) -> Eval<Vec<maps::Component>> {
         let key = self.eval(expr, env).await?;
+        Ok(Self::key_components(&key,paths))
+    }
+
+    fn key_components(key:&Value,paths:&maps::KeyPaths)->Vec<maps::Component> {
         let mut components = Vec::new();
         for (fields, tag) in paths.leaves() {
-            let mut value = &key;
+            let mut value = key;
             for field in fields {
                 let Value::Aggregate(v) = value else {
                     unreachable!()
@@ -645,6 +670,7 @@ impl Module {
                 value = &v.fields.iter().find(|f| f.0 == *field).unwrap().1;
             }
             components.push(match value {
+                Value::Engine(player) => maps::Component::Player(maps::PlayerKey(player.clone())),
                 Value::Aggregate(v) if tag => maps::Component::Tag(v.tag.clone().unwrap()),
                 Value::Int(n) => maps::Component::Integer(*n),
                 Value::I32(n) => maps::Component::Integer((*n).into()),
@@ -657,7 +683,7 @@ impl Module {
         if components.is_empty() {
             components.push(maps::Component::Bool(true));
         }
-        Ok(components)
+        components
     }
 
     fn eval_block<'a>(&'a self, b: &'a Block, env: Env) -> Evaluation<'a, Option<Value>> {
@@ -675,6 +701,50 @@ impl Module {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let v = self.eval(e, env).await?;
                     env.insert(n.text.clone(), v);
+                }
+                Statement::UnpackRecord(_, fields, source) => {
+                    let Value::ChannelToken(record) = env.slots[&source.text].read() else {
+                        unreachable!()
+                    };
+                    for (field, n) in fields {
+                        match record.0.field(&field.text) {
+                            Value::ChannelToken(t) => {
+                                env.scopes.insert(n.text.clone(), t.0);
+                            }
+                            Value::Sender(s) => {
+                                env.channels.insert(n.text.clone(), s.channel);
+                            }
+                            v => env.insert(n.text.clone(), v),
+                        }
+                    }
+                }
+                Statement::ForOwnerMap(key, item, src, body) => {
+                    let Value::ChannelToken(map) = env.slots[&src.text].read() else {
+                        unreachable!()
+                    };
+                    let entries = map.0.drain_entries();
+                    for (_, v) in &entries {
+                        channel::track_payload(v, &mut actions.owners);
+                    }
+                    for (k, v) in entries {
+                        let mut inner = env.clone();
+                        if let Some(key) = key {
+                            inner.insert(key.text.clone(), k);
+                        }
+                        inner.insert(item.text.clone(), v);
+                        self.eval_block(body, inner).await?;
+                    }
+                }
+                Statement::DrainOwnerMap(n, src) => {
+                    let Value::ChannelToken(map) = env.slots[&src.text].read() else {
+                        unreachable!()
+                    };
+                    let values: Vec<_> =
+                        map.0.drain_entries().into_iter().map(|(_, v)| v).collect();
+                    for v in &values {
+                        channel::track_payload(v, &mut actions.owners);
+                    }
+                    env.drained.insert(n.text.clone(), values);
                 }
                 Statement::MoveOwner(new,old) => { env.scopes.insert(new.text.clone(), env.scopes[&old.text].clone()); }
                 Statement::Own(parent, child) => env.scopes[&parent.text].own(&env.scopes[&child.text]),
@@ -728,6 +798,21 @@ impl Module {
                         self.eval_block(body,inner).await?;
                     }
                 }
+                Statement::ForReceiver(n, src, body) => {
+                    let receiver=env.endpoint(src).move_owner();
+                    actions.owners.push(Scope::endpoint(receiver.clone()));
+                    while let Some(item)=receiver.receive(&env.task).await? {
+                        let mut inner=env.clone();
+                        channel::track_payload(&item,&mut inner.incoming);
+                        inner.insert(n.text.clone(),item);
+                        match self.eval_block(body,inner).await {
+                            Ok(_) | Err(Exit::Loop(false)) => {}
+                            Err(Exit::Loop(true)) => break,
+                            Err(failure) => return Err(failure),
+                        }
+                    }
+                    receiver.drop_owner(self,&env.task).await?;
+                }
                 Statement::ForDrained(n, src, body) => {
                     for item in env.drained.remove(&src.text).unwrap() {
                         let mut inner = env.clone();
@@ -736,14 +821,33 @@ impl Module {
                     }
                 }
                 Statement::OpenScope(n, _, cleanup) => {
-                    if let Some(cleanup) = cleanup { self.resource_counts.borrow_mut().entry(cleanup.text.clone()).or_default().acquired += 1; }
-                    let scope = Scope::token(cleanup.as_ref());
+                    let mut fields = Vec::new();
+                    if let Some((name, args)) = cleanup {
+                        for arg in args {
+                            fields.push(self.eval(arg, env).await?);
+                        }
+                        self.resource_counts.borrow_mut().entry(name.text.clone()).or_default().acquired += 1;
+                    }
+                    let scope = Scope::token(cleanup.as_ref().map(|(name, _)| name), fields);
                     env.scopes.insert(n.text.clone(), scope.clone());
                     actions.owners.push(scope);
                 }
-                Statement::Spawn(n, body) => env.scopes[&n.text].spawn(n, body, env)?,
+                Statement::Group { race, arms, bindings, types, .. } => {
+                    let values = Scope::group(self, env, *race, arms).await?;
+                    for ((name, ty), value) in bindings.iter().zip(types).zip(values) {
+                        channel::track_payload(&value, &mut actions.owners);
+                        if matches!(ty, Type::Owner(_)) {
+                            let Value::ChannelToken(token) = value else { unreachable!() };
+                            env.scopes.insert(name.text.clone(), token.0);
+                        } else { env.insert(name.text.clone(), value); }
+                    }
+                }
+                Statement::Branch(n,body,moved) | Statement::Spawn(n, body, moved) => env.scopes[&n.text].spawn(n.span, body, env, moved)?,
                 Statement::Drain(n, cancel) => {
                     env.scopes[&n.text].drain(self, &env.task, *cancel).await?
+                }
+                Statement::LexicalDeinit(_, body) => {
+                    actions.owners.push(Scope::lexical_deinit(body, env));
                 }
                 Statement::Defer(_, body) => actions.defers.push((body, env.clone())),
                 Statement::MapSet(place, key, value, paths) => {
@@ -824,6 +928,87 @@ impl Module {
     async fn eval_expr(&self, e: &Expr, env: &Env) -> Eval<Value> {
         use Value::{Bool, Int};
         Ok(match &e.kind {
+            ExprKind::ReleaseRecord(n) => {
+                let Value::ChannelToken(t) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                t.0.drain(self, &env.task, true).await?;
+                Value::Unit
+            }
+            ExprKind::MoveRecord(n) => {
+                let Value::ChannelToken(record) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                Value::ChannelToken(channel::Token(record.0.move_handle()))
+            }
+            ExprKind::MoveField(n) => match e.ty.unwrap() {
+                Type::Owner(_) => {
+                    Value::ChannelToken(channel::Token(env.scopes[&n.text].move_handle()))
+                }
+                ty => Value::Sender(channel::Sender {
+                    channel: env.endpoint(n).move_owner(),
+                    module: self.identity.clone(),
+                    ty,
+                }),
+            },
+            ExprKind::PackRecord(ty, fields) => {
+                // Evaluate expressions that can fail while all source cleanup tickets are live.
+                let mut values = Vec::new();
+                for (n, arg) in fields {
+                    if !matches!(arg.kind, ExprKind::MoveField(_)) {
+                        values.push((n.text.clone(), self.eval(arg, env).await?));
+                    }
+                }
+                for (n, arg) in fields {
+                    if matches!(arg.kind, ExprKind::MoveField(_)) {
+                        values.push((n.text.clone(), self.eval(arg, env).await?));
+                    }
+                }
+                Value::ChannelToken(channel::Token(Scope::record(
+                    *ty,
+                    self.identity.clone(),
+                    values,
+                )))
+            }
+            ExprKind::OwnerMapContains(n, key, paths) => {
+                let key = self.map_key(key, paths, env).await?;
+                let Value::ChannelToken(map) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                Value::Bool(map.0.contains_key(&key))
+            }
+            ExprKind::OwnerMapNew => Value::ChannelToken(channel::Token(Scope::default())),
+            ExprKind::OwnerMapOp(n, op, key, paths, value, limit) => {
+                let raw = self.eval(key, env).await?;
+                let key = Self::key_components(&raw, paths);
+                let limit = if let Some(limit) = limit {
+                    let Value::Int(n) = self.eval(limit, env).await? else {
+                        unreachable!()
+                    };
+                    Some(n)
+                } else {
+                    None
+                };
+                let value = if let Some(input) = value {
+                    Some(self.eval(input, env).await?)
+                } else {
+                    None
+                };
+                let Value::ChannelToken(map) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                let result = map.0.map_edit(key, raw, value, limit);
+                let ty = e.ty.unwrap();
+                if *op == maps::OwnerOp::TryInsert {
+                    if result.is_some() {
+                        self.variant_value(ty, "Err", result)
+                    } else {
+                        self.variant_value(ty, "Ok", Some(Value::Unit))
+                    }
+                } else {
+                    self.option_value(ty, result)
+                }
+            }
             ExprKind::CheckedPayload(inner) => self.eval(inner, env).await?,
             ExprKind::TransferredToken(tx,n) => {
                 let owner=if let Some(source)=env.scopes.get(&n.text){source.clone()} else{
@@ -862,6 +1047,17 @@ impl Module {
                     },
                 }
             }
+            ExprKind::Sleep(seconds) => {
+                let duration = match self.eval(seconds, env).await? {
+                    Int(n) => n as f64,
+                    Value::Number(n) => n,
+                    _ => unreachable!(),
+                };
+                if duration < 0.0 { return Err(error("R0002", e.span, "negative sleep").into()); }
+                env.task.sleep(duration).await?;
+                Value::Unit
+            }
+            ExprKind::LoopExit(stop) => return Err(Exit::Loop(*stop)),
             ExprKind::Unit => Value::Unit,
             ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
                 module: self.identity.clone(),
@@ -875,6 +1071,12 @@ impl Module {
                 Arc::make_mut(&mut target).ty = e.ty.unwrap();
                 Value::Callable(target)
             }
+            ExprKind::InoutTransform(_) => unreachable!(),
+            ExprKind::Atom(_, value) => self.atom(e.ty.unwrap(), self.eval(value, env).await?),
+            ExprKind::EmptySet => self.empty_set(e.ty.unwrap()),
+            ExprKind::Transform(..) => unreachable!(),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
+                self.shared_method(base, op, args, env).await?,
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.eval(base, env).await?;
                 let values = self.eval_args(args, env).await?;
@@ -1032,6 +1234,22 @@ impl Module {
                     .await?
                     .unwrap()
             }
+            ExprKind::Realm(RealmExpr::Spawner(n)) => {
+                let Some(Type::Realm(RealmType::Spawner(mask))) = e.ty else { unreachable!() };
+                env.scopes[&n.text].spawner(self, mask)
+            }
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Realm(RealmType::Spawner(_)))) => {
+                let Value::SourceTask(handle) = self.eval(owner, env).await? else { unreachable!() };
+                handle.submit(self, body, env, moved)
+            }
+            ExprKind::Realm(RealmExpr::Dispose(work)) => {
+                let Value::SourceTask(work) = self.eval(work, env).await? else { unreachable!() };
+                work.dispose(self, &env.task).await?
+            }
+            ExprKind::Realm(RealmExpr::Await(completion)) => {
+                let Value::SourceTask(completion) = self.eval(completion, env).await? else { unreachable!() };
+                completion.observe(&env.task).await
+            }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::PlayerHandler(..) => unreachable!("checked only as a Player event handler"),
             ExprKind::Engine(op @ (engine::Operation::PlayerAdded | engine::Operation::PlayerRemoving), args) =>
@@ -1039,7 +1257,15 @@ impl Module {
             ExprKind::Engine(op, args) => {
                 let args = self.eval_args(args, env).await?;
                 if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}
-                self.model_operation(*op, &args, e.ty.unwrap(), e.span)?
+                if *op == engine::Operation::WaitForChild {
+                    env.task.engine_return(self, async {
+                        let result = self.model_operation(*op, &args, e.ty.unwrap(), e.span)?;
+                        if matches!(&result, Value::Aggregate(a) if a.tag.as_deref() == Some("None")) {
+                            env.task.engine_timeout().await;
+                        }
+                        Ok(result)
+                    }).await?
+                } else { self.model_operation(*op, &args, e.ty.unwrap(), e.span)? }
             }
             ExprKind::Primitive(op, args) => {
                 let args = self.eval_args(args, env).await?;
@@ -1084,9 +1310,9 @@ impl Module {
                 Value::Number(n) => Value::Number(-n),
                 Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
-                Value::Callable(_)
+                Value::SourceTask(_) | Value::Callable(_)
                 | Value::String(_)
-                | Value::Map(_)
+                | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
                 | Value::Sender(_) | Value::ChannelToken(_) | Value::Engine(_)

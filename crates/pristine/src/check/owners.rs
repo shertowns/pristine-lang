@@ -26,14 +26,15 @@ impl Checker {
         &mut self,
         n: &Name,
         kind: OwnerKind,
-        cleanup: Option<&mut Name>,
+        cleanup: Option<&mut (Name, Vec<Expr>)>,
         locals: &mut Locals,
         owned: &mut Vec<Name>,
     ) -> Result<()> {
         self.acquires = true;
-        if let Some(cleanup) = cleanup {
+        if let Some((cleanup, args)) = cleanup {
             let sig = self.ready_signature(cleanup)?;
             debug_assert_eq!(kind.contract().authority, sig.effects.authority);
+            self.arguments(args, &sig.params, locals, n.span)?;
             cleanup.text = sig.symbol;
         }
         // Unwinding may invoke the finalizer before the explicit consume.
@@ -48,8 +49,8 @@ impl Checker {
         locals: &mut Locals,
         owned: &[Name],
     ) -> Result<()> {
-        tasks::require_open(&locals.scopes, parent)?;
-        tasks::require_open(&locals.scopes, child)?;
+        locals.require_open(parent)?;
+        locals.require_open(child)?;
         let scope = locals.owner_types[&parent.text];
         let resource = locals.owner_types[&child.text];
         if parent.text == child.text || matches!(scope, OwnerKind::Token { .. }) {

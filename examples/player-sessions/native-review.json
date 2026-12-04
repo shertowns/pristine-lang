@@ -1,0 +1,28 @@
+{
+  ".": {
+    "interface_sha256": "f5348c351a5c85d15e8f70149017349f095866605c7ab502d4506da174aa7e9d",
+    "modules": [
+      {
+        "path": "lease.luau",
+        "sha256": "70efe87595b162b2ca7f21526eb932934afdc125c729cfa0276a8e48af0738d1",
+        "init_authority": [],
+        "imports": {}
+      },
+      {
+        "path": "../../crates/pristine/tests/fixtures/sessions/mock.luau",
+        "sha256": "04ac1671082c882d27d43775306df0d90e1ae54809e0480c898256e8adbf11bf",
+        "init_authority": [],
+        "imports": {}
+      },
+      {
+        "path": "offline_store.luau",
+        "sha256": "390d55302b6d145bf781c208f5eb1af34dcbc91163c9bbecfb0eb3ff6552471a",
+        "init_authority": [],
+        "imports": {
+          "./lease": "lease.luau",
+          "./mock": "../../crates/pristine/tests/fixtures/sessions/mock.luau"
+        }
+      }
+    ]
+  }
+}

@@ -104,6 +104,8 @@ impl Channel {
         }
         let mut state = self.state.borrow_mut();
         if self.sender {
+            #[cfg(test)]
+            if !state.sent { task.abandoned_oneshot(); }
             state.sent = true;
             state.notify();
             return Ok(());
@@ -170,6 +172,7 @@ impl Channel {
 // A token or an optional token is the only supported owned payload shape.
 pub(super) fn track_payload(value: &Value, owners: &mut Vec<Scope>) {
     match value {
+        Value::Sender(endpoint) => owners.push(Scope::endpoint(endpoint.channel.clone())),
         Value::ChannelToken(token) => owners.push(token.0.clone()),
         Value::Aggregate(sum) => {
             for (_, payload) in &sum.fields {
@@ -192,7 +195,7 @@ mod tests {
         for unwind in [false, true] {
             task.run(&module, async {
                 let (tx, rx) = Channel::pair(false);
-                let token = Scope::token(Some(&name));
+                let token = Scope::token(Some(&name), vec![]);
                 tx.send(tx.transfer(&token)).unwrap();
                 let captured = rx.move_owner();
                 let mut creator = Env {

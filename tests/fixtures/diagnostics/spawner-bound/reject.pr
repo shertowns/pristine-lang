@@ -1,0 +1,9 @@
+fn submit(h: Spawner<writes>) uses writes {
+    match spawn(h) {} { Ok(_) => {}, Err(work) => dispose(work) };
+}
+fn run() uses writes, yields {
+    let tasks = TaskScope.new()
+    let handle = tasks.spawner()
+    submit(handle)
+    join(tasks)
+}

@@ -32,7 +32,41 @@ pub(super) fn scope_contract() -> EffectContract {
     }
 }
 
-pub(super) fn embedded_host(enqueue: &str) -> String {
+pub(super) enum Platform {
+    Lune,
+    Roblox,
+}
+
+pub(super) fn embedded_host(platform: Platform) -> String {
     let source = LUAU.replace("export type ", "type ");
-    format!("local task_runtime = (function()\n{source}\nend)()\nlocal task_state = task_runtime.host({enqueue})\n")
+    let (task, schedule) = match platform {
+        Platform::Roblox => ("task", "task_clock.delay(seconds, fire)"),
+        // Start the timer worker before exposing its cancellation handle.
+        // Cancelling a queued Lune delay can leave a closed thread in its scheduler.
+        Platform::Lune => (
+            "require('@lune/task')",
+            "task_clock.spawn(function() task_clock.wait(seconds); fire() end)",
+        ),
+    };
+    format!(
+        r#"local task_runtime = (function()
+{source}
+end)()
+local task_clock = {task}
+local task_state = task_runtime.host(task_clock.defer, nil, function(seconds, wake)
+    local pending = true
+    local function fire()
+        pending = false
+        wake()
+    end
+    local timer = {schedule}
+    return function()
+        if pending then
+            pending = false
+            task_clock.cancel(timer)
+        end
+    end
+end)
+"#
+    )
 }

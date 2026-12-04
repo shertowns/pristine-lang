@@ -1,0 +1,3 @@
+fn run(h: Spawner) uses writes {
+    match spawn(h) {} { Ok(_) => {}, Err(work) => dispose(work) };
+}

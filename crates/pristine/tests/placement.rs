@@ -105,7 +105,7 @@ local app = tree.ReplicatedFirst["Loading UI"].App
 local math = tree.ReplicatedStorage.Numbers
 assert(not string.find(app.Source, "return 41", 1, true))
 assert(not string.find(math.Source, "functions.f_start", 1, true))
-assert(string.find(app.Source, ".host(task.defer)", 1, true))
+assert(string.find(app.Source, "task_runtime.host(task_clock.defer", 1, true))
 assert(string.find(math.Source, "state.task_state", 1, true))
 luau.load(tree.ReplicatedFirst["Loading UI"].Boot.Source, {environment = env, injectGlobals = true})()
 assert(cache[app].start() == 42 and cache[math])
@@ -342,7 +342,7 @@ fn source_initializers_and_shutdown_run_on_the_linked_realm() {
             fs::read_to_string(&path)
                 .unwrap()
                 .replace("client", "server")
-                .replace("\"fails\"", "\"writes\", \"awaits\", \"datastore\""),
+                .replace("\"fails\"", "\"awaits\", \"datastore\""),
         )
         .unwrap();
     }
@@ -510,16 +510,44 @@ fn rejects_invalid_realm_source_before_linking() {
 #[test]
 fn blocked_shutdown_wait_uses_development_clock() {
     let f = shutdown_fixture();
-    fs::write(
-        f.path("src/lib.pr"),
-        include_str!("fixtures/realm/blocked.pr"),
-    )
-    .unwrap();
     let manifest = f.path("pristine.toml");
     let source = fs::read_to_string(&manifest)
         .unwrap()
-        .replace("\"fails\"", "\"fails\", \"writes\", \"awaits\"");
+        .replace("\"fails\"", "\"fails\", \"awaits\"");
     fs::write(manifest, source).unwrap();
+    let control = include_str!("fixtures/realm/blocked.pr");
+    for (original, body, primary, code, message) in [
+        (
+            "close(waiter)",
+            "app.own(waiter)",
+            "waiter",
+            "E0232",
+            "root cleanup cannot await",
+        ),
+        (
+            "let waiter = ShutdownWait.new(finished)\n        close(waiter)",
+            "match detach(app) { let hidden = ShutdownWait.new(finished) } { Ok(_) => (), Err(work) => dispose(work) };",
+            "hidden",
+            "E0222",
+            "call requires undeclared effect 'awaits'",
+        ),
+    ] {
+        let rejected = control.replace(original, body);
+        fs::write(f.path("src/lib.pr"), &rejected).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .current_dir(f.0.path())
+            .args(["check", ".", "--json"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        let start = rejected.find(body).unwrap() + body.find(primary).unwrap();
+        assert_eq!(diagnostic["code"], code, "{diagnostic}");
+        assert_eq!(diagnostic["message"], message, "{diagnostic}");
+        assert_eq!(diagnostic["span"]["start"], start, "{diagnostic}");
+        assert_eq!(diagnostic["span"]["end"], start + primary.len(), "{diagnostic}");
+    }
+    fs::write(f.path("src/lib.pr"), control).unwrap();
     for dev in [false, true] {
         let mut build = Command::new(env!("CARGO_BIN_EXE_pristine"));
         build.current_dir(f.0.path()).args([
@@ -547,7 +575,7 @@ fn blocked_shutdown_wait_uses_development_clock() {
             .filter_map(|n| n.text())
             .find(|s| s.contains("local realm_runtime"))
             .unwrap();
-        assert_eq!(source.contains("task.delay"), dev);
+        assert_eq!(source.contains("blockedWaitDiagnostic("), dev);
         luau_analyze::check("blocked_wait", &source.replacen("--!strict\n",
             "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n", 1));
         fs::write(

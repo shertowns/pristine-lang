@@ -8,6 +8,17 @@ pub fn settings() -> Map<int, Option<bool>> {
 
 pub fn drain() uses yields {
     let scope = TaskScope.new()
-    spawn(scope) { assert true }
+    spawn(scope) { sleep(0); assert true }
+    join(scope)
+    branch { assert true }
+    let (a, b) = sync { 40 } { 2 }
+    let winner = race { a + b } { 0 }
+    assert winner == 42
+}
+
+pub fn wake_readers(left: Sender<int>, right: Sender<int>) uses writes, yields {
+    let scope = TaskScope.new()
+    spawn(scope) { left.send(1); }
+    right.send(1);
     join(scope)
 }

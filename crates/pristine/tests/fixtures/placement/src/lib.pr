@@ -1,9 +1,16 @@
 use math::answer;
 use math::settings;
 use math::drain;
+use math::wake_readers;
 
-pub fn start() -> int uses yields {
+pub fn start() -> int uses yields, writes {
     drain()
+    let (left, first) = channel<int>()
+    let (right, second) = channel<int>()
+    let winner = race { let a = first.receive(); let r = first.finish(); 11 }
+                      { let b = second.receive(); let r = second.finish(); 22 }
+                      { wake_readers(left, right); 33 }
+    assert winner == 22
     var values = settings()
     assert if let stored = values[7] { stored == None } else { false }
     values.set(8, Some(true))

@@ -26,7 +26,7 @@ impl Checker {
 
     pub(super) fn function_value(&mut self, n: &mut Name, hint: Option<Type>) -> Result<Type> {
         let sig = self.ready_signature(n)?;
-        if sig.params.iter().any(|t| matches!(t,Type::Owner(_))) || sig.generic
+        if self.owned_record(sig.result) || sig.params.iter().any(|t| matches!(t,Type::Owner(_)) || self.owned_record(*t)) || sig.generic
             || sig.inout.contains(&true)
             || sig.effects.invocation.contains(&Effect::Fails)
         {
@@ -75,8 +75,12 @@ impl Checker {
         args: &mut [Expr],
         locals: &Locals,
     ) -> Result<Type> {
-        self.acquires = true; // An erased callable may register a callback.
         let ty = self.expr(base, locals, None)?;
+        self.indirect_typed(base, ty, method, args, locals)
+    }
+
+    pub(super) fn indirect_typed(&mut self, base: &mut Expr, ty: Type, method: Option<&Name>, args: &mut [Expr], locals: &Locals) -> Result<Type> {
+        self.acquires = true; // An erased callable may register a callback.
         let (bound, callable) = self
             .callable_type(ty)
             .ok_or_else(|| error("E0205", base.span, "scalar binding is not callable"))?;

@@ -1,0 +1,143 @@
+resource Lease { async close {} }
+
+pub fn order() -> int uses yields {
+    let (a, b, c) = sync { 1 } { 2 } { 3 }
+    race { a * 100 + b * 10 + c } { 0 }
+}
+
+pub fn transfer() uses yields {
+    let first = Lease.new()
+    let second = Lease.new()
+    let won = race { first } { second }
+    close(won)
+}
+
+pub fn sibling_panic() uses yields {
+    let (lease, flag) = sync { let value = Lease.new(); value } { assert false; true }
+    close(lease)
+    assert flag
+}
+
+pub fn cleanup_panic() uses yields {
+    let won = race { defer { assert false }; let value = Lease.new(); value }
+                   { let value = Lease.new(); value }
+    close(won)
+}
+
+pub fn branch_exit() uses yields {
+    let lease = Lease.new()
+    branch { close(lease) }
+}
+
+fn waiting() uses yields, writes {
+    let (writer, reader) = channel<int>()
+    let next = reader.receive()
+    let rest = reader.finish()
+}
+fn compete(ready: Sender<int>) uses yields, writes {
+    let won = race {
+        let first = Lease.new()
+        ready.send(1);
+        first
+    } {
+        waiting()
+        let unreachable = Lease.new()
+        unreachable
+    }
+    assert false
+    close(won)
+}
+pub fn cancelled_delivery() uses writes, yields {
+    let (ready, seen) = channel<int>()
+    let owner = TaskScope.new()
+    spawn(owner) { compete(ready) }
+    let marker = seen.receive()
+    close(owner)
+    let rest = seen.finish()
+    assert marker == Some(1)
+}
+
+pub fn tuple_and_captures() -> int uses yields {
+    var count = 9
+    let pair = sync { count } { count }
+    let (a, b) = sync { count = 10; count } { 2 }
+    assert a == count
+    race { { pair.0 + pair.1 } { b } }
+}
+
+pub fn branch_lifetime() uses yields, writes {
+    let (sent, seen) = channel<int>()
+    if true { branch { sent.send(3); } } else {}
+    let value = seen.receive()
+    assert value == Some(3)
+    let rest = seen.finish()
+}
+
+pub fn delayed_first() -> int uses yields {
+    race {
+        let scope = TaskScope.new()
+        spawn(scope) { assert true }
+        join(scope)
+        1
+    } { 2 }
+}
+
+resource record Bundle { lease: Lease }
+fn pack() -> Bundle uses yields {
+    let lease = Lease.new()
+    Bundle { lease }
+}
+pub fn records() uses yields {
+    let first = pack()
+    let won = race { first } { pack() }
+    close(won)
+}
+
+resource Bad { async close { assert 91 == 92 } }
+pub fn aborted_winner() uses yields {
+    let won = race { let a = Bad.new(); a } { let b = Bad.new(); b }
+    assert 20 == 21
+    close(won)
+}
+
+fn with_branch(cleanup: Sender<int>) uses yields, writes {
+    let (ready, seen) = channel<int>()
+    branch {
+        defer { cleanup.send(7); }
+        ready.send(1);
+        waiting()
+        assert false
+    }
+    let marker = seen.receive()
+    assert marker == Some(1)
+    let rest = seen.finish()
+}
+pub fn branch_cleanup() uses yields, writes {
+    let (cleanup, seen) = channel<int>()
+    with_branch(cleanup)
+    let items = seen.finish()
+    var total = 0
+    for v in items { total = total + v }
+    assert total == 7
+}
+
+pub fn optional(empty_first: bool) uses yields {
+    if empty_first {
+        let winner: Option<Lease> = race { None } { let lease = Lease.new(); Some(lease) }
+        match winner { Some(lease) => { close(lease); assert false }, None => {} };
+    } else {
+        let winner = race { let lease = Lease.new(); Some(lease) } { None }
+        match winner { Some(lease) => close(lease), None => { assert false } };
+    }
+}
+
+pub fn engine_probe(folder: Folder) -> bool uses reads, yields {
+    let won = race {
+        let held = Lease.new()
+        let child = Engine.waitForChild(folder, "missing", 1)
+        assert false
+        held
+    } { let ready = Lease.new(); ready }
+    close(won)
+    true
+}

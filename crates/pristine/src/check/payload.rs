@@ -259,6 +259,8 @@ impl Checker {
             let mut remaining = self
                 .variants(ep.item, e.span)
                 .ok_or_else(|| error("E0230", e.span, "expected Option or Result"))?;
+            let available = Self::branch_endpoints(locals, owners);
+            let mut arm_moves = None;
             for arm in arms {
                 let pos = remaining
                     .iter()
@@ -282,7 +284,10 @@ impl Checker {
                 for (binding, (_, ty)) in arm.bindings.iter().zip(fields) {
                     self.bind_payload(&mut inner, binding, ty)?;
                 }
-                let ty = self.block(&mut arm.body, inner, Some(Type::Unit))?;
+                let mut moved = HashSet::new();
+                let ty = self.block_moves(&mut arm.body, inner, Some(Type::Unit), &available, &mut moved)?;
+                if arm_moves.as_ref().is_some_and(|prior| prior != &moved) {return Err(error("E0230",arm.body.span,"all arms must consume the same endpoints"));}
+                arm_moves = Some(moved);
                 if let Some(ty) = ty {
                     matches_type(ty, Type::Unit, arm.body.span)?;
                 } else {
@@ -293,6 +298,7 @@ impl Checker {
                     }));
                 }
             }
+            for name in arm_moves.into_iter().flatten() {locals.endpoints.get_mut(&name).unwrap().consumed = true;}
             if !remaining.is_empty() {
                 return Err(error("E0208", e.span, "missing payload match arm"));
             }

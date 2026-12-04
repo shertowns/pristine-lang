@@ -99,9 +99,13 @@ struct Parser<'a> {
     has_engine: bool,
     has_realm: bool,
     has_scopes: bool,
+    branches: bool,
+    activation: usize,
     scope_names: Vec<String>,
+    opaque_resources: std::collections::HashSet<String>,
     resources: std::collections::HashMap<String, (OwnerKind, Name)>,
     map_keys: Vec<(Type, Span)>,
+    shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     dense: bool,
@@ -189,7 +193,13 @@ impl<'a> Parser<'a> {
             self.has_scopes=true;
             return Ok(Applied::intern(&mut self.applied,Applied::Endpoint(kind,payload,constructor.starts_with("Oneshot"))));
         }
+        if self.take("Spawner") {
+            self.has_scopes = true;
+            return Ok(Type::Realm(RealmType::Spawner(self.task_bound()?)));
+        }
+        if self.take("Panic") { self.has_realm = true; return Ok(Type::Realm(RealmType::Panic)); }
         if self.take("Completion") {
+            self.has_scopes = true;
             self.expect("<")?;
             self.expect("(")?;
             self.expect(")")?;
@@ -225,7 +235,7 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
-        if matches!(self.peek().s, "Option" | "Result" | "Map") {
+        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom") {
             let constructor = self.peek().s;
             self.at += 1;
             self.expect("<")?;
@@ -240,18 +250,26 @@ impl<'a> Parser<'a> {
                     },
                 ));
             }
-            let shape = if constructor == "Option" {
-                Applied::Option(first)
-            } else {
-                self.expect(",")?;
-                if constructor == "Map" {
+            let shape = match constructor {
+                "atom" => Applied::Atom(first),
+                "Set" => Applied::Set(first),
+                "Option" => Applied::Option(first),
+                "Map" => {
+                    self.expect(",")?;
                     Applied::Map(first, self.ty()?)
-                } else {
+                }
+                "Result" => {
+                    self.expect(",")?;
                     Applied::Result(first, self.ty()?)
                 }
+                _ => unreachable!(),
             };
             self.close_angle()?;
-            Ok(Applied::intern(&mut self.applied, shape))
+            let ty = Applied::intern(&mut self.applied, shape);
+            if matches!(constructor, "atom" | "Set") {
+                self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
+            }
+            Ok(ty)
         } else if self.take("AppScope") {
             self.has_realm = true;
             Ok(Type::Realm(RealmType::AppScope))
@@ -302,7 +320,7 @@ impl<'a> Parser<'a> {
             block
                 .value
                 .as_ref()
-                .is_none_or(|e| matches!(&e.kind, ExprKind::Method(_, n, _) if n.text == "set"))
+                .is_none_or(|e| matches!(e.kind, ExprKind::LoopExit(_)) || matches!(&e.kind, ExprKind::Method(_, n, _) if n.text == "set"))
         };
         may_be_write(a) && may_be_write(b) && (followed || a.value.is_none() || b.value.is_none())
     }
@@ -321,12 +339,33 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().s, "let" | "var") {
                 let mutable = self.peek().s == "var";
                 self.at += 1;
+                if self.tokens.get(self.at+1).is_some_and(|t| t.s=="{") {
+                    let record = self.name()?;
+                    let ty = *self.types.get(&record.text).ok_or_else(|| error("E0204",record.span,"unknown record pattern"))?;
+                    self.expect("{")?;
+                    let fields = self.list("}", |p| {
+                        let field=p.name()?;
+                        let binding=if p.take(":") {p.name()?} else {field.clone()};
+                        Ok((field,binding))
+                    })?;
+                    self.expect("=")?;
+                    let owner=self.name()?;
+                    statements.push(Statement::UnpackRecord(ty, fields, owner));
+                    self.take(";"); continue;
+                }
                 if self.take("(") {
                     let sender = self.name()?;
                     self.expect(",")?;
                     let receiver = self.name()?;
+                    let mut names = vec![sender.clone(), receiver.clone()];
+                    while self.take(",") { names.push(self.name()?); }
                     self.expect(")")?;
                     self.expect("=")?;
+                    if self.peek().s == "sync" && !mutable {
+                        statements.push(self.group(names, None)?);
+                        self.take(";"); continue;
+                    }
+                    if names.len() != 2 { return Err(self.expected("sync")); }
                     let one = self.take("oneshot");
                     if !one { self.expect("channel")?; }
                     self.expect("<")?;
@@ -346,6 +385,20 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
+                if self.peek().s == "race" && !mutable {
+                    let span = self.peek().span;
+                    let mut group = self.group(vec![], None)?;
+                    if self.expression_continues() {
+                        let e = Self::group_expression(group, span);
+                        statements.push(Statement::Let(name, ty, self.expr_postfix(e, 0)?));
+                    } else {
+                        let Statement::Group { bindings, hint, .. } = &mut group else { unreachable!() };
+                        bindings.push(name);
+                        *hint = ty;
+                        statements.push(group);
+                    }
+                    self.take(";"); continue;
+                }
                 if self.take("move") {
                     if ty.is_some() {return Err(self.expected("inferred owner move"));}
                     let old = self.name()?;
@@ -370,11 +423,29 @@ impl<'a> Parser<'a> {
                 } else {
                     Statement::Let(name, ty, e)
                 });
+            } else if self.peek().s == "branch" {
+                let span = self.peek().span;
+                self.at += 1;
+                self.branches = true;
+                self.has_scopes = true;
+                statements.push(Statement::Branch(Name {text:format!("0branches_{}", self.activation), span}, self.activation_block()?, vec![]));
+            } else if matches!(self.peek().s, "race" | "sync") {
+                let span = self.peek().span;
+                let mut stmt = self.group(vec![], None)?;
+                if self.expression_continues() {
+                    let expr = Self::group_expression(stmt, span);
+                    value = Some(Box::new(self.expr_postfix(expr, 0)?));
+                    break;
+                }
+                if self.peek().s == "}" { value = Some(Box::new(Self::group_value(&mut stmt, span))); }
+                statements.push(stmt);
             } else if let Some(stmt) = self.owner_operation()? { statements.push(stmt);
             } else if self.take("for") {
-                let item = self.name()?;
+                let (key,item)=if self.take("(") {
+                    let key=self.name()?;self.expect(",")?;let item=self.name()?;self.expect(")")?;(Some(key),item)
+                } else {(None,self.name()?)};
                 self.expect("in")?;
-                if self.peek().s == "Engine" {
+                if key.is_none() && self.peek().s == "Engine" {
                     let roster = self.expr(0)?;
                     if !matches!(&roster.kind, ExprKind::Engine(engine::Operation::GetPlayers, _)) {return Err(self.expected("Engine.getPlayers()"));}
                     statements.push(Statement::ForPlayers(item, roster, self.block()?));
@@ -382,9 +453,19 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let drained = self.name()?;
-                statements.push(Statement::ForDrained(item, drained, self.block()?));
+                if key.is_some() || self.peek().s=="." {
+                    self.expect(".")?; self.expect("drain")?;self.expect("(")?;self.expect(")")?;
+                    statements.push(Statement::ForOwnerMap(key,item,drained,self.block()?));
+                } else {statements.push(Statement::ForDrained(item, drained, self.block()?));}
             } else if self.task_operation() {
                 statements.push(self.task_submission_or_drain()?);
+            } else if self.peek().s == "resource" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") {
+                let span = self.peek().span;
+                self.at += 2;
+                self.expect("deinit")?;
+                statements.push(Statement::LexicalDeinit(span, self.block()?));
+                self.expect("}")?;
+                self.has_scopes = true;
             } else if self.peek().s == "defer"
                 && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{")
             {
@@ -403,6 +484,7 @@ impl<'a> Parser<'a> {
                     e.kind,
                     ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
                         | ExprKind::Call(..)
+                        | ExprKind::Sleep(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
@@ -448,7 +530,13 @@ impl<'a> Parser<'a> {
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
         let t = self.peek();
-        let kind = if self.take("[") {
+        let kind = if matches!(t.s, "sync" | "race") {
+            let group = self.group(vec![], None)?;
+            Self::group_expression(group, t.span).kind
+        } else if matches!(t.s,"break" | "continue") {
+            self.at += 1;
+            ExprKind::LoopExit(t.s=="break")
+        } else if self.take("[") {
             ExprKind::Array(self.list("]", |p| p.expr(0))?)
         } else if self.take("inout") {
             let root = self.name()?;
@@ -484,8 +572,9 @@ impl<'a> Parser<'a> {
             };
             let cond = self.expr(0)?;
             let yes = self.block()?;
-            self.expect("else")?;
-            let no = self.block()?;
+            let no = if self.take("else") { self.block()? } else if yes.value.as_ref().is_some_and(|e| matches!(e.kind,ExprKind::LoopExit(_))) {
+                Block { statements: vec![], value: None, span: yes.span }
+            } else { return Err(self.expected("else")); };
             if let Some(n) = binding {
                 ExprKind::IfLet(n, Box::new(cond), yes, no)
             } else {
@@ -576,7 +665,27 @@ impl<'a> Parser<'a> {
                         Ok(Expr { span: body.span, kind: ExprKind::PlayerHandler(param, body), ty: None })
                     } else {p.expr(0)}
                 })?)
-            } else if name.text == "Map" && self.take("(") {
+            } else if name.text == "sleep" && self.take("(") {
+                self.has_scopes = true;
+                let seconds = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::Sleep(Box::new(seconds))
+            } else if name.text == "atom" && matches!(self.peek().s, "(" | "<") {
+                let item = if self.take("<") {
+                    let ty = self.ty()?;
+                    self.close_angle()?;
+                    Some(ty)
+                } else { None };
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::Atom(item, Box::new(value))
+            } else if name.text == "Set" && self.take(".") {
+                self.expect("new")?;
+                self.expect("(")?;
+                self.expect(")")?;
+                ExprKind::EmptySet
+            } else if name.text == "Map" && (self.take("(") || self.take(".") && {self.expect("new")?; self.expect("(")?; true}) {
                 self.expect(")")?;
                 ExprKind::EmptyMap
             } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {
@@ -600,7 +709,7 @@ impl<'a> Parser<'a> {
                 ExprKind::Name(name)
             }
         };
-        let mut left = Expr {
+        let left = Expr {
             kind,
             span: Span {
                 start: t.span.start,
@@ -608,6 +717,14 @@ impl<'a> Parser<'a> {
             },
             ty: None,
         };
+        self.expr_postfix(left, min)
+    }
+
+    fn expression_continues(&self) -> bool {
+        matches!(self.peek().s, "." | "[" | "(" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
+    }
+
+    fn expr_postfix(&mut self, mut left: Expr, min: u8) -> Result<Expr> {
         while matches!(self.peek().s, "." | "[" | "(") {
             let start = left.span.start;
             let kind = if self.take("(") {
@@ -633,7 +750,14 @@ impl<'a> Parser<'a> {
                     self.name()?
                 };
                 if self.take("(") {
-                    let args = self.list(")", |p| p.expr(0))?;
+                    let args = if matches!(field.text.as_str(), "update" | "filter") && self.take("|") {
+                        let param = self.name()?;
+                        self.expect("|")?;
+                        let body = self.expr(0)?;
+                        let span = body.span;
+                        self.expect(")")?;
+                        vec![Expr { kind: ExprKind::Transform(param, Box::new(body)), span, ty: None }]
+                    } else { self.list(")", |p| p.expr(0))? };
                     if let ExprKind::Name(n) = &left.kind {
                         if let Some(ty) = self.signals.get(&n.text) {
                             let op = match field.text.as_str() {
@@ -727,8 +851,9 @@ pub(super) fn module_at(
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
-    for (_,w) in tokens.windows(2).enumerate().filter(|(i,w)| matches!(w[0].s,"record"|"enum") && (*i==0 || tokens[*i-1].s!="resource"))
+    for (i,w) in tokens.windows(2).enumerate().filter(|(_,w)| matches!(w[0].s,"record"|"enum"))
     {
+        if i > 0 && tokens[i-1].s == "resource" && tokens.get(i+3).is_some_and(|t| matches!(t.s,"deinit"|"async")) { continue; }
         let id = Type::Nominal(offset + types.len());
         if types.insert(w[1].s.into(), id).is_some() {
             return Err(error("E0202", w[1].span, "duplicate type"));
@@ -741,9 +866,13 @@ pub(super) fn module_at(
         has_engine: false,
         has_realm: false,
         has_scopes: false,
+        branches: false,
+        activation: 0,
         scope_names: Vec::new(),
         resources: Default::default(),
+        opaque_resources: Default::default(),
         map_keys: vec![],
+        shared_types: vec![],
         aliases: Default::default(),
         declared_aliases: Default::default(),
         dense: false,
@@ -796,7 +925,28 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
-            if p.take("resource") { functions.push(p.resource_declaration()?); continue; }
+            if p.take("opaque") {
+                if p.peek().s == "record" {
+                    let mut decl=p.declaration()?;
+                    if !matches!(&decl.shape,Shape::Record(fields) if fields.is_empty()) {return Err(error("E0240",decl.name.span,"opaque record cannot expose fields"));}
+                    decl.opaque=true;
+                    declarations.push(decl);
+                    continue;
+                }
+                p.expect("resource")?;
+                p.opaque_resources.insert(p.peek().s.to_owned());
+                functions.push(p.resource_declaration()?);
+                continue;
+            }
+            if p.take("resource") {
+                if p.peek().s == "record" && p.tokens.get(p.at+1).is_some_and(|n| p.types.contains_key(n.s)) {
+                    p.has_scopes = true;
+                    let mut declaration = p.declaration()?;
+                    declaration.resource = true;
+                    declarations.push(declaration);
+                } else { functions.push(p.resource_declaration()?); }
+                continue;
+            }
             if p.take("trait") {
                 p.trait_declaration(public)?;
                 continue;
@@ -813,6 +963,8 @@ pub(super) fn module_at(
                 declarations.push(p.declaration()?);
                 continue;
             }
+            let native = p.take("native");
+            let native_wait = native && p.take("wait");
             p.expect("fn")?;
             let name = p.name()?;
             let (param, bound) = p.function_parameter()?;
@@ -843,12 +995,17 @@ pub(super) fn module_at(
                 ensures.push(p.expr(0)?);
             }
             for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
-            let body = p.block()?;
+            let body = if native {
+                p.expect(";")?;
+                Block { statements: vec![], value: None, span: name.span }
+            } else { p.activation_block()? };
             p.scope_names.clear();
             if let Some(param) = &param {
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                native,
+                native_wait,
                 deinit: false, acquires: false,
                 explicit_authority,
                 bound,
@@ -871,6 +1028,7 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            native_modules: Default::default(),
             player_handlers: Default::default(),
             model_players: Default::default(),
             resource_counts: Default::default(),
@@ -881,6 +1039,7 @@ pub(super) fn module_at(
             has_scopes: p.has_scopes,
             applied: p.applied,
             map_keys: p.map_keys,
+            shared_types: p.shared_types,
             aliases: p.declared_aliases,
             identity: Arc::default(),
             declarations,

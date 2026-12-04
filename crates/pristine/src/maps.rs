@@ -1,6 +1,9 @@
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum OwnerOp { Insert, Take, TryInsert }
+
 /// Each path selects a scalar leaf of the statically checked key type.
 #[derive(Debug, Default, Clone)]
 pub(super) struct KeyPaths(Vec<(Vec<String>, bool)>);
@@ -23,9 +26,10 @@ impl KeyPaths {
             if seen.contains(&ty) {
                 return None;
             }
+            if matches!(ty,Type::Nominal(id) if declarations.get(&id).is_some_and(|d|d.resource || d.opaque)) {return None;}
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
-                Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bool => {
+                Type::Engine(HandleClass::Player) | Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bool => {
                     out.0.push((path.clone(), false));
                     vec![]
                 }
@@ -98,15 +102,26 @@ impl KeyPaths {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Component {
+    Player(PlayerKey),
     Integer(i64),
     Bool(bool),
     Text(String),
     Tag(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PlayerKey(pub ModelInstance);
+impl Eq for PlayerKey {}
+impl Ord for PlayerKey {
+    fn cmp(&self, other:&Self)->std::cmp::Ordering {self.0.identity().cmp(&other.0.identity())}
+}
+impl PartialOrd for PlayerKey {
+    fn partial_cmp(&self,other:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(other))}
+}
 impl Component {
     pub fn luau(&self) -> String {
         match self {
+            Self::Player(_) => unreachable!("engine keys cannot be emitted as literals"),
             Self::Integer(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
             Self::Text(t) | Self::Tag(t) => strings::luau_literal(t),

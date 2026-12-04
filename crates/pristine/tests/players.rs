@@ -83,6 +83,45 @@ fn reference_snapshot_identity_ancestry_and_kick() {
 }
 
 #[test]
+fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
+    let dir = project("server", SOURCE);
+    let module = compile_input(dir.path()).ok().unwrap();
+    let first = ModelInstance::player("old", 17);
+    let next = ModelInstance::player("new", 17);
+    module.set_model_players(vec![next.clone()]);
+    let d = module.run("marks", &[]).unwrap();
+    module.queue_model_player_at_snapshot(ModelPlayerEvent::Removing, first.clone());
+    let saved = module.run("observed", &[d.clone()]).unwrap();
+    module.queue_model_player_at_snapshot(ModelPlayerEvent::Removing, next.clone());
+    module.run("observed", &[d.clone()]).unwrap();
+    module.run("prune", &[d.clone()]).unwrap();
+    let (a, b) = (Value::Engine(first), Value::Engine(next));
+    for (name, args, expected) in [
+        ("member", [saved.clone(), a.clone()], true),
+        ("member", [saved, b.clone()], false),
+        ("marked", [d.clone(), a], false),
+        ("marked", [d, b], true),
+    ] {
+        assert_eq!(module.run(name, &args).unwrap(), Value::Bool(expected));
+    }
+    let counter = module.run("counter", &[]).unwrap();
+    module.run("increment_task", &[counter.clone()]).unwrap();
+    assert_eq!(
+        module.run("count", &[counter.clone()]).unwrap(),
+        Value::Int(8)
+    );
+    module
+        .run("reset", &[counter.clone(), Value::Int(MAX_INT)])
+        .unwrap();
+    assert!(module.run("increment", &[counter.clone()]).is_err());
+    assert!(module.run("rollback", &[counter.clone()]).is_err());
+    assert_eq!(
+        module.run("count", &[counter]).unwrap(),
+        Value::Int(MAX_INT)
+    );
+}
+
+#[test]
 fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
     let dir = project("server", SOURCE);
     let root = dir.path();
@@ -126,15 +165,41 @@ fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
     let lune = std::env::var_os("PRISTINE_LUNE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(root)
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    for level in ["0", "1", "2"] {
+        let out = Command::new(&lune)
+            .current_dir(root)
+            .args(["run", "run.luau", level])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "optimization {level}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn shared_state_rejects_owners_and_effectful_transforms() {
+    for (source, reason) in [
+        ("resource Ticket { deinit {} } fn f(a: atom<Option<Ticket>>) {}", "copyable"),
+        ("resource record Marker { n: int } fn f(a: atom<Marker>) {}", "copyable"),
+        ("record R { state: Option<Receiver<int>> } fn f(a: atom<Array<R>>) {}", "copyable"),
+        ("fn f<T>(x: T) uses writes { let a = atom(x) }", "copyable"),
+        ("fn f<T>(a: atom<T>) {}", "copyable"),
+        ("fn f(a: atom<fn(int) -> int>) {}", "copyable"),
+        ("fn f(a: atom<int>) -> int { a.get() }", "reads"),
+        ("fn f(a: atom<int>) { a.set(1) }", "writes"),
+        ("fn f(a: atom<int>) uses reads, writes { a.update(|n| a.get()) }", "reads"),
+        ("fn read() -> int uses yields { 1 } fn f(a: atom<int>) uses writes, yields { a.update(|n| read()) }", "yields"),
+        ("fn f(a: atom<int>) uses writes { a.update(|n| { a.set(n) n }) }", "writes"),
+        ("fn f(a: atom<int>) uses writes { var x = 1 a.update(|n| x) }", "mutable place"),
+        ("fn f(a: atom<int>) uses writes { a.update(|n| false) }", "expected"),
+    ] {
+        let dir = project("server", source);
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(reason), "{source}: {err}");
+    }
 }

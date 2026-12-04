@@ -24,6 +24,7 @@ export type TaskScope = {
 	join: Step,
 }
 
+local loopBreak, loopContinue = table.freeze({}), table.freeze({})
 local cancelled = table.freeze({})
 local reports: {[any]: boolean} = setmetatable({}, { __mode = "k" }) :: any
 
@@ -67,7 +68,7 @@ local function cell<T>(enqueue: Enqueue): (() -> T, (T) -> ())
 	return read, publish
 end
 
-type ActiveTask = {checkpoint: Step, ctx: Context, mask: (boolean) -> boolean}
+type ActiveTask = {checkpoint: Step, ctx: Context, mask: (boolean) -> boolean, onCancel: (Step?) -> ()}
 local active: {[thread]: ActiveTask} = {}
 
 -- A ready notification never transfers a payload. The receiver checks for
@@ -79,9 +80,27 @@ local payloadDrops: {[any]: Step} = setmetatable({}, {__mode = "k"}) :: any
 
 local function protected(body: () -> any, cleanup: Step): any
 	local ok, value = pcall(body)
+	-- A cancellation can enter this guard before the task driver starts its
+	-- finalizers. Nested record and receiver drops must still finish.
+	local current = active[coroutine.running()]
+	local masked = current and current.mask(true)
 	local released, fault = pcall(function() cleanup(); return true end)
+	if current then current.mask(masked == true) end
 	if not released then
-		if ok or value == cancelled then error(fault, 0) end
+		if ok and type(value) == "table" and payloadDrops[value] then
+			local release = payloadDrops[value]
+			payloadDrops[value] = nil
+			local current = active[coroutine.running()]
+			local previous = current and current.mask(true)
+			local done, why = xpcall(function() release(); return true end, capture)
+			if current then current.mask(previous == true) end
+			if not done then
+				local primary = capture(fault)
+				table.insert(primary.attached, why)
+				error(primary, 0)
+			end
+		end
+		if ok or value == cancelled or value == loopBreak or value == loopContinue then error(fault, 0) end
 		local primary = capture(value)
 		table.insert(primary.attached, capture(fault))
 		error(primary, 0)
@@ -89,6 +108,8 @@ local function protected(body: () -> any, cleanup: Step): any
 	if not ok then error(value, 0) end
 	return value
 end
+
+local nativeResources: {[any]: any} = setmetatable({}, {__mode="k"}) :: any
 
 local function dropPayload(value: any, queueItems: boolean?)
 	if type(value) ~= "table" then return end
@@ -121,6 +142,78 @@ local function withPayload(value: any, body: (any) -> any): any
 	return protected(function() return body(value) end, function() dropPayload(value) end)
 end
 
+-- Each move issues a new cleanup ticket. Older lexical guards become inert.
+local recordFields: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
+local function recordTicket(fields: any, ownedKeys: {string}, stamp: (any) -> ()): any
+	local function issue(): any
+		local live = true
+		local ticket: any = {}
+		recordFields[ticket] = fields
+		local function drop()
+			if not live then return end
+			live = false
+			recordFields[ticket] = nil
+			local primary: Panic? = nil
+			for i = #ownedKeys, 1, -1 do
+				local ok, fault = xpcall(function() fields[ownedKeys[i]].drop(); return true end, capture)
+				if not ok then
+					if primary then table.insert(primary.attached, fault :: any) else primary = fault :: any end
+				end
+			end
+			if primary then error(primary, 0) end
+		end
+		ticket.drop = drop
+		ticket.move = function()
+			assert(live, "record already consumed")
+			live = false
+			payloadDrops[ticket] = nil
+			recordFields[ticket] = nil
+			return issue()
+		end
+		payloadDrops[ticket] = drop
+		stamp(ticket)
+		return ticket
+	end
+	return issue()
+end
+
+local function ownerMap(): any
+	local entries: {any} = {}
+	local map: any = {}
+	local function locate(key: {any}): number?
+		local found: number? = nil
+		for i, entry in entries do
+			local same = #key == #entry.key
+			for j, part in key do
+				if part ~= entry.key[j] then same = false; break end
+			end
+			if same then found = i; break end
+		end
+		return found
+	end
+	map.contains = function(key: {any}): boolean return locate(key) ~= nil end
+	map.edit = function(raw: any, key: {any}, input: any, limit: number?): any
+		local found = locate(key)
+		local value = input
+		if limit and (found or #entries >= limit) then return value end
+		local old: any = nil
+		if found then
+			old = entries[found].value
+			table.remove(entries, found)
+		end
+		if input then table.insert(entries, {key = key, raw = raw, value = value}) end
+		return old
+	end
+	map.drain = function(): any
+		local queue: any = {n = #entries, keys = {}}
+		for i, entry in entries do queue[i] = entry.value; queue.keys[i] = entry.raw end
+		table.clear(entries)
+		return queue
+	end
+	payloadDrops[map] = function() dropPayload(map.drain()) end
+	return map
+end
+
 -- Work owns the moved handles before admission. Both accepted task cleanup
 -- and disposal of Err(work) enter the same idempotent finalizer.
 local function captureWork<T>(handles: {any}, body: (Context, {any}) -> T): Work<T>
@@ -150,6 +243,21 @@ end
 local function withEndpoint(handle: any, body: (any) -> any): any
 	local moved = handle.move()
 	return protected(function() return body(moved) end, moved.drop)
+end
+
+local function forReceiver(handle: any, body: (any) -> any)
+    withEndpoint(handle, function(receiver)
+        while true do
+            local present, item = receiver.receive()
+            if not present then break end
+            local ok, reason = pcall(withPayload, item, body)
+            if not ok then
+                if reason == loopBreak then break end
+                if reason ~= loopContinue then error(reason, 0) end
+            end
+        end
+        return true
+    end)
 end
 
 local function newChannel(enqueue: Enqueue, one: boolean)
@@ -231,13 +339,13 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 		return drained
 	end
 	local function transfer(owner: any): any
-		local prior = payloadDrops[owner]
-		local cleanup: Step
-		if prior then
-			payloadDrops[owner] = nil
-			cleanup = prior
-		else cleanup = owner.take() end
+		-- An ordinary handle also has a lexical guard. Taking it disarms
+		-- that guard before ownership passes to the queued token.
+		local cleanup: Step = if owner.take then owner.take() else assert(payloadDrops[owner])
+		payloadDrops[owner] = nil
 		local token: any = {}
+		nativeResources[token] = nativeResources[owner]
+		nativeResources[owner] = nil
 		local function drop()
 			if payloadDrops[token] then
 				payloadDrops[token] = nil
@@ -303,13 +411,17 @@ end
 
 local function engineTurn<R>(enqueue: Enqueue, call: () -> R): R
 	local thread = coroutine.running()
-	if readyReceives[thread] == nil then return call() end
+	-- Capture host failures before an owning payload guard can unwind the
+	-- native frames. Subsequent capture calls preserve this report's identity.
 	local inside = true
-	enqueue(function()
-		if inside then readyReceives[thread] = nil end
-	end)
-	local value = call()
+	if readyReceives[thread] ~= nil then
+		enqueue(function()
+			if inside then readyReceives[thread] = nil end
+		end)
+	end
+	local ok, value = xpcall(call, capture)
 	inside = false
+	if not ok then error(value, 0) end
 	return value
 end
 
@@ -321,11 +433,16 @@ local function engineCall<T>(enqueue: Enqueue, call: () -> T, abandon: (T) -> ()
 	return engineTurn(enqueue, call)
 end
 
-local function newScope(enqueue: Enqueue): TaskScope
+local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[any]: number | string}?): TaskScope
 	local sealed = false
 	local first: Panic? = nil
 	local children: {Step} = {}
 	local drained: () -> boolean, finish: (boolean) -> () = cell(enqueue)
+
+	local function cancelAll()
+		for _, cancel in children do cancel() end
+	end
+	if controls then controls.cancel = cancelAll end
 
 	local function submit<T>(work: Work<T>): Admission<T>
 		if sealed then return { tag = "Err", work = work } end
@@ -393,7 +510,12 @@ local function newScope(enqueue: Enqueue): TaskScope
 		table.insert(children, cancel)
 		local thread = coroutine.create(function()
 			local owner = coroutine.running()
-			active[owner] = {checkpoint = checkpoint, ctx = ctx, mask = function(value)
+			active[owner] = {checkpoint = checkpoint, ctx = ctx, onCancel = function(action)
+				if not cleaning then
+					interrupt = action
+					if stopping and action then action() end
+				end
+			end, mask = function(value)
 				local previous = cleaning
 				cleaning = value
 				return previous
@@ -441,7 +563,9 @@ local function newScope(enqueue: Enqueue): TaskScope
 			if sealed and #children == 0 then finish(true) end
 		end)
 		enqueue(function() resumeThread(thread) end)
-		return { tag = "Ok", completion = { await = observe } }
+		local completion = { await = observe }
+		if kinds then kinds[completion] = "completion" end
+		return { tag = "Ok", completion = completion }
 	end
 
 	local ownedResources: {Step} = {}
@@ -467,10 +591,13 @@ local function newScope(enqueue: Enqueue): TaskScope
 		if first then error(first, 0) end
 		if current then current.checkpoint() end
 	end
-	local spawner: Spawner = { submit = submit }
+	local spawner: Spawner = table.freeze({ submit = submit })
 	local function spawn<T>(work: Work<T>, rejection: string?): Completion<T>
 		local admitted = submit(work)
-		assert(admitted.tag == "Ok", rejection or "TaskScope sealed")
+		if admitted.tag == "Err" then
+			protected(function() error(rejection or "TaskScope sealed", 0) end, admitted.work.drop)
+		end
+		assert(admitted.tag == "Ok")
 		return admitted.completion
 	end
 	return {
@@ -480,9 +607,105 @@ local function newScope(enqueue: Enqueue): TaskScope
 	}
 end
 
+-- All scopes on a host share a step. Freeze its membership when its first
+-- FIFO callback runs. Work made ready during that step belongs to the next.
+type Wave = {remaining: number, elections: {Step}}
+local function scheduler(defer: Enqueue): (Enqueue, () -> {Step})
+	local pending: Wave? = nil
+	local running: Wave? = nil
+	local function enqueue(action: Step)
+		local wave: Wave = pending or {remaining = 0, elections = {}}
+		pending = wave
+		wave.remaining += 1
+		defer(function()
+			if pending == wave then pending = nil end
+			running = wave
+			local ok, reason = pcall(function() action(); return true end)
+			running = nil
+			wave.remaining -= 1
+			if wave.remaining == 0 then
+				for _, elect in wave.elections do elect() end
+			end
+			if not ok then error(reason, 0) end
+		end)
+	end
+	local function stepElections(): {Step}
+		-- An engine-owned coroutine may finish directly on an external wake.
+		-- Rejoin the ready queue before its result participates in an election.
+		if not running then
+			local thread = coroutine.running()
+			enqueue(function() resumeThread(thread) end)
+			coroutine.yield()
+		end
+		return assert(running).elections
+	end
+	return enqueue, stepElections
+end
+
+-- Every slot owns its arm result from production through the final join.
+local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolean, works: {Work<any>}): {any}
+	local controls = {cancel = function() end}
+	local values: any = {n = #works}
+	local winner: number? = nil
+	local decided = false
+	local function elect()
+		decided = true
+		controls.cancel()
+	end
+	local scope = newScope(enqueue, controls)
+	for i, work in works do
+		local produced = false
+		scope.spawn({
+			run = function(ctx)
+				values[i] = work.run(ctx)
+				produced = true
+				return true
+			end,
+			drop = function()
+				work.drop()
+				if race and produced and not decided then
+					local elections = stepElections()
+					if not winner then table.insert(elections, elect) end
+					if not decided then winner = math.min(winner or i, i) end
+				end
+			end,
+		})
+	end
+	local current = active[coroutine.running()]
+	if current then current.onCancel(controls.cancel) end
+	local ok, reason = pcall(function() scope.join(); return true end)
+	if current then current.onCancel(nil) end
+	local masked = current and current.mask(true)
+	local retained: any = {n = #works}
+	for i = 1, #works do
+		if ok and (not race or i == winner) then
+			retained[if race then 1 else i] = values[i]
+			values[i] = nil
+		end
+	end
+	local released, fault = xpcall(function() dropPayload(values); return true end, capture)
+	if current then current.mask(masked == true) end
+	return protected(function()
+		if not ok then error(reason, 0) end
+		if not released then error(fault, 0) end
+		if current then current.checkpoint() end
+		local delivery = retained
+		retained = nil
+		return delivery
+	end, function()
+		local previous = current and current.mask(true)
+		protected(function() dropPayload(retained); return true end, function()
+			if current then current.mask(previous == true) end
+		end)
+		if not ok and not released then error(fault, 0) end
+	end)
+end
+
 -- Generated code explicitly drains on normal paths. A panic or propagated
 -- exit before the drain transfers the obligation to this yielding handler.
-local function host(enqueue: Enqueue, observe: ((string, string) -> ())?)
+type Timer = (number, Step) -> Step
+local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: Timer?)
+	local enqueue, stepElections = scheduler(defer)
 	local kinds: {[any]: number | string} = setmetatable({}, {__mode = "k"}) :: any
 	local function withChannel(one: boolean, body: (any, any) -> any): any
 		local tx, rx = newChannel(enqueue, one)
@@ -492,63 +715,109 @@ local function host(enqueue: Enqueue, observe: ((string, string) -> ())?)
 		end)
 	end
 	local function owned(body: (any) -> any, ctx: Context?, kind: (number | string)?): any
-		local scope = newScope(enqueue)
-		local handle: any = {}
-		local function drain(action: Step)
-			assert(kinds[handle] ~= nil, "owner already consumed")
-			kinds[handle] = nil
-			action()
-		end
-		local function cleanup()
-			if kinds[handle] ~= nil then drain(scope.close) end
-		end
-		local function protected(run: () -> any): any
-			local ok, value = pcall(run)
-			local released, fault = pcall(function() cleanup(); return true end)
-			if not released then
-				if not ok and (reports[value] or type(value) == "string") then
-					local primary = capture(value)
-					table.insert(primary.attached, capture(fault))
-					error(primary, 0)
-				end
-				error(fault, 0)
+		local scope = newScope(enqueue, nil, kinds)
+		local function issue(): any
+			local handle: any = {}
+			local function drain(action: Step)
+				assert(kinds[handle] ~= nil, "owner already consumed")
+				kinds[handle] = nil
+				action()
 			end
-			if not ok then error(value, 0) end
-			return value
+			local function cleanup()
+				if kinds[handle] ~= nil then drain(scope.close) end
+			end
+			payloadDrops[handle] = cleanup
+			kinds[handle] = kind or 0
+			handle.spawner = function()
+				assert(kinds[handle] ~= nil, "owner already consumed")
+				local spawner = scope.spawner()
+				kinds[spawner] = "spawner:" .. tostring(kind or 0)
+				return spawner
+			end
+			handle.spawn = scope.spawn
+			handle.own = scope.own
+			handle.token = function(name: string, release: Step)
+				scope.own(function()
+					if observe then observe(name, "released") end
+					release()
+				end)
+				if observe then observe(name, "acquired") end
+			end
+			handle.take = function()
+				assert(kinds[handle] ~= nil)
+				kinds[handle] = nil
+				return scope.close
+			end
+			handle.close = function() drain(scope.close) end
+			handle.join = function() drain(scope.join) end
+			handle.drop = cleanup
+			handle.withOwner = function(run: () -> any) return protected(run, cleanup) end
+			handle.move = function()
+				assert(kinds[handle] ~= nil, "owner already consumed")
+				kinds[handle] = nil
+				return issue()
+			end
+			table.freeze(handle)
+			return handle
 		end
-		kinds[handle] = kind or 0
-		handle.spawn = scope.spawn
-		handle.own = scope.own
-		handle.token = function(name: string, release: Step)
-			scope.own(function()
-				if observe then observe(name, "released") end
-				release()
-			end)
-			if observe then observe(name, "acquired") end
-		end
-		handle.take = function()
-			assert(kinds[handle] ~= nil)
-			kinds[handle] = nil
-			return scope.close
-		end
-		handle.close = function() drain(scope.close) end
-		handle.join = function() drain(scope.join) end
-		handle.withOwner = protected
-		table.freeze(handle)
+		local handle = issue()
+		local cleanup = handle.drop
 		if ctx then
 			ctx.own(cleanup)
 			return body(handle)
 		end
-		return protected(function() return body(handle) end)
+		return protected(function() return body(handle) end, cleanup)
 	end
 	return {
+		sleep = function(seconds: number, message: string): boolean
+			assert(seconds >= 0, message)
+			local schedule = assert(timer, "sleep requires a host timer")
+			local current = active[coroutine.running()]
+			if current then
+				current.ctx.wait(function(wake) return schedule(seconds, wake) end)
+			else
+				local thread = coroutine.running()
+				local pending = true
+				local disconnect = schedule(seconds, function()
+					if pending then
+						pending = false
+						enqueue(function() resumeThread(thread) end)
+					end
+				end)
+				coroutine.yield()
+				disconnect()
+			end
+			return true
+		end,
 		valid = function(handle: any, kind: number | string) return kinds[handle] == kind end,
+		group = function(race: boolean, works: {Work<any>}) return group(enqueue, stepElections, race, works) end,
 		captureWork = captureWork,
+		forReceiver = forReceiver,
+		loopExit = function(stop: boolean): any error(if stop then loopBreak else loopContinue, 0) end,
+		brandNative = function(token: any, kind: string, value: any)
+            assert(payloadDrops[token] and value ~= nil)
+            nativeResources[token] = {kind=kind, value=value}
+        end,
+        consumeNative = function(token: any, kind: string, use: (any) -> any)
+            return withPayload(token, function()
+                local entry = assert(nativeResources[token], "invalid native token")
+                assert(payloadDrops[token] and entry.kind == kind)
+                nativeResources[token] = nil
+                return use(entry.value)
+            end)
+        end,
 		withPayload = withPayload,
+		record = recordTicket,
+		recordFields = function(handle: any): any return assert(recordFields[handle], "record already consumed") end,
+		ownerMap = ownerMap,
 		withEndpoint = withEndpoint,
 		withChannel = withChannel,
 		channel = function(one: boolean) return newChannel(enqueue, one) end,
 		owned = owned,
+		wait = function(register: (Step) -> Step)
+			local current = assert(active[coroutine.running()], "native wait requires a running task")
+			current.ctx.wait(register)
+		end,
 		engine = function<T>(call: () -> T, abandon: (T) -> ()): T
 			return engineCall(enqueue, call, abandon)
 		end,

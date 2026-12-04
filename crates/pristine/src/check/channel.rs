@@ -75,6 +75,15 @@ impl Checker {
             return Ok(());
         };
         for (arg, param) in args.iter_mut().zip(&sig.params) {
+            if sig.native && matches!(param,Type::Owner(OwnerKind::Token{..})) {
+                let ExprKind::Name(n)=&arg.kind else {return Err(error("E0240",arg.span,"pass a local acquired token"));};
+                let ep=locals.endpoints.get_mut(&n.text).ok_or_else(||error("E0240",arg.span,"expected a matching acquired token"))?;
+                if ep.kind!=Kind::Payload || ep.item!=*param || ep.consumed || locals.failure_depth!=0 || !owners.iter().any(|o|o.text==n.text) {return Err(error("E0240",arg.span,"expected a matching acquired token"));}
+                ep.consumed=true;
+                arg.ty=Some(*param);
+                arg.kind=ExprKind::ChannelArg(n.clone());
+                continue;
+            }
             let Some(Applied::Endpoint(kind, item, one)) = Applied::of(*param, &self.applied)
             else {
                 continue;
@@ -369,6 +378,22 @@ impl Checker {
                 );
             }
             Statement::ForDrained(item, queue, body) => {
+                if let Some(ep) = locals.endpoints.get(&queue.text).copied().filter(|ep| ep.kind == Kind::Receiver && !ep.one) {
+                    if ep.consumed || locals.failure_depth != 0 || !owners.iter().any(|n| n.text==queue.text) {
+                        return Err(error("E0230",queue.span,"receiver loop requires an available local receiver"));
+                    }
+                    locals.record_endpoint_use(queue);
+                    self.charge(&channels::mutation_contract(),locals,queue.span)?;
+                    self.charge(&tasks::scope_contract(),locals,queue.span)?;
+                    if let Some(kind)=self.token_kind(ep.item) { self.charge(&kind.contract(),locals,queue.span)?; }
+                    locals.endpoints.get_mut(&queue.text).unwrap().consumed=true;
+                    let mut inner=locals.clone();
+                    inner.receiver_outer=Some(locals.endpoints.keys().chain(locals.scopes.keys()).cloned().collect());
+                    self.bind_payload(&mut inner,item,ep.item)?;
+                    if let Some(t)=self.block(body,inner,Some(Type::Unit))? { matches_type(t,Type::Unit,body.span)?; }
+                    *s=Statement::ForReceiver(item.clone(),queue.clone(),body.clone());
+                    return Ok(true)
+                }
                 let ep = locals
                     .endpoints
                     .get_mut(&queue.text)
@@ -384,6 +409,7 @@ impl Checker {
                 ep.consumed = true;
                 let ty = ep.item;
                 let mut inner = locals.clone();
+                inner.receiver_outer = None;
                 self.bind_payload(&mut inner, item, ty)?;
 
                 if self.block(body, inner, None)?.is_some() {

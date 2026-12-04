@@ -39,7 +39,7 @@ impl Parser<'_> {
                 Ok((n, fields))
             })?)
         };
-        Ok(Declaration { id, name, shape })
+        Ok(Declaration { id, name, shape, resource: false, opaque:false })
     }
     pub(super) fn construct(&mut self, ty: Type) -> Result<ExprKind> {
         if self.take("{") {
@@ -52,8 +52,8 @@ impl Parser<'_> {
                     break;
                 }
                 let n = self.name()?;
-                self.expect(":")?;
-                fields.push((Some(n), self.expr(0)?));
+                let value = if self.take(":") { self.expr(0)? } else { Expr {kind:ExprKind::Name(n.clone()),span:n.span,ty:None} };
+                fields.push((Some(n), value));
                 if !self.take(",") {
                     break;
                 }
@@ -94,7 +94,10 @@ impl Parser<'_> {
                 vec![]
             };
             p.expect("=>")?;
-            let body = if p.peek().s == "{" {
+            let body = if p.task_operation() && matches!(p.peek().s, "spawn" | "detach") && p.scope_names.iter().any(|n| n == p.tokens[p.at+2].s) {
+                let span=p.peek().span;
+                Block { statements: vec![p.task_submission_or_drain()?], value: Some(Box::new(Expr{kind:ExprKind::Unit,span,ty:None})), span }
+            } else if p.peek().s == "{" {
                 p.block()?
             } else {
                 let e = p.expr(0)?;

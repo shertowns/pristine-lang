@@ -1,0 +1,6 @@
+resource record Session { tasks: TaskScope }
+fn f(session: Session) uses yields {
+    var map: Map<int,Session> = Map()
+    match map.insert(1,session) { Some(old)=>close(old), None=>{} };
+    for value in map.drain() {close(value)}
+}

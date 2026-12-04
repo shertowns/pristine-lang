@@ -1,0 +1,11 @@
+fn observe(h: Spawner) {}
+fn run() uses writes, yields {
+    let owner = TaskScope.new()
+    let other = TaskScope.new()
+    let handle = owner.spawner()
+    let alias = handle
+    let independent = other.spawner()
+    match spawn(handle) { observe(independent) } { Ok(_) => {}, Err(work) => dispose(work) };
+    join(owner)
+    join(other)
+}

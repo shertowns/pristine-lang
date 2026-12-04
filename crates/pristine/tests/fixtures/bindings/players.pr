@@ -51,3 +51,55 @@ pub fn queued_joins() -> int uses reads, writes {
 pub fn child(root: Folder) -> Option<Instance> uses reads, yields {
     Engine.waitForChild(root, "protected", 1)
 }
+
+fn mark(d: atom<Set<Player>>, p: Player) uses writes in no_yield {
+    d.update(|s| s.insert(p))
+}
+pub fn marks() -> atom<Set<Player>> uses writes in no_yield { atom(Set.new()) }
+pub fn marked(d: atom<Set<Player>>, p: Player) -> bool uses reads in no_yield {
+    d.get().contains(p)
+}
+pub fn prune(d: atom<Set<Player>>) uses reads, writes in no_yield {
+    let gone = d.get().filter(|q| !Engine.underPlayers(q))
+    d.update(|s| s.remove_all(gone))
+}
+pub fn observed(d: atom<Set<Player>>) -> Set<Player> uses reads, writes {
+    let (tx, rx) = channel<bool>()
+    let scope = Scope.new()
+    Engine.playerRemoving(scope, |p| { mark(d, p) tx.send(d.get().contains(p)); })
+    let roster = Engine.getPlayers()
+    let snapshot = d.get()
+    let left = rx.finish()
+    for was_marked in left { assert was_marked }
+    dispose(scope)
+    snapshot
+}
+pub fn member(s: Set<Player>, p: Player) -> bool { s.contains(p) }
+pub fn clear(d: atom<Set<Player>>, p: Player) uses writes in no_yield {
+    d.update(|s| s.remove(p))
+}
+pub fn counter() -> atom<int> uses writes in no_yield { atom(7) }
+pub fn count(c: atom<int>) -> int uses reads in no_yield { c.get() }
+pub fn increment(c: atom<int>) uses writes in no_yield { c.update(|n| n + 1) }
+pub fn increment_task(c: atom<int>) uses writes, yields {
+    let scope = TaskScope.new()
+    spawn(scope) { increment(c) }
+    join(scope)
+}
+pub fn reset(c: atom<int>, n: int) uses writes in no_yield { c.set(n) }
+record Batch { values: Array<int> }
+pub fn batch(values: Array<int>) -> atom<Batch> uses writes in no_yield {
+    atom(Batch { values })
+}
+pub fn items(b: atom<Batch>) -> Array<int> uses reads in no_yield {
+    b.get().values
+}
+pub fn replace_items(b: atom<Batch>, values: Array<int>) uses writes in no_yield {
+    b.set(Batch { values })
+}
+fn abort_reset(n: inout int) { n = 0 assert false }
+pub fn rollback(c: atom<int>) uses writes in no_yield { c.update(abort_reset) }
+pub fn optional() -> atom<Option<int>> uses writes in no_yield { atom<Option<int>>(None) }
+pub fn publish(c: atom<Option<int>>, value: int) uses writes in no_yield { c.set(Some(value)) }
+pub fn revoke(c: atom<Option<int>>) uses writes in no_yield { c.set(None) }
+pub fn current(c: atom<Option<int>>) -> Option<int> uses reads in no_yield { c.get() }

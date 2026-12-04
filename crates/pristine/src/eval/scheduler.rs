@@ -2,7 +2,7 @@
 //! last child queues the caller behind work already ready at publication.
 use super::*;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -16,40 +16,96 @@ pub(super) struct Task {
     waiting: Rc<Cell<bool>>,
     stopping: Rc<Cell<bool>>,
     cleaning: Rc<Cell<bool>>,
+    completion: Option<Completion>,
+    group: Rc<RefCell<Option<Scope>>>,
+    timer: Rc<Cell<Option<usize>>>,
 }
 
 #[derive(Default)]
 struct Queue {
     ready: VecDeque<Turn>,
     last_id: usize,
+    #[cfg(test)]
+    abandoned_oneshots: usize,
+    timer_sequence: usize,
+    timers: BTreeMap<usize, (f64, Task)>,
+    elections: Vec<Scope>,
+}
+
+impl Queue {
+    fn wake_due_timers(&mut self) {
+        // Relative deadlines preserve subsecond waits even after a very long
+        // earlier sleep. Equal deadlines wake in timer registration order.
+        let elapsed = if self.ready.is_empty() {
+            self.timers.values().map(|(remaining, _)| *remaining).reduce(f64::min).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        self.timers.retain(|_, (remaining, task)| {
+            *remaining -= elapsed;
+            if *remaining > 0.0 {
+                return true;
+            }
+            task.timer.set(None);
+            if task.waiting.replace(false) {
+                self.ready.push_back(Turn::Resume(task.id));
+            }
+            false
+        });
+    }
 }
 
 enum Turn {
     Start(Scope, Block, Env),
     Resume(usize),
+    Boundary,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Scope(Rc<RefCell<Children>>);
+pub(super) struct Scope(Rc<RefCell<Children>>, Rc<Cell<bool>>);
 
 #[derive(Default)]
 struct Children {
-    live: HashMap<usize, Task>,
+    live: std::collections::BTreeMap<usize, Task>,
+    results: Option<std::collections::BTreeMap<usize, Value>>,
+    race: bool,
+    decided: bool,
+    winner: Option<usize>,
     waiter: Option<usize>,
     first: Option<Diagnostic>,
     consumed: bool,
-    moved: bool,
+    record: Option<(Type, Arc<()>)>,
+    fields: Vec<(String, Value)>,
+    entries: Vec<(Vec<maps::Component>,Value,Value)>,
     resources: Vec<Scope>,
     endpoint: Option<channel::Channel>,
-    cleanup: Option<String>,
+    cleanup: Option<(String, Vec<Value>)>,
+    lexical_deinit: Option<(Block, Env)>,
     connection: Option<usize>,
 }
+
+mod submission;
+pub use submission::SourceTaskValue;
+use submission::Completion;
 
 fn attach(first: &mut Option<Diagnostic>, next: Diagnostic) {
     if let Some(primary) = first {
         primary.attached.push(next);
     } else {
         *first = Some(next);
+    }
+}
+
+async fn release(module: &Module, task: &Task, owners: Vec<Scope>, fault: &mut Option<Exit>) {
+    for owner in owners.into_iter().rev() {
+        if owner.needs_cleanup() {
+            if let Err(next) = owner.drain(module, task, true).await {
+                match fault {
+                    Some(Exit::Diagnostic(first)) => first.attached.push(next.diagnostic()),
+                    _ => *fault = Some(next),
+                }
+            }
+        }
     }
 }
 
@@ -63,15 +119,20 @@ impl Scope {
         scope
     }
 
-    pub(super) fn token(cleanup: Option<&Name>) -> Self {
+    pub(super) fn lexical_deinit(body: &Block, env: &Env) -> Self {
         let scope = Self::default();
-        scope.0.borrow_mut().cleanup = cleanup.map(|n| n.text.clone());
+        scope.0.borrow_mut().lexical_deinit = Some((body.clone(), env.clone()));
+        scope
+    }
+
+    pub(super) fn token(cleanup: Option<&Name>, fields: Vec<Value>) -> Self {
+        let scope = Self::default();
+        scope.0.borrow_mut().cleanup = cleanup.map(|n| (n.text.clone(), fields));
         scope
     }
 
     pub(super) fn own(&self, child: &Scope) {
-        child.0.borrow_mut().moved = true;
-        self.0.borrow_mut().resources.push(child.clone());
+        self.0.borrow_mut().resources.push(child.move_handle());
     }
 
     pub(super) fn own_connection(&self, id: usize) {
@@ -80,47 +141,189 @@ impl Scope {
         self.own(&token);
     }
 
+    pub(super) fn move_handle(&self) -> Self {
+        assert!(!self.1.replace(true), "owner already moved");
+        Self(self.0.clone(), Default::default())
+    }
+    pub(super) fn record(ty: Type, module: Arc<()>, fields: Vec<(String, Value)>) -> Self {
+        let handle = Self::default();
+        {
+            let mut data = handle.0.borrow_mut();
+            data.record = Some((ty, module));
+            data.fields = fields;
+        }
+        handle
+    }
+    pub(super) fn valid_record(&self, ty: Type, module: &Arc<()>) -> bool {
+        self.needs_cleanup()
+            && self
+                .0
+                .borrow()
+                .record
+                .as_ref()
+                .is_some_and(|(t, m)| *t == ty && Arc::ptr_eq(m, module))
+    }
+    pub(super) fn field(&self, name: &str) -> Value {
+        self.0
+            .borrow()
+            .fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap()
+            .1
+            .clone()
+    }
+    pub(super) fn contains_key(&self, key: &[maps::Component]) -> bool {
+        self.0.borrow().entries.iter().any(|(k, _, _)| k == key)
+    }
+    pub(super) fn map_edit(
+        &self,
+        key: Vec<maps::Component>,
+        raw: Value,
+        value: Option<Value>,
+        limit: Option<i64>,
+    ) -> Option<Value> {
+        let mut data = self.0.borrow_mut();
+        let pos = data.entries.iter().position(|(k, _, _)| *k == key);
+        if limit.is_some_and(|n| pos.is_some() || data.entries.len() as i64 >= n) {
+            return value;
+        }
+        let old = pos.map(|i| data.entries.remove(i).2);
+        if let Some(v) = value {
+            data.entries.push((key, raw, v));
+        }
+        old
+    }
+    pub(super) fn drain_entries(&self) -> Vec<(Value, Value)> {
+        std::mem::take(&mut self.0.borrow_mut().entries)
+            .into_iter()
+            .map(|(_, k, v)| (k, v))
+            .collect()
+    }
     fn needs_cleanup(&self) -> bool {
         let state = self.0.borrow();
-        !state.consumed && !state.moved
+        !state.consumed && !self.1.get()
     }
 
-    pub(super) fn spawn(&self, n: &Name, body: &Block, env: &Env) -> Eval<()> {
-        let mut children = self.0.borrow_mut();
-        if children.first.is_some() || children.consumed {
-            return Err(error("R0002", n.span, "TaskScope sealed").into());
-        }
+    fn sealed(&self) -> bool {
+        let children = self.0.borrow();
+        children.first.is_some() || children.consumed
+    }
+
+    fn capture(env: &Env, moved: &[Name]) -> Env {
         let mut captures = env.clone();
         captures.scopes.clear();
-        let mut queue = env.task.queue.borrow_mut();
-        queue.last_id += 1;
-        let task = Task {
-            queue: env.task.queue.clone(),
-            id: queue.last_id,
-            ..Task::default()
-        };
-        children.live.insert(task.id, task.clone());
-        captures.task = task;
-        queue
-            .ready
-            .push_back(Turn::Start(self.clone(), body.clone(), captures));
+        captures.incoming.clear();
+        for name in moved {
+            if let Some(scope) = env.scopes.get(&name.text) {
+                let owner = scope.move_handle();
+                captures.incoming.push(owner.clone());
+                captures.scopes.insert(name.text.clone(), owner);
+            } else if let Some(Value::ChannelToken(record)) =
+                env.slots.get(&name.text).map(Slot::read)
+            {
+                let owner = record.0.move_handle();
+                captures.incoming.push(owner.clone());
+                captures.insert(
+                    name.text.clone(),
+                    Value::ChannelToken(channel::Token(owner)),
+                );
+            } else {
+                let endpoint = env.endpoint(name).move_owner();
+                captures.incoming.push(Self::endpoint(endpoint.clone()));
+                captures.channels.insert(name.text.clone(), endpoint);
+            }
+        }
+        captures
+    }
+
+    pub(super) fn spawn(&self, span: Span, body: &Block, env: &Env, moved: &[Name]) -> Eval<()> {
+        if self.sealed() {
+            return Err(error("R0002", span, "TaskScope sealed").into());
+        }
+        self.start(body.clone(), Self::capture(env, moved), None);
         Ok(())
     }
 
-    fn fault(&self, failure: Exit, source: &Option<Arc<SourceFile>>, id: usize) {
-        if matches!(failure, Exit::Cancelled) {
-            return;
+    fn start(&self, body: Block, mut captures: Env, completion: Option<Completion>) {
+        let queue = captures.task.queue.clone();
+        let mut queue = queue.borrow_mut();
+        queue.last_id += 1;
+        let task = Task {
+            queue: captures.task.queue.clone(),
+            id: queue.last_id,
+            completion,
+            ..Task::default()
+        };
+        self.0.borrow_mut().live.insert(task.id, task.clone());
+        captures.task = task;
+        queue
+            .ready
+            .push_back(Turn::Start(self.clone(), body, captures));
+    }
+
+    pub(super) async fn group(
+        module: &Module,
+        env: &Env,
+        race: bool,
+        arms: &[(Block, Vec<Name>)],
+    ) -> Eval<Vec<Value>> {
+        let scope = Self::default();
+        scope.0.borrow_mut().results = Some(Default::default());
+        scope.0.borrow_mut().race = race;
+        env.task.checkpoint()?;
+        for (body, moved) in arms {
+            scope.spawn(body.span, body, env, moved)?;
         }
+        *env.task.group.borrow_mut() = Some(scope.clone());
+        let joined = scope.drain(module, &env.task, false).await;
+        env.task.group.borrow_mut().take();
+        let (results, winner) = {
+            let mut state = scope.0.borrow_mut();
+            (state.results.take().unwrap(), state.winner)
+        };
+        let mut delivery = Vec::new();
+        let mut abandoned = Vec::new();
+        for (id, value) in results {
+            if joined.is_ok() && (!race || winner == Some(id)) {
+                delivery.push(value);
+            } else {
+                channel::track_payload(&value, &mut abandoned);
+            }
+        }
+        let masked = env.task.cleaning.replace(true);
+        let mut fault = joined.err();
+        release(module, &env.task, abandoned, &mut fault).await;
+        env.task.cleaning.set(masked);
+        if fault.is_none() {
+            fault = env.task.checkpoint().err();
+        }
+        if fault.is_some() {
+            env.task.cleaning.set(true);
+            let mut owners = Vec::new();
+            for value in delivery.drain(..) {
+                channel::track_payload(&value, &mut owners);
+            }
+            release(module, &env.task, owners, &mut fault).await;
+            env.task.cleaning.set(masked);
+        }
+        match fault {
+            Some(failure) => Err(failure),
+            None => Ok(delivery),
+        }
+    }
+
+    fn fault(&self, failure: Diagnostic, id: usize) {
         let mut children = self.0.borrow_mut();
         if children.first.is_none() {
-            children.first = Some(failure.diagnostic().at(source));
+            children.first = Some(failure);
             for (sibling, flag) in &children.live {
                 if *sibling != id {
                     flag.cancel();
                 }
             }
         } else {
-            attach(&mut children.first, failure.diagnostic().at(source));
+            attach(&mut children.first, failure);
         }
     }
 
@@ -147,8 +350,11 @@ impl Scope {
         .await;
         let (owners, cleanup, mut first) = {
             let mut state = self.0.borrow_mut();
+            let mut owners=std::mem::take(&mut state.resources);
+            for (_,v) in std::mem::take(&mut state.fields) {channel::track_payload(&v,&mut owners);}
+            for (_,_,v) in std::mem::take(&mut state.entries) {channel::track_payload(&v,&mut owners);}
             (
-                std::mem::take(&mut state.resources),
+                owners,
                 state.cleanup.take(),
                 state.first.take(),
             )
@@ -161,12 +367,18 @@ impl Scope {
         if let Some(endpoint)=endpoint {
             if let Err(failure)=Box::pin(endpoint.drop_owner(module,task)).await {attach(&mut first,failure.diagnostic());}
         }
-        for child in owners.into_iter().rev() {
+        for child in owners.into_iter().rev().filter(|c|c.needs_cleanup()) {
             if let Err(failure) = Box::pin(child.drain(module, task, true)).await {
                 attach(&mut first, failure.diagnostic());
             }
         }
-        if let Some(name) = cleanup {
+        let lexical = self.0.borrow_mut().lexical_deinit.take();
+        if let Some((body, env)) = lexical {
+            if let Err(failure) = Box::pin(module.eval_block(&body, env)).await {
+                attach(&mut first, failure.diagnostic());
+            }
+        }
+        if let Some((name, fields)) = cleanup {
             module
                 .resource_counts
                 .borrow_mut()
@@ -178,10 +390,13 @@ impl Scope {
                 .iter()
                 .find(|f| f.name.text == name)
                 .unwrap();
-            let frame = Env {
+            let mut frame = Env {
                 task: task.clone(),
                 ..Env::default()
             };
+            for ((param, _), value) in f.params.iter().zip(fields) {
+                frame.insert(param.text.clone(), value);
+            }
             if let Err(failure) = module.call_env(f, frame).await {
                 attach(&mut first, failure.diagnostic());
             }
@@ -205,9 +420,22 @@ impl Scope {
 }
 
 impl Task {
+    #[cfg(test)]
+    pub(super) fn abandoned_oneshot(&self) {
+        self.queue.borrow_mut().abandoned_oneshots += 1;
+    }
+
     fn cancel(&self) {
         self.stopping.set(true);
         if !self.cleaning.get() {
+            if let Some(group) = self.group.borrow().as_ref() {
+                for child in group.0.borrow().live.values() {
+                    child.cancel();
+                }
+            }
+            if let Some(key) = self.timer.take() {
+                self.queue.borrow_mut().timers.remove(&key);
+            }
             self.wake_receive();
         }
     }
@@ -219,6 +447,55 @@ impl Task {
                 .ready
                 .push_back(Turn::Resume(self.id));
         }
+    }
+
+    pub(super) async fn engine_return(
+        &self,
+        module: &Module,
+        call: impl Future<Output = Eval<Value>>,
+    ) -> Eval<Value> {
+        self.checkpoint()?;
+        let value = call.await?;
+        if let Err(failure) = self.checkpoint() {
+            let mut owners = Vec::new();
+            channel::track_payload(&value, &mut owners);
+            let mut fault = Some(failure);
+            self.cleaning.set(true);
+            release(module, self, owners, &mut fault).await;
+            self.cleaning.set(false);
+            return Err(fault.unwrap());
+        }
+        Ok(value)
+    }
+
+    // The model's timeout returns on a host turn. Cancellation cannot queue a
+    // second resumption while the engine owns this suspended task.
+    pub(super) async fn engine_timeout(&self) {
+        self.budget.set(0);
+        let mut entered = false;
+        poll_fn(|_| {
+            if std::mem::replace(&mut entered, true) {
+                Poll::Ready(())
+            } else {
+                self.queue
+                    .borrow_mut()
+                    .ready
+                    .push_back(Turn::Resume(self.id));
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn sleep(&self, seconds: f64) -> Eval<()> {
+        self.receive_turn(false, || {
+            let mut queue = self.queue.borrow_mut();
+            queue.timer_sequence += 1;
+            let key = queue.timer_sequence;
+            self.timer.set(Some(key));
+            queue.timers.insert(key, (seconds, self.clone()));
+        })
+        .await
     }
 
     pub(super) async fn receive_turn(&self, ready: bool, register: impl FnOnce()) -> Eval<()> {
@@ -262,7 +539,12 @@ impl Task {
             .borrow_mut()
             .ready
             .push_back(Turn::Resume(self.id));
+        let mut boundary_queued = false;
         loop {
+            if !boundary_queued {
+                self.queue.borrow_mut().ready.push_back(Turn::Boundary);
+                boundary_queued = true;
+            }
             let turn = self
                 .queue
                 .borrow_mut()
@@ -270,6 +552,21 @@ impl Task {
                 .pop_front()
                 .expect("unsettled task scope");
             let (id, mut work) = match turn {
+                Turn::Boundary => {
+                    boundary_queued = false;
+                    let elections = std::mem::take(&mut self.queue.borrow_mut().elections);
+                    for scope in elections {
+                        let mut state = scope.0.borrow_mut();
+                        state.decided = true;
+                        for (id, child) in &state.live {
+                            if Some(*id) != state.winner { child.cancel(); }
+                        }
+                    }
+                    let mut queue = self.queue.borrow_mut();
+                    queue.wake_due_timers();
+                    assert!(!queue.ready.is_empty(), "unsettled task scope");
+                    continue;
+                }
                 Turn::Resume(id) if id == self.id => {
                     if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
                         return value;
@@ -297,24 +594,56 @@ pub(super) struct Actions<'a> {
 }
 
 async fn run_child(module: &Module, parent: Scope, body: Block, mut env: Env) {
-    let mut actions = Actions::default();
+    let mut actions = Actions {
+        owners: std::mem::take(&mut env.incoming),
+        ..Actions::default()
+    };
     let task = env.task.clone();
+    let mut produced = None;
+    let mut child_fault = None;
+    let source = env.source.clone();
+    let mut fault = |failure: Exit| {
+        if !matches!(failure, Exit::Cancelled) {
+            let diagnostic = failure.diagnostic().at(&source);
+            if task.completion.is_some() {
+                attach(&mut child_fault, diagnostic.clone());
+            }
+            parent.fault(diagnostic, task.id);
+        }
+    };
     if task.checkpoint().is_ok() {
         let result = module.eval_statements(&body, &mut env, &mut actions).await;
         task.cleaning.set(true);
-        if let Err(failure) = result {
-            parent.fault(failure, &env.source, task.id);
+        match result {
+            Ok(value) => produced = Some(value.unwrap_or(Value::Unit)),
+            Err(failure) => fault(failure),
         }
         for (cleanup, captures) in actions.defers.into_iter().rev() {
             if let Err(failure) = module.eval_block(cleanup, captures).await {
-                parent.fault(failure, &env.source, task.id);
+                fault(failure);
             }
         }
-        for scope in actions.owners.into_iter().rev() {
-            if scope.needs_cleanup() {
-                if let Err(failure) = scope.drain(module, &task, true).await {
-                    parent.fault(failure, &env.source, task.id);
+    }
+    task.cleaning.set(true);
+    for scope in actions.owners.into_iter().rev() {
+        if scope.needs_cleanup() {
+            if let Err(failure) = scope.drain(module, &task, true).await {
+                fault(failure);
+            }
+        }
+    }
+    if let Some(cell) = &task.completion {
+        submission::publish(cell, module, &task, child_fault);
+    }
+    if let Some(value) = produced {
+        let mut state = parent.0.borrow_mut();
+        if let Some(results) = &mut state.results {
+            results.insert(task.id, value);
+            if state.race && !state.decided && !task.stopping.get() && state.first.is_none() {
+                if state.winner.is_none() {
+                    task.queue.borrow_mut().elections.push(parent.clone());
                 }
+                state.winner = Some(state.winner.map_or(task.id, |id| id.min(task.id)));
             }
         }
     }
@@ -334,6 +663,16 @@ pub(super) async fn block(module: &Module, b: &Block, mut env: Env) -> Eval<Opti
     for scope in actions.owners.into_iter().rev() {
         if scope.needs_cleanup() {
             if let Err(failure) = scope.drain(module, &env.task, true).await {
+                if let Ok(Some(value)) = &result {
+                    let mut owners = Vec::new();
+                    channel::track_payload(value, &mut owners);
+                    let masked = env.task.cleaning.replace(true);
+                    let mut fault = Some(failure);
+                    release(module, &env.task, owners, &mut fault).await;
+                    env.task.cleaning.set(masked);
+                    result = Err(fault.unwrap());
+                    continue;
+                }
                 match (&mut result, failure) {
                     (Err(Exit::Diagnostic(first)), Exit::Diagnostic(next)) => {
                         first.attached.push(next)
@@ -351,6 +690,37 @@ pub(super) async fn block(module: &Module, b: &Block, mut env: Env) -> Eval<Opti
 mod channel_schedules {
     use super::*;
     use crate::eval::channel::Channel;
+
+    #[test]
+    fn cancelled_engine_owner_waits_for_return_and_disposes_it_once() {
+        let module = crate::compile("resource Lease { async close {} } resource record Reply { lease: Lease } fn read() -> Reply uses yields { let lease = Lease.new(); Reply { lease } }").unwrap();
+        let task = Task::default();
+        let returned = Cell::new(false);
+        let mut call = std::pin::pin!(task.engine_return(&module, async {
+            poll_fn(|_| {
+                if returned.get() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            Ok(module.run("read", &[])?)
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        task.cancel();
+        assert!(task.queue.borrow().ready.is_empty());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        assert!(module.resource_counts().is_empty());
+        returned.set(true);
+        assert!(matches!(
+            call.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Exit::Cancelled))
+        ));
+        let counts = module.resource_counts()["__release_Lease"];
+        assert_eq!((counts.acquired, counts.released), (1, 1));
+    }
 
     #[test]
     fn cancelled_receiver_keeps_its_notification_payload() {
