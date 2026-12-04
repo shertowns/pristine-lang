@@ -18,6 +18,29 @@ impl SourceFile {
     }
 }
 
+pub(super) struct GeneratedSource {
+    path: String,
+    source: Arc<SourceFile>,
+    line_starts: Vec<usize>,
+}
+
+impl GeneratedSource {
+    fn new(path: String, source: Arc<SourceFile>) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(source.text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Self { path, source, line_starts }
+    }
+
+    pub(super) fn location(&self, byte: usize) -> String {
+        let line = self.line_starts.partition_point(|&start| start <= byte);
+        match self.source.text.get(self.line_starts[line - 1]..byte) {
+            Some(prefix) => format!("{}:{line}:{} at byte {byte}", self.path, prefix.chars().count() + 1),
+            None => format!("{} at byte {byte}", self.path),
+        }
+    }
+}
+
 impl Diagnostic {
     pub(super) fn at(mut self, source: &Option<Arc<SourceFile>>) -> Self {
         if self.source.is_none() {
@@ -49,15 +72,18 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
-    fn package(&mut self, directory: &Path) -> BuildResult<()> {
+    fn package(&mut self, directory: &Path, root_id: &str) -> BuildResult<()> {
         if self.exports.contains_key(directory) {
             return Ok(());
         }
         let package = &self.graph.packages[directory];
         for dep in package.dependencies.values() {
-            self.package(dep)?;
+            self.package(dep, root_id)?;
         }
         let source = SourceFile::load(directory.join("src/lib.pr"))?;
+        let route = &self.output.source_routes[&source.path];
+        self.output.generated_sources.insert(source.path.clone(),
+            GeneratedSource::new(format!("{root_id}/{route}"), source.clone()));
         let located = |d: Diagnostic| InputError::Source(d.at(&Some(source.clone())));
         let aliases = package
             .dependencies
@@ -251,16 +277,22 @@ pub(crate) fn compile_graph(
     };
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
-    build.package(&graph.root)?;
+    let root = &graph.packages[&graph.root];
+    let realm = match root.realm {
+        packages::Realm::Server => "server",
+        packages::Realm::Client => "client",
+        packages::Realm::Plugin => "plugin",
+        packages::Realm::Shared => "shared",
+    };
+    guarantees::source_names(graph, &graph.root, String::new(), &mut build.output.source_routes, &mut Vec::new());
+    build.package(&graph.root, &format!("{realm}/{}", root.name))?;
     if !build.output.serves.is_empty() {
-        guarantees::source_names(graph, &graph.root, String::new(), &mut build.output.source_routes, &mut Vec::new());
         for (dir, ids) in &build.declaration_ranges {
             let file = &build.output.source_routes[&dir.join("src/lib.pr")];
             build.output.serve_type_sources.extend(ids.clone().map(|id| (id, file.clone())));
         }
     }
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root)).map_err(InputError::Source)?;
-    let root = &graph.packages[&graph.root];
     if let Some(config) = &root.store {
         build.output.configure_store(&graph.root, config, root.release).map_err(InputError::Load)?;
     }
@@ -274,4 +306,18 @@ pub(crate) fn compile_graph(
         }
     }
     Ok((build.output, build.declaration_ranges))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_location_handles_synthetic_offsets() {
+        let source = Arc::new(SourceFile { path: "real.pr".into(), text: "雪\n".into() });
+        let file = GeneratedSource::new("logical.pr".into(), source);
+        assert_eq!(file.location(1), "logical.pr at byte 1");
+        assert_eq!(file.location(99), "logical.pr at byte 99");
+        assert_eq!(file.location(4), "logical.pr:2:1 at byte 4");
+    }
 }

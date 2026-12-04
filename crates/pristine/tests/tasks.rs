@@ -208,8 +208,7 @@ fn suspended_helper_preserves_dependency_panic_location() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(&format!(
-            "R0002: assertion failed at {} at byte {start}",
-            source.display()
+            "R0002: assertion failed at shared/app/worker/src/lib.pr:1:{} at byte {start}", start + 1
         )),
         "{stderr}"
     );

@@ -60,6 +60,33 @@ fn transitively_linked_packages_and_visibility() {
 }
 
 #[test]
+fn generated_locations_survive_relocation_and_distinguish_dependency_routes() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let literal = first.path().canonicalize().unwrap().join("src/lib.pr");
+    let source = "// é\npub fn value() { let x = \"雪\"; assert false }\nproperty \"sample\" (b: bool) { assert b }";
+    let generate = |dir: &Path, route: &str| {
+        package(&dir.join("vendor"), "library", "core={path='impl'}", "");
+        package(&dir.join("vendor/impl"), "same-core", "", source);
+        package(dir, "root", &format!("{route}={{path='vendor'}}"),
+            &format!("pub fn literal()->string {{ \"{}\" }}", literal.display()));
+        let module = pristine::project::compile_input(dir).ok().unwrap();
+        module.emit(pristine::EmitTarget::Tests, None).unwrap()
+    };
+    let code = generate(first.path(), "left");
+    assert_eq!(code, generate(second.path(), "left"));
+    assert_eq!(code.matches(literal.to_str().unwrap()).count(), 1);
+    for (route, code) in [("left", code), ("right", generate(second.path(), "right"))] {
+        let file = format!("shared/root/{route}/core/src/lib.pr");
+        let byte = source.find("false").unwrap();
+        let col = source[..byte].lines().last().unwrap().chars().count() + 1;
+        assert!(code.contains(&format!("assertion failed at {file}:2:{col} at byte {byte}")));
+        let name = source.find("\"sample\"").unwrap();
+        assert!(code.contains(&format!("at {file}:3:10 at byte {name} seed")));
+    }
+}
+
+#[test]
 fn dependency_diagnostics_use_the_owning_file_and_span() {
     let dir = fixture();
     let file = dir.path().join("middle/src/lib.pr").canonicalize().unwrap();
@@ -155,7 +182,7 @@ fn assert_runtime_location(backend: &str) {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         !out.status.success()
-            && stderr.contains(file.to_str().unwrap())
+            && stderr.contains(if backend == "lune" { "shared/app/math/math-utils/src/lib.pr:1:" } else { file.to_str().unwrap() })
             && stderr.contains("R0002"),
         "{stderr}"
     );

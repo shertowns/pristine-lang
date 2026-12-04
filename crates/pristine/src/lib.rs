@@ -417,6 +417,7 @@ pub struct Module {
     right_shifts: std::collections::BTreeMap<std::path::PathBuf, Vec<usize>>,
     constants: Vec<constants::Constant>,
     serve_type_sources: std::collections::BTreeMap<usize, String>,
+    generated_sources: std::collections::BTreeMap<std::path::PathBuf, project::GeneratedSource>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     declaration_types: Vec<(Type, Span)>,
     decoders: Vec<HostDecoder>,

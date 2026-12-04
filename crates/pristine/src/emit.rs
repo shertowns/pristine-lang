@@ -31,7 +31,7 @@ struct Emitter<'a> {
     finite_loop: Option<bool>,
     loop_runtime: bool,
     string_runtime: bool,
-    location: String,
+    source: Option<&'a project::GeneratedSource>,
     checked_caller: bool,
     checked_returns: HashSet<String>,
     inout: HashSet<String>,
@@ -84,8 +84,8 @@ impl Emitter<'_> {
                 name
             });
             self.copies.push(format!(
-                "{}byte {} {path_name}: write in place if unique, clone frozen records along field path",
-                self.location, n.span.start
+                "{} {path_name}: write in place if unique, clone frozen records along field path",
+                self.location(n.span.start)
             ));
             let path = place
                 .fields
@@ -112,12 +112,8 @@ impl Emitter<'_> {
         }
     }
 
-    fn set_source(&mut self, source: Option<&SourceFile>) {
-        self.location.clear();
-        if let Some(source) = source {
-            self.location = strings::luau_contents(&source.path.to_string_lossy());
-            self.location.push_str(" at ");
-        }
+    fn location(&self, byte: usize) -> String {
+        self.source.map(|s| s.location(byte)).unwrap_or_else(|| format!("byte {byte}"))
     }
 
     fn runtime(&mut self) -> String {
@@ -241,8 +237,8 @@ impl Emitter<'_> {
                     "non-finite numeric result"
                 };
                 format!(
-                    "(assert({call}, \"R0001: {message} at {}byte {at}\"))",
-                    self.location
+                    "(assert({call}, \"R0001: {message} at {}\"))",
+                    self.location(at)
                 )
             }
             _ => call,
@@ -363,7 +359,7 @@ impl Emitter<'_> {
             };
             let levels = self.array_levels(item);
             if levels != 0 {
-                self.copies.push(format!("{}byte {} {}: snapshot mutable native arrays on entry",self.location,p.span.start,p.text));
+                self.copies.push(format!("{} {}: snapshot mutable native arrays on entry",self.location(p.span.start),p.text));
                 if optional {
                     writeln!(out,"    if {v} ~= nil then {v} = array_snapshot({v}, {levels}) end").unwrap();
                 } else {
@@ -377,8 +373,8 @@ impl Emitter<'_> {
                 writeln!(out, "    local set_{n} = v_{n}.set").unwrap();
                 writeln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {v} = value; set_{n}(value) end}}").unwrap();
                 self.copies.push(format!(
-                    "{}byte {} {n}: validated public inout cell, immediate write-back",
-                    self.location, p.span.start
+                    "{} {n}: validated public inout cell, immediate write-back",
+                    self.location(p.span.start)
                 ));
             }
         }
@@ -513,7 +509,7 @@ impl Emitter<'_> {
                 }
                 Statement::ForArray(n, source, body) => {
                     let levels = self.array_levels(source.ty.unwrap());
-                    self.copies.push(format!("{}byte {}: snapshot mutable native arrays before iteration",self.location,source.span.start));
+                    self.copies.push(format!("{}: snapshot mutable native arrays before iteration",self.location(source.span.start)));
                     let source = self.expr(source);
                     writeln!(out, "{indent}for _, v_{} in array_snapshot({source}, {levels}) do", n.text).unwrap();
                     out.push_str(&self.iteration(body, indent));
@@ -584,7 +580,7 @@ impl Emitter<'_> {
                 }
                 Statement::Branch(n, task, moved) | Statement::Spawn(n, task, moved) => {
                     let work = self.work(task,moved,indent);
-                    writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}byte {}\")", n.text, self.location, n.span.start).unwrap();
+                    writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}\")", n.text, self.location(n.span.start)).unwrap();
                 }
                 Statement::Drain(n, cancel) => {
                     writeln!(
@@ -635,14 +631,14 @@ impl Emitter<'_> {
                         let value = self.expr(value);
                         let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
                         writeln!(out, "{indent}do local key = {key}; local assigned = {value}; {store} end").unwrap();
-                        self.copies.push(format!("{}byte {} {}: map set clones a published root on first write", self.location, place.root.span.start, place.root.text));
+                        self.copies.push(format!("{} {}: map set clones a published root on first write", self.location(place.root.span.start), place.root.text));
                         continue;
                     }
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
                     let value = self.expr(value);
                     self.copies.push(format!(
-                        "{}byte {} {}: map set clones the updated key path",
-                        self.location, place.root.span.start, place.root.text
+                        "{} {}: map set clones the updated key path",
+                        self.location(place.root.span.start), place.root.text
                     ));
                     let store = self.store(place, &format!("map_set({root}, path, assigned)"));
                     writeln!(
@@ -669,10 +665,9 @@ impl Emitter<'_> {
                 }
                 Statement::Assert(e) => writeln!(
                     out,
-                    "{indent}assert({}, \"R0002: assertion failed at {}byte {}\")",
+                    "{indent}assert({}, \"R0002: assertion failed at {}\")",
                     self.expr(e),
-                    self.location,
-                    e.span.start
+                    self.location(e.span.start)
                 )
                 .unwrap(),
             }
@@ -915,7 +910,7 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
-            ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}byte {}')", self.expr(seconds), self.location, e.span.start),
+            ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}')", self.expr(seconds), self.location(e.span.start)),
             ExprKind::LoopExit(stop) if self.finite_loop.is_some() => {
                 self.finite_loop = Some(true);
                 format!("finite_exit({stop})")
@@ -1013,8 +1008,8 @@ impl Emitter<'_> {
                 }
                 let set = self.store(p, "value");
                 self.copies.push(format!(
-                    "{}byte {} {}: inout accessor (immediate write-back)",
-                    self.location, e.span.start, p.root.text
+                    "{} {}: inout accessor (immediate write-back)",
+                    self.location(e.span.start), p.root.text
                 ));
                 format!("{{get = function(): {ty} return {get} end, set = function(value: {ty}) {set} end}}")
             }
@@ -1088,8 +1083,8 @@ impl Emitter<'_> {
             }
             ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
             ExprKind::ConstructionBound(bounds, field, arg) => format!(
-                "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}byte {}\"); return x end)({})",
-                bounds.lower(), bounds.upper(), self.location.clone(), e.span.start, self.expr(arg)),
+                "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}\"); return x end)({})",
+                bounds.lower(), bounds.upper(), self.location(e.span.start), self.expr(arg)),
             ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
                 let mut fields = Vec::new();
                 if let Some(tag) = tag {
@@ -1104,8 +1099,8 @@ impl Emitter<'_> {
                 }
                 if let Some(base) = base {
                     self.copies.push(format!(
-                        "{}byte {}: record update clones base",
-                        self.location, e.span.start
+                        "{}: record update clones base",
+                        self.location(e.span.start)
                     ));
                     let assignments = args
                         .iter()
@@ -1371,6 +1366,7 @@ impl Emitter<'_> {
     }
 }
 impl Module {
+
     /// Display needs static field types since an unboxed option loses its tag at runtime.
     fn display_result(&self, result: Type) -> String {
         fn display(ty: Type, value: &str) -> String {
@@ -1804,9 +1800,7 @@ impl Module {
                 emitter.function.clone_from(&f.name.text);
                 emitter.file = f.source.as_ref().map(|s| s.path.clone());
             }
-            if self.project {
-                emitter.set_source(f.source.as_deref());
-            }
+            emitter.source = f.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
             emitter.checked_caller = f.checked_entry;
             emitter.inout = f
                 .params
@@ -1841,10 +1835,9 @@ impl Module {
                 for pre in &f.requires {
                     writeln!(
                         guards,
-                        "    assert({}, \"R0003: precondition false at {}byte {}\")",
+                        "    assert({}, \"R0003: precondition false at {}\")",
                         emitter.expr(pre),
-                        emitter.location,
-                        pre.span.start
+                        emitter.location(pre.span.start)
                     )
                     .unwrap();
                 }
@@ -1922,9 +1915,8 @@ impl Module {
                         });
                     let kind = if matches!(ty, Some(Type::Applied(_))) { "collection" } else { "scalar" };
                     emitter.copies.push(format!(
-                        "{}byte {} {}.{}: capture one {kind} at contract entry",
-                        emitter.location,
-                        place.root.span.start,
+                        "{} {}.{}: capture one {kind} at contract entry",
+                        emitter.location(place.root.span.start),
                         place.root.text,
                         place.fields[0].text
                     ));
@@ -1955,10 +1947,9 @@ impl Module {
                     }
                     writeln!(
                         wrapper,
-                        "    assert({}, \"R0006: postcondition false at {}byte {}\")",
+                        "    assert({}, \"R0006: postcondition false at {}\")",
                         emitter.expr(post),
-                        emitter.location,
-                        post.span.start
+                        emitter.location(post.span.start)
                     )
                     .unwrap();
                 }
@@ -2053,12 +2044,11 @@ impl Module {
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
                     }
                     emitter.mutable.clear();
-                    if self.project {
-                        emitter.set_source(t.source.as_deref());
-                    }
+                    emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
                     let code = emitter.block(&t.body, "    ");
                     if let Some(params) = &t.params {
-                        property::Cases::new(self, params, seed).emit(t, params, seed, &code, &mut out);
+                        let location = emitter.source.map(|s| s.location(t.name.span.start));
+                        property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
                     } else if t.body.value.is_some() {
                         writeln!(out, "do local _ = (function()\n{code}end)() end").unwrap();
                     } else {

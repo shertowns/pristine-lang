@@ -114,6 +114,32 @@ fn prop<'a>(node: roxmltree::Node<'a, 'a>, name: &str) -> &'a str {
 }
 
 #[test]
+fn linked_sources_are_reproducible_across_checkouts_and_identify_each_realm() {
+    let generate = || {
+        let f = Fixture::new();
+        for (realm, slot) in [("server", "server.lua"), ("client", "client.luau")] {
+            let manifest = f.path(&format!("{realm}/pristine.toml"));
+            let old = format!("steering-{realm}");
+            let text = fs::read_to_string(&manifest).unwrap().replace(&old, "steering");
+            fs::write(manifest, text).unwrap();
+            let marker = fs::read_to_string(f.path(slot)).unwrap().replace(&old, "steering");
+            fs::write(f.path(slot), marker).unwrap();
+            let src = f.path(&format!("{realm}/src/lib.pr"));
+            let text = fs::read_to_string(&src).unwrap() + "\npub fn probe() { assert false }";
+            fs::write(src, text).unwrap();
+        }
+        passed(f.emit());
+        let sources = f.sources();
+        for (index, realm) in [(1, "server"), (4, "client")] {
+            assert!(sources[index].contains(&format!("assertion failed at {realm}/steering/src/lib.pr:")));
+        }
+        assert!(sources.iter().all(|s| !s.contains(f.tmp.path().to_str().unwrap())));
+        sources
+    };
+    assert_eq!(generate(), generate());
+}
+
+#[test]
 fn live_files_link_rebuild_and_regenerate() {
     let f = Fixture::new();
     let layout = fs::read(f.path("live.project.json")).unwrap();

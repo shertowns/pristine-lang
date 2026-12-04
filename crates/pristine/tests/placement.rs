@@ -103,6 +103,8 @@ env.require = function(target)
 end
 local app = tree.ReplicatedFirst["Loading UI"].App
 local math = tree.ReplicatedStorage.Numbers
+assert(string.find(app.Source, "assertion failed at client/game/src/lib.pr:", 1, true))
+assert(string.find(math.Source, "assertion failed at client/game/math/src/lib.pr:", 1, true))
 assert(not string.find(app.Source, "return 41", 1, true))
 assert(not string.find(math.Source, "functions.f_start", 1, true))
 assert(string.find(app.Source, "task_runtime.host(task_clock.defer", 1, true))

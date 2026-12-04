@@ -1296,6 +1296,7 @@ pub(super) fn module_at(
             has_asset_types: p.has_asset_types,
             assets: Default::default(),
             serve_type_sources: Default::default(),
+            generated_sources: Default::default(),
             source_routes: Default::default(),
             declaration_types: p.declaration_types,
             decoders,

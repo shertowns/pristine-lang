@@ -434,6 +434,8 @@ To test the compiler itself, follow the [acceptance test commands](acceptance-te
 
 ## Building a local Roblox place
 
+When a project runtime check reports a source location, the generated Luau identifies it by realm, root package name, dependency aliases, and source file. For example, `shared/save_inventory_rules/protocol/src/lib.pr:20:46 at byte 1091` identifies an expression in the root's `protocol` dependency. Lines and character columns start at one. UTF-8 byte offsets start at zero. Moving the same package graph to another checkout preserves these strings in both standalone project output and linked ModuleScripts. Compiler diagnostics on the build machine still identify the physical file.
+
 `pristine check PROJECT --rojo FILE.project.json` compiles the package graph, runs Rojo locally, and checks the physical link. `pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx` performs the same link and atomically publishes the resulting XML place. Both accept paths relative to the working directory. Install Rojo 7 on PATH or set `PRISTINE_ROJO` to its executable. The integration fixture uses Rojo 7.7 and the project's Lune runner.
 
 For a development server place, add `--dev-blocked-wait-ms 250` to the build command. If a registered shutdown handler is still awaiting an app task after 250 milliseconds, the server warns once for that await. The warning identifies the handler and task, includes both stacks, and explains that root close is waiting for the handler. Inspect the task stack for the wake source, such as a lease watch. The timer only observes the wait. Ordinary builds omit the timer and warning code.

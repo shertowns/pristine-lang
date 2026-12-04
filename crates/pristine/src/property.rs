@@ -317,12 +317,14 @@ impl Cases {
                 .map(|((n, _), v)| format!("{} = {}", n.text, label(&v)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            failure.message = format!("{}; {} ({args})", failure.message, heading(t, seed));
+            let file = t.source.as_ref().map(|s| s.path.as_path());
+            let heading = heading(t, seed, file_location(file, t.name.span.start));
+            failure.message = format!("{}; {heading} ({args})", failure.message);
             return Err(failure);
         }
         Ok(())
     }
-    pub fn emit(&self, t: &Test, params: &[(Name, Type)], seed: u64, body: &str, out: &mut String) {
+    pub fn emit(&self, t: &Test, params: &[(Name, Type)], seed: u64, location: Option<String>, body: &str, out: &mut String) {
         out.push_str("do\n");
         for (name, ty, display) in [("values", "any", false), ("labels", "string", true)] {
             writeln!(out, "local {name}: {{{{{ty}}}}} = {{").unwrap();
@@ -360,7 +362,11 @@ impl Cases {
         }
         out.push_str("}\n");
         out.push_str(include_str!("property.luau"));
-        let mut parts = vec![strings::luau_literal(&format!("{} (", heading(t, seed)))];
+        let location = location.unwrap_or_else(|| {
+            let file = t.source.as_ref().and_then(|s| s.path.file_name());
+            file_location(file.map(std::path::Path::new), t.name.span.start)
+        });
+        let mut parts = vec![strings::luau_literal(&format!("{} (", heading(t, seed, location)))];
         for (i, ((n, _), v)) in params.iter().zip(&self.inputs).enumerate() {
             parts.push(strings::luau_literal(&format!(
                 "{}{} = ",
@@ -378,14 +384,13 @@ impl Cases {
     }
 }
 
-fn heading(t: &Test, seed: u64) -> String {
-    let file = t
-        .source
-        .as_ref()
-        .map(|s| format!("{} ", s.path.display()))
-        .unwrap_or_default();
-    format!(
-        "property {:?} at {file}byte {} seed {seed}",
-        t.name.text, t.name.span.start
-    )
+fn file_location(file: Option<&std::path::Path>, byte: usize) -> String {
+    match file {
+        Some(file) => format!("{} byte {byte}", file.display()),
+        None => format!("byte {byte}"),
+    }
+}
+
+fn heading(t: &Test, seed: u64, location: String) -> String {
+    format!("property {:?} at {location} seed {seed}", t.name.text)
 }
