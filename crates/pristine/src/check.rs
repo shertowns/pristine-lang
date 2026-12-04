@@ -343,6 +343,7 @@ impl Checker {
             ExprKind::Field(base, n) => self
                 .field_type(self.anchor(base, locals)?, n, base.span)
                 .ok(),
+            ExprKind::String(_) => Some(Type::String),
             ExprKind::Bool(_) | ExprKind::Not(_) | ExprKind::Bin(..) => Some(Type::Bool),
         }
     }
@@ -700,6 +701,7 @@ impl Checker {
                 result.ok_or_else(|| error("E0208", e.span, "empty match"))?
             }
             ExprKind::Number(_) => Type::Number,
+            ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Name(n) => *locals
                 .types

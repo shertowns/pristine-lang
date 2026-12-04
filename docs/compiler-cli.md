@@ -58,6 +58,10 @@ Blocks support immutable `let` bindings, mutable `var` bindings, assignment, opt
 
 Boolean operators include `!`, short-circuit `&&` and `||`. Parentheses group expressions and `//` starts a line comment.
 
+A `string` is a sequence of Unicode scalar values encoded as UTF-8. Both backends preserve the exact text, including NUL. Equality (`==` and `!=`) compares the bytes without Unicode normalization. Exported Luau functions validate incoming `string` values as UTF-8 to match the reference interpreter’s Rust `String`.
+
+Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run strings.pr echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
+
 ### Mutable records and inout
 
 ```pristine
@@ -109,7 +113,7 @@ pub fn stored() -> bool {
 
 `Map()` constructs an empty map using its expected type. `m.set(k, v)` inserts or replaces a value on a mutable place. In a failure context the place must be fresh. A map read with `m[k]` succeeds for every present key, including a key storing `None`. A missing key fails. Bind a map before an update to retain its old contents.
 
-Stage 1 keys include `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. The Luau backend copies the nested tables along the updated key path and shares untouched branches.
+Stage 1 keys include `string`, `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. The Luau backend copies the nested tables along the updated key path and shares untouched branches.
 
 ### Numeric expressions
 

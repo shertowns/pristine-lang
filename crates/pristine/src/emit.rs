@@ -79,15 +79,7 @@ impl Emitter<'_> {
     fn set_source(&mut self, source: Option<&SourceFile>) {
         self.location.clear();
         if let Some(source) = source {
-            // Escape the filename for a double-quoted Luau literal.
-            for byte in source.path.to_string_lossy().bytes() {
-                match byte {
-                    b' '..=b'~' if !matches!(byte, b'"' | b'\\') => {
-                        self.location.push(char::from(byte))
-                    }
-                    _ => write!(self.location, "\\{byte:03}").unwrap(),
-                }
-            }
+            self.location = strings::luau_contents(&source.path.to_string_lossy());
             self.location.push_str(" at ");
         }
     }
@@ -133,7 +125,9 @@ impl Emitter<'_> {
             Type::Number => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => unreachable!(),
+            Type::String | Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => {
+                unreachable!()
+            }
         };
         let name = format!("{prefix}_{op}");
         self.helpers.insert(name.clone());
@@ -174,6 +168,7 @@ impl Emitter<'_> {
                 }
             },
             Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
+            Type::String => format!("type({v}) == 'string' and utf8.len({v}) ~= nil"),
             Type::Bool => format!("type({v}) == 'boolean'"),
             Type::Number => {
                 self.helpers.insert("finite".into());
@@ -556,6 +551,7 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            ExprKind::String(s) => strings::luau_literal(s),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
             ExprKind::Call(n, args) => format!(
@@ -632,6 +628,7 @@ impl Module {
                 Type::Int | Type::I32 | Type::U32 => {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
+                Type::String => value.to_owned(),
                 Type::Bool | Type::Param => format!("tostring({value})"),
             }
         }
@@ -952,6 +949,7 @@ impl Module {
                         out.push_str(&self.display_result(f.result));
                     }
                     Type::Param => unreachable!(),
+                    Type::String => out.push_str("print(result)\n"),
                     Type::Bool => out.push_str("print(tostring(result))\n"),
                 }
             }

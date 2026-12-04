@@ -7,6 +7,7 @@ use pristine::{compile, EmitTarget};
 fn strict_luau_scalar_numeric_and_nominal() {
     for (name, source) in [
         ("maps", include_str!("fixtures/maps.pr")),
+        ("strings", include_str!("fixtures/strings.pr")),
         ("options", include_str!("fixtures/options.pr")),
         ("debit", include_str!("fixtures/debit.pr")),
         ("numeric", include_str!("fixtures/numeric.pr")),

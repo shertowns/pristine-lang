@@ -1,0 +1,22 @@
+record KeyPair { first: string, last: string }
+fn identity<T>(value: T) -> T { value }
+pub fn echo(value: string) -> string { identity(value) }
+pub fn array(values: Array<string>) -> Array<string> { values }
+pub fn special() -> string { "雪\"\\\n\r\t\07" }
+
+test "keys with \"quotes\", NUL\0 and Unicode 雪" {
+    assert echo("") == "" && echo("é") != "é"
+    var plain: Map<string, string> = Map()
+    plain.set("x\0", special())
+    assert (plain[echo("x\0")] ?? "") == special()
+    assert (plain["x"] ?? "missing") == "missing"
+    var m: Map<KeyPair, int> = Map()
+    m.set(KeyPair { first: "a|b", last: "c" }, 1)
+    m.set(KeyPair { first: "a", last: "b|c" }, 2)
+    m.set(KeyPair { first: "a\0b", last: "c" }, 3)
+    m.set(KeyPair { first: "a", last: "b\0c" }, 4)
+    assert (m[KeyPair { last: "c", first: echo("a|b") }] ?? 0) == 1
+    assert (m[KeyPair { last: "b|c", first: "a" }] ?? 0) == 2
+    assert (m[KeyPair { last: "c", first: "a\0b" }] ?? 0) == 3
+    assert (m[KeyPair { last: "b\0c", first: "a" }] ?? 0) == 4
+}

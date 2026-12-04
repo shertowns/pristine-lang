@@ -11,6 +11,7 @@ pub enum Value {
     U32(u32),
     I32(i32),
     Bool(bool),
+    String(String),
 }
 #[derive(Debug, Clone)]
 pub struct Aggregate {
@@ -45,6 +46,7 @@ impl fmt::Display for Value {
             Self::U32(v) => v.fmt(f),
             Self::I32(v) => v.fmt(f),
             Self::Bool(v) => v.fmt(f),
+            Self::String(v) => v.fmt(f),
             Self::Aggregate(v) => {
                 if v.name == "tuple" && matches!(v.ty, Type::Applied(_)) {
                     return write!(
@@ -115,6 +117,7 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::String(s) => strings::luau_literal(s),
             Self::Number(n) => format!("{n:e}"),
             Self::Aggregate(v) => {
                 if let Type::Applied(id) = v.ty {
@@ -162,6 +165,7 @@ impl Value {
     }
     pub fn parse(arg: &str) -> Option<Self> {
         match arg {
+            _ if arg.starts_with('"') => Self::parse_typed(arg, Type::String),
             "true" => Some(Self::Bool(true)),
             "false" => Some(Self::Bool(false)),
             _ => arg
@@ -177,7 +181,11 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::Array(_) | Self::Bool(_) | Self::Aggregate(_) | Self::Map(_) => unreachable!(),
+            Self::String(_)
+            | Self::Array(_)
+            | Self::Bool(_)
+            | Self::Aggregate(_)
+            | Self::Map(_) => unreachable!(),
         }
     }
 
@@ -192,14 +200,22 @@ impl Value {
             }
             (Self::Int(n), Type::Int) => (-MAX_INT..=MAX_INT).contains(n),
             (Self::Number(n), Type::Number) => n.is_finite(),
-            (Self::Bool(_), Type::Bool) | (Self::I32(_), Type::I32) | (Self::U32(_), Type::U32) => {
-                true
-            }
+            (Self::String(_), Type::String)
+            | (Self::Bool(_), Type::Bool)
+            | (Self::I32(_), Type::I32)
+            | (Self::U32(_), Type::U32) => true,
             _ => false,
         }
     }
 
     fn parse_typed(arg: &str, ty: Type) -> Option<Self> {
+        if ty == Type::String {
+            if !arg.starts_with('"') {
+                return None;
+            }
+            let (s, end) = strings::literal(arg, 0).ok()?;
+            return (end == arg.len()).then_some(Self::String(s));
+        }
         if ty == Type::Number {
             return arg.parse().ok().and_then(numeric::finite).map(Self::Number);
         }
@@ -522,6 +538,7 @@ impl Module {
                 Value::Int(n) => maps::Component::Integer(*n),
                 Value::I32(n) => maps::Component::Integer((*n).into()),
                 Value::U32(n) => maps::Component::Integer((*n).into()),
+                Value::String(s) => maps::Component::Text(s.clone()),
                 Value::Bool(b) => maps::Component::Bool(*b),
                 _ => unreachable!(),
             });
@@ -657,7 +674,9 @@ impl Module {
                 Type::Number => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
-                Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => unreachable!(),
+                Type::String | Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => {
+                    unreachable!()
+                }
             },
             ExprKind::Construct(t, v, args, base) => Value::Aggregate(Arc::new(Aggregate {
                 module: self.identity.clone(),
@@ -725,6 +744,7 @@ impl Module {
                     .map(|x| self.eval(x, env))
                     .collect::<Eval<_>>()?,
             ),
+            ExprKind::String(s) => Value::String(s.clone()),
             ExprKind::Bool(b) => Bool(*b),
             ExprKind::Name(n) => env.0[&n.text].read(),
             ExprKind::Inout(_) => unreachable!("checked only as call arguments"),
@@ -781,7 +801,11 @@ impl Module {
                 Value::Number(n) => Value::Number(-n),
                 Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
-                Value::Map(_) | Value::Array(_) | Bool(_) | Value::Aggregate(_) => unreachable!(),
+                Value::String(_)
+                | Value::Map(_)
+                | Value::Array(_)
+                | Bool(_)
+                | Value::Aggregate(_) => unreachable!(),
             },
             ExprKind::Not(a) => Bool(self.eval(a, env)? == Bool(false)),
             ExprKind::Bin(op, a, b) => {

@@ -8,6 +8,7 @@ mod maps;
 mod nominal;
 pub mod numeric;
 mod parse;
+mod strings;
 use nominal::*;
 pub mod project;
 use project::SourceFile;
@@ -48,6 +49,7 @@ pub enum Type {
     I32,
     U32,
     Bool,
+    String,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Applied {
@@ -81,6 +83,7 @@ impl Type {
         match self {
             Self::Param => "P",
             Self::Int | Self::Number | Self::I32 | Self::U32 => "number",
+            Self::String => "string",
             Self::Bool => "boolean",
             Self::Applied(id) => return format!("G_{id}"),
             Self::Nominal(id) => return format!("T_{id}"),
@@ -130,6 +133,7 @@ enum ExprKind {
     Int(i64),
     Number(f64),
     Bool(bool),
+    String(String),
     Name(Name),
     Call(Name, Vec<Expr>),
     Bracket(Name, Vec<Expr>),

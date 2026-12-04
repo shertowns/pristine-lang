@@ -66,17 +66,7 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
                 i += 1;
             }
         } else if b == b'"' {
-            while i < bytes.len() && !matches!(bytes[i], b'"' | b'\n' | b'\r') {
-                i += 1;
-            }
-            if bytes.get(i) != Some(&b'"') {
-                return Err(error(
-                    "E0001",
-                    Span { start, end: i },
-                    "unterminated test name",
-                ));
-            }
-            i += 1;
+            i = strings::literal(src, start)?.1;
         } else if [
             "??", "..", "=>", "::", "->", "==", "!=", "<=", ">=", "&&", "||",
         ]
@@ -162,6 +152,7 @@ impl<'a> Parser<'a> {
                     | "false"
                     | "int"
                     | "bool"
+                    | "string"
                     | "number"
                     | "u32"
                     | "i32"
@@ -231,6 +222,8 @@ impl<'a> Parser<'a> {
             Ok(Type::U32)
         } else if self.take("i32") {
             Ok(Type::I32)
+        } else if self.take("string") {
+            Ok(Type::String)
         } else if self.take("bool") {
             Ok(Type::Bool)
         } else {
@@ -402,6 +395,9 @@ impl<'a> Parser<'a> {
                 self.expect(")")?;
                 e.kind
             }
+        } else if t.s.starts_with('"') {
+            self.at += 1;
+            ExprKind::String(strings::literal(t.s, 0)?.0)
         } else if self.take("true") {
             ExprKind::Bool(true)
         } else if self.take("false") {
@@ -583,18 +579,11 @@ pub(super) fn module_at(
     let mut tests = Vec::new();
     while !p.peek().s.is_empty() {
         if p.take("use") {
-            let alias = if let Some(alias) = p
-                .peek()
-                .s
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-            {
+            let alias = if p.peek().s.starts_with('"') {
+                let alias = strings::literal(p.peek().s, 0)?.0;
                 let span = p.peek().span;
                 p.at += 1;
-                Name {
-                    text: alias.to_owned(),
-                    span,
-                }
+                Name { text: alias, span }
             } else {
                 p.name()?
             };
@@ -622,7 +611,7 @@ pub(super) fn module_at(
             tests.push(Test {
                 source: None,
                 name: Name {
-                    text: t.s[1..t.s.len() - 1].into(),
+                    text: strings::literal(t.s, 0)?.0,
                     span: t.span,
                 },
                 body: p.block()?,

@@ -25,7 +25,7 @@ impl KeyPaths {
             }
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
-                Type::Int | Type::U32 | Type::I32 | Type::Bool => {
+                Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bool => {
                     out.0.push((path.clone(), false));
                     vec![]
                 }
@@ -100,6 +100,7 @@ impl KeyPaths {
 pub(super) enum Component {
     Integer(i64),
     Bool(bool),
+    Text(String),
     Tag(String),
 }
 
@@ -108,7 +109,7 @@ impl Component {
         match self {
             Self::Integer(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
-            Self::Tag(t) => format!("'{t}'"),
+            Self::Text(t) | Self::Tag(t) => strings::luau_literal(t),
         }
     }
 }

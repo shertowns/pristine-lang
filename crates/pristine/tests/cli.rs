@@ -114,3 +114,29 @@ fn check_json_reports_utf8_byte_span() {
     assert_eq!(json["span"]["end"], source.find("false").unwrap() + 5);
     assert_eq!(json["span"]["line"], 2);
 }
+
+fn check_string_cli(options: &[&str]) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strings.pr");
+    let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .arg("run")
+        .arg(source)
+        .args(["echo", r#""雪\"\\\n\07" "#])
+        .args(options)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{:?}", run.stderr);
+    assert_eq!(run.stdout, "雪\"\\\n\x007\n".as_bytes());
+}
+
+#[test]
+fn string_cli_reference_output() {
+    check_string_cli(&[]);
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn string_cli_lune_output() {
+    for level in ["0", "1", "2"] {
+        check_string_cli(&["--backend", "lune", "--optimize", level]);
+    }
+}

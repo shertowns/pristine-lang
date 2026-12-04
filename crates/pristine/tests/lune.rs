@@ -156,3 +156,21 @@ fn composite_maps_and_option_extraction() {
         run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{suite}]==], {{optimizationLevel = {level}}}))()"));
     }
 }
+
+#[test]
+#[ignore = "requires pinned Lune"]
+fn utf8_string_values_and_public_guards() {
+    let m = compile(include_str!("fixtures/strings.pr")).unwrap();
+    for level in 0..=2 {
+        let suite = m.emit(EmitTarget::Tests, Some(level)).unwrap();
+        let module = m.emit(EmitTarget::Module, Some(level)).unwrap();
+        let checks = r#"
+assert(api.special() == "雪\"\\\n\r\t\0007")
+for _, invalid in {false, 0, "\255", "a\000\255", "\192\128", "\237\160\128", "\244\144\128\128"} do
+    assert(not pcall(api.echo, invalid))
+    assert(not pcall(api.array, {invalid}))
+end
+"#;
+        run_script(&format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{suite}\nlocal api = (function()\n{module}end)()\n{checks}]==], {{optimizationLevel = {level}}}))()"));
+    }
+}

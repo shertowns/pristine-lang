@@ -109,8 +109,18 @@ pub(super) fn array_arguments(input: &str) -> Option<Vec<&str>> {
     let mut args = Vec::new();
     let mut start = 0;
     let mut depth = 0usize;
-    for (i, c) in body.char_indices() {
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
         match c {
+            '"' => loop {
+                match chars.next()?.1 {
+                    '"' => break,
+                    '\\' => {
+                        chars.next()?;
+                    }
+                    _ => {}
+                }
+            },
             '(' | '[' => depth += 1,
             ')' | ']' => depth = depth.checked_sub(1)?,
             ',' if depth == 0 => {
