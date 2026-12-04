@@ -10,6 +10,7 @@ pub enum OwnerKind {
         module: usize,
         declaration: usize,
         asynchronous: bool,
+        context: Context,
         effects: u16,
     },
 }
@@ -37,12 +38,10 @@ impl OwnerKind {
             effects.insert(Effect::Yields);
         }
         EffectContract {
-            context: if self.close_only() {
-                Context::Serial
-            } else if effects.is_empty() {
-                Context::Frame
-            } else {
-                Context::NoYield
+            context: match self {
+                Self::Token { context, .. } => context,
+                Self::Task(_) => Context::Serial,
+                Self::Scope | Self::Connection => Context::NoYield,
             },
             authority: effects.clone(),
             invocation: effects,

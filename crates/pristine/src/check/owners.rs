@@ -61,10 +61,7 @@ impl Checker {
             ));
         }
         if resource.close_only() && !scope.close_only()
-            || !resource
-                .contract()
-                .authority
-                .is_subset(&scope.contract().authority)
+            || resource.contract().fits(&scope.contract()).is_err()
         {
             return Err(error(
                 "E0232",

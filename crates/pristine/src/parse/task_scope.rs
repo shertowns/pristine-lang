@@ -211,6 +211,7 @@ impl Parser<'_> {
             declaration: token.span.start,
             asynchronous,
             effects: OwnerKind::mask(&effects.authority),
+            context: effects.context,
         };
         if self.types.contains_key(&token.text)
             || self.aliases.contains_key(&token.text)

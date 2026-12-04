@@ -441,3 +441,5 @@ pub fn compile(source: &str) -> Result<Module> {
 }
 pub use emit::EmitTarget;
 pub use pristine_packages as packages;
+
+mod sequential_projection;

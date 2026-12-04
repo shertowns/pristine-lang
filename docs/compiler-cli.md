@@ -457,9 +457,13 @@ direct call to a concrete, unit-returning helper with one by-value owner
 parameter. Use `dispose` for a synchronous token or ordinary `Scope`, and
 `close` for an async token. A TaskScope accepts either `join` or `close`.
 The checker charges the cleanup bound on acquisition and on entry to the
-receiving helper, including when a scope has zero tasks. A plain TaskScope
+receiving helper, including when a scope has zero tasks. A token retains its
+destructor’s declared context guarantee. For example, a frame function cannot
+acquire a token with a serial-only destructor because a panic may release it.
+A plain TaskScope
 allows `yields`. An ordinary Scope allows `reads, writes` and accepts
-synchronous resources. Both kinds of scope release their resources in reverse
+synchronous resources whose cleanup is valid in no_yield context. Both kinds
+of scope release their resources in reverse
 order of transfer. An unconsumed local, a second move, or a copy
 is a compile error. Transfer the owner in its declaring block.
 

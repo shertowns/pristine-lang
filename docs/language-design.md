@@ -383,12 +383,12 @@ Release checks follow the [runtime-check rules in Types](#types).
 
 Verification has three layers: a mechanised kernel, SMT-checked contracts in `verify` crates, and differential testing of the compiler. Each one states what it assumes.
 
-1. **Kernel:** the surface language desugars into a small kernel. An executable reference interpreter for it exists from stage 1. The Lean 4 work starts with the sequential kernel and three theorems:
+1. **Kernel:** the surface language desugars into a small kernel. An executable reference interpreter for it exists from stage 1. The [Lean 4 sequential kernel](../formal/README.md) models one lexical frame and proves three properties:
     1. Progress and preservation: well-typed programs don't get stuck.
     2. Effect soundness: runtime effects stay within the declared effects, and context requirements hold.
     3. Resource safety: unique ownership and at-most-once disposal on every execution prefix, and disposal of everything a scope owns when it exits under the unwinding rules.
 
-    Scheduler transitions and a separate liveness theorem follow once the cancellation rules are settled.
+    The [checked-source replay](../formal/SequentialReplay.md) compares Rust, Luau and Lean on a sequential subset with closed expressions, one plain scope and at most one live local token. Compiler and runtime correspondence remain trusted. The separate [scheduler model](../formal/Scheduler.md) starts at cancellation of a fixed, finite set of children. Scope-wide at-most-once child disposal assumes disjoint initial ownership and fresh host IDs. Close completes given fair dispatch and closer service, eventual engine returns and eventual cleanup completion.
 2. **Admitted logic:**
     - `int`: exact integers with range side conditions. Linear integer arithmetic is decidable. Nonlinear integer arithmetic isn't, so it can come back unknown.
     - `number`: sound interval bounds with outward rounding, or Z3's floating-point theory for small obligations. Real-number reasoning never proves facts about doubles.
@@ -498,7 +498,7 @@ Agents have never seen this language, so it has to be learnable from context and
 - **Typed holes:** `todo` compiles in dev builds and reports the expected type, the effects and context allowed at that point, and the candidate values in scope.
 - **Limited macros:** derive macros only at first, with an `expand` command. Macros that invent new syntax hide code from agents and reviewers.
 - **Fast incremental checking:** target under a second for type and effect checks on a warm cache (not yet measured).
-- **Evaluation:** a fixed task corpus runs in roblox-ts and in the language. It measures task correctness, defects that escape to QA, unnecessary edits and time to a passing build. First-pass compile errors alone would reward a compiler that accepts bugs. Stage 1 uses the [self-contained pure debit task](acceptance-tests.md). Later stages add character replacement, replicated-object arrival, duplicate event registration, DataStore retries and server authorisation.
+- **Evaluation:** a fixed task corpus runs in roblox-ts and in the language. It measures task correctness, defects that escape to QA, unnecessary edits and time to a passing build. First-pass compile errors alone would reward a compiler that accepts bugs. Stage 1 uses the [pure debit task and four-trial pilot](../evaluation/debit/README.md#independent-trials). Later stages add character replacement, replicated-object arrival, duplicate event registration, DataStore retries and server authorisation.
 
 ## Build order
 

@@ -1,0 +1,6 @@
+resource Token { deinit in serial { assert false } }
+pub fn entry() in frame {
+    let owner = Token.new()
+    assert false
+    dispose(owner)
+}

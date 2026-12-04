@@ -1,0 +1,53 @@
+resource First { deinit uses reads in frame { assert false } }
+resource Last { deinit uses writes in frame { assert false } }
+resource Good { deinit { assert true } }
+
+pub fn branch() uses reads, writes {
+    if 20 + 22 == 42 {
+        let g = Good.new()
+        dispose(g)
+    } else {
+        let s = Scope.new()
+        let a = First.new()
+        s.own(a)
+        let b = Last.new()
+        s.own(b)
+        assert false
+        dispose(s)
+    }
+}
+
+pub fn drain() uses reads, writes {
+    let s = Scope.new()
+    let a = First.new()
+    s.own(a)
+    let b = Last.new()
+    s.own(b)
+    dispose(s)
+}
+
+pub fn overlap() uses reads, writes {
+    let a = First.new()
+    let b = Last.new()
+    dispose(b)
+    dispose(a)
+}
+
+pub fn overflow() uses reads {
+    let a = First.new()
+    assert 9007199254740991 + 1 == 0
+    dispose(a)
+}
+
+pub fn direct_fault() uses reads, writes {
+    let s = Scope.new()
+    let a = First.new()
+    s.own(a)
+    let b = Last.new()
+    dispose(b)
+    dispose(s)
+}
+
+pub fn pure_return() in frame {
+    assert true
+}

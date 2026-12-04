@@ -1,0 +1,33 @@
+'Pristine.progress' depends on axioms: [propext, Quot.sound]
+'Pristine.preservation' depends on axioms: [propext, Quot.sound]
+'Pristine.effect_context_soundness' depends on axioms: [propext, Quot.sound]
+'Pristine.conservation' depends on axioms: [propext, Quot.sound]
+'Pristine.prefix_resource_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Pristine.scope_exit' does not depend on any axioms
+'Pristine.exit_releases_owned' depends on axioms: [propext]
+'Pristine.Scheduler.engine_exclusive' does not depend on any axioms
+'Pristine.Scheduler.no_user_effect' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.drain_refines' does not depend on any axioms
+'Pristine.Scheduler.late_disposed_once' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.publication_safe' does not depend on any axioms
+'Pristine.Scheduler.completed_children' depends on axioms: [propext]
+'Pristine.Scheduler.execution_trace' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.execution_late_disposal' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.scope_balance' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.history_balance' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.scope_at_most_once' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.child_settles' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Pristine.Scheduler.eventual_late_disposal' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Pristine.Scheduler.scope_completes' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Pristine.Scheduler.Examples.blocked_engine' depends on axioms: [propext]
+'Pristine.Scheduler.Examples.held_engine_schedule' does not depend on any axioms
+'Pristine.Scheduler.Examples.duplicate_host_id' depends on axioms: [propext]
+'Pristine.Scheduler.parentAge_after' does not depend on any axioms
+'Pristine.Scheduler.drain_causes' depends on axioms: [propext]
+'Pristine.Scheduler.final_close_completes' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Pristine.Scheduler.Examples.last_child_then_parent' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.Examples.return_or_reraise' does not depend on any axioms
+'Pristine.Scheduler.Examples.pending_parent' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.close_releases_nodup' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.Examples.disjoint_close_releases' depends on axioms: [propext, Quot.sound]
+'Pristine.Scheduler.Examples.duplicate_initial_close_id' depends on axioms: [propext, Quot.sound]

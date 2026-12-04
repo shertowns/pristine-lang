@@ -73,6 +73,7 @@ impl TypeSources {
                 declaration,
                 asynchronous,
                 effects,
+                context,
             }) => {
                 let (file, src) = &self.packages[module];
                 let text =
@@ -81,7 +82,7 @@ impl TypeSources {
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .next()
                     .unwrap();
-                json!({"resource":format!("{file}::{name}"),"asynchronous":asynchronous,"cleanup":effects})
+                json!({"resource":format!("{file}::{name}"),"asynchronous":asynchronous,"cleanup":effects,"context":context.name()})
             }
             Type::Refined(bounds) => json!({"number_interval":[bounds.lower(),bounds.upper()]}),
             Type::Measured(dim) => json!({"unit_exponents":dim}),

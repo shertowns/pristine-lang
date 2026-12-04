@@ -1,0 +1,6 @@
+{"case":"sync","events":[["acquired",0],["moved",0],["silent"],["released",0,"pure"],["silent"]],"panics":[]}
+{"case":"pass_token","events":[["acquired",0],["released",0,"pure"],["silent"],["silent"]],"panics":[]}
+{"case":"exceptional","events":[["acquired",0],["moved",0],["acquired",1],["moved",1],["acquired",2],["moved",2],["silent"],["silent"],["released",2,"pure"],["released",1,"pure"],["released",0,"pure"],["silent"]],"panics":["201 == 202","101 == 102","101 == 102"]}
+{"case":"overflow","events":[["acquired",0],["silent"],["released",0,"writes"],["silent"]],"panics":["overflow"]}
+{"case":"normal_cleanup_panic","events":[["acquired",0],["moved",0],["acquired",1],["moved",1],["silent"],["released",1,"writes"],["released",0,"reads"],["silent"]],"panics":["newer","older"]}
+{"case":"calls","events":[["silent"],["invoked","reads"],["invoked","writes"],["silent"],["silent"]],"panics":[]}
