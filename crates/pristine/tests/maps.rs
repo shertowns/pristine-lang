@@ -12,6 +12,9 @@ fn composite_map_operations() {
 #[test]
 fn map_key_and_failure_checks() {
     for (code, src) in [
+        ("E0201","fn f(m:Map<int,int>) { for (k,v) in m {} }"),
+        ("E0201","fn f(a:Array<string>) { for (k,v) in a {} }"),
+        ("E0202","fn f(m:Map<string,int>) { for (x,x) in m {} }"),
         ("E0220","enum E { A(x:int) } fn f(m: Map<E,int>)->int {0}"),
         ("E0220","record K { value:number } fn f(m: Map<(K,bool), int>)->int {0}"),
         ("E0210","fn f()->int { var m: Map<int,int> = Map() {m.set(1,2) m[1]} ?? 0 }"),
@@ -31,4 +34,13 @@ fn scalar_verifier_reports_unknown_for_map_operations() {
         verify(&m, "f", Contract::default()),
         Outcome::Unknown(_)
     ));
+}
+
+#[test]
+fn iterate_non_utf8_bytes() {
+    let mut source = include_str!("fixtures/maps.pr").to_owned();
+    source.push_str("pub fn roundtrip(k:bytes)->int { let m = copy_bytes(k) m[k] ?? 0 }");
+    let key = pristine::Value::Bytes(vec![0xff, 0, 0x80]);
+    let result = compile(&source).unwrap().run("roundtrip", &[key]).unwrap();
+    assert_eq!(result, pristine::Value::Int(7));
 }

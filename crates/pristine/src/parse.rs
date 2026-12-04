@@ -326,6 +326,8 @@ impl<'a> Parser<'a> {
             Ok(Type::U32)
         } else if self.take("i32") {
             Ok(Type::I32)
+        } else if self.take("bytes") {
+            Ok(Type::Bytes)
         } else if self.take("string") {
             Ok(Type::String)
         } else if self.take("bool") {
@@ -501,10 +503,13 @@ impl<'a> Parser<'a> {
                     let end = self.expr(0)?;
                     self.expect(")")?;
                     statements.push(Statement::ForRange(item, first, end, self.block()?));
-                } else if key.is_some() || (next == Some(".") && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain")) {
+                } else if next == Some(".") && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain") {
                     let map = self.name()?;
                     self.expect(".")?; self.expect("drain")?; self.expect("(")?; self.expect(")")?;
                     statements.push(Statement::ForOwnerMap(key, item, map, self.block()?));
+                } else if let Some(key) = key {
+                    let source = self.expr(0)?;
+                    statements.push(Statement::ForMap(key, item, source, self.block()?));
                 } else {
                     let source = self.expr(0)?;
                     let body = self.block()?;
@@ -1108,8 +1113,14 @@ pub(super) fn module_at(
                 if !public { return Err(error("E0240", name.span, "a host decoder requires pub")); }
                 p.expect(":")?;
                 let ty = p.ty()?;
+                let max_entries = if p.take("max_entries") {
+                    let limit = p.peek().s.parse::<u32>()
+                        .map_err(|_| p.expected("an unsigned 32-bit decimal entry limit"))?;
+                    p.at += 1;
+                    Some(limit)
+                } else { None };
                 p.expect(";")?;
-                decoders.push((name, ty));
+                decoders.push(HostDecoder { name, ty, max_entries });
                 continue;
             }
             if p.take("const") {

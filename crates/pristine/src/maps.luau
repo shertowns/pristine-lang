@@ -29,3 +29,21 @@ local function map_set(root: any, path: {any}, value: any): any
     if node ~= result then table.freeze(node) end
     return seal(nominal_types[root], result)
 end
+
+-- Values placed in a map are already snapshots. Only its flat root is private.
+local function map_snapshot(root: any): any
+    if not table.isfrozen(root) then table.freeze(root) end
+    return root
+end
+
+local function map_set_local(root: any, key: string, value: any): any
+    local size = map_sizes[root]
+    if table.isfrozen(root) then
+        local copy = table.clone(root)
+        nominal_types[copy] = nominal_types[root]
+        root = copy
+    end
+    map_sizes[root] = size + (if root[key] == nil then 1 else 0)
+    root[key] = if value == nil then present_none else value
+    return root
+end

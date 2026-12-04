@@ -23,7 +23,7 @@ impl Checker {
             error(
                 "E0240",
                 span,
-                "host decoder requires scalar data, plain records or dense arrays",
+                "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
             )
         };
         match ty {
@@ -33,6 +33,7 @@ impl Checker {
             | Type::Number
             | Type::Refined(_)
             | Type::Measured(_)
+            | Type::Bytes
             | Type::String
             | Type::Bool => (),
             Type::Nominal(id) => {
@@ -48,8 +49,9 @@ impl Checker {
                 }
             }
             Type::Applied(id) => {
-                let Applied::Array(item) = self.applied[id] else {
-                    return Err(invalid());
+                let item = match self.applied[id] {
+                    Applied::Array(item) | Applied::Map(Type::String | Type::Bytes, item) => item,
+                    _ => return Err(invalid()),
                 };
                 self.check_decoder(item, span, path, checked)?;
             }

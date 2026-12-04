@@ -601,6 +601,18 @@ impl Checker {
             let mutable = matches!(s, Statement::Var(..));
             match s {
                 Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
+                Statement::ForMap(key, item, source, body) => {
+                    let ty = self.expr(source, &locals, None)?;
+                    let Some(Applied::Map(key_ty, value_ty)) = Applied::of(ty, &self.applied) else {
+                        return Err(error("E0201", source.span, "pair iteration requires a map"));
+                    };
+                    if !matches!(key_ty, Type::String | Type::Bytes) {
+                        return Err(error("E0201", source.span, "pair iteration requires string or bytes keys"));
+                    }
+                    let mut inner = locals.clone();
+                    bind(&mut inner, key, key_ty)?;
+                    self.finite_loop(item, value_ty, body, &inner)?;
+                }
                 Statement::ForArray(n, source, body) => {
                     let ty = self.expr(source, &locals, None)?;
                     let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) else {
@@ -1904,7 +1916,10 @@ pub(super) fn module(
     let mut host_names: HashSet<_> = m.functions.iter().map(|f| f.name.text.as_str())
         .chain(m.constants.iter().map(|c| c.name.text.as_str())).collect();
     let mut checked_decoder_types = Vec::new();
-    for (name, ty) in &m.decoders {
+    for HostDecoder { name, ty, max_entries } in &m.decoders {
+        if max_entries.is_some() && !matches!(*ty, Type::Applied(id) if matches!(c.applied[id], Applied::Map(..))) {
+            return Err(error("E0240", name.span, "max_entries requires a dictionary decoder"));
+        }
         if !host_names.insert(&name.text) {
             return Err(error("E0202", name.span, "duplicate host export"));
         }

@@ -107,6 +107,8 @@ Use `concat(left, right)` to join two strings and `int_text(n)` to render an exa
 
 For a 20-character ASCII promo code, uppercase and filter before truncating. `truncate_bytes(ascii_alnum(ascii_upper(" sum-mer 25! ")), 20)` returns `"SUMMER25"`. [Executable string examples](../crates/pristine/tests/fixtures/strings.pr)
 
+Use `bytes` for opaque binary strings such as historical Luau dictionary keys. A Luau parameter of this type accepts any native string, including invalid UTF-8. `as_bytes(text)` preserves a UTF-8 string’s encoding, `bytes_len(value)` counts the original bytes, and `bytes_concat(a, b)` joins two byte sequences. The reference and Lune CLI use hex with a `0x` prefix for byte arguments and results. For example, appending `as_bytes("|0")` to `0xff00` produces `0xff007c30`. [Inventory migration with binary keys](../examples/legacy-inventory/README.md)
+
 ### Effects and authority
 
 An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.
@@ -220,7 +222,24 @@ pub fn stored() -> bool {
 
 `Map()` constructs an empty map using its expected type. `m.set(k, v)` inserts or replaces a value on a mutable place. In a failure context the place must be fresh. A map read with `m[k]` succeeds for every present key, including a key storing `None`. A missing key fails. Bind a map before an update to retain its old contents.
 
-Value map keys include `string`, `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. The Luau backend copies the nested tables along the updated key path and shares untouched branches.
+Value map keys include `string`, `bytes`, `int`, `u32`, `i32`, `bool`, payload-free enums, and tuples or records of key components. Tuple types and literals use parentheses and at least two comma-separated components. Projections start at zero (`k.0`, `k.1`). Lookup follows tuple order and record declaration order. Record and enum types retain their nominal identity. For composite keys the Luau backend copies the nested tables along the updated key path and shares untouched branches.
+
+Iterate a `Map<string,T>` or `Map<bytes,T>` with a key and value binding. The loop evaluates its source once and visits each entry in that snapshot, including entries storing `None`. Iteration order is unspecified. String keys retain their exact UTF-8 bytes, including embedded NUL. The `bytes` key type also accepts non-UTF-8 identifiers.
+
+```pristine
+record LegacyStack { asset: string, count: int }
+fn counts_by_asset(legacy: Map<string,LegacyStack>) -> Map<string,int> {
+    var counts: Map<string,int> = Map()
+    for (old_key, stack) in legacy {
+        let asset = stack.asset
+        let previous = counts[asset] ?? 0
+        counts.set(asset, previous + stack.count)
+    }
+    counts
+}
+```
+
+For incremental building, use a local map and bind the lookup key before updating it. Luau reuses the writable table across direct local writes. Publishing the map as a value freezes that snapshot. The next write copies its root once. The Rust evaluator updates a uniquely owned tree in place, with logarithmic insertion cost. Taking a snapshot on every iteration can therefore make either backend copy the growing map repeatedly.
 
 ### Numeric expressions
 
@@ -477,6 +496,8 @@ Supply a plain table with exactly the reviewed names. Each value may be a librar
 The adapter receives the supplied object as the first argument of each native operation. Its module factory has no access to that object at load time. Application code calls typed functions. A callback parameter can accept a zero-argument, nonyielding Pristine function returning `bool` or unit. The native operation must cover its effects and latent authority. The acquisition bridge can pair a borrowed opaque handle with an affine resource delivered through a oneshot. The adapter supplies the resource's release operation and receives a cancellation predicate valid across a yielding library call. The ProfileStore example passes that predicate into `StartSessionAsync` and disconnects its listener on release or external session loss. [Checked interface](../examples/profile-store-interop/src/lib.pr) · [Reviewed adapter](../examples/profile-store-interop/adapter.luau)
 
 The game owns library loading, version selection and the behavior of the supplied object. Pin the external package in the game's lockfile. Pristine checks the adapter interface and pins its implementation. `pristine guarantees` identifies this trust boundary. For UI migration, the game can supply a small table containing its existing reactive state and the library operations the adapter needs. [Linked Charm example](../crates/pristine/tests/fixtures/host_libraries/game.client.luau)
+
+A reviewed server adapter can also acquire host closures for one session. The ability example snapshots two numeric callbacks behind a sealed handle, revokes both when the lease closes, and detects attempted yields during synchronous reentry. [AbilityContext integration](../examples/ability-context/README.md)
 
 ### Source-owned tasks
 
@@ -775,7 +796,13 @@ Declare a public host decoder in the root module to import saved data or other o
 record DailyRewards { claimedCount: int, lastClaimDay: int }
 pub decoder decodeDaily: DailyRewards;
 pub decoder decodeNames: Array<string>;
+pub decoder decodeInventory: Map<string,int>;
+pub decoder decodeLegacyCounts: Map<bytes,int> max_entries 2000;
 pub fn count(d: DailyRewards) -> int { d.claimedCount }
 ```
 
-In Luau, `api.count(assert(api.decodeDaily({claimedCount=1, lastClaimDay=20000})))` returns `1`. Record decoding reads required fields by their source names and ignores extra fields. Arrays require exactly the integer keys from 1 through their length. Both accept ordinary tables without metatables. The decoder copies nested data before freezing it. Decoder schemas must be nonrecursive. Supported leaf types are booleans, UTF-8 strings, finite numbers, checked numeric refinements, measured numbers, and exact integers. Application rules such as a seven-day claim limit belong in Pristine, after decoding. [Reward example and rejection cases](../crates/pristine/tests/fixtures/decoders/daily.luau)
+In Luau, `api.count(assert(api.decodeDaily({claimedCount=1, lastClaimDay=20000})))` returns `1`. Record decoding reads required fields by their source names and ignores extra fields. Arrays require exactly the integer keys from 1 through their length. Records, arrays and dictionaries accept ordinary tables without metatables. The decoder copies nested data before freezing it. Decoder schemas must be nonrecursive. Supported leaf types are booleans, UTF-8 strings, byte strings, finite numbers, checked numeric refinements, measured numbers, and exact integers. Application rules such as a seven-day claim limit belong in Pristine, after decoding. [Reward example and rejection cases](../crates/pristine/tests/fixtures/decoders/daily.luau)
+
+Each dictionary accepts up to 2000 entries by default. A top-level map declaration can set its own inclusive limit with `max_entries N`, where `N` is an unsigned 32-bit decimal literal. Nested maps each use the default limit. The decoder checks the key set and count before copying values. A malformed key or value rejects the whole dictionary.
+
+Use `Map<string,T>` for UTF-8 keys and `Map<bytes,T>` for arbitrary Luau string keys, including legacy identifiers containing invalid UTF-8. Both preserve embedded NULs and compare keys by their exact bytes. For example, `api.decodeInventory({Pearl=3})` returns a frozen Pristine map that can be passed directly to a function expecting `Map<string,int>`.

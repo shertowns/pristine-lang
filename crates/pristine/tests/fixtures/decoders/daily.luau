@@ -32,4 +32,35 @@ for level = 0, 2 do
     raw.claimedCount = 6
     assert(api.count(nested[1]) == 8)
     assert(not pcall(api.count, raw))
+    local inventory = {["雪\0"] = 0, [""] = 3}
+    local snapshot = assert(api.decodeSmall(table.freeze(inventory)))
+    assert(table.isfrozen(snapshot) and api.quantity(snapshot, "雪\0") == 0 and api.quantity(snapshot, "") == 3)
+    local updated = api.restock(snapshot, "Pearl", 2)
+    assert(api.quantity(updated, "Pearl") == 2 and api.quantity(snapshot, "Pearl") == -1)
+    assert(api.decodeInventory(snapshot) == nil and api.decodeInventory(meta) == nil)
+    assert(api.decodeEmpty({}) and api.decodeEmpty({a=0}) == nil)
+    for _, bad in {{[1]=0}, {x=1, [false]=2}, {[string.char(255)]=1}, {a="1"}, {x=2^53}} do
+        assert(api.decodeInventory(bad) == nil)
+    end
+    local many = {}
+    for i = 1, 2000 do many[tostring(i)] = i end
+    assert(api.decodeSmall(many) == nil and api.quantity(assert(api.decodeInventory(many)), "2000") == 2000)
+    many.more = 0
+    assert(api.decodeInventory(many) == nil)
+    local legacy = {key=raw}
+    local data = assert(api.decodeLegacy(legacy))
+    legacy.key = nil
+    raw.claimedCount = 3
+    assert(api.count(data.key) == 6 and table.isfrozen(data.key))
+    assert(api.decodeLegacy({key={}}) == nil)
+    local tooManyFlags = {}
+    for key in many do tooManyFlags[key] = true end
+    assert(api.decodeFlags({tooManyFlags}) == nil)
+    local flags = assert(api.decodeFlags({{disabled=false}}))
+    assert(flags[1].disabled == false and table.isfrozen(flags[1]))
+    local key = string.char(0, 255)
+    local value = string.char(192, 128)
+    local bytes = assert(api.decodeBinary({[key]=value}))
+    assert(api.lookupBinary(bytes, key) == value and api.lookupBinary(bytes, "") == "")
+    assert(api.decodeBinary({[1]=value}) == nil and api.decodeBinary({[key]=false}) == nil)
 end

@@ -159,6 +159,34 @@ fn composite_maps_and_option_extraction() {
 
 #[test]
 #[ignore = "requires pinned Lune"]
+fn incremental_maps_copy_once_per_builder_and_export_frozen_roots() {
+    let m = compile(include_str!("fixtures/maps.pr")).unwrap();
+    let module = m.emit(EmitTarget::Module, None).unwrap();
+    let host = r#"
+local clones = 0
+local clone = table.clone
+local table = table.clone(table)
+table.clone = function(value)
+    clones += 1
+    return clone(value)
+end
+local api = (function()
+"#;
+    let checks = r#"
+end)()
+local before = clones
+local counts = api.aggregate_legacy()
+assert(clones - before <= 2, "building two local maps copied a growing root")
+assert(table.isfrozen(counts) and counts["1"] == 1111)
+local raw = string.char(255, 0, 128)
+local copy = api.copy_bytes(raw)
+assert(table.isfrozen(copy) and copy[raw] == 7)
+"#;
+    run_script(&format!("{host}{module}{checks}"));
+}
+
+#[test]
+#[ignore = "requires pinned Lune"]
 fn utf8_string_values_and_public_guards() {
     let m = compile(include_str!("fixtures/strings.pr")).unwrap();
     for level in 0..=2 {

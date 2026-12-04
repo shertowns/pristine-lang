@@ -58,3 +58,81 @@ test "integral key components and mutable input" {
     assert (m[(-1, 0xffffffff, Cell {hot: true, column: 7})] ?? true) == false
     assert (m[(-1, 0xffffffff, c)] ?? true) == true
 }
+
+fn retain(m: inout Map<string,int>) -> Map<string,int> { m }
+fn replace_key(m: inout Map<string,int>) -> string { m.set("x", 5) "x" }
+
+test "flat map iteration preserves byte-exact keys, nil entries and the source snapshot" {
+    var legacy: Map<string,Option<bool>> = Map()
+    legacy.set("", None)
+    legacy.set("雪\0", Some(false))
+    legacy.set("雪", Some(true))
+    var visited = 0
+    var live: Map<string,int> = Map()
+    for (key, value) in legacy {
+        visited = visited + 1
+        legacy.set("new", Some(true))
+        if key == "" { assert value == None } else {
+            assert value == Some(key == "雪")
+        }
+        live.set(key, 1)
+    }
+    assert visited == 3 && (live["雪\0"] ?? 0) == 1
+    let retained = retain(inout live)
+    live.set("", 2)
+    assert (retained[""] ?? 0) == 1
+    assert (reentrant_lookup[] ?? 0) == 3
+}
+
+fn reentrant_lookup() -> int uses fails {
+    var live: Map<string,int> = Map()
+    live.set("x", 3)
+    live[replace_key(inout live)]
+}
+
+pub fn aggregate_legacy() -> Map<string,int> {
+    var source: Map<string,int> = Map()
+    for i in range(0,2000) { source.set(int_text(i), 1) }
+    var totals: Map<string,int> = Map()
+    for (key,count) in source {
+        let group = truncate_bytes(key, 1)
+        let previous = totals[group] ?? 0
+        totals.set(group, previous + count)
+    }
+    totals
+}
+
+test "incremental aggregation at the legacy stack bound" {
+    let totals = aggregate_legacy()
+    var count = 0
+    for (group,n) in totals {
+        assert byte_len(group) == 1
+        count = count + n
+    }
+    assert count == 2000 && (totals["1"] ?? 0) == 1111
+}
+
+pub fn copy_bytes(key: bytes) -> Map<bytes,int> {
+    var input: Map<bytes,int> = Map()
+    input.set(key, 7)
+    var copy: Map<bytes,int> = Map()
+    for (k,v) in input { copy.set(k,v) }
+    copy
+}
+
+test "publishing a builder inside another map retains a nested snapshot" {
+    var inner: Map<string,int> = Map()
+    var outer: Map<string,Map<string,int>> = Map()
+    inner.set("pearl", 1)
+    outer.set("inventory", inner)
+    inner.set("pearl", 2)
+    assert (outer["inventory"]["pearl"] ?? 0) == 1
+    var visits = 0
+    for (key, inventory) in outer {
+        if key == "inventory" {
+            visits = visits + (inventory["pearl"] ?? 0)
+            break
+        } else { continue }
+    }
+    assert visits == 1
+}

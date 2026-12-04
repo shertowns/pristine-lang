@@ -30,6 +30,7 @@ pub enum Value {
     I32(i32),
     Bool(bool),
     String(String),
+    Bytes(Vec<u8>),
 }
 #[derive(Debug, Clone)]
 pub struct FunctionValue {
@@ -92,6 +93,11 @@ impl fmt::Display for Value {
             Self::I32(v) => v.fmt(f),
             Self::Bool(v) => v.fmt(f),
             Self::String(v) => v.fmt(f),
+            Self::Bytes(bytes) => {
+                f.write_str("0x")?;
+                for b in bytes { write!(f, "{b:02x}")?; }
+                Ok(())
+            }
             Self::Aggregate(v) => {
                 if v.name == "tuple" && matches!(v.ty, Type::Applied(_)) {
                     return write!(
@@ -180,6 +186,7 @@ impl Value {
                     .join(", ")
             ),
             Self::String(s) => strings::luau_literal(s),
+            Self::Bytes(b) => strings::luau_bytes_literal(b),
             Self::Number(n) => format!("{n:e}"),
             Self::Aggregate(v) => {
                 if let Type::Applied(id) = v.ty {
@@ -246,7 +253,7 @@ impl Value {
             Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Spatial(_) | Self::Engine(_)
             | Self::Callable(_)
             | Self::Unit
-            | Self::String(_)
+            | Self::String(_) | Self::Bytes(_)
             | Self::Array(_)
             | Self::Bool(_)
             | Self::Aggregate(_)
@@ -283,7 +290,7 @@ impl Value {
             (Self::Number(n), Type::Refined(bounds)) => bounds.contains(*n),
             (Self::Number(n), Type::Number | Type::Measured(_)) => n.is_finite(),
             (Self::String(uri), Type::Asset(kind)) => module.assets.valid(kind, uri),
-            (Self::String(_), Type::String)
+            (Self::String(_), Type::String) | (Self::Bytes(_), Type::Bytes)
             | (Self::Bool(_), Type::Bool)
             | (Self::I32(_), Type::I32)
             | (Self::U32(_), Type::U32) => true,
@@ -292,6 +299,13 @@ impl Value {
     }
 
     fn parse_typed(arg: &str, ty: Type) -> Option<Self> {
+        if ty == Type::Bytes {
+            let hex = arg.strip_prefix("0x")?;
+            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) || hex.len() % 2 != 0 { return None; }
+            let bytes = (0..hex.len()).step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i+2], 16).ok()).collect::<Option<_>>()?;
+            return Some(Self::Bytes(bytes));
+        }
         if ty == Type::String {
             if !arg.starts_with('"') {
                 return None;
@@ -445,6 +459,9 @@ impl Slot {
         current.clone()
     }
     fn write(&self, value: Value) {
+        self.update(|slot| *slot = value);
+    }
+    fn update(&self, apply: impl FnOnce(&mut Value)) {
         let mut root = self.root.borrow_mut();
         let mut current = &mut *root;
         for name in &self.fields {
@@ -458,7 +475,7 @@ impl Slot {
                 .unwrap()
                 .1;
         }
-        *current = value;
+        apply(current);
     }
 }
 impl Env {
@@ -751,9 +768,42 @@ impl Module {
             fields,
         }))
     }
-    async fn iteration(&self, n: &Name, item: Value, body: &Block, env: &Env) -> Eval<bool> {
+    // Keep map traversal state out of the recursive statement evaluator's stack frame.
+    fn iterate_map<'a>(
+        &'a self,
+        key: &'a Name,
+        item: &'a Name,
+        source: &'a Expr,
+        body: &'a Block,
+        env: &'a Env,
+    ) -> Evaluation<'a, ()> {
+        Box::pin(async move {
+            let Value::Map(map) = self.eval(source, env).await? else { unreachable!() };
+            for (path, value) in &map.entries {
+                let key_value = match path.as_slice() {
+                    [maps::Component::Text(text)] => Value::String(text.clone()),
+                    [maps::Component::Bytes(bytes)] => Value::Bytes(bytes.clone()),
+                    _ => unreachable!("checked flat map key"),
+                };
+                let bindings = [(key, key_value), (item, value.clone())];
+                if self.iteration(bindings, body, env).await? {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    async fn iteration<const N: usize>(
+        &self,
+        bindings: [(&Name, Value); N],
+        body: &Block,
+        env: &Env,
+    ) -> Eval<bool> {
         let mut inner = env.clone();
-        inner.insert(n.text.clone(), item);
+        for (name, value) in bindings {
+            inner.insert(name.text.clone(), value);
+        }
         match self.eval_block(body, inner).await {
             Ok(_) => Ok(false),
             Err(Exit::Loop(stop)) => Ok(stop),
@@ -857,6 +907,7 @@ impl Module {
                 Value::I32(n) => maps::Component::Integer((*n).into()),
                 Value::U32(n) => maps::Component::Integer((*n).into()),
                 Value::String(s) => maps::Component::Text(s.clone()),
+                Value::Bytes(b) => maps::Component::Bytes(b.clone()),
                 Value::Bool(b) => maps::Component::Bool(*b),
                 _ => unreachable!(),
             });
@@ -977,17 +1028,20 @@ impl Module {
                     }
                     env.drained.insert(n.text.clone(), values);
                 }
+                Statement::ForMap(key, item, source, body) => {
+                    self.iterate_map(key, item, source, body, env).await?;
+                }
                 Statement::ForArray(n, source, body) => {
                     let Value::Array(items) = self.eval(source, env).await? else { unreachable!() };
                     for item in items {
-                        if self.iteration(n, item, body, env).await? { break; }
+                        if self.iteration([(n, item)], body, env).await? { break; }
                     }
                 }
                 Statement::ForRange(n, first, end, body) => {
                     let Value::Int(first) = self.eval(first, env).await? else { unreachable!() };
                     let Value::Int(end) = self.eval(end, env).await? else { unreachable!() };
                     for i in first..end {
-                        if self.iteration(n, Value::Int(i), body, env).await? { break; }
+                        if self.iteration([(n, Value::Int(i))], body, env).await? { break; }
                     }
                 }
                 Statement::ForReceiver(n, src, body) => {
@@ -1045,12 +1099,10 @@ impl Module {
                 Statement::MapSet(place, key, value, paths) => {
                     let k = self.map_key(key, paths, env).await?;
                     let v = self.eval(value, env).await?;
-                    let slot = env.slot(place);
-                    let Value::Map(mut m) = slot.read() else {
-                        unreachable!()
-                    };
-                    Arc::make_mut(&mut m).entries.insert(k, v);
-                    slot.write(Value::Map(m));
+                    env.slot(place).update(|slot| {
+                        let Value::Map(map) = slot else { unreachable!() };
+                        Arc::make_mut(map).entries.insert(k, v);
+                    });
                 }
                 Statement::If(binding, c, a, b) => {
                     let (success, scope) = self.select(binding.as_ref(), c, env).await?;
@@ -1358,7 +1410,7 @@ impl Module {
                 Type::I32 => Value::I32(*n as i32),
                 Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
-                | Type::String | Type::Asset(_)
+                | Type::String | Type::Bytes | Type::Asset(_)
                 | Type::Param
                 | Type::Bool
                 | Type::Nominal(_)
@@ -1554,7 +1606,7 @@ impl Module {
                 Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
                 Value::SourceTask(_) | Value::Callable(_)
-                | Value::String(_)
+                | Value::String(_) | Value::Bytes(_)
                 | Value::Deque(_) | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)

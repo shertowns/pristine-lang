@@ -9,11 +9,17 @@ pub(super) enum Op {
     ByteLen,
     TruncateBytes,
     IntText,
+    AsBytes,
+    BytesConcat,
+    BytesLen,
 }
 
 impl Op {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "as_bytes" => Self::AsBytes,
+            "bytes_concat" => Self::BytesConcat,
+            "bytes_len" => Self::BytesLen,
             "concat" => Self::Concat,
             "ascii_upper" => Self::AsciiUpper,
             "ascii_alnum" => Self::AsciiAlnum,
@@ -25,8 +31,11 @@ impl Op {
     }
 
     pub fn signature(self) -> (&'static [Type], Type) {
-        use Type::{Int, String};
+        use Type::{Bytes, Int, String};
         match self {
+            Self::AsBytes => (&[String], Bytes),
+            Self::BytesConcat => (&[Bytes, Bytes], Bytes),
+            Self::BytesLen => (&[Bytes], Int),
             Self::Concat => (&[String, String], String),
             Self::AsciiUpper | Self::AsciiAlnum => (&[String], String),
             Self::ByteLen => (&[String], Int),
@@ -37,7 +46,9 @@ impl Op {
 
     pub fn apply(self, args: &[Value]) -> Value {
         match (self, args) {
-            (Self::Concat, [Value::String(a), Value::String(b)]) => Value::String(format!("{a}{b}")),
+            (Self::Concat, [Value::String(a), Value::String(b)]) => {
+                Value::String(format!("{a}{b}"))
+            }
             (Self::AsciiUpper, [Value::String(s)]) => Value::String(s.to_ascii_uppercase()),
             (Self::AsciiAlnum, [Value::String(s)]) => {
                 Value::String(s.chars().filter(char::is_ascii_alphanumeric).collect())
@@ -51,6 +62,11 @@ impl Op {
                 }
                 Value::String(s[..end].to_owned())
             }
+            (Self::AsBytes, [Value::String(s)]) => Value::Bytes(s.as_bytes().to_vec()),
+            (Self::BytesConcat, [Value::Bytes(a), Value::Bytes(b)]) => {
+                Value::Bytes([a.as_slice(), b.as_slice()].concat())
+            }
+            (Self::BytesLen, [Value::Bytes(b)]) => Value::Int(b.len() as i64),
             (Self::IntText, [Value::Int(i)]) => Value::String(i.to_string()),
             _ => unreachable!("checked string operation"),
         }
@@ -117,8 +133,16 @@ pub(super) fn literal(src: &str, start: usize) -> Result<(String, usize)> {
 
 // Fixed-width byte escapes also protect a zero byte followed by a digit.
 pub(super) fn luau_contents(text: &str) -> String {
+    escaped_bytes(text.as_bytes())
+}
+
+pub(super) fn luau_bytes_literal(bytes: &[u8]) -> String {
+    format!("\"{}\"", escaped_bytes(bytes))
+}
+
+fn escaped_bytes(bytes: &[u8]) -> String {
     let mut out = String::new();
-    for byte in text.bytes() {
+    for &byte in bytes {
         match byte {
             b' '..=b'~' if !matches!(byte, b'"' | b'\\') => out.push(char::from(byte)),
             _ => write!(out, "\\{byte:03}").unwrap(),
@@ -129,4 +153,10 @@ pub(super) fn luau_contents(text: &str) -> String {
 
 pub(super) fn luau_literal(text: &str) -> String {
     format!("\"{}\"", luau_contents(text))
+}
+
+pub(super) fn luau_hex_display(value: &str) -> String {
+    format!(
+        r#"("0x" .. (string.gsub({value}, ".", function(c: string): string return string.format("%02x", string.byte(c)) end)))"#
+    )
 }

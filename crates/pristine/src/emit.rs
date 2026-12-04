@@ -221,7 +221,7 @@ impl Emitter<'_> {
             Type::I32 => "i32",
             Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
-            | Type::Asset(_) | Type::String
+            | Type::Asset(_) | Type::String | Type::Bytes
             | Type::Param
             | Type::Bool
             | Type::Nominal(_)
@@ -290,6 +290,7 @@ impl Emitter<'_> {
             },
             Type::Nominal(id) => format!("type({v}) == 'table' and nominal_types[{v}] == {id}"),
             Type::Asset(k) => format!("valid{}({v})", k.name()),
+            Type::Bytes => format!("type({v}) == 'string'"),
             Type::String => format!("type({v}) == 'string' and utf8.len({v}) ~= nil"),
             Type::Bool => format!("type({v}) == 'boolean'"),
             Type::Refined(bounds) => format!(
@@ -503,6 +504,12 @@ impl Emitter<'_> {
                             .unwrap();
                     }
                 }
+                Statement::ForMap(key, item, source, body) => {
+                    let source = self.expr(source);
+                    writeln!(out, "{indent}for v_{}, stored in {source} do", key.text).unwrap();
+                    writeln!(out, "{indent}    local v_{} = if stored == present_none then nil else stored", item.text).unwrap();
+                    out.push_str(&self.iteration(body, indent));
+                }
                 Statement::ForArray(n, source, body) => {
                     let levels = self.array_levels(source.ty.unwrap());
                     self.copies.push(format!("{}byte {}: snapshot mutable native arrays before iteration",self.location,source.span.start));
@@ -619,9 +626,19 @@ impl Emitter<'_> {
                     .unwrap();
                 }
                 Statement::MapSet(place, key, value, paths) => {
+                    let root = self.raw(place);
+                    if place.fields.is_empty() && !self.inout.contains(&place.root.text)
+                        && matches!(key.ty, Some(Type::String | Type::Bytes))
+                    {
+                        let key = self.expr(key);
+                        let value = self.expr(value);
+                        let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
+                        writeln!(out, "{indent}do local key = {key}; local assigned = {value}; {store} end").unwrap();
+                        self.copies.push(format!("{}byte {} {}: map set clones a published root on first write", self.location, place.root.span.start, place.root.text));
+                        continue;
+                    }
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
                     let value = self.expr(value);
-                    let root = self.raw(place);
                     self.copies.push(format!(
                         "{}byte {} {}: map set clones the updated key path",
                         self.location, place.root.span.start, place.root.text
@@ -792,6 +809,9 @@ impl Emitter<'_> {
                     Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
                 )
             {
+                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
+                    return format!("(map_snapshot({raw}) :: {})", e.ty.unwrap().annotation(self.applied));
+                }
                 self.snapshots = true;
                 return format!(
                     "(snapshot({raw}) :: {})",
@@ -986,7 +1006,10 @@ impl Emitter<'_> {
                     return format!("v_{}", p.root.text);
                 }
                 let ty = e.ty.unwrap().annotation(self.applied);
-                let get = self.raw(p);
+                let mut get = self.raw(p);
+                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
+                    get = format!("map_snapshot({get})");
+                }
                 let set = self.store(p, "value");
                 self.copies.push(format!(
                     "{}byte {} {}: inout accessor (immediate write-back)",
@@ -1013,9 +1036,20 @@ impl Emitter<'_> {
                 format!("map_new(-{})", id + 1)
             }
             ExprKind::MapGet(base, key, paths) => {
+                // A plain local or literal key cannot write the base while evaluating the key.
+                // More complex expressions must capture the ordinary snapshot first.
+                let simple_key = match &key.kind {
+                    ExprKind::Name(k) => !self.inout.contains(&k.text),
+                    ExprKind::String(_) => true,
+                    _ => false,
+                };
+                let base = match &base.kind {
+                    ExprKind::Name(n) if simple_key && matches!(key.ty, Some(Type::String | Type::Bytes)) => self.root(n),
+                    _ => self.expr(base),
+                };
                 format!(
                     "(map_get({}, {}) :: {})",
-                    self.expr(base),
+                    base,
                     paths.luau(&self.expr(key), key.ty.unwrap()),
                     e.ty.unwrap().annotation(self.applied)
                 )
@@ -1184,10 +1218,11 @@ impl Emitter<'_> {
             }
             ExprKind::StringOp(op, args) => {
                 let helper = match op {
-                    strings::Op::Concat => {
+                    strings::Op::AsBytes => return self.expr(&args[0]),
+                    strings::Op::Concat | strings::Op::BytesConcat => {
                         return format!("({} .. {})", self.expr(&args[0]), self.expr(&args[1]));
                     }
-                    strings::Op::ByteLen => return format!("(#({}))", self.expr(&args[0])),
+                    strings::Op::ByteLen | strings::Op::BytesLen => return format!("(#({}))", self.expr(&args[0])),
                     // Parentheses discard gsub's second result, the number of replacements.
                     strings::Op::AsciiAlnum => {
                         return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
@@ -1344,6 +1379,7 @@ impl Module {
                 Type::Int | Type::I32 | Type::U32 => {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
+                Type::Bytes => strings::luau_hex_display(value),
                 Type::String | Type::Asset(_) => value.to_owned(),
                 Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
                 Type::Spatial(_) => "'<SpatialValue>'".into(),
@@ -2074,6 +2110,7 @@ impl Module {
                         out.push_str(&self.display_result(f.result));
                     }
                     Type::Param => unreachable!(),
+                    Type::Bytes => writeln!(out, "print({})", strings::luau_hex_display("result")).unwrap(),
                     Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
                     Type::Ui(_) | Type::Realm(_) => out.push_str("print('<realm value>')\n"),
                     Type::Spatial(_) => out.push_str("print('<SpatialValue>')\n"),

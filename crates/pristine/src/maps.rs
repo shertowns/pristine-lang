@@ -29,7 +29,7 @@ impl KeyPaths {
             if matches!(ty,Type::Nominal(id) if declarations.get(&id).is_some_and(|d|d.resource || d.opaque)) {return None;}
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
-                Type::Engine(HandleClass::Player) | Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bool => {
+                Type::Engine(HandleClass::Player) | Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bytes | Type::Bool => {
                     out.0.push((path.clone(), false));
                     vec![]
                 }
@@ -109,6 +109,7 @@ pub(super) enum Component {
     Integer(i64),
     Bool(bool),
     Text(String),
+    Bytes(Vec<u8>),
     Tag(String),
 }
 
@@ -127,6 +128,7 @@ impl Component {
             Self::Player(_) => unreachable!("engine keys cannot be emitted as literals"),
             Self::Integer(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
+            Self::Bytes(b) => strings::luau_bytes_literal(b),
             Self::Text(t) | Self::Tag(t) => strings::luau_literal(t),
         }
     }

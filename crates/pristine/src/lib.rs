@@ -94,6 +94,7 @@ pub enum Type {
     U32,
     Bool,
     String,
+    Bytes,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Applied {
@@ -161,7 +162,7 @@ impl Type {
             Self::Unit => "true",
             Self::Param => "P",
             Self::Int | Self::Number | Self::Refined(_) | Self::Measured(_) | Self::I32 | Self::U32 => "number",
-            Self::String => "string",
+            Self::String | Self::Bytes => "string",
             Self::Bool => "boolean",
             Self::Applied(id) => return format!("G_{id}"),
             Self::Nominal(id) => return format!("T_{id}"),
@@ -327,6 +328,7 @@ enum Statement {
     ForOwnerMap(Option<Name>, Name, Name, Block),
     FinishQueue(Name, Name, bool),
     ForArray(Name, Expr, Block),
+    ForMap(Name, Name, Expr, Block),
     ForRange(Name, Expr, Expr, Block),
     ForReceiver(Name, Name, Block),
     ForDrained(Name, Name, Block),
@@ -392,6 +394,14 @@ struct Test {
     name: Name,
     body: Block,
 }
+const DEFAULT_DECODER_MAP_ENTRIES: u32 = 2000;
+
+struct HostDecoder {
+    name: Name,
+    ty: Type,
+    max_entries: Option<u32>,
+}
+
 #[derive(Default)]
 pub struct Module {
     right_shifts: std::collections::BTreeMap<std::path::PathBuf, Vec<usize>>,
@@ -399,7 +409,7 @@ pub struct Module {
     serve_type_sources: std::collections::BTreeMap<usize, String>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     declaration_types: Vec<(Type, Span)>,
-    decoders: Vec<(Name, Type)>,
+    decoders: Vec<HostDecoder>,
     has_asset_types: bool,
     assets: contracts::Assets,
     serves: Vec<serve::Binding>,

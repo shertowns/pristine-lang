@@ -1,0 +1,48 @@
+opaque record Context {}
+opaque resource Lease { async close {} }
+native fn acquire(ticket: string, owner: OneshotSender<Lease>) -> Option<Context> uses reads, writes, yields;
+native fn active(ctx: Context) -> bool uses reads, writes in no_yield;
+native fn grantMovement(ctx: Context, distance: number, seconds: number) uses reads, writes in no_yield;
+native fn onOverdrive(ctx: Context, endsAt: number) uses reads, writes in no_yield;
+
+record Ability { ctx: Context, distance: atom<number>, endsAt: atom<number> }
+resource record Lifetime { owner: OneshotReceiver<Lease> }
+
+pub fn new_slot() -> atom<Option<Ability>> uses writes { atom(None) }
+
+pub fn open_session(ticket: string, slot: atom<Option<Ability>>) -> Lifetime uses reads, writes, yields {
+    let (tx, rx) = oneshot<Lease>()
+    let context = acquire(ticket, tx)
+    let ability = match context {
+        Some(ctx) => Some(Ability { ctx, distance: atom(0.0), endsAt: atom(0.0) }),
+        None => None,
+    }
+    slot.set(ability)
+    Lifetime { owner: rx }
+}
+
+pub fn current(slot: atom<Option<Ability>>) -> Option<Ability> uses reads { slot.get() }
+pub fn distance(a: Ability) -> number uses reads { a.distance.get() }
+
+pub fn ends_at(a: Ability) -> number uses reads { a.endsAt.get() }
+
+pub fn enable_overdrive(a: Ability, endsAt: number) uses reads, writes in no_yield {
+    if active(a.ctx) {
+        a.endsAt.set(endsAt)
+        onOverdrive(a.ctx, endsAt)
+    } else { () }
+}
+
+pub fn grant(a: Ability, distance: number, seconds: number) -> Option<number> uses reads, writes in no_yield {
+    if active(a.ctx) {
+        a.distance.set(distance)
+        grantMovement(a.ctx, distance, seconds)
+        if active(a.ctx) { Some(a.endsAt.get()) } else { None }
+    } else { None }
+}
+
+pub fn close_session(lifetime: Lifetime) uses writes, yields {
+    let Lifetime { owner } = lifetime
+    let held = owner.finish()
+    match held { Some(token) => close(token), None => () };
+}
