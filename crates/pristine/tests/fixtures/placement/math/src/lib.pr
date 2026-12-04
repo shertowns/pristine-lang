@@ -1,0 +1,13 @@
+pub fn answer() -> int { 41 }
+
+pub fn settings() -> Map<int, Option<bool>> {
+    var values: Map<int, Option<bool>> = Map()
+    values.set(7, None)
+    values
+}
+
+pub fn drain() uses yields {
+    let scope = TaskScope.new()
+    spawn(scope) { assert true }
+    join(scope)
+}

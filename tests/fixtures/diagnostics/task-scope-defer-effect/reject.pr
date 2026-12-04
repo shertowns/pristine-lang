@@ -1,0 +1,6 @@
+fn write() uses writes {}
+fn f() uses yields {
+    var owner = TaskScope.new()
+    spawn(owner) { defer { write() } }
+    join(owner)
+}

@@ -1,0 +1,4 @@
+pub fn finish(root: Folder) uses reads, writes, yields {
+    let child = Engine.waitForChild(root, "late", 1.0)
+    Engine.setName(root, "continued")
+}

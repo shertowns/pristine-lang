@@ -1,0 +1,6 @@
+fn observe() uses awaits {}
+fn f() uses yields, awaits {
+    let owner = TaskScope.new()
+    spawn(owner) { observe() }
+    join(owner)
+}

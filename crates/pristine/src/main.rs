@@ -10,6 +10,8 @@ const HELP: &str = "pristine resolve PROJECT [--offline]
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write
 pristine check FILE_OR_PROJECT [--json]
+pristine check PROJECT --rojo FILE.project.json
+pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx
 pristine verify FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
@@ -133,7 +135,7 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "run" | "check" | "verify" | "emit" | "test"
+        "run" | "check" | "verify" | "emit" | "test" | "build"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
@@ -143,6 +145,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut optimize = None;
     let mut copy_report = false;
     let mut output = None;
+    let mut rojo = None;
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -163,7 +166,12 @@ fn execute() -> std::result::Result<(), String> {
                 })
             }
             "--copy-report" if command == "emit" => copy_report = true,
-            "-o" | "--output" if command == "emit" && output.is_none() => {
+            "--rojo" if matches!(command.as_str(), "check" | "build") && rojo.is_none() => {
+                rojo = Some(PathBuf::from(args.next().ok_or("missing Rojo project")?));
+            }
+            "-o" | "--output"
+                if matches!(command.as_str(), "emit" | "build") && output.is_none() =>
+            {
                 output = Some(args.next().ok_or("missing output file")?)
             }
             _ if command == "run" && !arg.starts_with("--") => positionals.push(arg),
@@ -175,14 +183,23 @@ fn execute() -> std::result::Result<(), String> {
         return Err("--optimize requires emitted Luau (use --backend lune)".into());
     }
     let diag = |d| diagnostic(&path, d, json);
-    let m = compile_input(&path).map_err(|e| match e {
+    let input_error = |e| match e {
         InputError::Source(d) => diag(d),
         InputError::Verification(r) if json && command == "verify" => {
             serde_json::Value::Array(vec![verification_json(&path, *r)]).to_string()
         }
         InputError::Verification(r) => diag(r.diagnostic),
         InputError::Load(message) => message,
-    })?;
+    };
+    if command == "build" || rojo.is_some() {
+        let tree = rojo.ok_or("build requires --rojo FILE.project.json")?;
+        if command == "build" && output.is_none() {
+            return Err("build requires -o PLACE.rbxlx".into());
+        }
+        return pristine::placement::build(&path, &tree, output.as_deref().map(Path::new))
+            .map_err(input_error);
+    }
+    let m = compile_input(&path).map_err(input_error)?;
     match command.as_str() {
         "verify" => {
             let reports = m.verify_contracts();

@@ -7,6 +7,7 @@ export type Outcome<T> = { tag: "Done", value: T } | { tag: "Cancelled" } | { ta
 export type Completion<T> = { await: () -> Outcome<T> }
 export type Context = {
 	defer: (Step) -> (),
+	own: (Step) -> (),
 	-- register and its returned disconnect are synchronous host operations.
 	wait: ((Step) -> Step) -> (),
 	engine: <T>(() -> T, (T) -> ()) -> T,
@@ -16,7 +17,7 @@ export type Work<T> = { run: (Context) -> T, drop: Step }
 export type Admission<T> = { tag: "Ok", completion: Completion<T> } | { tag: "Err", work: Work<T> }
 export type Spawner = { submit: <T>(Work<T>) -> Admission<T> }
 export type TaskScope = {
-	spawn: <T>(Work<T>) -> Completion<T>,
+	spawn: <T>(Work<T>, string?) -> Completion<T>,
 	spawner: () -> Spawner,
 	close: Step,
 	join: Step,
@@ -62,7 +63,16 @@ local function cell<T>(enqueue: Enqueue): (() -> T, (T) -> ())
 	return read, publish
 end
 
-local active: {[thread]: Step} = {}
+type ActiveTask = {checkpoint: Step, ctx: Context}
+local active: {[thread]: ActiveTask} = {}
+
+-- A source call may enter a dependency with no lexical TaskContext. The
+-- running coroutine still belongs to the same realm's scheduler.
+local function engineCall<T>(call: () -> T, abandon: (T) -> ()): T
+	local current = active[coroutine.running()]
+	if current then return current.ctx.engine(call, abandon) end
+	return call()
+end
 
 local function newScope(enqueue: Enqueue): TaskScope
 	local sealed = false
@@ -76,7 +86,8 @@ local function newScope(enqueue: Enqueue): TaskScope
 		local stopping = false
 		local cleaning = false
 		local interrupt: Step? = nil
-		local cleanups: {Step} = {work.drop}
+		local cleanups: {Step} = {}
+		local resources: {Step} = {work.drop}
 		local function checkpoint()
 			if stopping and not cleaning then error(cancelled, 0) end
 		end
@@ -88,16 +99,18 @@ local function newScope(enqueue: Enqueue): TaskScope
 			checkpoint()
 			local owner = coroutine.running()
 			local pending = true
-			local registered = false
 			local disconnect: Step? = nil
+			local failure: any = nil
+			local function release(action: Step)
+				local ok, reason = xpcall(function() action(); return true end, capture)
+				if not ok then failure = reason end
+				enqueue(function() resumeThread(owner) end)
+			end
 			local function wake()
 				if not pending then return end
 				pending = false
 				interrupt = nil
-				if disconnect then disconnect() end
-				enqueue(function()
-					if registered then resumeThread(owner) end
-				end)
+				if disconnect then release(disconnect) end
 			end
 			if not cleaning then interrupt = wake end
 			local ok, subscription = xpcall(function() return register(wake) end, capture)
@@ -107,9 +120,10 @@ local function newScope(enqueue: Enqueue): TaskScope
 				error(subscription, 0)
 			end
 			disconnect = subscription
-			if not pending then assert(disconnect)() end -- synchronous notification during registration
-			registered = true
+			if not pending then release(subscription) end -- notified before registration returned
 			coroutine.yield()
+			-- Deliver host faults on the owner, including when cancellation woke it.
+			if failure then error(failure, 0) end
 			checkpoint()
 		end
 		local function engine<R>(call: () -> R, abandon: (R) -> ()): R
@@ -126,11 +140,12 @@ local function newScope(enqueue: Enqueue): TaskScope
 		local ctx: Context = {
 			wait = waitFor, engine = engine,
 			defer = function(action) table.insert(cleanups, action) end,
+			own = function(action) table.insert(resources, action) end,
 		}
 		table.insert(children, cancel)
 		local thread = coroutine.create(function()
 			local owner = coroutine.running()
-			active[owner] = checkpoint
+			active[owner] = {checkpoint = checkpoint, ctx = ctx}
 			local fault: Panic? = nil
 			local function record(report: Panic)
 				if fault then
@@ -154,8 +169,8 @@ local function newScope(enqueue: Enqueue): TaskScope
 			end, capture)
 			cleaning = true
 			if not ok and result ~= cancelled then record(result :: any) end
-			while #cleanups > 0 do
-				local action = assert(table.remove(cleanups))
+			while #cleanups > 0 or #resources > 0 do
+				local action = assert(table.remove(if #cleanups > 0 then cleanups else resources))
 				local success, failure = xpcall(function()
 					action()
 					return true
@@ -187,13 +202,13 @@ local function newScope(enqueue: Enqueue): TaskScope
 		end
 		if #children > 0 then drained() end
 		if first then error(first, 0) end
-		local checkpoint = active[coroutine.running()]
-		if checkpoint then checkpoint() end
+		local current = active[coroutine.running()]
+		if current then current.checkpoint() end
 	end
 	local spawner: Spawner = { submit = submit }
-	local function spawn<T>(work: Work<T>): Completion<T>
+	local function spawn<T>(work: Work<T>, rejection: string?): Completion<T>
 		local admitted = submit(work)
-		assert(admitted.tag == "Ok", "TaskScope sealed")
+		assert(admitted.tag == "Ok", rejection or "TaskScope sealed")
 		return admitted.completion
 	end
 	return {
@@ -202,4 +217,53 @@ local function newScope(enqueue: Enqueue): TaskScope
 	}
 end
 
-return { newScope = newScope }
+-- Generated code explicitly drains on normal paths. A panic or propagated
+-- exit before the drain transfers the obligation to this yielding handler.
+local function host(enqueue: Enqueue)
+	local function owned(body: (any) -> any, ctx: Context?): any
+		local scope = newScope(enqueue)
+		local consumed = false
+		local function drain(action: Step)
+			consumed = true
+			action()
+		end
+		local handle = {
+			spawn = scope.spawn,
+			close = function() drain(scope.close) end,
+			join = function() drain(scope.join) end,
+		}
+		if ctx then
+			ctx.own(function()
+				if not consumed then drain(scope.close) end
+			end)
+			return body(handle)
+		end
+		local ok, value = pcall(body, handle)
+		if not consumed then
+			local closed, fault = pcall(function() scope.close(); return true end)
+			if not closed then
+				if not ok and (reports[value] or type(value) == "string") then
+					local primary = capture(value)
+					table.insert(primary.attached, fault)
+					error(primary, 0)
+				else
+					error(fault, 0)
+				end
+			end
+		end
+		if not ok then error(value, 0) end
+		return value
+	end
+	return {owned = owned, engine = engineCall}
+end
+
+-- Executable targets surface the primary source cause at the process boundary.
+local function entry(body: Step)
+	local ok, reason = pcall(function() body(); return true end)
+	if not ok then
+		if type(reason) == "table" and reports[reason] then error(reason.cause, 0) end
+		error(reason, 0)
+	end
+end
+
+return { newScope = newScope, host = host, capture = capture, entry = entry }

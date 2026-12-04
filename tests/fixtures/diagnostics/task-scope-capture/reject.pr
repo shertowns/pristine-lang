@@ -1,0 +1,7 @@
+fn f() uses yields {
+    var owner = TaskScope.new()
+    spawn(owner) {
+        close(owner)
+    }
+    join(owner)
+}

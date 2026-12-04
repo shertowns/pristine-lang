@@ -1,5 +1,3 @@
-local nominal_types = setmetatable({} :: {[any]: number}, {__mode = "k"})
-
 local function seal<T>(id: number, value: T): T
     nominal_types[value] = id
     table.freeze(value :: any)

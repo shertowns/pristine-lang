@@ -1,13 +1,22 @@
+#[path = "check/callable.rs"]
+mod callables;
+#[path = "check/engine.rs"]
+mod handles;
 #[path = "check/generic.rs"]
 mod instantiation;
+mod task_scope;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Default)]
 struct Locals {
+    scopes: HashMap<String, tasks::ScopeState>,
+    task_defer: bool,
+    captured_places: HashSet<String>,
     loans: Vec<Place>,
     types: HashMap<String, Type>,
     nonzero: HashSet<String>,
+    instance_facts: handles::InstanceFacts,
     // Each mutable binding records the failure depth at its introduction.
     places: HashMap<String, usize>,
     failure_depth: usize,
@@ -62,6 +71,9 @@ impl Locals {
     fn guarded(&self, cond: &Expr, truth: bool) -> Self {
         let mut result = self.clone();
         result.record_guard(cond, truth);
+        if truth {
+            result.instance_facts.record(cond);
+        }
         result
     }
 
@@ -106,6 +118,7 @@ impl Locals {
 
 #[derive(Clone)]
 pub(super) struct Signature {
+    bound: Option<Type>,
     generic: bool,
     dense: bool,
     symbol: String,
@@ -116,15 +129,17 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    realm: packages::Realm,
+    bound: Option<Type>,
+    pending: Option<usize>,
+    prefix: String,
     dense: bool,
-    instances: Vec<(usize, Type, Span)>,
     applied: Vec<Applied>,
     enclosing_result: Option<Type>,
     propagates: bool,
     first_local_declaration: usize,
     declarations: HashMap<usize, Declaration>,
     functions: HashMap<String, Signature>,
-    calls: Vec<(usize, Span)>,
     context: EffectContract,
     authority: Effects,
 }
@@ -140,7 +155,9 @@ fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
     Ok(())
 }
 fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
-    if locals.types.insert(name.text.clone(), ty).is_some() {
+    if locals.scopes.contains_key(&name.text)
+        || locals.types.insert(name.text.clone(), ty).is_some()
+    {
         return Err(error(
             "E0202",
             name.span,
@@ -150,6 +167,88 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
     Ok(())
 }
 impl Checker {
+    fn check_function(&mut self, f: &mut Function) -> Result<()> {
+        self.bound = f.bound;
+        for t in f.params.iter().map(|p| p.1).chain([f.result]) {
+            if !generic::supported(t, &self.applied) {
+                return Err(error(
+                    "E0201",
+                    f.name.span,
+                    "unsupported open generic representation",
+                ));
+            }
+            f.dense |= generic::requires_dense(t, &self.applied);
+        }
+        let mut locals = Locals::default();
+        for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
+            bind(&mut locals, p, *ty)?;
+            if *inout {
+                locals.places.insert(p.text.clone(), 0);
+                locals.instance_facts.external_place(p);
+            }
+        }
+        self.context = EffectContract::default();
+        for pre in &mut f.requires {
+            matches_type(
+                self.expr(pre, &locals, Some(Type::Bool))?,
+                Type::Bool,
+                pre.span,
+            )?;
+        }
+        if !f.ensures.is_empty() {
+            let mut post = locals.clone();
+            if let Some((param, _)) = f.params.iter().find(|(p, _)| p.text == "result") {
+                return Err(error(
+                    "E0202",
+                    param.span,
+                    "'result' is reserved in postconditions",
+                ));
+            }
+            post.types.insert("result".into(), f.result);
+            for clause in &mut f.ensures {
+                matches_type(
+                    self.expr(clause, &post, Some(Type::Bool))?,
+                    Type::Bool,
+                    clause.span,
+                )?;
+            }
+        }
+        if f.effects.invocation.contains(&Effect::Fails) {
+            locals = locals.speculative();
+            // The caller has already checked that each loan is fresh in its failure context.
+            for depth in locals.places.values_mut() {
+                *depth = locals.failure_depth;
+            }
+        }
+        self.context = f.effects.clone();
+        self.enclosing_result = Some(f.result);
+        let result = self.block(&mut f.body, locals, Some(f.result))?;
+        let span = f.body.value.as_ref().map_or(f.body.span, |v| v.span);
+        if result.is_none() && f.result != Type::Unit {
+            return Err(error("E0203", span, "expected a block result"));
+        }
+        matches_type(result.unwrap_or(Type::Unit), f.result, span)?;
+        f.propagates = std::mem::take(&mut self.propagates);
+        self.enclosing_result = None;
+        f.dense |= std::mem::take(&mut self.dense);
+        Ok(())
+    }
+    fn ready_signature(&mut self, n: &Name) -> Result<Signature> {
+        let sig = self
+            .functions
+            .get(&n.text)
+            .ok_or_else(|| error("E0204", n.span, format!("unknown function '{}'", n.text)))?;
+        if let Some(index) = sig.local_index {
+            self.pending = Some(index);
+            return Err(error(
+                "E0206",
+                n.span,
+                "recursive calls require a termination measure and are unsupported",
+            ));
+        }
+        Ok(sig.clone())
+    }
+
     fn local_declaration(&self, id: usize) -> Option<&Declaration> {
         self.declarations
             .get(&id)
@@ -182,6 +281,9 @@ impl Checker {
     fn writable_place(&self, place: &Place, locals: &Locals) -> Result<Type> {
         locals.available(place, place.root.span)?;
         let mut ty = locals.writable(&place.root)?;
+        if matches!(ty, Type::Engine(_)) {
+            locals.instance_facts.invalidate(&place.root);
+        }
         for field in &place.fields {
             ty = self.field_type(ty, field, place.root.span)?;
         }
@@ -203,22 +305,86 @@ impl Checker {
             },
             Type::Applied(id) => Some(match self.applied[id] {
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
-                Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => return None,
+                Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
+                    return None
+                }
                 Applied::Result(t, e) => vec![variant("Ok", Some(t)), variant("Err", Some(e))],
             }),
             _ => None,
         }
     }
 
+    fn map_write(&mut self, expr: &mut Expr, locals: &Locals) -> Result<Option<Statement>> {
+        let ExprKind::Method(base, method, args) = &mut expr.kind else {
+            return Ok(None);
+        };
+        if method.text != "set"
+            || !self
+                .anchor(base, locals)
+                .is_some_and(|ty| matches!(Applied::of(ty, &self.applied), Some(Applied::Map(..))))
+        {
+            return Ok(None);
+        }
+        let place = Place::from_expr(base)
+            .ok_or_else(|| error("E0211", base.span, "set requires a mutable place"))?;
+        let [mut key, mut value] = std::mem::take(args)
+            .try_into()
+            .map_err(|_| error("E0205", method.span, "set requires a key and value"))?;
+        let ty = self.writable_place(&place, locals)?;
+        let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
+            unreachable!()
+        };
+        let paths = self.key_paths(k, key.span)?;
+        matches_type(self.expr(&mut key, locals, Some(k))?, k, key.span)?;
+        matches_type(self.expr(&mut value, locals, Some(v))?, v, value.span)?;
+        Ok(Some(Statement::MapSet(place, key, value, paths)))
+    }
     fn block(
         &mut self,
         b: &mut Block,
         mut locals: Locals,
         hint: Option<Type>,
     ) -> Result<Option<Type>> {
+        let can_defer = std::mem::take(&mut locals.task_defer);
+        let mut owned = Vec::new();
         for s in &mut b.statements {
+            if let Statement::Discard(e) = s {
+                if let Some(write) = self.map_write(e, &locals)? {
+                    *s = write;
+                    continue;
+                }
+            }
             let mutable = matches!(s, Statement::Var(..));
             match s {
+                Statement::OpenScope(n) => {
+                    self.charge(&tasks::scope_contract(), &locals, n.span)?;
+                    if locals.types.contains_key(&n.text) || locals.scopes.contains_key(&n.text) {
+                        return Err(error("E0202", n.span, "duplicate scope binding"));
+                    }
+                    locals
+                        .scopes
+                        .insert(n.text.clone(), tasks::ScopeState::Open);
+                    owned.push(n.clone());
+                }
+                Statement::Spawn(n, body) => {
+                    self.spawn(n, body, &locals)?;
+                }
+                Statement::Defer(span, body) => {
+                    self.defer(*span, body, &locals, can_defer)?;
+                }
+                Statement::Drain(n, _) => {
+                    tasks::require_open(&locals.scopes, n)?;
+                    if !owned.iter().any(|o| o.text == n.text) {
+                        return Err(error(
+                            "E0230",
+                            n.span,
+                            "drain TaskScope in its declaring block",
+                        ));
+                    }
+                    locals
+                        .scopes
+                        .insert(n.text.clone(), tasks::ScopeState::Closed);
+                }
                 Statement::Let(name, annot, e) | Statement::Var(name, annot, e) => {
                     let ty = self.expr(e, &locals, *annot)?;
                     if let Some(expected) = annot {
@@ -231,15 +397,7 @@ impl Checker {
                             .insert(name.text.clone(), locals.failure_depth);
                     }
                 }
-                Statement::MapSet(place, key, value, paths) => {
-                    let ty = self.writable_place(place, &locals)?;
-                    let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
-                        return Err(error("E0201", place.root.span, "set requires a map"));
-                    };
-                    *paths = self.key_paths(k, key.span)?;
-                    matches_type(self.expr(key, &locals, Some(k))?, k, key.span)?;
-                    matches_type(self.expr(value, &locals, Some(v))?, v, value.span)?;
-                }
+                Statement::MapSet(..) => unreachable!("map writes are lowered during checking"),
                 Statement::If(binding, c, a, b) => {
                     let (yes, no) = self.branch_scopes(binding.as_ref(), c, &locals)?;
                     self.block(a, yes, None)?;
@@ -257,10 +415,17 @@ impl Checker {
                 }
             }
         }
-        b.value
+        let value = b
+            .value
             .as_mut()
             .map(|e| self.expr(e, &locals, hint))
-            .transpose()
+            .transpose()?;
+        for n in owned {
+            if locals.scopes[&n.text] == tasks::ScopeState::Open {
+                return Err(error("E0230", n.span, "TaskScope must be closed or joined"));
+            }
+        }
+        Ok(value)
     }
     fn branch_scopes(
         &mut self,
@@ -287,7 +452,17 @@ impl Checker {
     // or an annotation. Already-typed bindings and calls keep their own type.
     fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         match &e.kind {
-            ExprKind::Instantiate(..) | ExprKind::Array(_) | ExprKind::Inout(_) => None,
+            ExprKind::Unit => Some(Type::Unit),
+            ExprKind::Engine(..)
+            | ExprKind::Invoke(..)
+            | ExprKind::Signal(..)
+            | ExprKind::FunctionValue(..)
+            | ExprKind::Rebind(..)
+            | ExprKind::Implement(..)
+            | ExprKind::Method(..)
+            | ExprKind::Instantiate(..)
+            | ExprKind::Array(_)
+            | ExprKind::Inout(_) => None,
             ExprKind::Try(v) => match Applied::of(self.anchor(v, locals)?, &self.applied)? {
                 Applied::Result(ok, _) => Some(ok),
                 _ => None,
@@ -365,6 +540,24 @@ impl Checker {
         })
     }
     fn expr(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>) -> Result<Type> {
+        match &e.kind {
+            ExprKind::Name(n) | ExprKind::Call(n, _) | ExprKind::Bracket(n, _)
+                if locals.captured_places.contains(&n.text) =>
+            {
+                return Err(error(
+                    "E0230",
+                    n.span,
+                    "task cannot capture a mutable place",
+                ));
+            }
+            _ => {}
+        }
+        if let ExprKind::Name(n) = &e.kind {
+            if locals.scopes.contains_key(&n.text) {
+                tasks::require_open(&locals.scopes, n)?;
+                return Err(error("E0230", n.span, "TaskScope cannot be copied"));
+            }
+        }
         if let ExprKind::Neg(a) = &e.kind {
             if let ExprKind::Int(n) = a.kind {
                 if hint != Some(Type::Number) {
@@ -443,7 +636,58 @@ impl Checker {
         } else {
             locals
         };
-        let ty = match &mut e.kind {
+        match &mut e.kind {
+            ExprKind::Name(n)
+                if !locals.types.contains_key(&n.text) && self.functions.contains_key(&n.text) =>
+            {
+                e.kind = ExprKind::FunctionValue(n.clone());
+            }
+            ExprKind::Call(n, args) if locals.types.contains_key(&n.text) && explicit.is_none() => {
+                let base = Expr {
+                    kind: ExprKind::Name(n.clone()),
+                    span: n.span,
+                    ty: None,
+                };
+                e.kind = ExprKind::Invoke(Box::new(base), std::mem::take(args));
+            }
+            _ => {}
+        }
+        if let Some(statement) = self.map_write(e, locals)? {
+            // A map update is a unit expression whose write-back uses the ordinary place machinery.
+            let value = Expr {
+                kind: ExprKind::Unit,
+                ty: Some(Type::Unit),
+                span: e.span,
+            };
+            e.kind = ExprKind::Block(Block {
+                statements: vec![statement],
+                value: Some(Box::new(value)),
+                span: e.span,
+            });
+            e.ty = Some(Type::Unit);
+            return Ok(Type::Unit);
+        }
+        let mut ty = match &mut e.kind {
+            ExprKind::Unit => Type::Unit,
+            ExprKind::Engine(op, args) => self.engine(*op, args, locals, e.span, false)?,
+            ExprKind::FunctionValue(n) => self.function_value(n, hint)?,
+            ExprKind::Invoke(base, args) => self.indirect(base, None, args, locals)?,
+            ExprKind::Method(base, method, args) => {
+                self.indirect(base, Some(method), args, locals)?
+            }
+            ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
+            ExprKind::Implement(ty, base) => {
+                let mut slot = Callable::of(*ty, &self.applied).unwrap();
+                slot.slot = None;
+                let expected = Applied::intern(&mut self.applied, Applied::Callable(slot));
+                matches_type(
+                    self.expr(base, locals, Some(expected))?,
+                    expected,
+                    base.span,
+                )?;
+                *ty
+            }
+            ExprKind::Rebind(_) => unreachable!(),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => {
                 let mut element = match hint.and_then(|t| Applied::of(t, &self.applied)) {
@@ -664,7 +908,15 @@ impl Checker {
                 self.field_type(t, n, base.span)?
             }
             ExprKind::Match(value, arms) => {
-                let t = self.expr(value, locals, None)?;
+                let t = if let ExprKind::Engine(engine::Operation::Clone, args) = &mut value.kind {
+                    handles::check_clone_arms(arms, value.span)?;
+                    let t =
+                        self.engine(engine::Operation::Clone, args, locals, value.span, true)?;
+                    value.ty = Some(t);
+                    t
+                } else {
+                    self.expr(value, locals, None)?
+                };
                 let vs = self
                     .variants(t, value.span)
                     .ok_or_else(|| error("E0201", value.span, "expected enum, Option or Result"))?;
@@ -713,7 +965,7 @@ impl Checker {
                 if locals.types.contains_key(&n.text) {
                     return Err(error("E0205", n.span, "scalar binding is not callable"));
                 }
-                let mut sig = self.functions.get(&n.text).cloned().ok_or_else(|| {
+                let sig = self.functions.get(&n.text).ok_or_else(|| {
                     error("E0204", n.span, format!("unknown function '{}'", n.text))
                 })?;
                 if bracket != sig.effects.invocation.contains(&Effect::Fails) {
@@ -727,15 +979,6 @@ impl Checker {
                         },
                     ));
                 }
-                if locals.failure_depth != 0 {
-                    sig.effects
-                        .check_speculation()
-                        .map_err(|why| error("E0222", n.span, why))?;
-                }
-                self.context
-                    .check_call(&sig.effects)
-                    .map_err(|why| error("E0222", n.span, why))?;
-                self.authority.extend(&sig.effects.authority);
                 if sig.params.len() != args.len() {
                     return Err(error(
                         "E0205",
@@ -747,9 +990,8 @@ impl Checker {
                         ),
                     ));
                 }
-                if let Some(index) = sig.local_index {
-                    self.calls.push((index, n.span));
-                }
+                let mut sig = self.ready_signature(n)?;
+                self.charge(&sig.effects, locals, n.span)?;
                 n.text.clone_from(&sig.symbol);
 
                 let mut scope = locals.clone();
@@ -840,6 +1082,20 @@ impl Checker {
                 "unsupported open generic representation",
             ));
         }
+        if let Some(want) = hint.filter(|want| *want != ty) {
+            if let (Some((actual_ty, actual)), Some(target)) =
+                (self.callable_type(ty), Callable::of(want, &self.applied))
+            {
+                actual.fits(&target, e.span)?;
+                let value = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
+                e.kind = ExprKind::Rebind(Box::new(Expr {
+                    kind: value,
+                    span: e.span,
+                    ty: Some(actual_ty),
+                }));
+                ty = want;
+            }
+        }
         e.ty = Some(ty);
         Ok(ty)
     }
@@ -847,6 +1103,7 @@ impl Checker {
 impl Signature {
     pub(super) fn imported(f: &Function) -> Self {
         Self {
+            bound: f.bound,
             generic: f.generic,
             dense: f.dense,
             inout: f.inout.clone(),
@@ -865,10 +1122,14 @@ pub(super) fn module(
     prefix: &str,
     linked: &[Declaration],
     capabilities: Option<&Effects>,
+    realm: packages::Realm,
 ) -> Result<()> {
     let mut c = Checker {
+        realm,
+        bound: None,
+        prefix: prefix.to_owned(),
+        pending: None,
         dense: false,
-        instances: Vec::new(),
         applied: std::mem::take(&mut m.applied),
         enclosing_result: None,
         propagates: false,
@@ -883,7 +1144,6 @@ pub(super) fn module(
             })
             .collect(),
         functions: imports,
-        calls: Vec::new(),
         context: EffectContract::default(),
         authority: Effects::new(),
     };
@@ -922,146 +1182,82 @@ pub(super) fn module(
             return Err(error("E0202", f.name.span, "duplicate function"));
         }
     }
-    let mut edges = Vec::new();
-    let mut instances = Vec::new();
-    for f in &mut m.functions {
-        for t in f.params.iter().map(|p| p.1).chain([f.result]) {
-            if !generic::supported(t, &c.applied) {
-                return Err(error(
-                    "E0201",
-                    f.name.span,
-                    "unsupported open generic representation",
-                ));
-            }
-            f.dense |= generic::requires_dense(t, &c.applied);
+    // Resolve a signature before using its latent authority, including when a
+    // forward-declared function is merely copied. References affect ordering
+    // and cycle detection. Only invocations and registration charge authority.
+    let mut active = vec![false; m.functions.len()];
+    let mut complete = vec![false; m.functions.len()];
+    for start in 0..m.functions.len() {
+        if complete[start] {
+            continue;
         }
-        f.name.text = format!("{prefix}{}", f.name.text);
-        let mut locals = Locals::default();
-        for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
-            bind(&mut locals, p, *ty)?;
-            if *inout {
-                locals.places.insert(p.text.clone(), 0);
-            }
-        }
-        c.context = EffectContract::default();
-        for pre in &mut f.requires {
-            matches_type(
-                c.expr(pre, &locals, Some(Type::Bool))?,
-                Type::Bool,
-                pre.span,
-            )?;
-        }
-        if !f.ensures.is_empty() {
-            let mut post = locals.clone();
-            if let Some((param, _)) = f.params.iter().find(|(p, _)| p.text == "result") {
-                return Err(error(
-                    "E0202",
-                    param.span,
-                    "'result' is reserved in postconditions",
-                ));
-            }
-            post.types.insert("result".into(), f.result);
-            for clause in &mut f.ensures {
-                matches_type(
-                    c.expr(clause, &post, Some(Type::Bool))?,
-                    Type::Bool,
-                    clause.span,
-                )?;
-            }
-        }
-        if f.effects.invocation.contains(&Effect::Fails) {
-            locals = locals.speculative();
-            // The caller has already checked that each loan is fresh in its failure context.
-            for depth in locals.places.values_mut() {
-                *depth = locals.failure_depth;
-            }
-        }
-        c.context = f.effects.clone();
-        c.enclosing_result = Some(f.result);
-        let ty = c.value_block(&mut f.body, locals, Some(f.result))?;
-        matches_type(ty, f.result, f.body.value.as_ref().unwrap().span)?;
-        f.propagates = std::mem::take(&mut c.propagates);
-        c.enclosing_result = None;
-        f.dense |= std::mem::take(&mut c.dense);
-        instances.push(std::mem::take(&mut c.instances));
-        edges.push(std::mem::take(&mut c.calls));
-        f.effects.authority.append(&mut c.authority);
-    }
-    // Postorder also gives the emitter lexically visible forward callees.
-    fn visit(
-        i: usize,
-        edges: &[Vec<(usize, Span)>],
-        state: &mut [u8],
-        order: &mut Vec<usize>,
-    ) -> Result<()> {
-        state[i] = 1;
-        for &(j, span) in &edges[i] {
-            match state[j] {
-                1 => {
-                    return Err(error(
-                        "E0206",
-                        span,
-                        "recursive calls require a termination measure and are unsupported",
-                    ))
+        let mut stack = vec![start];
+        active[start] = true;
+        while let Some(&i) = stack.last() {
+            let mut function = m.functions[i].clone();
+            c.context = EffectContract::default();
+            c.authority.clear();
+            c.propagates = false;
+            c.dense = false;
+            c.enclosing_result = None;
+            if let Err(diagnostic) = c.check_function(&mut function) {
+                if let Some(next) = c.pending.take() {
+                    if !active[next] {
+                        active[next] = true;
+                        stack.push(next);
+                        continue;
+                    }
                 }
-                0 => visit(j, edges, state, order)?,
-                _ => {}
+                return Err(diagnostic);
             }
-        }
-        state[i] = 2;
-        order.push(i);
-        Ok(())
-    }
-    let mut state = vec![0; edges.len()];
-    for i in 0..edges.len() {
-        if state[i] == 0 {
-            visit(i, &edges, &mut state, &mut m.order)?;
-        }
-    }
-    for &caller in &m.order {
-        for &(callee, _) in &edges[caller] {
-            let authority = m.functions[callee].effects.authority.clone();
-            m.functions[caller].effects.authority.extend(authority);
-        }
-        let function = &m.functions[caller];
-        check_capabilities(
-            &function.effects.authority,
-            capabilities,
-            function.name.span,
-        )?;
-
-        for &(callee, arg, span) in &instances[caller] {
-            if m.functions[callee].dense {
-                generic::element(arg, &c.applied, span)?;
-                m.functions[caller].dense |= arg == Type::Param;
+            if function.explicit_authority {
+                if let Some(missing) = c.authority.difference(&function.effects.authority).next() {
+                    return Err(error(
+                        "E0224",
+                        function.name.span,
+                        format!("declared authority omits '{missing}'"),
+                    ));
+                }
             }
+            function.effects.authority.append(&mut c.authority);
+            check_capabilities(
+                &function.effects.authority,
+                capabilities,
+                function.name.span,
+            )?;
+            let local = function.name.text.clone();
+            function.name.text = format!("{prefix}{local}");
+            c.functions.insert(local, Signature::imported(&function));
+            m.functions[i] = function;
+            m.order.push(i);
+            complete[i] = true;
+            active[i] = false;
+            stack.pop();
         }
     }
-    for sig in c.functions.values_mut() {
-        if let Some(i) = sig.local_index {
-            sig.dense = m.functions[i].dense;
-            sig.effects = m.functions[i].effects.clone();
-        }
-    }
+    c.bound = None;
     let mut names = HashSet::new();
     // Tests have ordinary serial entry points and no BindToClose handler.
     c.context.context = Context::Serial;
-    c.context.invocation = c
-        .functions
-        .values()
-        .flat_map(|s| s.effects.invocation.iter().copied())
+    c.context.invocation = Effect::ALL
+        .into_iter()
         .filter(|e| *e != Effect::Awaits)
         .collect();
     for t in &mut m.tests {
         if !names.insert(&t.name.text) {
             return Err(error("E0202", t.name.span, "duplicate test name"));
         }
-        if c.block(&mut t.body, Locals::default(), None)?.is_some() {
+        if c.block(&mut t.body, Locals::default(), None)?
+            .is_some_and(|ty| ty != Type::Unit)
+        {
             return Err(error(
                 "E0203",
                 t.body.value.as_ref().unwrap().span,
                 "a test must finish with a statement",
             ));
+        }
+        if let Some(unit) = t.body.value.take() {
+            t.body.statements.push(Statement::Discard(*unit));
         }
         check_capabilities(&c.authority, capabilities, t.name.span)?;
         c.authority.clear();

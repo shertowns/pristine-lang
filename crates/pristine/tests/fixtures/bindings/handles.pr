@@ -1,0 +1,21 @@
+pub fn lookup(root: Folder, child: string, seconds: number) -> Option<Instance> uses reads, yields {
+    Engine.waitForChild(root, child, seconds)
+}
+pub fn playing(handle: Instance) -> bool uses reads in no_yield {
+    if Engine.isAudioPlayer(handle) { Engine.isPlaying(handle) } else { false }
+}
+pub fn rename(handle: Instance, name: string) uses writes in no_yield {
+    Engine.setName(handle, name)
+}
+pub fn title(handle: Instance) -> string uses reads in no_yield {
+    Engine.name(handle)
+}
+pub fn class(handle: Instance) -> string uses reads in no_yield {
+    Engine.className(handle)
+}
+pub fn generalize(handle: AudioPlayer) -> Instance {
+    Engine.asInstance(handle)
+}
+pub fn cloneAndDispose(handle: Instance) -> bool uses reads, writes in no_yield {
+    match Engine.clone(handle) { Some(owner) => Engine.dispose(owner), None => false }
+}

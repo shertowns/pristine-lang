@@ -1,0 +1,392 @@
+//! Offline linker for a resolved Rojo place. Source markers identify slots,
+//! never their realm, location, ClassName, or execution context.
+use crate::packages::{self, Realm};
+use crate::project::{compile_graph, InputError};
+use crate::{strings::luau_literal, EmitTarget, Type};
+use roxmltree::{Document, Node};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+type Result<T> = std::result::Result<T, String>;
+type Element<'a> = Node<'a, 'a>;
+
+pub(crate) struct Part<'a> {
+    pub source: PathBuf,
+    pub root: bool,
+    realm: Realm,
+    name: &'a str,
+    requires: Vec<&'a str>,
+    declarations: Vec<Range<usize>>,
+}
+
+impl Part<'_> {
+    pub fn has_declaration(&self, id: Type) -> bool {
+        matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
+    }
+
+    pub fn write_prelude(&self, code: &mut String) {
+        if self.root {
+            code.push_str(include_str!("nominal_state.luau"));
+            code.push_str(include_str!("maps_state.luau"));
+            code.push_str(&crate::tasks::embedded_host("task.defer"));
+            code.push_str("local realm_runtime = (function()\n");
+            code.push_str(include_str!("realm.luau"));
+            code.push_str("\nend)()\n");
+            let bind = if self.realm == Realm::Server {
+                "function(handler) game:BindToClose(handler) end"
+            } else {
+                "nil"
+            };
+            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end)").unwrap();
+            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none}\n");
+            code.push_str("state.task_state = task_state\nstate.realm = realm\n");
+        } else {
+            code.push_str("return function(state: any)\n");
+            let name = luau_literal(self.name);
+            writeln!(
+                code,
+                "if state.loaded[{name}] then return end\nstate.loaded[{name}] = true"
+            )
+            .unwrap();
+        }
+        for target in &self.requires {
+            writeln!(code, "require({target})(state)").unwrap();
+        }
+    }
+}
+
+fn property<'a>(item: Element<'a>, key: &str) -> Option<Element<'a>> {
+    item.children()
+        .find(|c| c.has_tag_name("Properties"))?
+        .children()
+        .find(|p| p.attribute("name") == Some(key))
+}
+
+fn prop_text<'a>(item: Element<'a>, key: &str) -> Option<&'a str> {
+    property(item, key).and_then(|p| p.text())
+}
+
+fn class(item: Element<'_>) -> &str {
+    item.attribute("class").unwrap_or("")
+}
+
+struct Slot {
+    service: String,
+    path: String,
+    class: String,
+    context: String,
+    enabled: bool,
+    source: Range<usize>,
+    starter: bool,
+}
+
+impl Slot {
+    fn resolve(item: Element<'_>, source: Range<usize>) -> Result<Self> {
+        let chain: Vec<_> = item
+            .ancestors()
+            .filter(|n| n.has_tag_name("Item"))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let service = class(chain[0]);
+        if !matches!(
+            service,
+            "ServerScriptService"
+                | "ServerStorage"
+                | "ReplicatedStorage"
+                | "ReplicatedFirst"
+                | "StarterPlayer"
+                | "StarterGui"
+                | "StarterPack"
+        ) || chain.len() < 2
+        {
+            return Err(format!("unsupported script ancestry in {service}"));
+        }
+        if chain[0]
+            .parent()
+            .unwrap()
+            .children()
+            .filter(|n| n.has_tag_name("Item") && class(*n) == service)
+            .count()
+            != 1
+        {
+            return Err(format!("ambiguous service {service}"));
+        }
+        let mut path = format!("game:GetService({})", luau_literal(service));
+        for (index, node) in chain.iter().copied().enumerate() {
+            for (key, ty) in [
+                ("Name", "string"),
+                ("RunContext", "token"),
+                ("Enabled", "bool"),
+                ("Disabled", "bool"),
+                ("Sandboxed", "bool"),
+                ("DefinesCapabilities", "bool"),
+            ] {
+                if property(node, key).is_some_and(|p| !p.has_tag_name(ty) || p.text().is_none()) {
+                    return Err(format!("invalid {key} property at {path}"));
+                }
+            }
+            if ["Sandboxed", "DefinesCapabilities"]
+                .iter()
+                .any(|prop| prop_text(node, prop).is_some_and(|v| v != "false"))
+            {
+                return Err(format!("unsupported capability sandbox at {path}"));
+            }
+            if index == 0 {
+                continue;
+            }
+            let name = prop_text(node, "Name").ok_or("instance has no Name")?;
+            if node
+                .parent()
+                .unwrap()
+                .children()
+                .filter(|n| n.has_tag_name("Item") && prop_text(*n, "Name") == Some(name))
+                .count()
+                != 1
+            {
+                return Err(format!("ambiguous child {name:?} in {path}"));
+            }
+            write!(path, ":WaitForChild({})", luau_literal(name)).unwrap();
+            let player_container = service == "StarterPlayer"
+                && index == 1
+                && matches!(
+                    class(node),
+                    "StarterPlayerScripts" | "StarterCharacterScripts"
+                );
+            if index + 1 < chain.len() && class(node) != "Folder" && !player_container {
+                return Err(format!("unsupported script ancestry at {path}"));
+            }
+        }
+        let starter = matches!(service, "StarterGui" | "StarterPack")
+            || (service == "StarterPlayer"
+                && matches!(
+                    class(chain[1]),
+                    "StarterPlayerScripts" | "StarterCharacterScripts"
+                ));
+        Ok(Self {
+            class: class(item).into(),
+            context: prop_text(item, "RunContext").unwrap_or("0").into(),
+            enabled: prop_text(item, "Disabled").unwrap_or("false") == "false"
+                && prop_text(item, "Enabled").unwrap_or("true") == "true",
+            path,
+            source,
+            service: service.into(),
+            starter,
+        })
+    }
+
+    fn server_only(&self) -> bool {
+        matches!(
+            self.service.as_str(),
+            "ServerScriptService" | "ServerStorage"
+        )
+    }
+
+    fn require_from(&self, realm: Realm) -> Result<&str> {
+        if matches!(
+            self.service.as_str(),
+            "ReplicatedStorage" | "ReplicatedFirst"
+        ) || (realm == Realm::Server && self.server_only())
+        {
+            Ok(&self.path)
+        } else {
+            Err(format!(
+                "{realm:?} require target inaccessible at {}",
+                self.path
+            ))
+        }
+    }
+
+    fn bootstrap(&self, realm: Realm) -> Result<()> {
+        let runnable = match (realm, self.class.as_str(), self.context.as_str()) {
+            (Realm::Server, "Script", "0" | "1") => self.service == "ServerScriptService",
+            (Realm::Client, "LocalScript", "0") => {
+                self.service == "ReplicatedFirst" || self.starter
+            }
+            (Realm::Client, "Script", "2") => matches!(
+                self.service.as_str(),
+                "ReplicatedStorage" | "ReplicatedFirst"
+            ),
+            _ => false,
+        };
+        if runnable && self.enabled {
+            Ok(())
+        } else {
+            Err(format!(
+                "{realm:?} bootstrap cannot execute once at {} ({} RunContext {}, enabled {})",
+                self.path, self.class, self.context, self.enabled
+            ))
+        }
+    }
+}
+
+fn slots(document: &Document<'_>) -> Result<(BTreeMap<String, Slot>, Slot)> {
+    let mut modules = BTreeMap::new();
+    let mut bootstrap = None;
+    for node in document.descendants().filter(|n| n.has_tag_name("Item")) {
+        let Some(source) = property(node, "Source") else {
+            continue;
+        };
+        let marker = source.text().unwrap_or("").trim();
+        if marker == "-- pristine:bootstrap" {
+            if bootstrap
+                .replace(Slot::resolve(node, source.range())?)
+                .is_some()
+            {
+                return Err("multiple bootstrap slots".into());
+            }
+        } else if let Some(name) = marker.strip_prefix("-- pristine:module ") {
+            let slot = Slot::resolve(node, source.range())?;
+            if slot.class != "ModuleScript" {
+                return Err(format!("{name}: expected ModuleScript at {}", slot.path));
+            }
+            if modules.insert(name.to_owned(), slot).is_some() {
+                return Err(format!("multiple module slots for {name}"));
+            }
+        }
+    }
+    Ok((modules, bootstrap.ok_or("missing bootstrap slot")?))
+}
+
+fn reachable<'a>(graph: &'a packages::Resolution, dir: &'a Path, visited: &mut BTreeSet<&'a Path>) {
+    if visited.insert(dir) {
+        for dep in graph.packages[dir].dependencies.values() {
+            reachable(graph, dep, visited);
+        }
+    }
+}
+
+fn replace_source(xml: &mut String, range: Range<usize>, code: &str) {
+    // All emitted literal contents are Luau-escaped. XML character data must
+    // also escape '>' (including the CDATA terminator in authored strings).
+    let escaped = code
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    xml.replace_range(
+        range,
+        &format!("<string name=\"Source\">{escaped}</string>"),
+    );
+}
+
+/// Compile one running realm and link exactly the Rojo-built place that was
+/// checked. With no destination, perform the same link without publishing.
+pub fn build(
+    project: &Path,
+    rojo_project: &Path,
+    output: Option<&Path>,
+) -> std::result::Result<(), InputError> {
+    let err = InputError::Load;
+    let graph = packages::resolve(project, false).map_err(err)?;
+    let root = &graph.packages[&graph.root];
+    if !matches!(root.realm, Realm::Client | Realm::Server) {
+        return Err(err(format!(
+            "place build needs a client or server root, found {:?}",
+            root.realm
+        )));
+    }
+    let (module, ranges) = compile_graph(&graph)?;
+    if let Some(start) = module
+        .functions
+        .iter()
+        .find(|f| f.public && f.name.text == "start")
+    {
+        if !start.params.is_empty()
+            || start
+                .effects
+                .invocation
+                .contains(&packages::effects::Effect::Fails)
+            || start.generic
+        {
+            return Err(err(
+                "bootstrap start must be a non-failing, non-generic function with no arguments"
+                    .into(),
+            ));
+        }
+    }
+    let scratch = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
+    let place = scratch.path().join("resolved.rbxlx");
+    let result = Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
+        .arg("build")
+        .arg(rojo_project)
+        .arg("-o")
+        .arg(&place)
+        .output()
+        .map_err(|e| err(format!("run rojo build: {e}")))?;
+    if !result.status.success() {
+        return Err(err(format!(
+            "rojo build: {}",
+            String::from_utf8_lossy(&result.stderr)
+        )));
+    }
+    let mut xml = fs::read_to_string(place).map_err(|e| err(e.to_string()))?;
+    let document =
+        Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
+    let (slots, bootstrap) = slots(&document).map_err(err)?;
+    bootstrap.bootstrap(root.realm).map_err(err)?;
+    let mut replacements = Vec::new();
+    for package in graph.packages.values() {
+        let slot = slots
+            .get(&package.name)
+            .ok_or_else(|| err(format!("missing module slot for {}", package.name)))?;
+        if package.realm == Realm::Server && !slot.server_only() {
+            return Err(err(format!(
+                "server module {} exposed at {}",
+                package.name, slot.path
+            )));
+        }
+        let mut requires = Vec::new();
+        for dep in package.dependencies.values().collect::<BTreeSet<_>>() {
+            let name = &graph.packages[dep].name;
+            let dependency = slots
+                .get(name)
+                .ok_or_else(|| err(format!("missing module slot for {name}")))?;
+            requires.push(dependency.require_from(root.realm).map_err(err)?);
+        }
+        let mut deps = BTreeSet::new();
+        reachable(&graph, &package.directory, &mut deps);
+        let part = Part {
+            source: package.directory.join("src/lib.pr"),
+            name: &package.name,
+            root: package.directory == graph.root,
+            realm: root.realm,
+            requires,
+            declarations: deps.into_iter().map(|d| ranges[d].clone()).collect(),
+        };
+        let (source, _) = module
+            .emit_linked(EmitTarget::Module, None, Some(&part))
+            .map_err(InputError::Source)?;
+        replacements.push((slot.source.clone(), source));
+    }
+    if slots.len() != graph.packages.len() {
+        return Err(err("module slot for a package outside this graph".into()));
+    }
+    let target = slots[&root.name].require_from(root.realm).map_err(err)?;
+    replacements.push((bootstrap.source, format!("--!strict\nrequire({target})\n")));
+    replacements.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    for (range, code) in replacements {
+        replace_source(&mut xml, range, &code);
+    }
+    if let Some(path) = output {
+        if path.extension().is_none_or(|x| x != "rbxlx") {
+            return Err(err("place output must end in .rbxlx".into()));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
+        .map_err(|e| err(e.to_string()))?;
+        tmp.write_all(xml.as_bytes())
+            .map_err(|e| err(format!("{}: {e}", path.display())))?;
+        tmp.persist(path)
+            .map_err(|e| err(format!("{}: {e}", path.display())))?;
+    }
+    Ok(())
+}

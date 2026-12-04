@@ -1,0 +1,17 @@
+use provider::finish;
+
+pub fn direct(root: Folder) uses reads, writes, yields {
+    finish(root)
+}
+
+pub fn run(root: Folder) uses reads, writes, yields {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        defer { Engine.setName(root, "cleanup") }
+        finish(root)
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert true }
+    close(turn)
+    close(owner)
+}

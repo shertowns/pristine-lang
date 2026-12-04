@@ -13,20 +13,22 @@ pub enum Effect {
 }
 
 impl Effect {
+    pub const ALL: [Self; 11] = [
+        Self::Reads,
+        Self::Writes,
+        Self::Yields,
+        Self::Fails,
+        Self::Awaits,
+        Self::Io("analytics"),
+        Self::Io("datastore"),
+        Self::Io("http"),
+        Self::Io("messaging"),
+        Self::Io("marketplace"),
+        Self::Io("remotes"),
+    ];
+
     pub fn capability(name: &str) -> Option<Self> {
-        Some(match name {
-            "reads" => Self::Reads,
-            "writes" => Self::Writes,
-            "yields" => Self::Yields,
-            "fails" => Self::Fails,
-            "awaits" => Self::Awaits,
-            "datastore" => Self::Io("datastore"),
-            "http" => Self::Io("http"),
-            "messaging" => Self::Io("messaging"),
-            "marketplace" => Self::Io("marketplace"),
-            "remotes" => Self::Io("remotes"),
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|e| e.capability_name() == name)
     }
 
     pub fn capability_name(self) -> &'static str {
@@ -86,7 +88,7 @@ impl Context {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contract {
     pub invocation: Effects,
     pub context: Context,
@@ -94,6 +96,23 @@ pub struct Contract {
 }
 
 impl Contract {
+    /// The target is an upper bound on both invocation and latent authority.
+    pub fn fits(&self, target: &Self) -> Result<(), String> {
+        if let Some(e) = self.invocation.difference(&target.invocation).next() {
+            return Err(format!("callable bound omits invocation effect '{e}'"));
+        }
+        if let Some(e) = self.authority.difference(&target.authority).next() {
+            return Err(format!("callable bound omits authority '{e}'"));
+        }
+        if self.context < target.context {
+            return Err(format!(
+                "callable lacks {} context guarantee",
+                target.context.name()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn check_speculation(&self) -> Result<(), String> {
         if let Some(effect) = self.invocation.iter().find(|e| {
             matches!(

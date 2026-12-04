@@ -1,0 +1,17 @@
+use provider::emit;
+use provider::disconnect;
+use middle::forward;
+use middle::invoke;
+use middle::object;
+
+pub fn entry() -> int uses writes, io(datastore) {
+    let a = forward()()
+    let b = invoke(forward())
+    let c = object().install()
+    emit(42)
+    disconnect(a)
+    disconnect(b)
+    disconnect(c)
+    emit(0)
+    a + b + c
+}

@@ -1,0 +1,1 @@
+-- pristine:module math

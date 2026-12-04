@@ -62,7 +62,7 @@ A `string` is a sequence of Unicode scalar values encoded as UTF-8. Both backend
 
 Write literals in double quotes. Use `\"`, `\\`, `\n`, `\r`, `\t` and `\0` for a quote, backslash, newline, carriage return, tab and NUL. Other Unicode characters can appear directly. Pass a literal as one shell argument, for example `pristine run strings.pr echo '"雪\nline"'`. The CLI prints the decoded text followed by a newline. String terms in verified contracts currently yield `Unknown`.
 
-### Effects on named functions
+### Effects and authority
 
 An omitted `uses` clause declares pure invocation. A call to a function declared `uses reads, io(datastore)` requires both effects in the caller, including through generic instantiation and package imports. A handled bracket call consumes the callee's `fails` effect. Contracts are checked as pure expressions.
 
@@ -70,7 +70,17 @@ Use `in no_yield` or `in frame` after the effects to publish a stronger context 
 
 Set `capabilities = ["reads", "datastore"]` under `[crate]` to bound the authority of each function and inline test. Imported calls charge the callee's transitive authority. For example, a pure wrapper that handles a failable call still requires the manifest capability `fails` when invoked. Importing the wrapper alone incurs no charge. An omitted capability list permits `fails` for compatibility with existing projects. Standalone source files have no manifest bound.
 
-These declarations currently describe named source functions. An `io` annotation does not bind a native service. Callable values, event registration and trait dispatch remain Stage 2 work.
+A callable type can publish a wider authority bound. For example, `type Installer = fn() -> int uses writes authority(io(datastore));` allows invocation to write and requires the caller's crate to have both `writes` and `datastore`. Returning or copying the installer preserves its bound. Assignments may widen the bound. On a named function, an explicit `authority(...)` checks the computed summary against the published ceiling. Without that clause the compiler computes the authority summary from the body.
+
+```pristine
+fn invoke<F: Installer>(f: F) -> int uses writes { f() }
+trait Install { fn install() -> int uses writes authority(io(datastore)); }
+fn as_object(f: Installer) -> dyn Install { impl Install { install = f } }
+```
+
+A bounded generic call charges its static bound. `as_object(f).install()` dispatches through the checked method slot. This subset supports single-method trait objects backed by concrete by-value functions. Callable parameters at exported Luau entry points accept compiler-issued values with compatible signatures.
+
+A package-private `signal changed: fn(int) uses io(datastore) in no_yield;` declares a synchronous event. `changed.connect(handler)` writes the registration and returns an integer connection ID. The registering function incurs the handler's authority. `changed.emit(value)` calls the connected handlers in registration order and charges the declared callback bound. New handlers join the next emission. Synchronous recursive emission of an active signal raises `R0005`. Disconnecting an ID before its turn skips that handler. Under the current lifetime rule, a connection lasts until `changed.disconnect(id)` or until its module instance is discarded. IDs are local to the signal. The installer fixture models a DataStore-authorized callback with a deterministic assertion. A native DataStore adapter is a separate binding.
 
 ### Mutable records and inout
 
@@ -179,3 +189,45 @@ cargo test --locked -p pristine -- --ignored
 ```
 
 Install the pinned Lune runtime before running the full suite. The default tests run the numeric and seeded differential suites. The second command adds CLI, package and export tests, including 86 scalar programs on seven input pairs at each optimization level. For CLI tests on a machine without Lune, run `cargo test --locked -p pristine --test cli`. The [debit evaluation](../evaluation/debit/README.md) has a separate behavioral oracle.
+
+## Building a local Roblox place
+
+`pristine check PROJECT --rojo FILE.project.json` compiles the package graph, runs Rojo locally, and checks the physical link. `pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx` performs the same link and atomically publishes the resulting XML place. Both accept paths relative to the working directory. Install Rojo 7 on PATH or set `PRISTINE_ROJO` to its executable. The integration fixture uses Rojo 7.7 and the project's Lune runner.
+
+Set `[crate].realm` to `server`, `client`, `shared`, or `plugin`. Omission defaults to `shared`. Every dependency must be shared or match its importer's realm, including plugin dependencies. A place build takes one server or client root and its transitive dependencies.
+
+Use normal Rojo mapping to place a source file containing exactly `-- pristine:module PACKAGE_NAME` for each crate, and one containing exactly `-- pristine:bootstrap` for the startup script. An inline Rojo `$properties.Source` works too. Names refer to declared crate names. The linker replaces these markers in Rojo's resolved place. Each package gets a separate ModuleScript containing its checked functions, with direct dependency loads targeting the resolved service and child names. The bootstrap requires the root module. On first load the root installs the graph and calls its optional `pub fn start()` with no arguments. This entry currently accepts a non-generic, non-failing function and discards its result. The root creates one realm coordinator and shares the task runtime with every dependency.
+
+Trusted Luau adapters can require the generated root ModuleScript and read `module["$realm"]`. Its copyable `app` exposes `spawn(work)`, `detach(work)` and `own(dispose)`. Work follows the task ABI below. Rejection returns `{tag = "Err", work = work}` with the original captures. Pass a disposer closure to transfer a resource to the root. On the server, `realm.bindToClose(handler)` registers a yieldable callback and returns `{tag = "Ok"}`. Once shutdown begins, registration returns `{tag = "Err", handler = handler}`. The server bootstrap registers one native callback, waits for all handlers, closes the root, and reports task and cleanup failures. The client keeps its root for the realm lifetime and rejects shutdown registration. Pristine source still uses the optional root `start()` entry. Per-crate `init(app: AppScope)`, app submission and ownership, shutdown callbacks and completion awaits still require source lowering.
+
+The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The place artifact contains the linked sources. The Rojo source tree retains its markers. See the [custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json), [Rojo project format](https://rojo.space/docs/v7/project-format/), and [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations).
+
+### Source-owned tasks
+
+A function with an omitted return type returns unit. A local owner created by
+`let tasks = TaskScope.new()` or `var tasks = TaskScope.new()` requires
+`uses yields`. Submit work with `spawn(tasks) { ... }` and consume the owner
+with `join(tasks)` or `close(tasks)` in its declaring block. Join waits for
+completion. Close requests cancellation and waits for cleanup. An exceptional
+exit closes each still-owned scope before propagating. This slice supports
+discarded completions, immutable task captures and immediate task-body
+`defer { ... }` blocks. Task and cleanup calls use the enclosing function's
+effect allowance, with `awaits` excluded.
+
+A standalone generated Luau module containing scopes exports
+`module["$setTaskHost"](Tasks.host(enqueue))`. The caller installs the host
+before invoking a task-using export. Load the ABI in `crates/pristine/src/tasks.luau`
+once per scheduler and share the host across modules. The enqueue function
+must queue callbacks in FIFO order for a later turn, including callbacks
+queued from inside a task. Call task-using exports from a yieldable coroutine.
+Lune executable targets install a host with `@lune/task.defer`. A linked
+Roblox place initializes one host in its root ModuleScript using `task.defer`
+and passes it through the realm's module state.
+
+The Rust reference backend schedules child entry and drain resumptions on one
+FIFO queue across nested scopes and function calls. A nested block can submit
+to an enclosing owner. A close skips children that have yet to enter. A child
+already waiting at a join checks cancellation after the joined scope drains.
+Task defers run in reverse registration order before the task releases its
+still-open owners. Reference diagnostics expose the first panic after draining.
+Luau also retains attached cleanup panics and tracebacks.

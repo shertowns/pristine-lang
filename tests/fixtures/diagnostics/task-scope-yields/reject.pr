@@ -1,0 +1,4 @@
+fn f() {
+    var owner = TaskScope.new()
+    close(owner)
+}

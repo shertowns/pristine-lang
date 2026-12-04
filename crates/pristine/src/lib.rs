@@ -1,6 +1,12 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
 use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
 pub mod bindings;
+mod callable;
+use callable::{Callable, SignalOp};
+mod engine;
+mod engine_model;
+pub use engine::HandleClass;
+pub use engine_model::ModelInstance;
 mod check;
 mod emit;
 mod eval;
@@ -9,10 +15,11 @@ mod generic;
 mod maps;
 mod nominal;
 pub mod numeric;
-pub mod tasks;
 mod parse;
 mod strings;
+pub mod tasks;
 use nominal::*;
+pub mod placement;
 pub mod project;
 use project::SourceFile;
 use std::sync::Arc;
@@ -44,6 +51,8 @@ fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnost
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
+    Engine(HandleClass),
+    Unit,
     Param,
     Applied(usize),
     Nominal(usize),
@@ -56,6 +65,7 @@ pub enum Type {
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Applied {
+    Callable(Callable),
     Array(Type),
     Map(Type, Type),
     Tuple(Vec<Type>),
@@ -84,6 +94,8 @@ impl Applied {
 impl Type {
     fn luau(self) -> String {
         match self {
+            Self::Engine(_) => "EngineHandle",
+            Self::Unit => "true",
             Self::Param => "P",
             Self::Int | Self::Number | Self::I32 | Self::U32 => "number",
             Self::String => "string",
@@ -114,8 +126,16 @@ enum Op {
     And,
     Or,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum ExprKind {
+    Unit,
+    Engine(engine::Operation, Vec<Expr>),
+    FunctionValue(Name),
+    Rebind(Box<Expr>),
+    Invoke(Box<Expr>, Vec<Expr>),
+    Implement(Type, Box<Expr>),
+    Method(Box<Expr>, Name, Vec<Expr>),
+    Signal(Name, SignalOp, Type, Vec<Expr>),
     Array(Vec<Expr>),
     Instantiate(Name, Type, Span, Vec<Expr>),
     ExtractOption(Box<Expr>),
@@ -150,7 +170,7 @@ enum ExprKind {
     Bin(Op, Box<Expr>, Box<Expr>),
     If(Box<Expr>, Block, Block),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Expr {
     kind: ExprKind,
     span: Span,
@@ -185,8 +205,12 @@ impl Place {
         }
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Statement {
+    OpenScope(Name),
+    Spawn(Name, Block),
+    Drain(Name, bool), // true for close, false for join
+    Defer(Span, Block),
     MapSet(Place, Expr, Expr, maps::KeyPaths),
     Let(Name, Option<Type>, Expr),
     Var(Name, Option<Type>, Expr),
@@ -195,14 +219,16 @@ enum Statement {
     If(Option<Name>, Expr, Block, Block),
     Assert(Expr),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Block {
     statements: Vec<Statement>,
     value: Option<Box<Expr>>,
     span: Span,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Function {
+    explicit_authority: bool,
+    bound: Option<Type>,
     generic: bool,
     dense: bool,
     source: Option<Arc<SourceFile>>,
@@ -226,6 +252,9 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    has_engine: bool,
+    signal_handlers: std::cell::RefCell<std::collections::HashMap<String, callable::SignalState>>,
+    has_scopes: bool,
     map_keys: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     identity: Arc<()>,
@@ -246,7 +275,14 @@ pub fn compile(source: &str) -> Result<Module> {
             "imports require a project directory",
         ));
     }
-    check::module(&mut module, Default::default(), "", &[], None)?;
+    check::module(
+        &mut module,
+        Default::default(),
+        "",
+        &[],
+        None,
+        packages::Realm::Shared,
+    )?;
     Ok(module)
 }
 pub use emit::EmitTarget;

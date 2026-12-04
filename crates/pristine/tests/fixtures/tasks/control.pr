@@ -1,0 +1,164 @@
+fn verify(value: int) { assert value == 7 }
+
+pub fn joined(value: int) uses yields {
+    var tasks = TaskScope.new()
+    spawn(tasks) {
+        defer { verify(value) }
+        verify(value)
+    }
+    join(tasks)
+}
+
+pub fn cancelled() uses yields {
+    let tasks = TaskScope.new()
+    spawn(tasks) { assert false }
+    close(tasks)
+}
+
+pub fn unwound() uses yields {
+    let tasks = TaskScope.new()
+    spawn(tasks) { assert false }
+    assert 8 == 9
+    join(tasks)
+}
+
+pub fn cleanup_order() uses yields {
+    let tasks = TaskScope.new()
+    spawn(tasks) {
+        defer { assert 1 == 2 }
+        defer { assert 2 == 3 }
+    }
+    join(tasks)
+}
+
+// Closing a sibling scope yields a turn to the worker. Cancellation reaches
+// the worker while it is suspended inside its own join.
+pub fn cancel_during_join() uses yields {
+    let workers = TaskScope.new()
+    spawn(workers) {
+        defer { assert 10 == 11 }
+        let nested = TaskScope.new()
+        spawn(nested) { assert true }
+        join(nested)
+        assert 12 == 13
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert false }
+    close(turn)
+    close(workers)
+}
+
+// The peer is already queued when the first worker parks in its helper.
+fn park() uses yields {
+    let own = TaskScope.new()
+    spawn(own) { assert true }
+    join(own)
+    assert 20 == 21
+}
+
+pub fn peer_runs_before_resume() uses yields {
+    let owner = TaskScope.new()
+    if true { spawn(owner) { park() } } else {}
+    spawn(owner) { assert 22 == 23 }
+    join(owner)
+}
+
+record Count { n: int }
+fn add_after_join(x: inout Count) -> int uses yields {
+    let owner = TaskScope.new()
+    spawn(owner) { assert true }
+    join(owner)
+    x.n = x.n + 3
+    x.n
+}
+
+pub fn helper_value() -> int uses yields {
+    var count = Count { n: 4 }
+    let outer = TaskScope.new()
+    if true { spawn(outer) { assert true } } else {}
+    let value = 2 * add_after_join(inout count)
+    join(outer)
+    value + count.n
+}
+
+pub fn submission_from_branch() uses yields {
+    let owner = TaskScope.new()
+    if true { spawn(owner) { assert 30 == 31 } } else {}
+    join(owner)
+}
+
+pub fn propagated_unwind() -> Result<int, bool> uses yields {
+    let owner = TaskScope.new()
+    spawn(owner) { assert 32 == 33 }
+    let failed: Result<int, bool> = Err(false)
+    let value = try failed
+    join(owner)
+    Ok(value)
+}
+
+// Connection IDs make scheduling and post-panic cleanup observable.
+signal observed: fn() in no_yield;
+fn noop() in no_yield {}
+pub fn tick() -> int uses writes { observed.connect(noop) }
+
+pub fn drain_after_panic() uses writes, yields {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        defer { tick(); }
+        let nested = TaskScope.new()
+        spawn(nested) { tick(); }
+        join(nested)
+        assert 40 == 41
+    }
+    spawn(owner) { assert 42 == 43 }
+    spawn(owner) { tick(); }
+    join(owner)
+}
+
+pub fn sealed_submission() uses yields {
+    let owner = TaskScope.new()
+    spawn(owner) { assert 50 == 51 }
+    let turn = TaskScope.new()
+    spawn(turn) { assert true }
+    join(turn)
+    spawn(owner) { assert 52 == 53 }
+    join(owner)
+}
+
+pub fn unwind_started_worker() uses writes, yields {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        defer { tick(); }
+        let nested = TaskScope.new()
+        spawn(nested) { tick(); }
+        join(nested)
+        tick();
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert false }
+    close(turn)
+    assert 70 == 71
+    join(owner)
+}
+
+fn parked_edit(value: inout Count) uses yields {
+    value.n = 7
+    let inner = TaskScope.new()
+    spawn(inner) { assert true }
+    join(inner)
+    value.n = 9
+}
+
+pub fn cancelled_writeback() uses yields {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        var count = Count { n: 0 }
+        defer { assert count.n == 7 }
+        parked_edit(inout count)
+        assert 80 == 81
+    }
+    let turn = TaskScope.new()
+    spawn(turn) { assert false }
+    close(turn)
+    close(owner)
+}

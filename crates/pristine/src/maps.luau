@@ -1,8 +1,3 @@
--- A private identity distinct from every source value, including an empty array.
-local function present_none() end
-
-local map_sizes = setmetatable({} :: {[any]: number}, {__mode = "k"})
-
 local function map_new(id: number): any
     local root = seal(id, {})
     map_sizes[root] = 0

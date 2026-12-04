@@ -1,0 +1,16 @@
+{
+  "name": "Custom loader",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedFirst": {
+      "Loading UI": {
+        "$className": "Folder",
+        "Boot": { "$path": "slots/boot.client.luau" },
+        "App": { "$path": "slots/app.luau" }
+      }
+    },
+    "ReplicatedStorage": {
+      "Numbers": { "$path": "slots/math.luau" }
+    }
+  }
+}

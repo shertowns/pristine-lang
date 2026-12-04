@@ -1,0 +1,11 @@
+use provider::Installer;
+use provider::Install;
+use provider::make;
+pub fn forward() -> Installer {
+    let first = make()
+    var copy: Installer = first
+    copy = first
+    copy
+}
+pub fn invoke<F: Installer>(f: F) -> int uses writes { f() }
+pub fn object() -> dyn Install { impl Install { install = forward() } }

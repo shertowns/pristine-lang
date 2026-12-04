@@ -2,6 +2,7 @@ mod effects;
 mod nominal;
 #[path = "parse/generic.rs"]
 mod schemes;
+mod task_scope;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -92,6 +93,10 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
 }
 
 struct Parser<'a> {
+    signals: std::collections::HashMap<String, Type>,
+    has_engine: bool,
+    has_scopes: bool,
+    scope_names: Vec<String>,
     map_keys: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
@@ -168,6 +173,13 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
+        if self.take("fn") {
+            return self.callable_type(None);
+        }
+        if self.take("dyn") {
+            let name = self.name()?;
+            return self.trait_type(&name);
+        }
         if self.take("(") {
             let fields = self.list(")", |p| p.ty())?;
             if fields.len() < 2 {
@@ -215,6 +227,10 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             Ok(Applied::intern(&mut self.applied, shape))
+        } else if let Some(class) = HandleClass::named(self.peek().s) {
+            self.at += 1;
+            self.has_engine = true;
+            Ok(Type::Engine(class))
         } else if self.take("int") {
             Ok(Type::Int)
         } else if self.take("number") {
@@ -253,9 +269,24 @@ impl<'a> Parser<'a> {
                 .ok_or_else(|| error("E0204", n.span, "unknown type"))
         }
     }
+    fn statement_branches(a: &Block, b: &Block, followed: bool) -> bool {
+        let may_be_write = |block: &Block| {
+            block
+                .value
+                .as_ref()
+                .is_none_or(|e| matches!(&e.kind, ExprKind::Method(_, n, _) if n.text == "set"))
+        };
+        may_be_write(a) && may_be_write(b) && (followed || a.value.is_none() || b.value.is_none())
+    }
+    fn discard_tail(block: &mut Block) {
+        if let Some(value) = block.value.take() {
+            block.statements.push(Statement::Discard(*value));
+        }
+    }
     fn block(&mut self) -> Result<Block> {
         let start = self.peek().span.start;
         self.expect("{")?;
+        let inherited_scopes = self.scope_names.len();
         let mut statements = Vec::new();
         let mut value = None;
         while self.peek().s != "}" {
@@ -269,43 +300,66 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
+                if self.scope_constructor() {
+                    if ty.is_some() {
+                        return Err(self.expected("inferred TaskScope binding"));
+                    }
+                    self.has_scopes = true;
+                    self.scope_names.push(name.text.clone());
+                    self.at += 5;
+                    statements.push(Statement::OpenScope(name));
+                    self.take(";");
+                    continue;
+                }
                 let e = self.expr(0)?;
                 statements.push(if mutable {
                     Statement::Var(name, ty, e)
                 } else {
                     Statement::Let(name, ty, e)
                 });
+            } else if self.task_operation() {
+                statements.push(self.task_submission_or_drain()?);
+            } else if self.peek().s == "defer"
+                && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{")
+            {
+                let span = self.peek().span;
+                self.at += 1;
+                statements.push(Statement::Defer(span, self.block()?));
             } else if self.take("assert") {
                 statements.push(Statement::Assert(self.expr(0)?));
             } else {
                 let e = self.expr(0)?;
-                if matches!(&e.kind, ExprKind::Field(_, n) if n.text == "set") && self.take("(") {
-                    let ExprKind::Field(base, _) = e.kind else {
-                        unreachable!()
-                    };
-                    let place = Place::from_expr(&base)
-                        .ok_or_else(|| error("E0211", base.span, "set requires a mutable place"))?;
-                    let key = self.expr(0)?;
-                    self.expect(",")?;
-                    let value = self.expr(0)?;
-                    self.expect(")")?;
-                    statements.push(Statement::MapSet(place, key, value, Default::default()));
-                } else if self.take("=") {
+                if self.take("=") {
                     let place = Place::from_expr(&e)
                         .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
                     statements.push(Statement::Assign(place, self.expr(0)?));
                 } else if matches!(
                     e.kind,
-                    ExprKind::Call(..) | ExprKind::Instantiate(..) | ExprKind::Bracket(..)
+                    ExprKind::Engine(..)
+                        | ExprKind::Call(..)
+                        | ExprKind::Signal(..)
+                        | ExprKind::Invoke(..)
+                        | ExprKind::Method(..)
+                        | ExprKind::Instantiate(..)
+                        | ExprKind::Bracket(..)
                 ) && self.peek().s != "}"
                 {
                     statements.push(Statement::Discard(e));
                 } else {
+                    let statement_position = self.peek().s != "}";
                     match e.kind {
-                        ExprKind::If(c, a, b) if a.value.is_none() && b.value.is_none() => {
+                        ExprKind::If(c, mut a, mut b)
+                            if Self::statement_branches(&a, &b, statement_position) =>
+                        {
+                            Self::discard_tail(&mut a);
+                            Self::discard_tail(&mut b);
                             statements.push(Statement::If(None, *c, a, b))
                         }
-                        ExprKind::IfLet(n, c, a, b) if a.value.is_none() && b.value.is_none() => {
+                        ExprKind::IfLet(n, c, mut a, mut b)
+                            if Self::statement_branches(&a, &b, statement_position) =>
+                        {
+                            Self::discard_tail(&mut a);
+                            Self::discard_tail(&mut b);
                             statements.push(Statement::If(Some(n), *c, a, b))
                         }
                         _ => {
@@ -319,6 +373,7 @@ impl<'a> Parser<'a> {
         }
         let end = self.peek().span.end;
         self.expect("}")?;
+        self.scope_names.truncate(inherited_scopes);
         Ok(Block {
             statements,
             value,
@@ -430,9 +485,17 @@ impl<'a> Parser<'a> {
                     )
                 })?)
             }
+        } else if self.take("impl") {
+            self.implementation()?
         } else {
             let name = self.name()?;
-            if name.text == "Map" && self.take("(") {
+            if name.text == "Engine" && self.take(".") {
+                let member = self.name()?;
+                let op = engine::Operation::named(&member)?;
+                self.has_engine = true;
+                self.expect("(")?;
+                ExprKind::Engine(op, self.list(")", |p| p.expr(0))?)
+            } else if name.text == "Map" && self.take("(") {
                 self.expect(")")?;
                 ExprKind::EmptyMap
             } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {
@@ -464,9 +527,11 @@ impl<'a> Parser<'a> {
             },
             ty: None,
         };
-        while matches!(self.peek().s, "." | "[") {
+        while matches!(self.peek().s, "." | "[" | "(") {
             let start = left.span.start;
-            let kind = if self.take("[") {
+            let kind = if self.take("(") {
+                ExprKind::Invoke(Box::new(left), self.list(")", |p| p.expr(0))?)
+            } else if self.take("[") {
                 if self.take("]") {
                     ExprKind::ExtractOption(Box::new(left))
                 } else {
@@ -486,7 +551,32 @@ impl<'a> Parser<'a> {
                 } else {
                     self.name()?
                 };
-                ExprKind::Field(Box::new(left), field)
+                if self.take("(") {
+                    let args = self.list(")", |p| p.expr(0))?;
+                    if let ExprKind::Name(n) = &left.kind {
+                        if let Some(ty) = self.signals.get(&n.text) {
+                            let op = match field.text.as_str() {
+                                "connect" => SignalOp::Connect,
+                                "emit" => SignalOp::Emit,
+                                "disconnect" => SignalOp::Disconnect,
+                                _ => {
+                                    return Err(error(
+                                        "E0225",
+                                        field.span,
+                                        "unknown signal operation",
+                                    ))
+                                }
+                            };
+                            ExprKind::Signal(n.clone(), op, *ty, args)
+                        } else {
+                            ExprKind::Method(Box::new(left), field, args)
+                        }
+                    } else {
+                        ExprKind::Method(Box::new(left), field, args)
+                    }
+                } else {
+                    ExprKind::Field(Box::new(left), field)
+                }
             };
             left = Expr {
                 span: Span {
@@ -566,6 +656,10 @@ pub(super) fn module_at(
     }
     let mut declarations = Vec::new();
     let mut p = Parser {
+        signals: Default::default(),
+        has_engine: false,
+        has_scopes: false,
+        scope_names: Vec::new(),
         map_keys: vec![],
         aliases: Default::default(),
         declared_aliases: Default::default(),
@@ -619,6 +713,14 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if p.take("trait") {
+                p.trait_declaration(public)?;
+                continue;
+            }
+            if p.take("signal") {
+                p.signal_declaration(public)?;
+                continue;
+            }
             if p.take("type") {
                 p.alias(public)?;
                 continue;
@@ -629,7 +731,7 @@ pub(super) fn module_at(
             }
             p.expect("fn")?;
             let name = p.name()?;
-            let param = p.parameter()?;
+            let (param, bound) = p.function_parameter()?;
             p.dense = false;
             p.expect("(")?;
             let mut params = Vec::new();
@@ -646,9 +748,8 @@ pub(super) fn module_at(
                 }
             }
             p.expect(")")?;
-            p.expect("->")?;
-            let result = p.ty()?;
-            let effects = p.effect_contract()?;
+            let result = if p.take("->") { p.ty()? } else { Type::Unit };
+            let (effects, explicit_authority) = p.effect_contract(false)?;
             let mut requires = Vec::new();
             while p.take("requires") {
                 requires.push(p.expr(0)?);
@@ -662,6 +763,8 @@ pub(super) fn module_at(
                 p.types.remove(&param.text);
             }
             functions.push(Function {
+                explicit_authority,
+                bound,
                 generic: param.is_some(),
                 dense: p.dense,
                 requires,
@@ -681,6 +784,9 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            signal_handlers: Default::default(),
+            has_engine: p.has_engine,
+            has_scopes: p.has_scopes,
             applied: p.applied,
             map_keys: p.map_keys,
             aliases: p.declared_aliases,

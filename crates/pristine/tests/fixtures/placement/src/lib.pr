@@ -1,0 +1,11 @@
+use math::answer;
+use math::settings;
+use math::drain;
+
+pub fn start() -> int uses yields {
+    drain()
+    var values = settings()
+    assert if let stored = values[7] { stored == None } else { false }
+    values.set(8, Some(true))
+    answer() + 1
+}

@@ -1,0 +1,5 @@
+fn f() uses yields {
+    var owner = TaskScope.new()
+    let value = 2
+    close(owner)
+}

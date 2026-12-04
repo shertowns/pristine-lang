@@ -26,6 +26,7 @@ pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
         Some(Applied::Array(t) | Applied::Option(t)) => open(t, types),
         Some(Applied::Tuple(items)) => items.iter().any(|t| open(*t, types)),
         Some(Applied::Map(a, b) | Applied::Result(a, b)) => open(a, types) || open(b, types),
+        Some(Applied::Callable(c)) => c.params.iter().chain([&c.result]).any(|t| open(*t, types)),
         None => ty == Type::Param,
     }
 }
@@ -43,6 +44,13 @@ pub(super) fn substitute(
         return Ok(ty);
     };
     let shape = match shape {
+        Applied::Callable(mut callable) => {
+            for param in &mut callable.params {
+                *param = substitute(*param, arg, types, span)?;
+            }
+            callable.result = substitute(callable.result, arg, types, span)?;
+            Applied::Callable(callable)
+        }
         Applied::Array(t) => {
             let item = substitute(t, arg, types, span)?;
             element(item, types, span)?;

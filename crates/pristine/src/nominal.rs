@@ -12,7 +12,7 @@ pub(super) struct Declaration {
     pub name: Name,
     pub shape: Shape,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Arm {
     pub owner: Option<Type>,
     pub variant: Name,

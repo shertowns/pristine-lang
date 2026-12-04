@@ -33,6 +33,30 @@ To review a new deployment, update the upstream identity in the extractor, repro
 
 Raw members are internal to native implementations. A package name, an effect annotation, or a scalar Luau extern signature supplies no native authority. Using a datastore row requires a separately reviewed and pinned native store adapter. The catalog does not implement native dependency admission or expose raw calls as Pristine source functions.
 
+## Source handles
+
+Ordinary source accepts nominal `Instance`, `Folder` and `AudioPlayer` handles. A native host passes an object through the emitted module's `["$engineHandle"]` function. It returns an opaque handle for an eligible concrete class or nil. The handle registry is shared across linked packages within a realm. Native identities are checked on each property access and method dispatch. Unreviewed and protected traversal results produce `None`.
+
+```rust
+pub fn find(root: Folder, name: string) -> Option<Instance> uses reads, yields {
+    Engine.waitForChild(root, name, 1)
+}
+
+pub fn playing(h: Instance) -> bool uses reads in no_yield {
+    if Engine.isAudioPlayer(h) { Engine.isPlaying(h) } else { false }
+}
+
+pub fn copyAndDispose(h: Instance) -> bool uses reads, writes in no_yield {
+    match Engine.clone(h) { Some(owner) => Engine.dispose(owner), None => false }
+}
+```
+
+`Engine.name`, `Engine.setName` and `Engine.className` access reviewed properties. `Engine.asInstance` upcasts an ordinary handle. An AudioPlayer class check applies to the checked local value. Assignment and passing the place as an `inout` argument invalidate the check. Bind an incoming `inout` value to a local before narrowing it.
+
+In a generated place, a yielding binding consults the realm scheduler for the running coroutine, including calls through imported functions. During a task's `WaitForChild`, only the engine can resume the coroutine. A pending cancellation takes effect when the engine returns, before source execution continues. Standalone native modules participating in a managed scheduler receive its host through `["$setTaskHost"]`.
+
+A successful clone arm must consist of the disposal call. General ownership transfer would require an admitted destination owner or a reviewed parent operation. The reference interpreter uses an in-memory engine tree with immediate lookup and timeout outcomes. Run `cargo test --locked --offline -p pristine --test engine_source` for the source diagnostics, package capability checks, reference execution, strict Luau analysis and emitted mock-host execution.
+
 ## Validation scope
 
 The offline Lune suite calls mock Instances and a mock store through the generated catalog. It covers timeout and clone nils, successful handles, input arity, rejected writes, successful scalar reads and writes, retried transforms and cancellation. The Rust suite checks metadata integrity, unknown members, inheritance, contexts and protected receivers.

@@ -1,0 +1,6 @@
+fn f(value: int) uses yields {
+    var mutable_value = value
+    let owner = TaskScope.new()
+    spawn(owner) { assert mutable_value == 1 }
+    join(owner)
+}

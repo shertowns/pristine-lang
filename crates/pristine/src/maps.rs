@@ -2,7 +2,7 @@ use super::*;
 use std::collections::{BTreeMap, HashMap};
 
 /// Each path selects a scalar leaf of the statically checked key type.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct KeyPaths(Vec<(Vec<String>, bool)>);
 
 impl KeyPaths {

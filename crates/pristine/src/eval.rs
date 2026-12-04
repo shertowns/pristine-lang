@@ -1,8 +1,15 @@
+#[path = "eval/callable.rs"]
+mod callables;
+mod scheduler;
 use super::*;
+use scheduler::{Actions, Scope, Task};
 use std::collections::HashMap;
 use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    Engine(ModelInstance),
+    Callable(Arc<FunctionValue>),
+    Unit,
     Array(Vec<Value>),
     Map(Arc<maps::MapValue>),
     Aggregate(Arc<Aggregate>),
@@ -12,6 +19,17 @@ pub enum Value {
     I32(i32),
     Bool(bool),
     String(String),
+}
+#[derive(Debug, Clone)]
+pub struct FunctionValue {
+    module: Arc<()>,
+    symbol: String,
+    ty: Type,
+}
+impl PartialEq for FunctionValue {
+    fn eq(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.module, &rhs.module) && self.symbol == rhs.symbol && self.ty == rhs.ty
+    }
 }
 #[derive(Debug, Clone)]
 pub struct Aggregate {
@@ -32,6 +50,9 @@ impl PartialEq for Aggregate {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Engine(_) => f.write_str("<Instance>"),
+            Self::Unit => f.write_str("()"),
+            Self::Callable(_) => f.write_str("<function>"),
             Self::Map(v) => write!(f, "Map(len = {})", v.entries.len()),
             Self::Array(v) => write!(
                 f,
@@ -93,8 +114,24 @@ impl fmt::Display for Value {
     }
 }
 impl Value {
+    pub(super) fn contains_engine(&self) -> bool {
+        match self {
+            Self::Engine(_) => true,
+            Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
+            Self::Array(items) => items.iter().any(Self::contains_engine),
+            Self::Map(m) => m.entries.values().any(Self::contains_engine),
+            _ => false,
+        }
+    }
     pub(super) fn luau_literal(&self, types: &[Applied]) -> String {
         match self {
+            Self::Unit => "true".into(),
+            Self::Callable(v) => {
+                let Type::Applied(id) = v.ty else {
+                    unreachable!()
+                };
+                format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, v.symbol)
+            }
             Self::Map(v) => {
                 let Type::Applied(id) = v.ty else {
                     unreachable!()
@@ -181,7 +218,10 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::String(_)
+            Self::Engine(_)
+            | Self::Callable(_)
+            | Self::Unit
+            | Self::String(_)
             | Self::Array(_)
             | Self::Bool(_)
             | Self::Aggregate(_)
@@ -191,6 +231,14 @@ impl Value {
 
     fn valid(&self, ty: Type, module: &Module) -> bool {
         match (self, ty) {
+            (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
+            (Self::Unit, Type::Unit) => true,
+            (Self::Callable(v), _) => {
+                Arc::ptr_eq(&module.identity, &v.module)
+                    && Callable::of(v.ty, &module.applied)
+                        .zip(Callable::of(ty, &module.applied))
+                        .is_some_and(|(actual, target)| actual.compatible(&target).is_ok())
+            }
             (Self::Array(items), Type::Applied(id)) => {
                 matches!(module.applied[id],Applied::Array(t) if items.iter().all(|v|v.valid(t,module)))
             }
@@ -293,7 +341,12 @@ impl Value {
 }
 // Block scopes share existing places. New bindings remain local to the clone.
 #[derive(Clone, Default)]
-struct Env(HashMap<String, Slot>);
+struct Env {
+    slots: HashMap<String, Slot>,
+    task: Task,
+    scopes: HashMap<String, Scope>,
+    source: Option<Arc<SourceFile>>,
+}
 
 #[derive(Clone)]
 struct Slot {
@@ -336,14 +389,22 @@ impl Slot {
     }
 }
 impl Env {
+    fn callee(&self) -> Self {
+        Self {
+            task: self.task.clone(),
+            scopes: HashMap::new(),
+            slots: HashMap::new(),
+            source: None,
+        }
+    }
     fn slot(&self, place: &Place) -> Slot {
-        let mut slot = self.0[&place.root.text].clone();
+        let mut slot = self.slots[&place.root.text].clone();
         slot.fields
             .extend(place.fields.iter().map(|n| n.text.clone()));
         slot
     }
     fn insert(&mut self, name: String, value: Value) {
-        self.0.insert(name, Slot::new(value));
+        self.slots.insert(name, Slot::new(value));
     }
 }
 impl FromIterator<(String, Value)> for Env {
@@ -356,6 +417,7 @@ impl FromIterator<(String, Value)> for Env {
     }
 }
 enum Exit {
+    Cancelled,
     Failure(Diagnostic),
     Diagnostic(Diagnostic),
     Propagate(Value),
@@ -369,11 +431,13 @@ impl Exit {
     fn diagnostic(self) -> Diagnostic {
         match self {
             Self::Diagnostic(d) | Self::Failure(d) => d,
+            Self::Cancelled => unreachable!("cancellation outside a task"),
             Self::Propagate(_) => unreachable!("checked try outside function"),
         }
     }
 }
 type Eval<T> = std::result::Result<T, Exit>;
+type Evaluation<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Eval<T>> + 'a>>;
 
 impl Module {
     fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
@@ -385,7 +449,7 @@ impl Module {
             fields: payload.map(|v| ("0".into(), v)).into_iter().collect(),
         }))
     }
-    fn option_value(&self, ty: Type, payload: Option<Value>) -> Value {
+    pub(crate) fn option_value(&self, ty: Type, payload: Option<Value>) -> Value {
         self.variant_value(ty, if payload.is_some() { "Some" } else { "None" }, payload)
     }
     pub fn test_count(&self) -> usize {
@@ -393,11 +457,18 @@ impl Module {
     }
     pub fn run_tests(&self) -> Result<()> {
         for t in &self.tests {
-            self.eval_block(&t.body, Env::default()).map_err(|exit| {
-                let mut d = exit.diagnostic();
-                d.message = format!("test {:?}: {}", t.name.text, d.message);
-                d.at(&t.source)
-            })?;
+            let env = Env {
+                source: t.source.clone(),
+                ..Env::default()
+            };
+            env.task
+                .clone()
+                .run(self, self.eval_block(&t.body, env))
+                .map_err(|exit| {
+                    let mut d = exit.diagnostic();
+                    d.message = format!("test {:?}: {}", t.name.text, d.message);
+                    d.at(&t.source)
+                })?;
         }
         Ok(())
     }
@@ -493,22 +564,24 @@ impl Module {
         self.invoke(self.entry(name, args)?, args)
     }
     pub(super) fn invoke(&self, f: &Function, args: &[Value]) -> Result<Value> {
-        self.call(f, args).map_err(Exit::diagnostic)
-    }
-    fn call(&self, f: &Function, args: &[Value]) -> Eval<Value> {
-        let env = f
+        let env: Env = f
             .params
             .iter()
             .zip(args)
             .map(|((n, _), v)| (n.text.clone(), v.clone()))
             .collect();
-        self.call_env(f, env)
+        env.task
+            .clone()
+            .run(self, self.call_env(f, env))
+            .map_err(Exit::diagnostic)
     }
-    fn call_env(&self, f: &Function, env: Env) -> Eval<Value> {
+    async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
+        env.source.clone_from(&f.source);
         if f.checked_entry {
             for clause in &f.requires {
                 if self
                     .eval(clause, &env)
+                    .await
                     .map_err(|exit| exit.diagnostic().at(&f.source))?
                     != Value::Bool(true)
                 {
@@ -518,20 +591,21 @@ impl Module {
                 }
             }
         }
-        match self.eval_block(&f.body, env) {
-            Ok(value) => Ok(value.unwrap()),
+        match self.eval_block(&f.body, env).await {
+            Ok(value) => Ok(value.unwrap_or(Value::Unit)),
             Err(Exit::Propagate(payload)) => Ok(self.variant_value(f.result, "Err", Some(payload))),
             Err(Exit::Diagnostic(d)) => Err(d.at(&f.source).into()),
             Err(Exit::Failure(d)) => Err(Exit::Failure(d.at(&f.source))),
+            Err(Exit::Cancelled) => Err(Exit::Cancelled),
         }
     }
-    fn map_key(
+    async fn map_key(
         &self,
         expr: &Expr,
         paths: &maps::KeyPaths,
         env: &Env,
     ) -> Eval<Vec<maps::Component>> {
-        let key = self.eval(expr, env)?;
+        let key = self.eval(expr, env).await?;
         let mut components = Vec::new();
         for (fields, tag) in paths.leaves() {
             let mut value = &key;
@@ -557,16 +631,35 @@ impl Module {
         Ok(components)
     }
 
-    fn eval_block(&self, b: &Block, mut env: Env) -> Eval<Option<Value>> {
+    fn eval_block<'a>(&'a self, b: &'a Block, env: Env) -> Evaluation<'a, Option<Value>> {
+        Box::pin(scheduler::block(self, b, env))
+    }
+
+    async fn eval_statements<'a>(
+        &self,
+        b: &'a Block,
+        env: &mut Env,
+        actions: &mut Actions<'a>,
+    ) -> Eval<Option<Value>> {
         for stmt in &b.statements {
             match stmt {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
-                    let v = self.eval(e, &env)?;
+                    let v = self.eval(e, env).await?;
                     env.insert(n.text.clone(), v);
                 }
+                Statement::OpenScope(n) => {
+                    let scope = Scope::default();
+                    env.scopes.insert(n.text.clone(), scope.clone());
+                    actions.owners.push(scope);
+                }
+                Statement::Spawn(n, body) => env.scopes[&n.text].spawn(n, body, env)?,
+                Statement::Drain(n, cancel) => {
+                    env.scopes[&n.text].drain(&env.task, *cancel).await?
+                }
+                Statement::Defer(_, body) => actions.defers.push((body, env.clone())),
                 Statement::MapSet(place, key, value, paths) => {
-                    let k = self.map_key(key, paths, &env)?;
-                    let v = self.eval(value, &env)?;
+                    let k = self.map_key(key, paths, env).await?;
+                    let v = self.eval(value, env).await?;
                     let slot = env.slot(place);
                     let Value::Map(mut m) = slot.read() else {
                         unreachable!()
@@ -575,58 +668,97 @@ impl Module {
                     slot.write(Value::Map(m));
                 }
                 Statement::If(binding, c, a, b) => {
-                    let (success, scope) = self.select(binding.as_ref(), c, &env)?;
-                    self.eval_block(if success { a } else { b }, scope)?;
+                    let (success, scope) = self.select(binding.as_ref(), c, env).await?;
+                    self.eval_block(if success { a } else { b }, scope).await?;
                 }
                 Statement::Assign(n, e) => {
-                    let v = self.eval(e, &env)?;
+                    let v = self.eval(e, env).await?;
                     env.slot(n).write(v);
                 }
                 Statement::Discard(e) => {
-                    self.eval(e, &env)?;
+                    self.eval(e, env).await?;
                 }
                 Statement::Assert(e) => {
-                    if self.eval(e, &env)? == Value::Bool(false) {
+                    if self.eval(e, env).await? == Value::Bool(false) {
                         return Err(error("R0002", e.span, "assertion failed").into());
                     }
                 }
             }
         }
-        b.value.as_ref().map(|e| self.eval(e, &env)).transpose()
+        match &b.value {
+            Some(e) => Ok(Some(self.eval(e, env).await?)),
+            None => Ok(None),
+        }
     }
     pub(super) fn eval_clause(&self, e: &Expr, bindings: HashMap<String, Value>) -> Result<Value> {
-        self.eval(e, &bindings.into_iter().collect())
+        let env: Env = bindings.into_iter().collect();
+        env.task
+            .run(self, self.eval(e, &env))
             .map_err(Exit::diagnostic)
     }
 
-    fn select(&self, binding: Option<&Name>, c: &Expr, env: &Env) -> Eval<(bool, Env)> {
+    async fn select(&self, binding: Option<&Name>, c: &Expr, env: &Env) -> Eval<(bool, Env)> {
         let mut scope = env.clone();
         let yes = if let Some(n) = binding {
-            if let Some(v) = self.attempt(c, env)? {
+            if let Some(v) = self.attempt(c, env).await? {
                 scope.insert(n.text.clone(), v);
                 true
             } else {
                 false
             }
         } else {
-            self.eval(c, env)? == Value::Bool(true)
+            self.eval(c, env).await? == Value::Bool(true)
         };
         Ok((yes, scope))
     }
 
-    fn attempt(&self, e: &Expr, env: &Env) -> Eval<Option<Value>> {
-        match self.eval(e, env) {
+    async fn attempt(&self, e: &Expr, env: &Env) -> Eval<Option<Value>> {
+        match self.eval(e, env).await {
             Ok(v) => Ok(Some(v)),
             Err(Exit::Failure(_)) => Ok(None),
             Err(d) => Err(d),
         }
     }
 
-    fn eval(&self, e: &Expr, env: &Env) -> Eval<Value> {
+    fn eval<'a>(&'a self, e: &'a Expr, env: &'a Env) -> Evaluation<'a, Value> {
+        Box::pin(self.eval_expr(e, env))
+    }
+
+    async fn eval_args(&self, args: &[Expr], env: &Env) -> Eval<Vec<Value>> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, env).await?);
+        }
+        Ok(values)
+    }
+
+    async fn eval_expr(&self, e: &Expr, env: &Env) -> Eval<Value> {
         use Value::{Bool, Int};
         Ok(match &e.kind {
+            ExprKind::Unit => Value::Unit,
+            ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
+                module: self.identity.clone(),
+                symbol: n.text.clone(),
+                ty: e.ty.unwrap(),
+            })),
+            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+                let Value::Callable(mut target) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                Arc::make_mut(&mut target).ty = e.ty.unwrap();
+                Value::Callable(target)
+            }
+            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+                let target = self.eval(base, env).await?;
+                let values = self.eval_args(args, env).await?;
+                self.call_value(target, &values, env).await?
+            }
+            ExprKind::Signal(name, op, _, args) => {
+                let values = self.eval_args(args, env).await?;
+                self.signal(name, *op, values, env).await?
+            }
             ExprKind::ExtractOption(base) => {
-                let Value::Aggregate(v) = self.eval(base, env)? else {
+                let Value::Aggregate(v) = self.eval(base, env).await? else {
                     unreachable!()
                 };
                 v.fields
@@ -640,10 +772,10 @@ impl Module {
                 entries: Default::default(),
             })),
             ExprKind::MapGet(base, key, paths) => {
-                let Value::Map(m) = self.eval(base, env)? else {
+                let Value::Map(m) = self.eval(base, env).await? else {
                     unreachable!()
                 };
-                let k = self.map_key(key, paths, env)?;
+                let k = self.map_key(key, paths, env).await?;
                 m.entries.get(&k).cloned().ok_or_else(|| {
                     Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
                 })?
@@ -653,14 +785,19 @@ impl Module {
                 ty: e.ty.unwrap(),
                 name: "tuple".into(),
                 tag: None,
-                fields: items
-                    .iter()
+                fields: self
+                    .eval_args(items, env)
+                    .await?
+                    .into_iter()
                     .enumerate()
-                    .map(|(i, x)| Ok((i.to_string(), self.eval(x, env)?)))
-                    .collect::<Eval<_>>()?,
+                    .map(|(i, v)| (i.to_string(), v))
+                    .collect(),
             })),
             ExprKind::Variant(n, args) => {
-                let payload = args.first().map(|arg| self.eval(arg, env)).transpose()?;
+                let payload = match args.first() {
+                    Some(arg) => Some(self.eval(arg, env).await?),
+                    None => None,
+                };
                 if matches!(n.text.as_str(), "None" | "Some") {
                     self.option_value(e.ty.unwrap(), payload)
                 } else {
@@ -668,7 +805,7 @@ impl Module {
                 }
             }
             ExprKind::Try(arg) => {
-                let Value::Aggregate(v) = self.eval(arg, env)? else {
+                let Value::Aggregate(v) = self.eval(arg, env).await? else {
                     unreachable!()
                 };
                 let payload = v.fields[0].1.clone();
@@ -682,7 +819,13 @@ impl Module {
                 Type::Number => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
-                Type::String | Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => {
+                Type::Engine(_)
+                | Type::Unit
+                | Type::String
+                | Type::Param
+                | Type::Bool
+                | Type::Nominal(_)
+                | Type::Applied(_) => {
                     unreachable!()
                 }
             },
@@ -696,20 +839,17 @@ impl Module {
                 ty: *t,
                 tag: v.as_ref().map(|n| n.text.clone()),
                 fields: {
-                    let mut fields = args
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (n, e))| {
-                            Ok((
-                                n.as_ref()
-                                    .map(|n| n.text.clone())
-                                    .unwrap_or_else(|| i.to_string()),
-                                self.eval(e, env)?,
-                            ))
-                        })
-                        .collect::<Eval<Vec<_>>>()?;
+                    let mut fields = Vec::with_capacity(args.len());
+                    for (i, (name, expr)) in args.iter().enumerate() {
+                        fields.push((
+                            name.as_ref()
+                                .map(|n| n.text.clone())
+                                .unwrap_or_else(|| i.to_string()),
+                            self.eval(expr, env).await?,
+                        ));
+                    }
                     if let Some(b) = base {
-                        let Value::Aggregate(prior) = self.eval(b, env)? else {
+                        let Value::Aggregate(prior) = self.eval(b, env).await? else {
                             unreachable!()
                         };
                         for f in &prior.fields {
@@ -725,13 +865,13 @@ impl Module {
                 },
             })),
             ExprKind::Field(base, n) => {
-                let Value::Aggregate(v) = self.eval(base, env)? else {
+                let Value::Aggregate(v) = self.eval(base, env).await? else {
                     unreachable!()
                 };
                 v.fields.iter().find(|f| f.0 == n.text).unwrap().1.clone()
             }
             ExprKind::Match(value, arms) => {
-                let Value::Aggregate(v) = self.eval(value, env)? else {
+                let Value::Aggregate(v) = self.eval(value, env).await? else {
                     unreachable!()
                 };
                 let arm = arms
@@ -742,37 +882,35 @@ impl Module {
                 for (n, (_, val)) in arm.bindings.iter().zip(&v.fields) {
                     scope.insert(n.text.clone(), val.clone());
                 }
-                self.eval_block(&arm.body, scope)?.unwrap()
+                self.eval_block(&arm.body, scope).await?.unwrap()
             }
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
-            ExprKind::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|x| self.eval(x, env))
-                    .collect::<Eval<_>>()?,
-            ),
+            ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
             ExprKind::String(s) => Value::String(s.clone()),
             ExprKind::Bool(b) => Bool(*b),
-            ExprKind::Name(n) => env.0[&n.text].read(),
+            ExprKind::Name(n) => env.slots[&n.text].read(),
             ExprKind::Inout(_) => unreachable!("checked only as call arguments"),
-            ExprKind::Block(b) => self.eval_block(b, env.clone())?.unwrap(),
+            ExprKind::Block(b) => self.eval_block(b, env.clone()).await?.unwrap(),
             ExprKind::OptionBlock(body) => {
-                self.option_value(e.ty.unwrap(), self.attempt(body, env)?)
+                self.option_value(e.ty.unwrap(), self.attempt(body, env).await?)
             }
-            ExprKind::Default(a, b) => match self.attempt(a, env)? {
+            ExprKind::Default(a, b) => match self.attempt(a, env).await? {
                 Some(v) => v,
-                None => self.eval(b, env)?,
+                None => self.eval(b, env).await?,
             },
             ExprKind::IfLet(n, init, a, b) => {
-                let (yes, scope) = self.select(Some(n), init, env)?;
-                self.eval_block(if yes { a } else { b }, scope)?.unwrap()
+                let (yes, scope) = self.select(Some(n), init, env).await?;
+                self.eval_block(if yes { a } else { b }, scope)
+                    .await?
+                    .unwrap()
+            }
+            ExprKind::Engine(op, args) => {
+                let args = self.eval_args(args, env).await?;
+                self.model_operation(*op, &args, e.ty.unwrap(), e.span)?
             }
             ExprKind::Primitive(op, args) => {
-                let args = args
-                    .iter()
-                    .map(|arg| self.eval(arg, env))
-                    .collect::<Eval<Vec<_>>>()?;
+                let args = self.eval_args(args, env).await?;
                 Int(op.apply(&args).ok_or_else(|| {
                     Exit::Failure(error(failure::FAILED, e.span, "operation failed"))
                 })?)
@@ -783,47 +921,51 @@ impl Module {
                     .iter()
                     .find(|f| f.name.text == n.text)
                     .unwrap();
-                let mut frame = Env::default();
+                let mut frame = env.callee();
                 for ((param, _), arg) in f.params.iter().zip(args) {
                     let slot = if let ExprKind::Inout(place) = &arg.kind {
                         env.slot(place)
                     } else {
-                        Slot::new(self.eval(arg, env)?)
+                        Slot::new(self.eval(arg, env).await?)
                     };
-                    frame.0.insert(param.text.clone(), slot);
+                    frame.slots.insert(param.text.clone(), slot);
                 }
-                self.call_env(f, frame)?
+                self.call_env(f, frame).await?
             }
             ExprKind::If(c, a, b) => self
                 .eval_block(
-                    if self.eval(c, env)? == Bool(true) {
+                    if self.eval(c, env).await? == Bool(true) {
                         a
                     } else {
                         b
                     },
                     env.clone(),
-                )?
+                )
+                .await?
                 .unwrap(),
-            ExprKind::Neg(a) => match self.eval(a, env)? {
+            ExprKind::Neg(a) => match self.eval(a, env).await? {
                 Int(n) => Int(-n),
                 Value::Number(n) => Value::Number(-n),
                 Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
-                Value::String(_)
+                Value::Callable(_)
+                | Value::String(_)
                 | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
+                | Value::Engine(_)
+                | Value::Unit
                 | Value::Aggregate(_) => unreachable!(),
             },
-            ExprKind::Not(a) => Bool(self.eval(a, env)? == Bool(false)),
+            ExprKind::Not(a) => Bool(self.eval(a, env).await? == Bool(false)),
             ExprKind::Bin(op, a, b) => {
-                let x = self.eval(a, env)?;
+                let x = self.eval(a, env).await?;
                 if matches!(op, Op::And) && x == Bool(false)
                     || matches!(op, Op::Or) && x == Bool(true)
                 {
                     return Ok(x);
                 }
-                let y = self.eval(b, env)?;
+                let y = self.eval(b, env).await?;
                 match op {
                     Op::And | Op::Or => y,
                     Op::Eq => Bool(x == y),
@@ -856,9 +998,18 @@ mod mutation_tests {
                 .iter()
                 .find(|f| f.name.text == name)
                 .unwrap();
-            let frame = Env(HashMap::from([("n".into(), caller.clone())]));
+            let frame = Env {
+                slots: HashMap::from([("n".into(), caller.clone())]),
+                ..Env::default()
+            };
             assert_eq!(
-                module.call_env(f, frame).unwrap_err().diagnostic().code,
+                frame
+                    .task
+                    .clone()
+                    .run(&module, module.call_env(f, frame))
+                    .unwrap_err()
+                    .diagnostic()
+                    .code,
                 code
             );
             assert_eq!(caller.read(), Value::Int(value));

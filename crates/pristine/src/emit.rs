@@ -125,7 +125,13 @@ impl Emitter<'_> {
             Type::Number => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
-            Type::String | Type::Param | Type::Bool | Type::Nominal(_) | Type::Applied(_) => {
+            Type::Engine(_)
+            | Type::Unit
+            | Type::String
+            | Type::Param
+            | Type::Bool
+            | Type::Nominal(_)
+            | Type::Applied(_) => {
                 unreachable!()
             }
         };
@@ -148,10 +154,19 @@ impl Emitter<'_> {
         }
     }
 
+    fn checked_callable(&mut self, value: &Expr) -> String {
+        let Some(Type::Applied(id)) = value.ty else {
+            unreachable!()
+        };
+        format!("callable_body({}, -{})", self.expr(value), id + 1)
+    }
     fn guard(&mut self, ty: Type, v: &str) -> String {
         match ty {
+            Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
+            Type::Unit => format!("{v} == true"),
             Type::Param => "true".into(),
             Type::Applied(id) => match self.applied[id] {
+                Applied::Callable(_) => format!("callable_body({v}, -{}) ~= nil", id + 1),
                 Applied::Array(t) => format!(
                     "valid_array({v}, function(item: any): boolean return {} end)",
                     self.guard(t, "item")
@@ -195,7 +210,9 @@ impl Emitter<'_> {
             } else {
                 format!("v_{}", p.text)
             };
-            let condition = if *ty == Type::Param && f.dense {
+            let condition = if let Some(bound) = f.bound.filter(|_| *ty == Type::Param) {
+                self.guard(bound, &v)
+            } else if *ty == Type::Param && f.dense {
                 format!("{v} ~= nil")
             } else {
                 self.guard(*ty, &v)
@@ -230,9 +247,41 @@ impl Emitter<'_> {
     }
 
     fn block(&mut self, b: &Block, indent: &str) -> String {
+        self.scoped_block(b, indent, false)
+    }
+
+    fn scoped_block(&mut self, b: &Block, indent: &str, task_body: bool) -> String {
         let mut out = String::new();
+        let mut owners = 0;
         for s in &b.statements {
             match s {
+                Statement::OpenScope(n) => {
+                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    writeln!(
+                        out,
+                        "{indent}{prefix}task_state.owned(function(v_{}: any)",
+                        n.text
+                    )
+                    .unwrap();
+                    owners += 1;
+                }
+                Statement::Spawn(n, task) => {
+                    let body = self.scoped_block(task, &format!("{indent}    "), true);
+                    writeln!(out, "{indent}v_{}.spawn({{run = function(task_ctx: any)\n{body}{indent}end, drop = function() end}}, \"R0002: TaskScope sealed at {}byte {}\")", n.text, self.location, n.span.start).unwrap();
+                }
+                Statement::Drain(n, cancel) => {
+                    writeln!(
+                        out,
+                        "{indent}v_{}.{}()",
+                        n.text,
+                        if *cancel { "close" } else { "join" }
+                    )
+                    .unwrap();
+                }
+                Statement::Defer(_, cleanup) => {
+                    let body = self.block(cleanup, &format!("{indent}    "));
+                    writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
+                }
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let value = if matches!(s, Statement::Var(..)) {
                         self.mutable.insert(n.text.clone());
@@ -318,6 +367,10 @@ impl Emitter<'_> {
         if let Some(e) = &b.value {
             writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
         }
+        let context = if task_body { ", task_ctx" } else { "" };
+        for _ in 0..owners {
+            writeln!(out, "{indent}end{context})").unwrap();
+        }
         out
     }
     fn branch(&mut self, b: &Block) -> String {
@@ -362,6 +415,52 @@ impl Emitter<'_> {
             return raw;
         }
         match &e.kind {
+            ExprKind::Unit => "true".into(),
+            ExprKind::FunctionValue(n) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, n.text)
+            }
+            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!(
+                    "seal(-{}, {{invoke = {}}})",
+                    id + 1,
+                    self.checked_callable(base)
+                )
+            }
+            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+                let target = self.checked_callable(base);
+                let arguments = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "({target}({arguments}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Signal(name, op, _, args) => {
+                let name = &name.text;
+                match op {
+                    SignalOp::Connect => format!(
+                        "signal_connect('{name}', {})",
+                        self.checked_callable(&args[0])
+                    ),
+                    SignalOp::Disconnect => {
+                        format!("signal_disconnect('{name}', {})", self.expr(&args[0]))
+                    }
+                    SignalOp::Emit => {
+                        let mut values = vec![format!("'{name}'")];
+                        values.extend(args.iter().map(|a| self.expr(a)));
+                        format!("signal_emit({})", values.join(", "))
+                    }
+                }
+            }
             ExprKind::Inout(p) => {
                 if p.fields.is_empty() && self.inout.contains(&p.root.text) {
                     return format!("v_{}", p.root.text);
@@ -554,6 +653,14 @@ impl Emitter<'_> {
             ExprKind::String(s) => strings::luau_literal(s),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
+            ExprKind::Engine(op, args) => format!(
+                "engine.{}({})",
+                op.name(),
+                args.iter()
+                    .map(|arg| self.expr(arg))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             ExprKind::Call(n, args) => format!(
                 "functions.f_{}({})",
                 n.text,
@@ -629,12 +736,15 @@ impl Module {
                     format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
                 }
                 Type::String => value.to_owned(),
+                Type::Engine(_) => "'<Instance>'".into(),
+                Type::Unit => "'()'".into(),
                 Type::Bool | Type::Param => format!("tostring({value})"),
             }
         }
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
         for (i, shape) in self.applied.iter().enumerate() {
             let body = match *shape {
+                Applied::Callable(_) => "return '<function>'".into(),
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
@@ -720,6 +830,15 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, Vec<String>)> {
+        self.emit_linked(target, optimize, None)
+    }
+
+    pub(crate) fn emit_linked(
+        &self,
+        target: Target<'_>,
+        optimize: Option<u8>,
+        part: Option<&placement::Part<'_>>,
+    ) -> Result<(String, Vec<String>)> {
         let mut out = String::new();
         if let Some(level) = optimize {
             if level > 2 {
@@ -732,12 +851,62 @@ impl Module {
             writeln!(out, "--!optimize {level}").unwrap();
         }
         out.push_str("--!strict\n");
+        if let Some(part) = part {
+            part.write_prelude(&mut out);
+        }
+        if self.has_scopes || self.has_engine {
+            if part.is_some() {
+                out.push_str("local task_state = state.task_state\n");
+            } else if matches!(target, Target::Module) || !self.has_scopes {
+                // A standalone native module can receive the scheduler host after loading.
+                out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
+            } else {
+                out.push_str(&tasks::embedded_host("require('@lune/task').defer"));
+            }
+        }
+        if self.has_engine {
+            engine::emit_runtime(&mut out, part.is_some());
+        }
         let header_len = out.len();
         if !self.declarations.is_empty()
             || !self.applied.is_empty()
             || self.functions.iter().any(|f| f.generic)
         {
+            out.push_str(if part.is_some() {
+                "local nominal_types = state.nominal_types\n"
+            } else {
+                include_str!("nominal_state.luau")
+            });
             out.push_str(include_str!("nominal.luau"));
+            if self
+                .applied
+                .iter()
+                .any(|a| matches!(a, Applied::Callable(_)))
+            {
+                out.push_str("local callable_bounds: {[number]: {[number]: boolean}} = {}\n");
+                for (id, shape) in self.applied.iter().enumerate() {
+                    let Applied::Callable(target) = shape else {
+                        continue;
+                    };
+                    let allowed = self
+                        .applied
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, actual)| {
+                            let Applied::Callable(actual) = actual else {
+                                return None;
+                            };
+                            actual
+                                .compatible(target)
+                                .is_ok()
+                                .then(|| format!("[-{}] = true", i + 1))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    writeln!(out, "callable_bounds[-{}] = {{{allowed}}}", id + 1).unwrap();
+                }
+                out.push_str(include_str!("callable.luau"));
+            }
             if self.applied.iter().any(|t| matches!(t, Applied::Array(_))) {
                 out.push_str(include_str!("array.luau"));
             }
@@ -746,6 +915,15 @@ impl Module {
                     continue;
                 }
                 let body = match shape {
+                    Applied::Callable(c) => format!(
+                        "{{invoke: ({}) -> {}}}",
+                        c.params
+                            .iter()
+                            .map(|t| t.luau())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        c.result.luau()
+                    ),
                     Applied::Array(t) => format!("{{{}}}", t.luau()),
                     Applied::Map(..) => "{[any]: any}".into(),
                     Applied::Tuple(ts) => format!(
@@ -772,6 +950,10 @@ impl Module {
                 out.push_str(include_str!("try_result.luau"));
             }
             for d in &self.declarations {
+                if part.is_some_and(|part| !part.has_declaration(d.id)) {
+                    writeln!(out, "type {} = any", d.id.luau()).unwrap();
+                    continue;
+                }
                 let body = match &d.shape {
                     Shape::Record(fs) => format!(
                         "{{ {} }}",
@@ -806,10 +988,19 @@ impl Module {
         }
         let has_maps = self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
         if has_maps {
+            out.push_str(if part.is_some() {
+                "local present_none = state.present_none\nlocal map_sizes = state.map_sizes\n"
+            } else {
+                include_str!("maps_state.luau")
+            });
             out.push_str(include_str!("maps.luau"));
         }
         let mutation_offset = out.len();
-        out.push_str("local functions = {}\n");
+        out.push_str(if part.is_some() {
+            "local functions = state.functions\n"
+        } else {
+            "local functions = {}\n"
+        });
         let mut emitter = Emitter {
             applied: &self.applied,
             failure_runtime: has_maps,
@@ -817,6 +1008,9 @@ impl Module {
         };
         for &idx in &self.order {
             let f = &self.functions[idx];
+            if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
+                continue;
+            }
             if self.project {
                 emitter.set_source(f.source.as_deref());
             }
@@ -859,6 +1053,9 @@ impl Module {
                 }
             }
             let mut body = emitter.block(&f.body, "    ");
+            if f.result == Type::Unit && f.body.value.is_none() {
+                body.push_str("    return true\n");
+            }
             if f.propagates {
                 let Type::Applied(id) = f.result else {
                     unreachable!()
@@ -886,9 +1083,33 @@ impl Module {
             .unwrap();
         }
         emitter.inout.clear();
+        let task_entry = self.has_scopes && !matches!(target, Target::Module);
+        if task_entry {
+            out.push_str("task_runtime.entry(function()\n");
+        }
         match target {
+            Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
             Target::Module => {
+                if part.is_some()
+                    && self
+                        .functions
+                        .iter()
+                        .any(|f| f.public && f.name.text == "start")
+                {
+                    out.push_str("functions.f_start()\n");
+                }
                 out.push_str("return {\n");
+                if part.is_some() {
+                    out.push_str("    [\"$realm\"] = state.realm,\n");
+                }
+                if self.has_engine {
+                    out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");
+                }
+                if (self.has_scopes || self.has_engine) && part.is_none() {
+                    out.push_str(
+                        "    [\"$setTaskHost\"] = function(host: any) task_state = host end,\n",
+                    );
+                }
                 for f in &self.functions {
                     if f.public {
                         writeln!(
@@ -907,12 +1128,24 @@ impl Module {
                     if self.project {
                         emitter.set_source(t.source.as_deref());
                     }
-                    writeln!(out, "do\n{}end", emitter.block(&t.body, "    ")).unwrap();
+                    let code = emitter.block(&t.body, "    ");
+                    if t.body.value.is_some() {
+                        writeln!(out, "do local _ = (function()\n{code}end)() end").unwrap();
+                    } else {
+                        writeln!(out, "do\n{code}end").unwrap();
+                    }
                 }
             }
             Target::Call(name, args) => {
                 self.check_entry(name, args)?;
                 let f = self.functions.iter().find(|f| f.name.text == name).unwrap();
+                if args.iter().any(Value::contains_engine) {
+                    return Err(error(
+                        "E0302",
+                        f.name.span,
+                        "engine handles require a native module host",
+                    ));
+                }
                 let args = args
                     .iter()
                     .zip(&f.inout).zip(&f.params).map(|((v, io), (_, t))| {
@@ -950,9 +1183,14 @@ impl Module {
                     }
                     Type::Param => unreachable!(),
                     Type::String => out.push_str("print(result)\n"),
+                    Type::Engine(_) => out.push_str("print('<Instance>')\n"),
+                    Type::Unit => out.push_str("print('()')\n"),
                     Type::Bool => out.push_str("print(tostring(result))\n"),
                 }
             }
+        }
+        if task_entry {
+            out.push_str("end)\n");
         }
         if emitter.snapshots {
             out.insert_str(mutation_offset, include_str!("snapshot.luau"));

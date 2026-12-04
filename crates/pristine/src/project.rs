@@ -41,6 +41,7 @@ struct Build<'a> {
     graph: &'a packages::Resolution,
     exports: BTreeMap<PathBuf, Exports>,
     output: Module,
+    declaration_ranges: BTreeMap<PathBuf, std::ops::Range<usize>>,
 }
 
 impl Build<'_> {
@@ -118,6 +119,7 @@ impl Build<'_> {
             &prefix,
             &self.output.declarations,
             Some(&package.capabilities),
+            package.realm,
         )
         .map_err(located)?;
         let mut exports = HashMap::new();
@@ -139,9 +141,14 @@ impl Build<'_> {
         self.output
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
+        self.output.has_engine |= module.has_engine;
+        self.output.has_scopes |= module.has_scopes;
         self.output.functions.extend(module.functions);
         self.output.applied = module.applied;
+        let first = self.output.declarations.len();
         self.output.declarations.extend(module.declarations);
+        self.declaration_ranges
+            .insert(directory.to_owned(), first..self.output.declarations.len());
         self.output.tests.extend(module.tests);
         self.aliases.insert(directory.to_owned(), module.aliases);
         self.exports.insert(directory.to_owned(), exports);
@@ -164,8 +171,15 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
         return Ok(module);
     }
     let graph = packages::resolve(path, false).map_err(InputError::Load)?;
+    Ok(compile_graph(&graph)?.0)
+}
+
+pub(crate) fn compile_graph(
+    graph: &packages::Resolution,
+) -> BuildResult<(Module, BTreeMap<PathBuf, std::ops::Range<usize>>)> {
     let mut build = Build {
-        graph: &graph,
+        graph,
+        declaration_ranges: Default::default(),
         aliases: Default::default(),
         exports: BTreeMap::new(),
         output: Module {
@@ -174,5 +188,5 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
         },
     };
     build.package(&graph.root)?;
-    Ok(build.output)
+    Ok((build.output, build.declaration_ranges))
 }

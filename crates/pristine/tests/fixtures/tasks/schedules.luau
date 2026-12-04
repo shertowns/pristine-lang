@@ -158,17 +158,95 @@ local outcome = admitted.completion.await()
 assert(outcome.tag == "Done" and outcome.value == "lease")
 assert(owner.await().tag == "Cancelled")
 
--- A binding that panics after synchronous notification leaves no live waiter.
-table.clear(trace)
-local broken = Tasks.newScope(enqueue)
-local failed = broken.spawn({ run = function(ctx: Tasks.Context)
-	ctx.wait(function(wake): Step
-		wake()
-		error("registration failed", 0)
-	end)
-	return nil
-end, drop = function() mark("drop") end })
-run()
-local failure = failed.await()
-assert(failure.tag == "Panicked" and failure.panic.cause == "registration failed")
-expect("drop")
+-- A normal signal can arrive before registration returns or after suspension.
+for _, synchronous in {false, true} do
+	for _, throws in {false, true} do
+		table.clear(trace)
+		local target = Tasks.newScope(enqueue)
+		local signal = noop
+		local child = target.spawn({run = function(ctx: Tasks.Context)
+			ctx.defer(function() mark("cleanup") end)
+			ctx.wait(function(wake)
+				signal = wake
+				if synchronous then wake() end
+				return function()
+					mark("disconnect")
+					wake() -- a reentrant signal during disposal
+					if throws then error("disconnect failed", 0) end
+				end
+			end)
+			mark("continued")
+			return 42
+		end, drop = function() mark("drop") end})
+		run()
+		signal()
+		run()
+		signal()
+		assert(#ready == 0)
+		local waitOutcome = child.await()
+		if throws then
+			assert(waitOutcome.tag == "Panicked" and waitOutcome.panic.cause == "disconnect failed")
+			expect("disconnect,cleanup,drop")
+		else
+			assert(waitOutcome.tag == "Done" and waitOutcome.value == 42)
+			expect("disconnect,continued,cleanup,drop")
+		end
+	end
+end
+
+-- Registration can fail before or after a signal. A retained callback is inert.
+for _, synchronous in {false, true} do
+	table.clear(trace)
+	local broken = Tasks.newScope(enqueue)
+	local signal = noop
+	local failed = broken.spawn({ run = function(ctx: Tasks.Context)
+		ctx.own(function() mark("dispose"); error("dispose failed", 0) end)
+		ctx.wait(function(wake): Step
+			signal = wake
+			if synchronous then wake() end
+			error("registration failed", 0)
+		end)
+		return nil
+	end, drop = function() mark("drop") end })
+	run()
+	signal()
+	assert(#ready == 0)
+	local failure = failed.await()
+	assert(failure.tag == "Panicked" and failure.panic.cause == "registration failed")
+	assert(#failure.panic.attached == 1 and failure.panic.attached[1].cause == "dispose failed")
+	expect("dispose,drop")
+end
+
+-- Exercise compiler-produced functions through the same FIFO as the ABI cases.
+local compiled = require("./compiled")
+compiled["$setTaskHost"](Tasks.host(enqueue))
+local function invoke(body: () -> (), check: (boolean, any) -> ())
+    local settled = false
+    local thread = start(function()
+        local ok, why = pcall(function() body(); return true end)
+        check(ok, why)
+        settled = true
+    end)
+    assert(not settled and coroutine.status(thread) == "suspended")
+    run()
+    assert(settled and coroutine.status(thread) == "dead")
+end
+invoke(function() compiled.joined(7) end, function(ok, why) assert(ok, why) end)
+invoke(compiled.cancelled, function(ok, why) assert(ok, why) end)
+invoke(function() compiled.joined(8) end, function(ok, why)
+    assert(not ok and #why.attached == 1) -- body panic followed by defer panic
+end)
+invoke(compiled.cleanup_order, function(ok, why)
+    assert(not ok and #why.attached == 1)
+    local inner = tonumber(string.match(why.cause, "byte (%d+)"))
+    local outer = tonumber(string.match(why.attached[1].cause, "byte (%d+)"))
+    assert(inner and outer and inner > outer)
+end)
+invoke(compiled.unwound, function(ok, why)
+    assert(not ok and type(why) == "string" and string.find(why, "R0002"))
+end)
+invoke(compiled.cancel_during_join, function(ok, why)
+    -- Only the registered cleanup panics. The assertion after the nested
+    -- join would become the primary panic if cancellation missed its checkpoint.
+    assert(not ok and type(why) == "table" and #why.attached == 0)
+end)
