@@ -1,6 +1,17 @@
+use math::preserved;
+use math::owned;
+use math::admitted;
+use math::snapshot;
+use math::pass;
+use math::cancelled;
 signal observed: fn() in no_yield;
 fn noop() in no_yield {}
 pub fn tick() -> int uses writes { observed.connect(noop) }
+
+resource SavedSetting {
+    finished: Completion<Option<bool>>,
+    async close uses awaits { assert preserved(finished) }
+}
 
 resource ShutdownWait {
     finished: Completion<()>,
@@ -16,4 +27,32 @@ pub fn register(app: AppScope, finished: Completion<()>) uses writes {
         assert tick() == 2
     })
     assert match registration { Ok(_) => true, Err(_) => false }
+    match spawn(app) { let saved: Option<bool> = Some(false); saved } {
+        Ok(done) => {
+            let copy = done
+            let check = game.bind_to_close(|| {
+                let saved = SavedSetting.new(copy)
+                close(saved)
+                assert preserved(done)
+                let empty = pass(snapshot())
+                assert match empty.await() { Done(setting) => setting == None, Cancelled => false, Panicked(_) => false }
+                assert admitted()
+                assert owned()
+                assert cancelled()
+            })
+        },
+        Err(work) => dispose(work),
+    };
+}
+
+pub fn register_fault(app: AppScope) uses writes {
+    match detach(app) { assert false; let count: int = 17; count } {
+        Ok(done) => {
+            let handler = game.bind_to_close(|| {
+                assert match done.await() { Panicked(_) => true, Done(_) => false, Cancelled => false }
+                assert tick() == 1
+            })
+        },
+        Err(work) => dispose(work),
+    };
 }

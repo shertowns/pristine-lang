@@ -2,7 +2,10 @@
 //! current tree immediately. The engine host controls real suspension.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock, Weak};
+
+// Moving a node changes its parent and both child lists as one tree edit.
+static TREE_EDIT: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
 pub struct ModelInstance(Arc<Node>);
@@ -12,10 +15,12 @@ struct Node {
     class: String,
     name: RwLock<String>,
     children: RwLock<Vec<ModelInstance>>,
+    parent: RwLock<Weak<Node>>,
     playing: bool,
     archivable: bool,
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
+    character: RwLock<Option<ModelInstance>>,
     disposed: AtomicBool,
     owned: AtomicBool,
 }
@@ -34,17 +39,23 @@ impl ModelInstance {
         playing: bool,
         archivable: bool,
     ) -> Self {
-        Self(Arc::new(Node {
+        let node = Self(Arc::new(Node {
             class: class.into(),
             name: RwLock::new(name.into()),
-            children: RwLock::new(children),
+            children: Default::default(),
+            parent: Default::default(),
             playing,
             archivable,
             user_id: None,
             kicks: Default::default(),
+            character: Default::default(),
             disposed: AtomicBool::new(false),
             owned: AtomicBool::new(false),
-        }))
+        }));
+        for child in children {
+            child.set_parent(Some(&node));
+        }
+        node
     }
 
     pub(crate) fn identity(&self) -> usize {
@@ -57,11 +68,56 @@ impl ModelInstance {
         player
     }
 
+    /// Assign the server host's current character, including a respawn or removal.
+    pub fn set_character(&self, character: Option<Self>) {
+        assert!(self.valid(HandleClass::Player));
+        assert!(character
+            .as_ref()
+            .is_none_or(|h| h.valid(HandleClass::Model)));
+        *self.0.character.write().unwrap() = character;
+    }
+
+    /// Reparent or detach a host fixture. A node has at most one parent.
+    pub fn set_parent(&self, parent: Option<&Self>) {
+        let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = parent {
+            assert!(parent != self && !parent.under(self), "cyclic model tree");
+        }
+        let mut link = self.0.parent.write().unwrap();
+        if let Some(previous) = link.upgrade() {
+            previous
+                .children
+                .write()
+                .unwrap()
+                .retain(|child| child != self);
+        }
+        if let Some(parent) = parent {
+            parent.0.children.write().unwrap().push(self.clone());
+            *link = Arc::downgrade(&parent.0);
+        } else {
+            *link = Weak::new();
+        }
+    }
+
+    fn under(&self, ancestor: &Self) -> bool {
+        let mut next = self.0.parent.read().unwrap().upgrade();
+        while let Some(node) = next {
+            if Arc::ptr_eq(&node, &ancestor.0) {
+                return true;
+            }
+            next = node.parent.read().unwrap().upgrade();
+        }
+        false
+    }
+
     pub fn kick_messages(&self) -> Vec<String> {
         self.0.kicks.read().unwrap().clone()
     }
 
     pub(crate) fn valid(&self, class: HandleClass) -> bool {
+        if class == HandleClass::Model {
+            return self.0.class == "Model";
+        }
         if class == HandleClass::Player {
             return self.0.class == "Player" && self.0.user_id.is_some();
         }
@@ -72,27 +128,20 @@ impl ModelInstance {
     }
 
     fn clone_tree(&self, owned: bool) -> Self {
-        let copy = Node {
-            class: self.0.class.clone(),
-            name: RwLock::new(self.0.name.read().unwrap().clone()),
-            children: RwLock::new(
-                self.0
-                    .children
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .filter(|child| child.0.archivable)
-                    .map(|child| child.clone_tree(false))
-                    .collect(),
-            ),
-            playing: self.0.playing,
-            archivable: self.0.archivable,
-            owned: AtomicBool::new(owned),
-            user_id: None,
-            kicks: Default::default(),
-            disposed: AtomicBool::new(false),
-        };
-        Self(Arc::new(copy))
+        let children = self.0.children.read().unwrap().clone();
+        let copy = Self::new(
+            &self.0.class,
+            &self.0.name.read().unwrap(),
+            children
+                .iter()
+                .filter(|child| child.0.archivable)
+                .map(|child| child.clone_tree(false))
+                .collect(),
+            self.0.playing,
+            self.0.archivable,
+        );
+        copy.0.owned.store(owned, Ordering::Relaxed);
+        copy
     }
 }
 
@@ -124,7 +173,10 @@ impl Module {
             return Err(error("E0301", span, "expected an engine handle"));
         };
         let node = &receiver.0;
-        if matches!(op, UserId | UnderPlayers | Kick) {
+        if matches!(
+            op,
+            UserId | UnderPlayers | Character | CurrentCharacter | RenameCharacter | Kick
+        ) {
             if !receiver.valid(HandleClass::Player) {
                 return Err(error("E0301", span, "invalid Player handle"));
             }
@@ -135,6 +187,31 @@ impl Module {
                         .ok_or_else(|| error("E0301", span, "invalid Player.UserId"))?,
                 ),
                 UnderPlayers => Value::Bool(self.model_players.borrow().contains(receiver)),
+                Character => self.option_value(
+                    ty,
+                    node.character.read().unwrap().clone().map(Value::Engine),
+                ),
+                CurrentCharacter | RenameCharacter => {
+                    let [Value::Engine(model), args @ ..] = rest else {
+                        unreachable!()
+                    };
+                    if !model.valid(HandleClass::Model) {
+                        return Err(error("E0301", span, "invalid character model"));
+                    }
+                    let current = node.character.read().unwrap();
+                    if op == CurrentCharacter {
+                        Value::Bool(current.as_ref() == Some(model))
+                    } else {
+                        if current.as_ref() != Some(model) {
+                            return Err(error("E0301", span, "character changed"));
+                        }
+                        let [Value::String(name)] = args else {
+                            unreachable!()
+                        };
+                        model.0.name.write().unwrap().clone_from(name);
+                        Value::Unit
+                    }
+                }
                 Kick => {
                     let [Value::String(message)] = rest else {
                         unreachable!()
@@ -168,7 +245,7 @@ impl Module {
             if !node.owned.swap(false, Ordering::Relaxed) {
                 return Err(error("E0301", span, "invalid clone owner"));
             }
-            parent.0.children.write().unwrap().push(receiver.clone());
+            receiver.set_parent(Some(parent));
             self.resource_counts
                 .borrow_mut()
                 .entry("OwnedInstance".into())
@@ -185,6 +262,28 @@ impl Module {
             return Err(error("E0301", span, "invalid or protected engine receiver"));
         }
         Ok(match op {
+            Under | RenameUnder => {
+                let [Value::Engine(ancestor), args @ ..] = rest else {
+                    unreachable!()
+                };
+                if !ancestor.valid(HandleClass::Instance) {
+                    return Err(error("E0301", span, "invalid or protected ancestor"));
+                }
+                let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+                let under = receiver.under(ancestor);
+                if op == Under {
+                    Value::Bool(under)
+                } else {
+                    if !under {
+                        return Err(error("E0301", span, "ancestry changed"));
+                    }
+                    let [Value::String(name)] = args else {
+                        unreachable!()
+                    };
+                    node.name.write().unwrap().clone_from(name);
+                    Value::Unit
+                }
+            }
             WaitForChild => {
                 let [Value::String(name), Value::Number(timeout)] = rest else {
                     unreachable!()

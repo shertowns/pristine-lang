@@ -10,7 +10,7 @@ local function ordinary(raw: any): boolean
 end
 
 local function wrap(raw: any): EngineHandle?
-    if not ordinary(raw) and not (typeof(raw) == nativeType and raw.ClassName == "Player") then return nil end
+    if not ordinary(raw) and not (typeof(raw) == nativeType and (raw.ClassName == "Player" or raw.ClassName == "Model")) then return nil end
     local handle = handleByRaw[raw]
     if not handle then
         handle = newproxy(false)
@@ -22,7 +22,7 @@ end
 
 local function valid(handle: any, class: string): boolean
     local raw = rawByHandle[handle]
-    if class == "Player" then return typeof(raw) == nativeType and raw.ClassName == "Player" end
+    if class == "Player" or class == "Model" then return typeof(raw) == nativeType and raw.ClassName == class end
     return ordinary(raw) and not owners[handle] and (class == "Instance" or raw.ClassName == class)
 end
 
@@ -38,10 +38,19 @@ local function text(value: any): string
     return value
 end
 
-local players = playerBindings(playersService, wrap, function(h: any): any
-    assert(valid(h, "Player"), "invalid Player handle")
+local function adapterRaw(h: EngineHandle, class: string): any
+    assert(valid(h, class), "invalid " .. class .. " handle")
     return rawByHandle[h]
-end, text)
+end
+local players = playerBindings(playersService, wrap, adapterRaw, text)
+
+local function under(h: EngineHandle, ancestor: EngineHandle): boolean
+    local raw = access(h, "Instance", "callIsDescendantOf")
+    assert(valid(ancestor, "Instance"), "invalid or protected ancestor")
+    local value = raw:IsDescendantOf(rawByHandle[ancestor])
+    assert(type(value) == "boolean", "invalid IsDescendantOf result")
+    return value
+end
 
 local function takeOwner(owner: EngineHandle): any
     assert(owners[owner], "invalid clone owner")
@@ -64,6 +73,15 @@ return table.freeze({
     userId = players.userId,
     kick = players.kick,
     underPlayers = players.underPlayers,
+    under = under,
+    character = players.character,
+    currentCharacter = players.currentCharacter,
+    renameCharacter = players.renameCharacter,
+    renameUnder = function(h, ancestor, name): true
+        assert(under(h, ancestor), "ancestry changed")
+        access(h, "Instance", "writeName").Name = text(name)
+        return true
+    end,
     wrap = wrap, valid = valid,
     name = function(h) return text(access(h, "Instance", "readName").Name) end,
     className = function(h) return text(access(h, "Instance", "readClassName").ClassName) end,

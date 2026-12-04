@@ -1,0 +1,3 @@
+resource Ticket { deinit {} }
+type Finished<T> = Completion<Option<T>>;
+fn observe(done: Finished<Ticket>) {}

@@ -38,6 +38,21 @@ impl Checker {
         )
     }
 
+    pub(super) fn copyable_task_result(&self, ty: Type, span: Span) -> Result<()> {
+        if resource::is_affine(ty, &self.applied, &self.declarations) {
+            return Err(error("E0230", span, "completion requires a copyable result"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn completion_type(&mut self, item: Type, span: Span) -> Result<Type> {
+        self.copyable_task_result(item, span)?;
+        if generic::open(item, &self.applied) {
+            return Err(error("E0201", span, "completion requires a concrete result type"));
+        }
+        Ok(Applied::intern(&mut self.applied, Applied::Completion(item)))
+    }
+
     pub(super) fn submission(
         &mut self,
         owner: &mut Expr,
@@ -46,17 +61,24 @@ impl Checker {
         locals: &Locals,
         owners: &[Name],
         moved: &mut Vec<Name>,
-    ) -> Result<()> {
+    ) -> Result<Type> {
         let ty = self.expr(owner, locals, None)?;
         let bound = match ty {
-            Type::Realm(RealmType::Spawner(mask)) => Some(OwnerKind::Task(mask)),
+            Type::Realm(RealmType::Spawner(mask)) => Some(mask),
             Type::Realm(RealmType::AppScope) => None,
-            _ => return Err(error("E0232", owner.span, "submission requires an AppScope or Spawner")),
+            _ => {
+                return Err(error(
+                    "E0232",
+                    owner.span,
+                    "submission requires an AppScope or Spawner",
+                ))
+            }
         };
         self.realm_write(owner.span, locals)?;
         let mut capture = self.callback_capture(locals);
-        if let Some(kind) = bound {
-            capture.forbidden_spawners = self.self_spawners(locals, owner, kind);
+        if let Some(mask) = bound {
+            capture.forbidden_spawners =
+                self.self_spawners(locals, locals.spawner_origin(owner), mask);
         }
         for name in owners {
             if locals.shadows_capture(name) {
@@ -84,7 +106,8 @@ impl Checker {
         }
         let uses = capture.capture_uses.clone();
         let task_ty = self.task_body(body.span, body, capture)?;
-        matches_type(task_ty.unwrap_or(Type::Unit), Type::Unit, body.span)?;
+        let item = task_ty.unwrap_or(Type::Unit);
+        let completion = self.completion_type(item, body.span)?;
         for name in owners {
             if !uses
                 .get(&name.text)
@@ -103,14 +126,18 @@ impl Checker {
                     return Err(error(
                         "E0230",
                         name.span,
-                        if bound.is_some() { "spawner work cannot capture a close-only endpoint" } else { "app work cannot capture a close-only endpoint" },
+                        if bound.is_some() {
+                            "spawner work cannot capture a close-only endpoint"
+                        } else {
+                            "app work cannot capture a close-only endpoint"
+                        },
                     ));
                 }
                 self.charge(&cleanup.contract(), locals, name.span)?;
             }
             moved.push(name.clone());
         }
-        if let Some(OwnerKind::Task(mask)) = bound {
+        if let Some(mask) = bound {
             self.check_moved_spawners(moved, locals, mask)?;
         }
         for arm in arms
@@ -150,7 +177,7 @@ impl Checker {
             }
             expr.kind = ExprKind::Realm(RealmExpr::Dispose(Box::new(args.pop().unwrap())));
         }
-        Ok(())
+        Ok(Applied::intern(&mut self.applied, Applied::Admission(completion)))
     }
 
     pub(super) fn realm_operation(
@@ -181,11 +208,8 @@ impl Checker {
                 Ok(Type::Unit)
             }
             RealmExpr::Await(c) => {
-                matches_type(
-                    self.expr(c, locals, None)?,
-                    Type::Realm(RealmType::Completion),
-                    span,
-                )?;
+                let ty = self.expr(c, locals, None)?;
+                let Some(Applied::Completion(item)) = Applied::of(ty, &self.applied) else { return Err(error("E0201", span, "expected completion")); };
                 self.charge(
                     &EffectContract {
                         invocation: [Effect::Awaits].into(),
@@ -195,7 +219,7 @@ impl Checker {
                     locals,
                     span,
                 )?;
-                Ok(Type::Realm(RealmType::Outcome))
+                Ok(Applied::intern(&mut self.applied, Applied::Outcome(item)))
             }
             RealmExpr::Register(body) => {
                 if self.realm != packages::Realm::Server {

@@ -38,6 +38,26 @@ impl Checker {
                     Type::Bool
                 }
             }
+            Character => {
+                self.arguments(args, &[player], locals, span)?;
+                Applied::intern(
+                    &mut self.applied,
+                    Applied::Option(Type::Engine(HandleClass::Model)),
+                )
+            }
+            CurrentCharacter | RenameCharacter => {
+                let model = Type::Engine(HandleClass::Model);
+                if op == CurrentCharacter {
+                    self.arguments(args, &[player, model], locals, span)?;
+                    Type::Bool
+                } else {
+                    self.arguments(args, &[player, model, Type::String], locals, span)?;
+                    locals
+                        .instance_facts
+                        .require(CurrentCharacter, args, span)?;
+                    Type::Unit
+                }
+            }
             Kick => {
                 self.arguments(args, &[player, Type::String], locals, span)?;
                 Type::Unit
@@ -77,7 +97,6 @@ impl Checker {
                 contract.authority = contract.invocation.clone();
                 if let ExprKind::PlayerHandler(param, body) = &mut handler.kind {
                     let mut capture = self.callback_capture(locals);
-                    capture.instance_facts = Default::default();
                     capture.nonzero.clear();
                     bind(&mut capture, param, player)?;
                     let saved = std::mem::replace(&mut self.context, target.effects.clone());

@@ -1,0 +1,52 @@
+fn setting() -> Option<bool> { Some(false) }
+
+pub fn preserved(done: Completion<Option<bool>>) -> bool uses awaits {
+    match done.await() {
+        Done(setting) => match setting { Some(value) => !value, None => false },
+        Cancelled => false,
+        Panicked(_) => false,
+    }
+}
+
+pub fn owned() -> bool uses writes, yields, awaits {
+    let scope = TaskScope.new()
+    let done = detach(scope) { setting() }
+    let copy = done
+    join(scope)
+    preserved(copy) && preserved(done)
+}
+
+pub fn cancelled() -> bool uses yields, awaits {
+    let scope = TaskScope.new()
+    let done = spawn(scope) { setting() }
+    close(scope)
+    match done.await() { Done(_) => false, Cancelled => true, Panicked(_) => false }
+}
+
+pub fn failed() uses yields, awaits {
+    let scope = TaskScope.new()
+    let done = spawn(scope) { assert false; setting() }
+    assert match done.await() { Done(_) => false, Cancelled => false, Panicked(_) => true }
+    join(scope)
+}
+
+pub fn admitted() -> bool uses writes, yields, awaits {
+    let scope = TaskScope.new()
+    let handle = scope.spawner()
+    match spawn(handle) { setting() } {
+        Ok(done) => { assert preserved(done) },
+        Err(work) => dispose(work),
+    };
+    join(scope)
+    true
+}
+
+pub fn snapshot() -> Completion<Option<bool>> uses yields {
+    let scope = TaskScope.new()
+    let done: Completion<Option<bool>> = spawn(scope) { None }
+    join(scope)
+    done
+}
+
+pub fn pass(done: Completion<Option<bool>>) -> Completion<Option<bool>> { done }
+pub fn expect_count(done: Completion<int>) {}

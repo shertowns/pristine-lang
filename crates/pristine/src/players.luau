@@ -1,5 +1,5 @@
 -- The caller owns the opaque-handle registry and the reviewed server service provider.
-local function playerBindings(playersService: (() -> any)?, wrap: (any) -> EngineHandle?, player: (any) -> any, text: (any) -> string)
+local function playerBindings(playersService: (() -> any)?, wrap: (any) -> EngineHandle?, rawHandle: (EngineHandle, string) -> any, text: (any) -> string)
     local nativeType: string = "Instance"
     local function service(): any
         local raw = assert(playersService, "requires a linked server Players service")()
@@ -23,7 +23,25 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
         return true
     end
 
+    local function characterRaw(p: EngineHandle): any
+        local raw = rawHandle(p, "Player").Character
+        if typeof(raw) == nativeType and raw.ClassName == "Model" then return raw end
+        return nil
+    end
+
     return table.freeze({
+        character = function(p: EngineHandle): EngineHandle?
+            return wrap(characterRaw(p))
+        end,
+        currentCharacter = function(p: EngineHandle, h: EngineHandle): boolean
+            return characterRaw(p) == rawHandle(h, "Model")
+        end,
+        renameCharacter = function(p: EngineHandle, h: EngineHandle, name: string): true
+            local model = rawHandle(h, "Model")
+            assert(characterRaw(p) == model, "character changed")
+            model.Name = text(name)
+            return true
+        end,
         playerAdded = function(owner, handler) return subscribe("PlayerAdded", owner, handler) end,
         playerRemoving = function(owner, handler) return subscribe("PlayerRemoving", owner, handler) end,
         getPlayers = function(): {EngineHandle}
@@ -36,17 +54,17 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
             return result
         end,
         userId = function(h): number
-            local id = player(h).UserId
+            local id = rawHandle(h, "Player").UserId
             assert(type(id) == "number" and math.abs(id) <= 9007199254740991 and id == math.floor(id), "invalid Player.UserId")
             return id
         end,
         underPlayers = function(h): boolean
-            local under = player(h):IsDescendantOf(service())
+            local under = rawHandle(h, "Player"):IsDescendantOf(service())
             assert(type(under) == "boolean", "invalid IsDescendantOf result")
             return under
         end,
         kick = function(h, message): true
-            player(h):Kick(text(message))
+            rawHandle(h, "Player"):Kick(text(message))
             return true
         end,
     })

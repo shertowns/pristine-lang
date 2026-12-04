@@ -81,6 +81,21 @@ for _, raw in {p, players, secret} do
     folder.child = raw
     assert(api.child(wrapHandle(folder)) == nil)
 end
+local old, nextAvatar = {ClassName="Model", Name="old"}, {ClassName="Model", Name="new"}
+objects[old], objects[nextAvatar] = true, true
+folder.child = old
+assert(not api.child(wrapHandle(folder)) and not api.avatar(h))
+p.Character = {ClassName="Model"}
+assert(not api.avatar(h))
+p.Character = old
+local avatar = assert(api.avatar(h))
+assert(avatar == wrapHandle(old) and api.renameAvatar(h, avatar, "first") and old.Name == "first")
+local resumed
+local waiting = coroutine.create(function() resumed = api.afterWait(h, avatar, wrapHandle(folder)) end)
+assert(coroutine.resume(waiting) and coroutine.status(waiting) == "suspended")
+p.Character = nextAvatar
+assert(coroutine.resume(waiting) and resumed == false and old.Name == "first")
+assert(api.renameAvatar(h, api.avatar(h), "second") and nextAvatar.Name == "second")
 local roster = api.roster()
 assert(#roster == 1 and roster[1] == h)
 for _, value in {0/0, math.huge, 1.5, 9007199254740992, -9007199254740992} do

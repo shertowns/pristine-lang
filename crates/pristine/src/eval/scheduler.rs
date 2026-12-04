@@ -633,7 +633,7 @@ async fn run_child(module: &Module, parent: Scope, body: Block, mut env: Env) {
         }
     }
     if let Some(cell) = &task.completion {
-        submission::publish(cell, module, &task, child_fault);
+        submission::publish(cell, module, &task, child_fault, produced.clone());
     }
     if let Some(value) = produced {
         let mut state = parent.0.borrow_mut();

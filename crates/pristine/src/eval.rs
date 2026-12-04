@@ -1240,7 +1240,11 @@ impl Module {
             }
             ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Realm(RealmType::Spawner(_)))) => {
                 let Value::SourceTask(handle) = self.eval(owner, env).await? else { unreachable!() };
-                handle.submit(self, body, env, moved)
+                handle.submit(self, e.ty.unwrap(), body, env, moved)
+            }
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Owner(_))) => {
+                let ExprKind::Name(n) = &owner.kind else { unreachable!() };
+                env.scopes[&n.text].spawn_completion(self, e.ty.unwrap(), body, env, moved)?
             }
             ExprKind::Realm(RealmExpr::Dispose(work)) => {
                 let Value::SourceTask(work) = self.eval(work, env).await? else { unreachable!() };
@@ -1248,7 +1252,7 @@ impl Module {
             }
             ExprKind::Realm(RealmExpr::Await(completion)) => {
                 let Value::SourceTask(completion) = self.eval(completion, env).await? else { unreachable!() };
-                completion.observe(&env.task).await
+                completion.observe(self, e.ty.unwrap(), &env.task).await
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::PlayerHandler(..) => unreachable!("checked only as a Player event handler"),

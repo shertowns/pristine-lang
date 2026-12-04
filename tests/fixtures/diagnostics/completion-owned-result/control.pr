@@ -1,0 +1,2 @@
+type Finished<T> = Completion<Option<T>>;
+fn observe(done: Finished<bool>) {}

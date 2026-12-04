@@ -10,6 +10,14 @@ local destroyed = 0
 local function instance(class, name)
     local obj = {ClassName = class, Name = name, children = {}, Archivable = true, IsPlaying = true}
     objects[obj] = true
+    function obj:IsDescendantOf(root)
+        local parent = self.Parent
+        while parent do
+            if parent == root then return true end
+            parent = parent.Parent
+        end
+        return false
+    end
     function obj:WaitForChild(child, seconds)
         assert(seconds > 0 and seconds < math.huge)
         return self.children[child]
@@ -70,6 +78,15 @@ assert(destroyed == 2 and wrap(root.children.copy) == borrowed)
 checkCounts(3, 2, 1)
 audio.IsPlaying = 1
 assert(not pcall(api.playing, child))
+local middle = instance("Folder", "middle")
+middle.Parent = root
+audio.Parent = middle
+assert(not api.rebound(child, r))
+assert(api.renameDescendant(child, r, "nested") and audio.Name == "nested")
+audio.Parent = nil
+assert(not api.renameDescendant(child, r, "detached") and audio.Name == "nested")
+audio.IsDescendantOf = function() return 1 end
+assert(not pcall(api.renameDescendant, child, r, "invalid"))
 audio.ClassName = "DataStore"
 assert(not pcall(api.title, child) and not pcall(api.generalize, child))
 
@@ -82,4 +99,11 @@ assert(nativeApi.class(handle) == "Folder")
 nativeApi.rename(handle, "local fixture")
 assert(folder.Name == "local fixture" and nativeApi.cloneAndDispose(handle))
 assert(not pcall(api.title, handle))
+local nativeChild = rbx.Instance.new("Folder")
+nativeChild.Parent = folder
+local ch = assert(nativeApi["$engineHandle"](nativeChild))
+assert(nativeApi.renameDescendant(ch, handle, "nested") and nativeChild.Name == "nested")
+nativeChild.Parent = nil
+assert(not nativeApi.renameDescendant(ch, handle, "bad"))
+nativeChild:Destroy()
 folder:Destroy()

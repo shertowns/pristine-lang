@@ -18,7 +18,7 @@ AudioPlayer.IsPlaying has public read security and engine-only write security. T
 
 ## Pin and reproduction
 
-Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds eight class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
+Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds ten class headers and the complete selected member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
 
 ```sh
 curl -fsSL https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json -o /tmp/pristine-api.json
@@ -80,6 +80,20 @@ Server source can enumerate a snapshot with `for p in Engine.getPlayers() { ... 
 
 `Engine.playerAdded(owner, handler)` and `Engine.playerRemoving(owner, handler)` take an open `Scope` or the realm's `AppScope`. Registration requires `writes`. A named function or `|p| { ... }` handler can read and write in `no_yield`. Its authority is charged to the registering crate. Inline handlers can capture a copyable channel sender. The binding catalog retains both raw removal parameters, including `reason: PlayerExitReason`. Source receives the opaque player handle. Closing the owner disconnects the native connection once and blocks later callback entry. A callback already on the stack runs to completion.
 
-The realm's linked server host resolves Players. Ordinary child traversal and upcasts cannot turn these handles into general Instance authority. The model accepts a host-provided roster, records kicks and can deliver a scripted host notification during enumeration. App-owned delivery uses the linked place. The source API currently has no first-class connection handle, exit reason argument, persistent ancestry proof or automatic join deduplication.
+The realm's linked server host resolves Players. Ordinary child traversal and upcasts cannot turn these handles into general Instance authority. The model accepts a host-provided roster, records kicks and can deliver a scripted host notification during enumeration. App-owned delivery uses the linked place. The source API currently has no first-class connection handle, exit reason argument or automatic join deduplication.
 
 Run `cargo test --locked --offline -p pristine --test players` to build the fixture place, check every generated script with the pinned strict analyzer and run the offline host schedules. [Server source](../tests/fixtures/bindings/players.pr) and [fake host](../tests/fixtures/bindings/players.luau)
+
+## Relationship guards
+
+`Engine.under(child, ancestor)` checks strict, transitive ancestry between ordinary handles. Both operands can have type `Instance`, `Folder` or `AudioPlayer`. In a server crate, `Engine.character(player)` reads the pinned `Player.Character` property and returns an `Option<Model>`. The adapter accepts exact native Model identities. Nil and other classes produce `None`. Model handles are copyable and stay outside ordinary property access, upcasts, clone and child lookup.
+
+```rust
+pub fn labelCurrent(p: Player, candidate: Model, label: string) uses reads, writes {
+    if Engine.currentCharacter(p, candidate) {
+        Engine.renameCharacter(p, candidate, label)
+    } else { () }
+}
+```
+
+`Engine.renameUnder(child, ancestor, label)` likewise requires a successful `Engine.under(child, ancestor)` guard. Both rename operations set the reviewed Name property and verify the relationship again at dispatch. A direct positive guard proves the ordered pair of named locals for its branch. A saved boolean, a copy into another binding or a field access carries no proof. Bind incoming `inout` values to locals before guarding them. Rebinding either operand, passing it as `inout`, calling a function with `writes`, `yields` or `awaits`, or entering a callback requires a fresh check. Loop bodies start with fresh relationship checks for each iteration. A guarded rename itself uses `writes`. Immutable class checks survive intervening writes and suspension.

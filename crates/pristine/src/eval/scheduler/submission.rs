@@ -1,6 +1,23 @@
 use super::*;
 
-pub(super) type Completion = Rc<RefCell<(Option<Value>, Vec<Task>)>>;
+pub(super) type Completion = Rc<RefCell<(Option<Outcome>, Vec<Task>)>>;
+
+pub(super) enum Outcome {
+    Done(Value),
+    Cancelled,
+    Panicked(Value),
+}
+
+impl Outcome {
+    fn value(&self, module: &Module, ty: Type) -> Value {
+        let (tag, payload) = match self {
+            Self::Done(value) => ("Done", Some(value.clone())),
+            Self::Cancelled => ("Cancelled", None),
+            Self::Panicked(panic) => ("Panicked", Some(panic.clone())),
+        };
+        module.variant_value(ty, tag, payload)
+    }
+}
 
 #[derive(Clone)]
 pub struct SourceTaskValue {
@@ -11,7 +28,7 @@ pub struct SourceTaskValue {
 enum SourceTask {
     Spawner(std::rc::Weak<RefCell<Children>>, u16),
     Work(RefCell<Option<(Block, Env)>>),
-    Completion(Completion),
+    Completion(Type, Completion),
     Panic(Diagnostic),
 }
 
@@ -45,7 +62,7 @@ impl SourceTaskValue {
         Arc::ptr_eq(&self.module, &module.identity)
             && match &*self.inner {
                 SourceTask::Spawner(_, mask) => ty == Type::Realm(RealmType::Spawner(*mask)),
-                SourceTask::Completion(_) => ty == Type::Realm(RealmType::Completion),
+                SourceTask::Completion(expected, _) => ty == *expected,
                 SourceTask::Work(_) => false,
                 SourceTask::Panic(_) => ty == Type::Realm(RealmType::Panic),
             }
@@ -54,6 +71,7 @@ impl SourceTaskValue {
     pub(in crate::eval) fn submit(
         &self,
         module: &Module,
+        admission: Type,
         body: &Block,
         env: &Env,
         moved: &[Name],
@@ -62,7 +80,9 @@ impl SourceTaskValue {
             unreachable!()
         };
         let work = (body.clone(), Scope::capture(env, moved));
-        let admission = Type::Realm(RealmType::Admission);
+        let Some(Applied::Admission(ty)) = Applied::of(admission, &module.applied) else {
+            unreachable!()
+        };
         if let Some(scope) = scope
             .upgrade()
             .map(|state| Scope(state, Default::default()))
@@ -73,7 +93,7 @@ impl SourceTaskValue {
             module.variant_value(
                 admission,
                 "Ok",
-                Some(Self::new(module, SourceTask::Completion(completion))),
+                Some(Self::new(module, SourceTask::Completion(ty, completion))),
             )
         } else {
             module.variant_value(
@@ -97,14 +117,19 @@ impl SourceTaskValue {
         fault.map_or(Ok(Value::Unit), Err)
     }
 
-    pub(in crate::eval) async fn observe(&self, task: &Task) -> Value {
-        let SourceTask::Completion(cell) = &*self.inner else {
+    pub(in crate::eval) async fn observe(
+        &self,
+        module: &Module,
+        outcome: Type,
+        task: &Task,
+    ) -> Value {
+        let SourceTask::Completion(_, cell) = &*self.inner else {
             unreachable!()
         };
         poll_fn(|_| {
             let mut cell = cell.borrow_mut();
-            if let Some(value) = &cell.0 {
-                return Poll::Ready(value.clone());
+            if let Some(settled) = &cell.0 {
+                return Poll::Ready(settled.value(module, outcome));
             }
             task.budget.set(0);
             cell.1.push(task.clone());
@@ -119,17 +144,17 @@ pub(super) fn publish(
     module: &Module,
     task: &Task,
     failure: Option<Diagnostic>,
+    produced: Option<Value>,
 ) {
-    let (tag, value) = match failure {
-        Some(diagnostic) => (
-            "Panicked",
-            Some(SourceTaskValue::new(module, SourceTask::Panic(diagnostic))),
-        ),
-        None if task.stopping.get() => ("Cancelled", None),
-        None => ("Done", Some(Value::Unit)),
+    let outcome = match failure {
+        Some(diagnostic) => {
+            Outcome::Panicked(SourceTaskValue::new(module, SourceTask::Panic(diagnostic)))
+        }
+        None if task.stopping.get() => Outcome::Cancelled,
+        None => Outcome::Done(produced.expect("successful task returned a value")),
     };
     let mut cell = cell.borrow_mut();
-    cell.0 = Some(module.variant_value(Type::Realm(RealmType::Outcome), tag, value));
+    cell.0 = Some(outcome);
     for reader in cell.1.drain(..) {
         reader
             .queue
@@ -140,6 +165,25 @@ pub(super) fn publish(
 }
 
 impl Scope {
+    pub(in crate::eval) fn spawn_completion(
+        &self,
+        module: &Module,
+        ty: Type,
+        body: &Block,
+        env: &Env,
+        moved: &[Name],
+    ) -> Eval<Value> {
+        if self.sealed() {
+            return Err(error("R0002", body.span, "TaskScope sealed").into());
+        }
+        let cell = Completion::default();
+        self.start(body.clone(), Scope::capture(env, moved), Some(cell.clone()));
+        Ok(SourceTaskValue::new(
+            module,
+            SourceTask::Completion(ty, cell),
+        ))
+    }
+
     pub(in crate::eval) fn spawner(&self, module: &Module, mask: u16) -> Value {
         SourceTaskValue::new(module, SourceTask::Spawner(Rc::downgrade(&self.0), mask))
     }
@@ -148,6 +192,22 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_outcomes_in_handler_context() {
+        let module = crate::compile(include_str!(
+            "../../../tests/fixtures/tasks/typed_completion.pr"
+        ))
+        .unwrap();
+        for name in ["owned", "cancelled", "admitted"] {
+            let f = module.function(name, 0).unwrap();
+            assert_eq!(module.invoke(f, &[]).unwrap(), Value::Bool(true), "{name}");
+        }
+        let failure = module
+            .invoke(module.function("failed", 0).unwrap(), &[])
+            .unwrap_err();
+        assert_eq!(failure.message, "assertion failed");
+    }
 
     #[test]
     fn source_admission_allocations_and_disposals() {

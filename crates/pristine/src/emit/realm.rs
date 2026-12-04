@@ -7,10 +7,23 @@ impl Emitter<'_> {
             RealmExpr::Submit(owner, body, detach, moved) => {
                 let method = match owner.ty {
                     Some(Type::Realm(RealmType::Spawner(_))) => "submit",
+                    Some(Type::Owner(_)) => "spawn",
                     _ if *detach => "detach",
                     _ => "spawn",
                 };
-                format!("({}).{method}({})", self.expr(owner), self.work(body, moved, ""))
+                let call = format!(
+                    "({}).{method}({})",
+                    self.expr(owner),
+                    self.work(body, moved, "")
+                );
+                let Type::Applied(id) = ty else {
+                    unreachable!()
+                };
+                match self.applied[id] {
+                    Applied::Admission(Type::Applied(c)) => format!("(function(): G_{id} local a = {call}; if a.tag == 'Ok' then nominal_types[a.completion] = -{} end; return a end)()", c + 1),
+                    Applied::Completion(_) => format!("(function(): G_{id} local c = {call}; nominal_types[c] = -{}; return c end)()", id + 1),
+                    _ => unreachable!(),
+                }
             }
             RealmExpr::Register(body) => {
                 let body = self.block(body, "    ");

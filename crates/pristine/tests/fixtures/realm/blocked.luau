@@ -2,7 +2,7 @@ local fs = require("@lune/fs")
 local rbx = require("@lune/roblox")
 local luau = require("@lune/luau")
 local dev = require("@lune/process").args[1] == "dev"
-local function exercise(slow)
+local function exercise(slow, fault)
     local tree = rbx.deserializePlace(fs.readFile("output.rbxlx"))
     local native, wake
     local now, timers, scheduled, queue, reports = 0, {}, 0, {}, {}
@@ -55,6 +55,16 @@ local function exercise(slow)
     load(tree.ServerScriptService.Boot)
     local module = cache[tree.ServerStorage.App]
     local realm = module["$realm"]
+    if fault then
+        module.register_fault(realm.app)
+        flush()
+        assert(#reports == 0)
+        clock.defer(native)
+        flush()
+        assert(module.tick() == 2 and #reports == 1)
+        assert(string.find(reports[1], "assertion failed", 1, true), reports[1])
+        return
+    end
     local healthy, disconnected, dropped, observed, released, returned = true, 0, 0, false, 0, false
     local function awaitLeaseWatch(ctx)
         assert(healthy)
@@ -76,7 +86,7 @@ local function exercise(slow)
     flush()
     clock.defer(function() native(); returned = true end)
     flush()
-    assert(scheduled == (if dev then 1 else 0))
+    assert(scheduled == (if dev then 3 else 0))
     advance(if slow then 249 else 0)
     assert(#reports == 0 and healthy and wake and not observed and released == 0)
     if slow then
@@ -102,3 +112,4 @@ local function exercise(slow)
 end
 exercise(false)
 exercise(true)
+exercise(false, true)

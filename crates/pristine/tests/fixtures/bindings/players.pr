@@ -103,3 +103,14 @@ pub fn optional() -> atom<Option<int>> uses writes in no_yield { atom<Option<int
 pub fn publish(c: atom<Option<int>>, value: int) uses writes in no_yield { c.set(Some(value)) }
 pub fn revoke(c: atom<Option<int>>) uses writes in no_yield { c.set(None) }
 pub fn current(c: atom<Option<int>>) -> Option<int> uses reads in no_yield { c.get() }
+
+pub fn avatar(p: Player) -> Option<Model> uses reads { Engine.character(p) }
+pub fn renameAvatar(p: Player, h: Model, name: string) -> bool uses reads, writes {
+    if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, name) true } else { false }
+}
+pub fn afterWait(p: Player, h: Model, root: Folder) -> bool uses reads, writes, yields {
+    if Engine.currentCharacter(p, h) {
+        let observed = Engine.waitForChild(root, "wait", 1)
+        if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, "still current") true } else { false }
+    } else { false }
+}

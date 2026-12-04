@@ -170,12 +170,16 @@ impl Emitter<'_> {
             Type::Owner(kind) => format!("task_state.valid({v}, {})",kind.abi_tag()),
             Type::Realm(RealmType::Spawner(mask)) => format!("task_state.valid({v}, 'spawner:{mask}')"),
             Type::Realm(RealmType::AppScope) => format!("(realm_host ~= nil and {v} == realm_host.app)"),
-            Type::Realm(RealmType::Completion) => format!("((realm_host ~= nil and realm_host.isCompletion({v})) or (task_state.valid ~= nil and task_state.valid({v}, 'completion')))"),
             Type::Realm(_) => "false".into(),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
             Type::Param => "true".into(),
             Type::Applied(id) => match self.applied[id] {
+                Applied::Completion(item) => {
+                    let native = if item == Type::Unit { format!(" or (nominal_types[{v}] == nil and ((realm_host ~= nil and realm_host.isCompletion({v})) or (task_state.valid ~= nil and task_state.valid({v}, 'completion'))))") } else { String::new() };
+                    format!("(nominal_types[{v}] == -{}{native})", id + 1)
+                }
+                Applied::Admission(_) | Applied::Outcome(_) => "false".into(),
                 Applied::Endpoint(..) => format!("nominal_types[{v}] == -{}",id+1),
                 Applied::Callable(_) => format!("callable_body({v}, -{}) ~= nil", id + 1),
                 Applied::Array(t) => format!(
@@ -856,7 +860,7 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                     for (i, n) in a.bindings.iter().enumerate() {
-                        let payload = if let Type::Realm(_) = value.ty.unwrap() {
+                        let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
                             match a.variant.text.as_str() {
                                 "Done" => "subject.value", "Panicked" => "subject.panic", "Ok" => "subject.completion", "Err" => "subject.work", _ => unreachable!(),
                             }.into()
@@ -1031,7 +1035,7 @@ impl Module {
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
         for (i, shape) in self.applied.iter().enumerate() {
             let body = match *shape {
-                Applied::Endpoint(..) => "return '<endpoint>'".into(),
+                Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) => "return '<endpoint>'".into(),
                 Applied::Callable(_) => "return '<function>'".into(),
                 Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
                 Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
@@ -1210,6 +1214,9 @@ impl Module {
                     continue;
                 }
                 let body = match shape {
+                    Applied::Outcome(t) => format!("{{tag: 'Done', value: {}}} | {{tag: 'Cancelled'}} | {{tag: 'Panicked', panic: any}}", t.luau()),
+                    Applied::Completion(t) => format!("{{await: () -> ({{tag: 'Done', value: {}}} | {{tag: 'Cancelled'}} | {{tag: 'Panicked', panic: any}})}}", t.luau()),
+                    Applied::Admission(c) => format!("{{tag: 'Ok', completion: {}}} | {{tag: 'Err', work: {{drop: () -> ()}}}}", c.luau()),
                     Applied::Endpoint(..) => "any".into(),
                     Applied::Callable(c) => format!(
                         "{{invoke: ({}) -> {}}}",

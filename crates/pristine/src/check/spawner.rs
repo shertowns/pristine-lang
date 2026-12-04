@@ -19,6 +19,8 @@ impl Checker {
             Type::Param => self.bound.is_none_or(|t| contains(t)),
             Type::Applied(id) => match &self.applied[id] {
                 Applied::Endpoint(channels::Kind::Receiver | channels::Kind::Drained, t, _)
+                | Applied::Completion(t)
+                | Applied::Outcome(t)
                 | Applied::Array(t)
                 | Applied::Option(t)
                 | Applied::Set(t)
@@ -65,19 +67,15 @@ impl Checker {
     pub(super) fn self_spawners(
         &self,
         locals: &Locals,
-        target: &Expr,
-        kind: OwnerKind,
+        origin: Option<usize>,
+        mask: u16,
     ) -> HashSet<String> {
         let mut forbidden = locals.forbidden_spawners.clone();
-        let OwnerKind::Task(mask) = kind else {
-            return forbidden;
-        };
-        let origin = locals.spawner_origin(target);
         for (name, ty) in &locals.types {
             if self.may_contain_spawner(*ty, mask, &mut HashSet::new())
-                && !origin
+                && origin
                     .zip(locals.scope_origins.get(name))
-                    .is_some_and(|(a, b)| a != *b)
+                    .is_none_or(|(a, b)| a == *b)
             {
                 forbidden.insert(name.clone());
             }

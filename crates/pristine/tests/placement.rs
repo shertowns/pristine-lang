@@ -422,6 +422,9 @@ fn rejects_invalid_realm_source_before_linking() {
         rejected("server", "", source, "init requires");
     }
 
+    rejected("server", "", "resource Ticket { deinit {} } fn invalid(value: Completion<Option<Ticket>>) {}", "completion requires a copyable result");
+    rejected("server", "'writes'", "resource Ticket { deinit {} } fn invalid(app: AppScope) uses writes { match spawn(app) { let ticket = Ticket.new(); ticket } { Ok(_) => (), Err(work) => dispose(work) }; }", "owner");
+    rejected("server", "'writes','awaits'", "fn check(done: Completion<int>) uses awaits { let outcome = done.await() } fn bad(app: AppScope) uses writes { match spawn(app) { true } { Ok(done) => check(done), Err(work) => dispose(work) }; }", "expected");
     let registration = "fn init(app: AppScope) uses writes { let r = game.bind_to_close(|| {}) }";
     for realm in ["shared", "client"] {
         rejected(realm, "'writes'", registration, "requires a server crate");
@@ -515,6 +518,9 @@ fn blocked_shutdown_wait_uses_development_clock() {
         .unwrap()
         .replace("\"fails\"", "\"fails\", \"awaits\"");
     fs::write(manifest, source).unwrap();
+    fs::write(f.path("math/src/lib.pr"), include_str!("fixtures/tasks/typed_completion.pr")).unwrap();
+    let math_manifest = f.path("math/pristine.toml");
+    fs::write(&math_manifest, fs::read_to_string(&math_manifest).unwrap().replace("\"fails\"", "\"fails\", \"awaits\"")).unwrap();
     let control = include_str!("fixtures/realm/blocked.pr");
     for (original, body, primary, code, message) in [
         (

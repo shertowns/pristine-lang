@@ -298,6 +298,7 @@ impl Checker {
                             ));
                         }
                         consume_owner(n, scopes, locals)?;
+                        locals.instance_facts.after_call(&kind.contract().invocation);
                         let stmt = if op.text == "dispose" {
                             Statement::PassOwner(op.clone(), n.clone())
                         } else {
@@ -367,6 +368,7 @@ impl Checker {
                 };
                 self.consume_record_local(map, ep.item, locals, owners)?;
                 let mut inner = locals.clone();
+                inner.instance_facts.enter_loop(&inner.places);
                 inner.receiver_outer = None;
                 if let Some(key) = key {
                     bind(&mut inner, key, k)?;

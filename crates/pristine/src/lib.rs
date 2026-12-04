@@ -78,6 +78,9 @@ pub enum Type {
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Applied {
+    Completion(Type),
+    Admission(Type), // accepted completion type
+    Outcome(Type),
     Endpoint(channels::Kind, Type, bool),
     Callable(Callable),
     Atom(Type),
@@ -111,10 +114,7 @@ impl Applied {
 pub enum RealmType {
     AppScope,
     Spawner(u16),
-    Admission,
-    Completion,
     Work,
-    Outcome,
     Panic,
 }
 

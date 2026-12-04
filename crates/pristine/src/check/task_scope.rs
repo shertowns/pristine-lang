@@ -3,6 +3,7 @@ use super::*;
 impl Checker {
     pub(super) fn callback_capture(&self, locals: &Locals) -> Locals {
         let mut capture = locals.clone();
+        capture.instance_facts.forget_guards();
         for state in capture.scopes.values_mut() {
             *state = tasks::ScopeState::Captured;
         }
@@ -29,16 +30,19 @@ impl Checker {
         locals: &mut Locals,
         owners: &[Name],
         moved: &mut Vec<Name>,
-    ) -> Result<()> {
+        hint: Option<Type>,
+    ) -> Result<Type> {
         locals.require_open(n)?;
-        let target = Expr {kind: ExprKind::Name(n.clone()), span:n.span, ty:None};
-        let forbidden = self.self_spawners(locals, &target, locals.owner_types[&n.text]);
-        let outer = std::mem::replace(&mut locals.forbidden_spawners, forbidden);
-        let result = self.arm(n.span, body, locals, owners, &[], moved, None, false, None);
-        locals.forbidden_spawners = outer;
-        result?;
         let OwnerKind::Task(mask) = locals.owner_types[&n.text] else { unreachable!() };
-        self.check_moved_spawners(moved, locals, mask)
+        let origin = locals.scope_origins.get(&n.text).copied();
+        let forbidden = self.self_spawners(locals, origin, mask);
+        let outer = std::mem::replace(&mut locals.forbidden_spawners, forbidden);
+        let result = self.arm(n.span, body, locals, owners, &[], moved, hint, false, None);
+        locals.forbidden_spawners = outer;
+        let item = result?;
+        let completion = self.completion_type(item, body.span)?;
+        self.check_moved_spawners(moved, locals, mask)?;
+        Ok(completion)
     }
 
     pub(super) fn arm(
@@ -252,7 +256,6 @@ impl Checker {
         self.acquires = false;
         let mut captures = locals.clone();
         captures.nonzero.clear();
-        captures.instance_facts.forget_guards();
         let context = self.context.context;
         self.context.context = context.max(Context::NoYield);
         self.cleanup_body(body, captures)?;
@@ -282,6 +285,7 @@ impl Checker {
     }
 
     fn cleanup_body(&mut self, body: &mut Block, mut captures: Locals) -> Result<()> {
+        captures.instance_facts.forget_guards();
         captures.receiver_outer = None;
         captures.capture_uses.clear();
         captures.endpoints.retain(|_, ep| ep.copyable());

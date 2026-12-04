@@ -30,3 +30,14 @@ pub fn lookupOrRoot(root: Folder, child: string) -> Instance uses reads, yields 
         Some(found) => found, None => Engine.asInstance(root)
     }
 }
+
+pub fn renameDescendant(h: Instance, root: Folder, name: string) -> bool uses reads, writes {
+    if Engine.under(h, root) { Engine.renameUnder(h, root, name) true } else { false }
+}
+pub fn rebound(h: Instance, root: Folder) -> bool uses reads, writes {
+    var candidate = h
+    if Engine.under(candidate, root) {
+        candidate = Engine.asInstance(root)
+        if Engine.under(candidate, root) { Engine.renameUnder(candidate, root, "bad") true } else { false }
+    } else { false }
+}

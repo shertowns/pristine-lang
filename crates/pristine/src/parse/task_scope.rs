@@ -165,8 +165,8 @@ impl Parser<'_> {
             let field = self.name()?;
             self.expect(":")?;
             let ty = self.ty()?;
-            if ty != Type::Realm(RealmType::Completion) {
-                return Err(error("E0201", field.span, "resource destructor field requires Completion<()>"));
+            if !matches!(Applied::of(ty, &self.applied), Some(Applied::Completion(_))) {
+                return Err(error("E0201", field.span, "resource destructor field requires Completion<T>"));
             }
             fields.push((field, ty));
             self.expect(",")?;

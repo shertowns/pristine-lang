@@ -31,6 +31,10 @@ fn metadata_and_checker_enforce_the_server_adapter_boundary() {
         ("server","fn f(a: AppScope, h: Folder) uses writes { Engine.playerAdded(a, |p| { let child = Engine.waitForChild(h, \"x\", 1) }) }","yields"),
         ("server","fn f(a: AppScope, h: Instance) uses reads, writes { if Engine.isAudioPlayer(h) { Engine.playerAdded(a, |p| { assert Engine.isPlaying(h) }) } else { () } }","no reviewed binding"),
         ("server","fn f(a: AppScope) uses reads, writes { var n = 1 Engine.playerAdded(a, |p| { assert n == Engine.userId(p) }) }","mutable place"),
+        ("client", "fn f(p: Player) -> Option<Model> uses reads { Engine.character(p) }", "server crate"),
+        ("server", "fn f(h: Model) -> Instance { Engine.asInstance(h) }", "reviewed character operation"),
+        ("server", "fn f(h: Instance, p: Player) -> bool uses reads { Engine.under(h, p) }", "ordinary ancestor"),
+        ("server", "fn f(h: Instance, root: Instance) uses reads, writes { if Engine.under(h, root) { for p in Engine.getPlayers() { Engine.renameUnder(h, root, \"loop\") } } else { () } }", "fresh Engine.under"),
         ("client", "fn f() -> Array<Player> uses reads { Engine.getPlayers() }", "server crate"),
         ("shared", "fn f(p: Player) -> int uses reads { Engine.userId(p) }", "server crate"),
         ("server", "fn f(p: Player) { Engine.kick(p, \"x\") }", "writes"),
@@ -51,6 +55,14 @@ fn reference_snapshot_identity_ancestry_and_kick() {
     let module = compile_input(dir.path()).ok().unwrap();
     let p = ModelInstance::player("one", MAX_INT);
     let h = Value::Engine(p.clone());
+    let old = ModelInstance::new("Model", "avatar", vec![], false, false);
+    let next = ModelInstance::new("Model", "avatar", vec![], false, false);
+    p.set_character(Some(old.clone()));
+    let rename = |candidate| module.run("renameAvatar", &[h.clone(), Value::Engine(candidate), Value::String("current".into())]).unwrap();
+    assert_eq!(rename(old.clone()), Value::Bool(true));
+    p.set_character(Some(next.clone()));
+    assert_eq!(rename(old), Value::Bool(false));
+    assert_eq!(rename(next), Value::Bool(true));
     module.set_model_players(vec![
         p.clone(),
         ModelInstance::new("DataStore", "secret", vec![], false, false),
@@ -201,5 +213,31 @@ fn shared_state_rejects_owners_and_effectful_transforms() {
         let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(reason), "{source}: {err}");
+    }
+}
+
+#[test]
+fn character_proof_requires_the_same_pair_and_a_fresh_callback_guard() {
+    let signature = "fn swapP(x: inout Player, next: Player) { x = next } fn swapH(x: inout Model, next: Model) { x = next }";
+    for body in [
+        "p = other", "h = next", "swapP(inout p, other)", "swapH(inout h, next)",
+        "Engine.kick(p, \"test\")",
+    ] {
+        let source = format!("{signature} fn f(player: Player, other: Player, model: Model, next: Model) uses reads, writes {{ var p = player var h = model if Engine.currentCharacter(p, h) {{ {body} Engine.renameCharacter(p, h, \"stale\") }} else {{ () }} }}");
+        let dir = project("server", &source);
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("fresh Engine.currentCharacter"), "{source}: {err}");
+    }
+    for (body, allowed) in [
+        ("Engine.renameCharacter(p, h, \"stale\")", false),
+        ("if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, \"current\") } else { () }", true),
+    ] {
+        let source = format!("fn f(a: AppScope, p: Player, h: Model) uses reads, writes {{ if Engine.currentCharacter(p, h) {{ Engine.playerAdded(a, |joined| {{ {body} }}) }} else {{ () }} }}");
+        let dir = project("server", &source);
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), allowed, "{source}: {err}");
+        if !allowed { assert!(err.contains("fresh Engine.currentCharacter"), "{err}"); }
     }
 }

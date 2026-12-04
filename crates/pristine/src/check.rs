@@ -437,13 +437,14 @@ impl Checker {
             (name, fields)
         };
         match ty {
-            Type::Realm(RealmType::Admission) => Some(vec![variant("Ok", Some(Type::Realm(RealmType::Completion))), variant("Err", Some(Type::Realm(RealmType::Work)))]),
-            Type::Realm(RealmType::Outcome) => Some(vec![variant("Done", Some(Type::Unit)), variant("Cancelled", None), variant("Panicked", Some(Type::Realm(RealmType::Panic)))]),
             Type::Nominal(id) => match &self.local_declaration(id)?.shape {
                 Shape::Enum(v) => Some(v.clone()),
                 _ => None,
             },
             Type::Applied(id) => Some(match self.applied[id] {
+                Applied::Admission(t) => vec![variant("Ok", Some(t)), variant("Err", Some(Type::Realm(RealmType::Work)))],
+                Applied::Outcome(t) => vec![variant("Done", Some(t)), variant("Cancelled", None), variant("Panicked", Some(Type::Realm(RealmType::Panic)))],
+                Applied::Completion(_) => return None,
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
                 Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
                     return None
@@ -527,6 +528,7 @@ impl Checker {
                 Statement::ForPlayers(n, roster, body) => {
                     self.expr(roster, &locals, None)?;
                     let mut inner = locals.clone();
+                    inner.instance_facts.enter_loop(&inner.places);
                     inner.receiver_outer = None;
                     bind(&mut inner, n, Type::Engine(HandleClass::Player))?;
                     if self.block(body, inner, None)?.is_some_and(|ty| ty != Type::Unit) {
@@ -657,7 +659,7 @@ impl Checker {
                 }
                 Statement::Spawn(n, body, moved) => {
                     if !matches!(locals.owner_types.get(&n.text),Some(OwnerKind::Task(_))) {return Err(error("E0232", n.span,"spawn requires a task scope"));}
-                    self.spawn(n, body, &mut locals, &channel_owners, moved)?;
+                    self.spawn(n, body, &mut locals, &channel_owners, moved, None)?;
                 }
                 Statement::LexicalDeinit(span, body) => {
                     self.lexical_deinit(*span, body, &locals)?;
@@ -666,6 +668,7 @@ impl Checker {
                     self.defer(*span, body, &locals, can_defer)?;
                 }
                 Statement::Drain(n, cancel) => {
+                    locals.instance_facts.world_changed();
                     if let Some(kind) = locals.owner_types.get(&n.text) { if !kind.close_only() || (!*cancel && !matches!(kind, OwnerKind::Task(_))) {return Err(error("E0232",n.span,"invalid cleanup operation for this owner"));} }
                     locals.require_open(n)?;
                     if !owned.iter().any(|o| o.text == n.text) {
@@ -680,7 +683,24 @@ impl Checker {
                         .insert(n.text.clone(), tasks::ScopeState::Closed);
                 }
                 Statement::Let(name, annot, e) | Statement::Var(name, annot, e) => {
-                    let ty = self.expr(e, &locals, *annot)?;
+                    let ty = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut e.kind {
+                        let ExprKind::Name(n) = &owner.kind else {
+                            return Err(error("E0232", owner.span, "expected task scope"));
+                        };
+                        let Some(kind @ OwnerKind::Task(_)) = locals.owner_types.get(&n.text).copied() else {
+                            return Err(error("E0232", owner.span, "immediately match submission and dispose rejected work"));
+                        };
+                        owner.ty = Some(Type::Owner(kind));
+                        let hint = annot.and_then(|t| match Applied::of(t, &self.applied) {
+                            Some(Applied::Completion(item)) => Some(item),
+                            _ => None,
+                        });
+                        let ty = self.spawn(n, body, &mut locals, &channel_owners, moved, hint)?;
+                        e.ty = Some(ty);
+                        ty
+                    } else {
+                        self.expr(e, &locals, *annot)?
+                    };
                     if let Some(expected) = annot {
                         matches_type(ty, *expected, e.span)?;
                     }
@@ -1040,7 +1060,7 @@ impl Checker {
             _ => {}
         }
         if let ExprKind::Method(base, method, args) = &e.kind {
-            if method.text == "await" && args.is_empty() && self.anchor(base, locals) == Some(Type::Realm(RealmType::Completion)) {
+            if method.text == "await" && args.is_empty() && self.anchor(base, locals).is_some_and(|ty| matches!(Applied::of(ty, &self.applied), Some(Applied::Completion(_)))) {
                 e.kind = ExprKind::Realm(RealmExpr::Await(base.clone()));
             }
         }
@@ -1326,10 +1346,7 @@ impl Checker {
             }
             ExprKind::Match(value, arms) => {
                 let t = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut value.kind {
-                    if value.ty.is_none() {
-                        self.submission(owner, body, arms, locals, &[], moved)?;
-                    }
-                    let t = Type::Realm(RealmType::Admission);
+                    let t = match value.ty { Some(t) => t, None => self.submission(owner, body, arms, locals, &[], moved)? };
                     value.ty = Some(t);
                     t
                 } else if let ExprKind::Engine(engine::Operation::Clone, args) = &mut value.kind {
@@ -1419,7 +1436,6 @@ impl Checker {
                 }
                 let mut sig = self.ready_signature(n)?;
                 self.acquires |= sig.acquires;
-                self.charge(&sig.effects, locals, n.span)?;
                 n.text.clone_from(&sig.symbol);
 
                 let mut scope = locals.clone();
@@ -1443,6 +1459,7 @@ impl Checker {
                     };
                     matches_type(actual, t, arg.span)?;
                 }
+                self.charge(&sig.effects, locals, n.span)?;
                 sig.result
             }
             ExprKind::Neg(a) => {

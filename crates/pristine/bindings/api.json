@@ -216,7 +216,40 @@
       "Superclass": "GlobalDataStore"
     },
     {
+      "Members": [],
+      "Name": "PVInstance",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [],
+      "Name": "Model",
+      "Superclass": "PVInstance"
+    },
+    {
       "Members": [
+        {
+          "Capabilities": {
+            "Read": [
+              "Players"
+            ]
+          },
+          "Category": "Data",
+          "MemberType": "Property",
+          "Name": "Character",
+          "Security": {
+            "Read": "None",
+            "Write": "None"
+          },
+          "Serialization": {
+            "CanLoad": true,
+            "CanSave": true
+          },
+          "ThreadSafety": "ReadSafe",
+          "ValueType": {
+            "Category": "Class",
+            "Name": "Model"
+          }
+        },
         {
           "Capabilities": {
             "Read": [

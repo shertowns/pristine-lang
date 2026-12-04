@@ -10,7 +10,7 @@ DIGEST = "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d"
 MEMBERS = {
     "Object": {"ClassName"}, "Instance": {"Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
-    "Player": {"Kick", "UserId"}, "Folder": set(), "AudioPlayer": {"IsPlaying"},
+    "Player": {"Kick", "UserId", "Character"}, "PVInstance": set(), "Model": set(), "Folder": set(), "AudioPlayer": {"IsPlaying"},
     "GlobalDataStore": {"UpdateAsync"}, "DataStore": set(),
 }
 EXCERPT = Path(__file__).with_name("api.json")

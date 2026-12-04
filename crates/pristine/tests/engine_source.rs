@@ -64,7 +64,27 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     assert_eq!(lookup("private", 1.0).unwrap().to_string(), "None");
     assert_eq!(lookup("missing", 1.0).unwrap().to_string(), "None");
     assert!(lookup("music", 0.0).is_err());
-    let h = Value::Engine(audio);
+    let h = Value::Engine(audio.clone());
+    assert_eq!(
+        m.run("rebound", &[h.clone(), root.clone()]).unwrap(),
+        Value::Bool(false)
+    );
+    let descendant = |ancestor: &Value| {
+        m.run(
+            "renameDescendant",
+            &[h.clone(), ancestor.clone(), Value::String("music".into())],
+        )
+        .unwrap()
+    };
+    let nested = ModelInstance::new("Folder", "nested", vec![audio.clone()], false, false);
+    assert_eq!(descendant(&root), Value::Bool(false));
+    let Value::Engine(root_node) = &root else {
+        unreachable!()
+    };
+    nested.set_parent(Some(root_node));
+    assert_eq!(descendant(&root), Value::Bool(true));
+    audio.set_parent(None);
+    assert_eq!(descendant(&root), Value::Bool(false));
     assert_eq!(m.run("playing", &[h.clone()]).unwrap(), Value::Bool(true));
     assert_eq!(
         m.run("cloneAndDispose", &[h.clone()]).unwrap(),
@@ -241,4 +261,67 @@ fn generated_place_checks_cancellation_when_imported_engine_call_returns() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn ancestry_proof_tracks_both_locals_and_current_world() {
+    let source = |guard: &str, body: &str| {
+        format!(
+            r#"
+        fn replace(x: inout Instance, next: Instance) {{ x = next }}
+        fn touch() uses writes {{}}
+        fn pause() uses yields {{}}
+        fn f(h: Instance, root: Instance) uses reads, writes, yields {{
+            var a = h
+            var b = root
+            if {guard} {{ {body} }} else {{ () }}
+        }}
+    "#
+        )
+    };
+    let guard = "Engine.under(a, b)";
+    let rename = r#"Engine.renameUnder(a, b, "live")"#;
+    for (condition, invalidation) in [
+        ("true", ""),
+        ("Engine.under(b, a)", ""),
+        (guard, "touch()"),
+        (guard, "pause()"),
+        (guard, "a = root"),
+        (guard, "b = h"),
+        (guard, "replace(inout a, root)"),
+        (guard, "replace(inout b, h)"),
+        (guard, r#"Engine.setName(root, "new")"#),
+    ] {
+        let input = source(condition, &format!("{invalidation} {rename}"));
+        let error = compile(&input).err().expect(&input);
+        assert!(
+            error.message.contains("fresh Engine.under"),
+            "{input}: {}",
+            error.message
+        );
+    }
+    let input = source(guard, r#"Engine.renameUnder(a, b, { touch(); "stale" })"#);
+    assert!(compile(&input)
+        .err()
+        .unwrap()
+        .message
+        .contains("fresh Engine.under"));
+    for input in [
+        r#"fn f(a: Instance, b: Instance, c: Completion<int>) uses reads, writes, awaits { if Engine.under(a, b) { let observed = c.await() Engine.renameUnder(a, b, "stale") } else { () } }"#,
+        r#"fn f(a: inout Instance, b: Instance) uses reads, writes { if Engine.under(a, b) { Engine.renameUnder(a, b, "unstable") } else { () } }"#,
+        r#"fn f(a: Instance, b: Instance) uses reads, writes { let seen = Engine.under(a, b) if seen { Engine.renameUnder(a, b, "stale") } else { () } }"#,
+    ] {
+        let err = compile(input).err().unwrap();
+        assert!(
+            err.message.contains("fresh Engine.under"),
+            "{input}: {}",
+            err.message
+        );
+    }
+    compile(&source(
+        guard,
+        &format!("pause() if {guard} {{ {rename} }} else {{ () }}"),
+    ))
+    .unwrap();
+    compile("fn f(h: Instance) -> bool uses reads, writes, yields { if Engine.isAudioPlayer(h) { Engine.setName(h, \"same class\") let child = Engine.waitForChild(h, \"x\", 1) Engine.isPlaying(h) } else { false } }").unwrap();
 }

@@ -20,6 +20,7 @@ impl Checker {
         self.context
             .check_call(contract)
             .map_err(|why| error("E0222", span, why))?;
+        locals.instance_facts.after_call(&contract.invocation);
         self.authority.extend(&contract.authority);
         Ok(())
     }
@@ -91,8 +92,8 @@ impl Checker {
                 "call does not match trait dispatch slot",
             ));
         }
-        self.charge(&callable.effects, locals, base.span)?;
         self.arguments(args, &callable.params, locals, base.span)?;
+        self.charge(&callable.effects, locals, base.span)?;
         base.ty = Some(bound);
         Ok(callable.result)
     }

@@ -198,15 +198,6 @@ impl<'a> Parser<'a> {
             return Ok(Type::Realm(RealmType::Spawner(self.task_bound()?)));
         }
         if self.take("Panic") { self.has_realm = true; return Ok(Type::Realm(RealmType::Panic)); }
-        if self.take("Completion") {
-            self.has_scopes = true;
-            self.expect("<")?;
-            self.expect("(")?;
-            self.expect(")")?;
-            self.close_angle()?;
-            self.has_realm = true;
-            return Ok(Type::Realm(RealmType::Completion));
-        }
         if self.take("fn") {
             return self.callable_type(None);
         }
@@ -235,7 +226,7 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
-        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom") {
+        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom" | "Completion") {
             let constructor = self.peek().s;
             self.at += 1;
             self.expect("<")?;
@@ -251,6 +242,11 @@ impl<'a> Parser<'a> {
                 ));
             }
             let shape = match constructor {
+                "Completion" => {
+                    self.has_scopes = true;
+                    self.has_realm = true;
+                    Applied::Completion(first)
+                }
                 "atom" => Applied::Atom(first),
                 "Set" => Applied::Set(first),
                 "Option" => Applied::Option(first),
@@ -266,7 +262,7 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             let ty = Applied::intern(&mut self.applied, shape);
-            if matches!(constructor, "atom" | "Set") {
+            if matches!(constructor, "atom" | "Set" | "Completion") {
                 self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
             }
             Ok(ty)
@@ -307,7 +303,14 @@ impl<'a> Parser<'a> {
                     generic::element(arg, &self.applied, span)?;
                     self.dense |= arg == Type::Param;
                 }
-                return generic::substitute(alias.body, arg, &mut self.applied, span);
+                let first = self.applied.len();
+                let ty = generic::substitute(alias.body, arg, &mut self.applied, span)?;
+                for id in first..self.applied.len() {
+                    if matches!(self.applied[id], Applied::Completion(_)) {
+                        self.shared_types.push((Type::Applied(id), span));
+                    }
+                }
+                return Ok(ty);
             }
             self.types
                 .get(&n.text)

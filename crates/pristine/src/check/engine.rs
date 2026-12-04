@@ -9,6 +9,8 @@ mod players;
 pub(super) struct InstanceFacts {
     guards: HashMap<String, usize>,
     versions: std::rc::Rc<std::cell::RefCell<HashMap<String, usize>>>,
+    relations: HashMap<(Operation, String, String), (usize, usize, usize)>,
+    epoch: std::rc::Rc<std::cell::Cell<usize>>,
     external: HashSet<String>,
 }
 
@@ -26,22 +28,86 @@ impl InstanceFacts {
     }
 
     pub(super) fn record(&mut self, condition: &Expr) {
-        let ExprKind::Engine(Operation::IsAudioPlayer, args) = &condition.kind else {
+        let ExprKind::Engine(op, args) = &condition.kind else {
             return;
         };
-        if let [Expr {
-            kind: ExprKind::Name(n),
-            ..
-        }] = args.as_slice()
-        {
-            // An incoming inout getter can observe a different host value on each read.
-            if !self.external.contains(&n.text) {
-                self.guards.insert(n.text.clone(), self.version(n));
+        match (op, args.as_slice()) {
+            (Operation::Under | Operation::CurrentCharacter, [a, b]) => {
+                if let (ExprKind::Name(a), ExprKind::Name(b)) = (&a.kind, &b.kind) {
+                    if !self.external.contains(&a.text) && !self.external.contains(&b.text) {
+                        self.relations.insert(
+                            (*op, a.text.clone(), b.text.clone()),
+                            (self.version(a), self.version(b), self.epoch.get()),
+                        );
+                    }
+                }
             }
+            (
+                Operation::IsAudioPlayer,
+                [Expr {
+                    kind: ExprKind::Name(n),
+                    ..
+                }],
+            ) => {
+                // An incoming inout getter can observe a different host value on each read.
+                if !self.external.contains(&n.text) {
+                    self.guards.insert(n.text.clone(), self.version(n));
+                }
+            }
+            _ => {}
         }
     }
 
-    pub(super) fn forget_guards(&mut self) { self.guards.clear(); }
+    fn operands(args: &[Expr]) -> Option<(&Name, &Name)> {
+        let [a, b, ..] = args else { return None };
+        match (&a.kind, &b.kind) {
+            (ExprKind::Name(a), ExprKind::Name(b)) => Some((a, b)),
+            _ => None,
+        }
+    }
+
+    fn require(&self, op: Operation, args: &[Expr], span: Span) -> Result<()> {
+        if let Some((a, b)) = Self::operands(args) {
+            let key = (op, a.text.clone(), b.text.clone());
+            if self.relations.get(&key)
+                == Some(&(self.version(a), self.version(b), self.epoch.get()))
+            {
+                return Ok(());
+            }
+        }
+        Err(error(
+            "E0231",
+            span,
+            format!(
+                "requires a fresh Engine.{} guard on these locals",
+                op.name()
+            ),
+        ))
+    }
+
+    pub(super) fn forget_guards(&mut self) {
+        self.guards.clear();
+        self.relations.clear();
+    }
+
+    pub(super) fn enter_loop(&mut self, places: &HashMap<String, usize>) {
+        // A later iteration may follow a write or a rebinding in this body.
+        self.relations.clear();
+        self.guards.retain(|name, _| !places.contains_key(name));
+    }
+
+    pub(super) fn after_call(&self, effects: &Effects) {
+        if effects
+            .iter()
+            .any(|e| matches!(e, Effect::Writes | Effect::Yields | Effect::Awaits))
+        {
+            self.world_changed();
+        }
+    }
+
+    pub(super) fn world_changed(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+    }
 
     pub(super) fn invalidate(&self, n: &Name) {
         *self
@@ -147,8 +213,51 @@ impl Checker {
         if class == HandleClass::OwnedInstance {
             return Err(error("E0231", span, "consume the clone owner"));
         }
+        if class == HandleClass::Model {
+            return Err(error(
+                "E0231",
+                span,
+                "expected a reviewed character operation",
+            ));
+        }
         if class == HandleClass::Player {
             return Err(error("E0231", span, "expected a reviewed Player operation"));
+        }
+        if matches!(op, Under | RenameUnder) {
+            let (ancestor, tail) = rest
+                .split_first_mut()
+                .ok_or_else(|| error("E0205", span, "missing ancestor"))?;
+            if !matches!(
+                self.expr(ancestor, locals, None)?,
+                Type::Engine(
+                    HandleClass::Instance | HandleClass::Folder | HandleClass::AudioPlayer
+                )
+            ) {
+                return Err(error(
+                    "E0231",
+                    ancestor.span,
+                    "expected an ordinary ancestor",
+                ));
+            }
+            let (member, access, params, result) = if op == Under {
+                ("IsDescendantOf", "call", &[][..], Type::Bool)
+            } else {
+                ("Name", "write", &[Type::String][..], Type::Unit)
+            };
+            self.arguments(tail, params, locals, span)?;
+            if op == RenameUnder {
+                locals.instance_facts.require(Under, args, span)?;
+            }
+            let row = bindings::lookup(class.name(), member, access)
+                .map_err(|why| error("E0231", span, why))?;
+            row.check_ordinary(self.realm)
+                .map_err(|why| error("E0231", span, why))?;
+            self.charge(
+                &row.contract().map_err(|why| error("E0231", span, why))?,
+                locals,
+                span,
+            )?;
+            return Ok(result);
         }
         if op == AsInstance {
             self.arguments(rest, &[], locals, span)?;
@@ -176,11 +285,6 @@ impl Checker {
             .map_err(|why| error("E0231", span, why))?;
         row.check_ordinary(self.realm)
             .map_err(|why| error("E0231", span, why))?;
-        self.charge(
-            &row.contract().map_err(|why| error("E0231", span, why))?,
-            locals,
-            span,
-        )?;
         let signature = &row.overloads[0];
         let params = signature
             .arguments
@@ -193,6 +297,11 @@ impl Checker {
             })
             .collect::<Result<Vec<_>>>()?;
         self.arguments(rest, &params, locals, span)?;
+        self.charge(
+            &row.contract().map_err(|why| error("E0231", span, why))?,
+            locals,
+            span,
+        )?;
         if op == WaitForChild
             && literal_number(&rest[1]).is_some_and(|n| !n.is_finite() || n <= 0.0)
         {

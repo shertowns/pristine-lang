@@ -118,7 +118,7 @@ fn classify<'a>(
             Applied::Endpoint(kind, _, one) if *kind != channels::Kind::Sender || *one => {
                 OtherOwner
             }
-            Applied::Endpoint(..) | Applied::Callable(_) => Copyable,
+            Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) | Applied::Callable(_) => Copyable,
         },
         Type::Nominal(id) if decls(id).is_some_and(|d| d.resource) => OtherOwner,
         Type::Nominal(id) if seen.insert(id) => decls(id).map_or(Copyable, |d| match &d.shape {

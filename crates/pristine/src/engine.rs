@@ -4,6 +4,7 @@ use super::*;
 pub enum HandleClass {
     Instance,
     Player,
+    Model,
     Folder,
     AudioPlayer,
     OwnedInstance,
@@ -14,6 +15,7 @@ impl HandleClass {
         Some(match name {
             "Instance" => Self::Instance,
             "Player" => Self::Player,
+            "Model" => Self::Model,
             "Folder" => Self::Folder,
             "AudioPlayer" => Self::AudioPlayer,
             _ => return None,
@@ -24,6 +26,7 @@ impl HandleClass {
         match self {
             Self::Instance => "Instance",
             Self::Player => "Player",
+            Self::Model => "Model",
             Self::Folder => "Folder",
             Self::AudioPlayer => "AudioPlayer",
             Self::OwnedInstance => "OwnedInstance",
@@ -31,11 +34,16 @@ impl HandleClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Operation {
     GetPlayers,
     UserId,
     UnderPlayers,
+    Under,
+    RenameUnder,
+    Character,
+    CurrentCharacter,
+    RenameCharacter,
     Kick,
     PlayerAdded,
     PlayerRemoving,
@@ -60,6 +68,11 @@ impl Operation {
             GetPlayers => "getPlayers",
             UserId => "userId",
             UnderPlayers => "underPlayers",
+            Under => "under",
+            RenameUnder => "renameUnder",
+            Character => "character",
+            CurrentCharacter => "currentCharacter",
+            RenameCharacter => "renameCharacter",
             Kick => "kick",
             PlayerAdded => "playerAdded",
             PlayerRemoving => "playerRemoving",
@@ -84,6 +97,8 @@ impl Operation {
             GetPlayers => ("Players", "GetPlayers", "call"),
             UserId => ("Player", "UserId", "read"),
             UnderPlayers => ("Player", "IsDescendantOf", "call"),
+            Character | CurrentCharacter => ("Player", "Character", "read"),
+            RenameCharacter => ("Model", "Name", "write"),
             Kick => ("Player", "Kick", "call"),
             PlayerAdded => ("Players", "PlayerAdded", "connect"),
             PlayerRemoving => ("Players", "PlayerRemoving", "connect"),
@@ -97,6 +112,11 @@ impl Operation {
             GetPlayers,
             UserId,
             UnderPlayers,
+            Under,
+            RenameUnder,
+            Character,
+            CurrentCharacter,
+            RenameCharacter,
             Kick,
             PlayerAdded,
             PlayerRemoving,
@@ -142,6 +162,7 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool) {
             ("IsPlaying", "read"),
             ("WaitForChild", "call"),
             ("Clone", "call"),
+            ("IsDescendantOf", "call"),
         ] {
             if eligible(member, mode) {
                 code.push_str(&format!(" {mode}{member} = true,"));

@@ -1,12 +1,14 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "5e6585117f7798b1a132ea457136d3940d5dd286925ddd818ba676d2e4eb6f4c",
+  "excerpt_sha256": "0c6fb620b437be9a21cebccc31e2815f1d4f434ca7116947ca9f3cd3f1a9526d",
   "classes": {
     "Object": "unprotected",
     "Player": "players",
     "Players": "players",
     "Instance": "unprotected",
+    "PVInstance": "unprotected",
+    "Model": "players",
     "Folder": "unprotected",
     "AudioPlayer": "unprotected",
     "GlobalDataStore": "store",
@@ -30,10 +32,10 @@
   },
   "methods": {
     "Instance.IsDescendantOf": {
-      "realm": "server", "context": "no_yield", "effects": ["reads"],
-      "overloads": [{"arguments":["Players"],"returns":["bool"]}],
+      "realm": "shared", "context": "no_yield", "effects": ["reads"],
+      "overloads": [{"arguments":["Instance"],"returns":["bool"]}],
       "callback": null,
-      "result_handling": "players_adapter",
+      "result_handling": "scalar",
       "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#IsDescendantOf"
     },
     "Players.GetPlayers": {
@@ -76,6 +78,7 @@
     }
   },
   "properties": {
+    "Player.Character": {"realm":"server","type":"Option<Model>","engine_type":"Model","result_handling":"players_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Player#Character"},
     "Player.UserId": {"realm":"server","type":"int","engine_type":"int64","result_handling":"checked_safe_integer","source":"https://create.roblox.com/docs/reference/engine/classes/Player#UserId"},
     "Object.ClassName": {"realm":"shared","type":"string","source":"https://create.roblox.com/docs/reference/engine/classes/Object#ClassName"},
     "Instance.Parent": {"realm":"shared","type":"Instance","result_handling":"owned_parent_transfer","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Parent"},

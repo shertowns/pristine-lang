@@ -1,0 +1,8 @@
+fn submit(handle: Spawner) uses writes {
+    let (out, rx) = oneshot<int>()
+    match detach(handle) { out.dispose() } {
+        Ok(_) => {}, Err(work) => dispose(work),
+    };
+    out.dispose()
+    rx.finish();
+}

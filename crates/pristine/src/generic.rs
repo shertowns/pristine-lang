@@ -23,7 +23,7 @@ pub(super) fn element(ty: Type, types: &[Applied], span: Span) -> Result<()> {
 
 pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
     match Applied::of(ty, types) {
-        Some(Applied::Atom(t) | Applied::Set(t) | Applied::Endpoint(_, t, _) | Applied::Array(t) | Applied::Option(t)) => open(t, types),
+        Some(Applied::Completion(t) | Applied::Admission(t) | Applied::Outcome(t) | Applied::Atom(t) | Applied::Set(t) | Applied::Endpoint(_, t, _) | Applied::Array(t) | Applied::Option(t)) => open(t, types),
         Some(Applied::Tuple(items)) => items.iter().any(|t| open(*t, types)),
         Some(Applied::Map(a, b) | Applied::Result(a, b)) => open(a, types) || open(b, types),
         Some(Applied::Callable(c)) => c.params.iter().chain([&c.result]).any(|t| open(*t, types)),
@@ -44,6 +44,10 @@ pub(super) fn substitute(
         return Ok(ty);
     };
     let shape = match shape {
+        Applied::Completion(t) => Applied::Completion(substitute(t,arg,types,span)?),
+        Applied::Admission(t) => Applied::Admission(substitute(t,arg,types,span)?),
+        Applied::Outcome(t) => Applied::Outcome(substitute(t,arg,types,span)?),
+
         Applied::Atom(t) => Applied::Atom(substitute(t,arg,types,span)?),
         Applied::Set(t) => Applied::Set(substitute(t,arg,types,span)?),
         Applied::Endpoint(kind,t,one) => Applied::Endpoint(kind, substitute(t,arg,types,span)?,one),

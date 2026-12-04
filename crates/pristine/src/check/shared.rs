@@ -28,7 +28,7 @@ impl Checker {
                     Applied::Map(k, v) | Applied::Result(k, v) => {
                         safe(c, *k, seen) && safe(c, *v, seen)
                     }
-                    Applied::Endpoint(..) | Applied::Callable(_) => false,
+                    Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) | Applied::Callable(_) => false,
                 },
                 _ => true,
             }
@@ -51,6 +51,7 @@ impl Checker {
             };
             let shape = &self.applied[id];
             match shape {
+                Applied::Completion(t) => self.copyable_task_result(*t, span)?,
                 Applied::Atom(t) => self.check_atom_item(*t, span)?,
                 Applied::Set(t)
                     if !matches!(
@@ -62,6 +63,7 @@ impl Checker {
                             | Type::Bool
                             | Type::Engine(
                                 HandleClass::Instance
+                                    | HandleClass::Model
                                     | HandleClass::Player
                                     | HandleClass::Folder
                                     | HandleClass::AudioPlayer

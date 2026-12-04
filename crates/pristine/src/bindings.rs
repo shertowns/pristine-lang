@@ -11,7 +11,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "65823025b481fa3585da04c315c0fa20d3ba03143e6f3b6c4a06c64002aaa07f";
+const REVIEW_SHA256: &str = "29366df8d79e7502836f0e6c5d82123d67050d23767e1a27621ab5d470514c9e";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -251,6 +251,7 @@ impl Binding {
                     | "finite_positive_seconds"
                     | "transform"
                     | "Instance"
+                    | "Option<Model>"
                     | "Option<Instance>"
                     | "Option<OwnedInstance>"
                     | "Option<StoreValue>"
@@ -456,6 +457,8 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         }
                         if property.result_handling.as_deref() == Some("owned_parent_transfer") {
                             vec![("write", write, property_contract(property, false))]
+                        } else if key == "Player.Character" {
+                            vec![("read", read, property_contract(property, true))]
                         } else {
                             vec![
                                 ("read", read, property_contract(property, true)),
