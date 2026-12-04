@@ -28,3 +28,7 @@ Both starters initially compile and return -1 for every input. Select `control` 
 Each compiler emits Luau. Lune loads the resulting module and compares its return value against the hand-authored [case table](cases.json). For Pristine, the runner also calls the reference interpreter on every row and requires it to agree with Luau. All eight cases must pass for each control. Each mutant changes only the affordability comparison from `>=` to `>`. It must compile, then return -1 instead of 0 on exactly two rows, `exact-balance` and `empty-free`. The `one-too-high` denial must still pass.
 
 The `verify` command requires these precise outcomes. Compiler errors, runtime errors and incomplete results fail verification. This records a behavioural failure independently of the compiler diagnostic rejection fixtures.
+
+## Independent trials
+
+Four independent submissions passed all eight behavioral checks on their first attempt.
