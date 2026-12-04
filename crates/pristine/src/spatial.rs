@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
+    Color,
     Vector,
     Pose,
     Hit,
@@ -10,13 +11,14 @@ pub enum Kind {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Color => "Color3",
             Self::Vector => "Vector3",
             Self::Pose => "CFrame",
             Self::Hit => "SpatialHit",
         }
     }
     pub(crate) fn named(s: &str) -> Option<Self> {
-        [Self::Vector, Self::Pose, Self::Hit]
+        [Self::Color, Self::Vector, Self::Pose, Self::Hit]
             .into_iter()
             .find(|k| k.name() == s)
     }
@@ -124,6 +126,7 @@ pub struct Hit {
 // Keep ordinary evaluator values small. Transforms and query hits are immutable.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpatialValue {
+    Color([u8; 3]),
     Vector(Vector),
     Pose(Arc<Pose>),
     Hit(Arc<Hit>),
@@ -131,6 +134,7 @@ pub enum SpatialValue {
 impl SpatialValue {
     pub(crate) fn luau_literal(&self) -> String {
         let (kind, components): (Kind, Vec<_>) = match self {
+            Self::Color(rgb) => (Kind::Color, rgb.map(f64::from).to_vec()),
             Self::Vector(v) => (Kind::Vector, v.to_vec()),
             Self::Pose(p) => (
                 Kind::Pose,
@@ -156,6 +160,7 @@ impl SpatialValue {
     }
     pub(crate) fn valid(&self, k: Kind) -> bool {
         match (self, k) {
+            (Self::Color(_), Kind::Color) => true,
             (Self::Vector(v), Kind::Vector) => v.iter().copied().all(f64::is_finite),
             (Self::Pose(p), Kind::Pose) => p.rigid(),
             (Self::Hit(h), Kind::Hit) => {
@@ -179,6 +184,7 @@ macro_rules! operations {
     }
 }
 operations! {
+    Rgb => "rgb",
     Vector => "vector",
     Pose => "pose",
     ToWorld => "toWorld",
@@ -232,6 +238,11 @@ impl Op {
         use SpatialValue::{Hit as H, Pose as P, Vector as V};
         use Value::{Number as N, Spatial as S};
         let result = match (self, args) {
+            (Self::Rgb, [Value::Int(r), Value::Int(g), Value::Int(b)]) => {
+                let channel = |n| u8::try_from(n)
+                    .map_err(|_| error("R0001", span, "RGB channel must be an integer in 0..255"));
+                S(SpatialValue::Color([channel(*r)?, channel(*g)?, channel(*b)?]))
+            }
             (Self::Vector, [N(x), N(y), N(z)]) => S(V([*x, *y, *z])),
             (Self::Pose, [S(V(p)), N(x), N(y), N(z)]) => S(P(Arc::new(Pose::euler(*p, *x, *y, *z)))),
             (Self::Position, [S(P(p))]) => S(V(p.position)),

@@ -11,7 +11,13 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     end
     local function seal(kind: string, a: Components): Components
         for _, x in a do finite(x) end
-        if kind == "CFrame" then
+        if kind == "Color3" then
+            assert(#a == 3, "invalid Color3")
+            for _, channel in a do
+                assert(channel >= 0 and channel <= 255 and channel == math.floor(channel),
+                    "R0001: RGB channel must be an integer in 0..255")
+            end
+        elseif kind == "CFrame" then
             local x,y,z = a[4],a[5],a[6]
             local u,v,w = a[7],a[8],a[9]
             local i,j,k = a[10],a[11],a[12]
@@ -175,6 +181,11 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         valid = function(v: any,k: string): boolean return kinds[v] == k end,
         fromVector3 = importNative("Vector3", fromVector),
         fromCFrame = importNative("CFrame", fromFrame),
+        rgb = function(r: number, g: number, b: number) return seal("Color3", {r,g,b}) end,
+        toColor3 = exportNative("Color3", function(rgb: Components)
+            local colors = assert(geometryTypes().Color3, "native Color3 construction requires the host Color3 datatype")
+            return colors.fromRGB(rgb[1], rgb[2], rgb[3])
+        end),
         toVector3 = toVector3,
         toCFrame = toCFrame,
         vector = vector, pose = pose, position = position,

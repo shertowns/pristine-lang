@@ -49,6 +49,8 @@ fn deque_effects_and_payloads_are_checked() {
         ("fn f() uses writes { let q = Deque.new() }", "E0201"),
         ("fn f(q: Deque<int>) -> int { q.len() }", "E0222"),
         ("fn f(q: Deque<int>) -> Option<int> { q.get(1) }", "E0222"),
+        ("fn f(q: Deque<int>) -> Array<int> { q.toArray() }", "E0222"),
+        ("fn f(q: Deque<Option<int>>) uses reads { let xs = q.toArray() }", "E0214"),
         ("fn f(q: Deque<int>) uses reads { q.append(0) }", "E0222"),
         (
             "fn f(q: Deque<int>) -> Option<int> uses reads { q.popFront() }",
@@ -113,6 +115,9 @@ assert(not pcall(a.push, q, false))
 assert(not pcall(a.get, q, 1.5))
 assert(a.size(q) == 0)
 a.push(q, 9)
+local items = a.snapshot(q)
+assert(items[1] == 9 and table.isfrozen(items))
+assert(not pcall(function() items[1] = 10 end))
 assert(a.get(q, 1) == 9)
 "#,
     )

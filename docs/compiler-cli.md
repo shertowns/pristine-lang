@@ -183,12 +183,15 @@ Create an empty queue with an expected concrete type, for example `let q: Deque<
 | --- | --- | --- |
 | `Deque.new()` | Fresh empty queue | `writes` |
 | `q.len()` | Element count as `int` | `reads` |
+| `q.toArray()` | Fresh one-based `Array<T>` in FIFO order, leaving the queue intact. The item type must be a legal array element. | `reads` |
 | `q.append(item)` | `()` | `writes` |
 | `q.get(index)` | `Some(item)` for indices 1 through `len()`, otherwise `None` | `reads` |
 | `q.replace(index, item)` | `true` on replacement, `false` for an out-of-range index | `writes` |
 | `q.popFront()` | First item as `Some(item)`, or `None` when empty | `writes` |
 
-For fixed-size items, `append` takes amortized O(1) time and every other operation takes O(1) time in queue length. Snapshotting or copying a variable-size item can take time proportional to the item size. The Luau runtime uses a growing ring buffer and clears removed slots. The Rust reference backend uses `VecDeque`. Exported arguments require the handle created for the same item type and module instance.
+`toArray` takes O(n) time and space. For fixed-size items, `append` takes amortized O(1) time and the other operations take O(1) time in queue length. Snapshotting or copying a variable-size item can take time proportional to the item size. The Luau runtime uses a growing ring buffer and clears removed slots. The Rust reference backend uses `VecDeque`. Exported arguments require the handle created for the same item type and module instance.
+
+For a numeric terrain raster, return `grid.toArray()` from a checked function. The Luau host can take a writable copy with `local cells = table.clone(api.denseField(grid))`. The conversion copies the wrapped buffer in at most two bulk moves, preserves the queue, and avoids a host call per cell.
 
 ### Stored options and results
 
@@ -787,6 +790,31 @@ dive.stop(following)
 Each standalone module owns its handle registry. Import the raw instance through the module receiving it. In a linked client realm, packages share the registry. `child(node,name)` returns an optional unique, reviewed child. Use `asPart`, `asHumanoid`, `asGui` or `asButton` for class checks. Authored GUI operations check that the target still belongs to the local PlayerGui. `onChildrenChanged`, `onCameraChanged`, `onActivated` and `onInputBegan` return disposable connections. An input callback receives the input type name, key code name and processed flag.
 
 The compiler checks every `native client fn` against its built-in catalog and executes the embedded implementation in Roblox client Luau. Project authors can add ordinary Pristine wrappers. Extending the set of native members requires a compiler change. [Client catalog](../std/client/src/lib.pr) · [Cross-package example](../crates/pristine/tests/fixtures/client_adapter/consumer.pr) · [Roblox camera reference](https://create.roblox.com/docs/reference/engine/classes/Camera#CameraSubject)
+
+### Exporting mutable Luau config tables
+
+`pub factory newEngineConfig = defaults;` exports a zero-argument Luau function. Each call runs the named local Pristine producer and creates fresh ordinary tables throughout the result. Call it once in the game's config ModuleScript to give all consumers the same mutable catalog.
+
+```pristine
+record EngineDefinition { steeringSpeed: number }
+record Engines { unequipped: EngineDefinition, assets: Map<string,EngineDefinition> }
+
+fn defaults() -> Engines {
+    Engines { unequipped: EngineDefinition { steeringSpeed: 40.0 }, assets: Map() }
+}
+pub factory newEngineConfig = defaults;
+```
+
+```luau
+local config = api.newEngineConfig()
+config.assets.TestEngine = {steeringSpeed = 65}
+config.assets.TestEngine = nil
+return config
+```
+
+Records use their source field names. Arrays use one-based indices. Maps support string, byte-string, integer and boolean keys. These shapes may nest and must be nonrecursive. Numeric, string and boolean leaves retain their values. `Vector3`, `CFrame` and `Color3` leaves become native datatypes. For example, a producer can set `fallbackSize: Engine.vector(4, 1, 1)` and `fallbackColor: Engine.rgb(112, 128, 121)`. Standalone Lune hosts supply the corresponding constructors in the module environment. [Geometry and color conversions](../crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host)
+
+The producer must be a pure nongeneric source function with no parameters. Pristine callers use the typed producer. Luau callers use the factory exported by the standalone module or linked root. Calling the factory again produces an independent catalog. Public record constants continue to export frozen defaults.
 
 ### Decoding ordinary Luau data
 

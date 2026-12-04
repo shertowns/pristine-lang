@@ -222,6 +222,10 @@ impl Checker {
         if let Some(Applied::Deque(item)) = Applied::of(ty, &self.applied) {
             let (params, result, effect) = match op.text.as_str() {
                 "len" => (vec![], Type::Int, Effect::Reads),
+                "toArray" => {
+                    generic::element(item, &self.applied, op.span)?;
+                    (vec![], Applied::intern(&mut self.applied, Applied::Array(item)), Effect::Reads)
+                }
                 "append" => (vec![item], Type::Unit, Effect::Writes),
                 "replace" => (vec![Type::Int, item], Type::Bool, Effect::Writes),
                 "get" => (

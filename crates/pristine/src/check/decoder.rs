@@ -1,8 +1,15 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostSchema {
+    Decoder,
+    Factory,
+}
+
 impl Checker {
-    pub(super) fn check_decoder(
+    pub(super) fn check_host_schema(
         &self,
+        schema: HostSchema,
         ty: Type,
         span: Span,
         path: &mut Vec<Type>,
@@ -15,7 +22,10 @@ impl Checker {
             return Err(error(
                 "E0240",
                 span,
-                "host decoder requires a nonrecursive data schema",
+                match schema {
+                    HostSchema::Decoder => "host decoder requires a nonrecursive data schema",
+                    HostSchema::Factory => "host factory requires a nonrecursive data schema",
+                },
             ));
         }
         path.push(ty);
@@ -23,7 +33,10 @@ impl Checker {
             error(
                 "E0240",
                 span,
-                "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
+                match schema {
+                    HostSchema::Decoder => "host decoder requires scalar data, plain records, dense arrays or string-keyed dictionaries",
+                    HostSchema::Factory => "host factory requires scalar data, native geometry or color, plain records, dense arrays or scalar-keyed maps",
+                },
             )
         };
         match ty {
@@ -36,6 +49,8 @@ impl Checker {
             | Type::Bytes
             | Type::String
             | Type::Bool => (),
+            Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose | spatial::Kind::Color)
+                if schema == HostSchema::Factory => (),
             Type::Nominal(id) => {
                 let d = &self.declarations[&id];
                 let Shape::Record(fields) = &d.shape else {
@@ -45,15 +60,17 @@ impl Checker {
                     return Err(invalid());
                 }
                 for (_, field) in fields {
-                    self.check_decoder(*field, span, path, checked)?;
+                    self.check_host_schema(schema, *field, span, path, checked)?;
                 }
             }
             Type::Applied(id) => {
                 let item = match self.applied[id] {
                     Applied::Array(item) | Applied::Map(Type::String | Type::Bytes, item) => item,
+                    Applied::Map(Type::Int | Type::I32 | Type::U32 | Type::Bool, item)
+                        if schema == HostSchema::Factory => item,
                     _ => return Err(invalid()),
                 };
-                self.check_decoder(item, span, path, checked)?;
+                self.check_host_schema(schema, item, span, path, checked)?;
             }
             _ => return Err(invalid()),
         }

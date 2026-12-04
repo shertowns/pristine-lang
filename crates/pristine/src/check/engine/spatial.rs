@@ -101,6 +101,7 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let (params, result) = match op {
+            Rgb => (vec![Type::Int; 3], Type::Spatial(Kind::Color)),
             Vector => (vec![number; 3], vector),
             Pose => (vec![vector, number, number, number], pose),
             ToWorld | ToLocal => (vec![pose, pose], pose),

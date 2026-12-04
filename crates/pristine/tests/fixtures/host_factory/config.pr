@@ -1,0 +1,37 @@
+record Governor { maxRPM: int }
+record EngineSettings { governor: Governor, gears: Array<int> }
+record Torpedo { speed: number, offset: Vector3, mount: CFrame, tint: Color3 }
+record Config {
+    engine: EngineSettings,
+    backup: EngineSettings,
+    tubes: Array<Torpedo>,
+    catalog: Map<string, Torpedo>,
+    slots: Map<int, string>,
+    enabled: Map<bool, bool>
+}
+
+pub const STOCK: Governor = Governor { maxRPM: 4000 };
+
+fn defaults() -> Config {
+    let offset = Engine.vector(1, 2, -3);
+    let torpedo = Torpedo {
+        speed: 80.0,
+        offset: offset,
+        mount: Engine.pose(offset, 0, 0, 0),
+        tint: Engine.rgb(24, 96, 255)
+    };
+    var catalog: Map<string, Torpedo> = Map();
+    catalog.set("standard", torpedo);
+    var slots: Map<int, string> = Map();
+    slots.set(-2, "port");
+    var enabled: Map<bool, bool> = Map();
+    enabled.set(false, false);
+    let engine = EngineSettings { governor: STOCK, gears: [2, 4] };
+    Config {
+        engine: engine, backup: engine, tubes: [torpedo, torpedo],
+        catalog: catalog, slots: slots, enabled: enabled
+    }
+}
+
+pub factory newConfig = defaults;
+pub decoder decodeEngine: EngineSettings;

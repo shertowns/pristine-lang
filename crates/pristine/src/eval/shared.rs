@@ -211,6 +211,7 @@ impl Module {
             unreachable!()
         };
         Ok(match op.text.as_str() {
+            "toArray" => Value::Array(deque.items.borrow().iter().cloned().collect()),
             "len" => Value::Int(deque.items.borrow().len() as i64),
             "append" => {
                 let value = self.eval(&args[0], env).await?;

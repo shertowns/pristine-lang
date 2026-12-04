@@ -172,12 +172,13 @@ Use `let localPoint = Engine.nativePointToLocal(frame, point)` when the game use
 
 ### Converting geometry in a Luau host
 
-Standalone modules and linked root ModuleScripts that use spatial operations or types export four conversion functions. A geometry type in a callback or aggregate signature also enables the exports. Use the same module API to convert arguments for its functions and callbacks.
+Standalone modules and linked root ModuleScripts that use spatial operations or types export the following conversion functions. A geometry type in a callback or aggregate signature also enables the exports. Use the same module API to convert arguments for its functions and callbacks.
 
 | Luau call | Result |
 |---|---|
 | `api["$fromVector3"](native)` | A frozen Pristine `Vector3` for a native Vector3 with finite components. |
 | `api["$fromCFrame"](native)` | A frozen Pristine `CFrame` for a native CFrame with finite components and a right-handed orthonormal rotation within the tolerance above. |
+| `api["$toColor3"](value)` | Converts a color from this runtime to native `Color3.fromRGB(r, g, b)`. Author a `Color3` with pure `Engine.rgb(r: int, g: int, b: int)`. Each channel must be in the inclusive range 0–255. |
 | `api["$toVector3"](value)` | A native Vector3 constructed from a Pristine `Vector3` belonging to this runtime. |
 | `api["$toCFrame"](value)` | A native CFrame constructed from a Pristine `CFrame` belonging to this runtime. |
 
@@ -208,7 +209,7 @@ local rbx = require("@lune/roblox")
 local luau = require("@lune/luau")
 local fs = require("@lune/fs")
 local api = luau.load(fs.readFile("api.luau"), {
-    environment = {Vector3 = rbx.Vector3, CFrame = rbx.CFrame},
+    environment = {Vector3 = rbx.Vector3, CFrame = rbx.CFrame, Color3 = rbx.Color3},
     injectGlobals = true,
 })()
 ```

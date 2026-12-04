@@ -1,6 +1,7 @@
 use super::*;
 mod realm;
 mod decoder;
+mod factory;
 mod iteration;
 mod profile;
 use std::collections::HashSet;
@@ -1991,11 +1992,13 @@ impl Module {
                     out.push_str("functions.f_start()\n");
                 }
                 let decoders = decoder::emit(self, &mut emitter, &mut out);
+                let factories = factory::emit(self, &mut out);
                 out.push_str("return {\n");
                 for constant in self.constants.iter().filter(|c| c.public) {
                     constant.emit_export(&mut out);
                 }
                 out.push_str(&decoders);
+                out.push_str(&factories);
                 if self.store_binding.is_some() {
                     out.push_str("    [\"$store\"] = bind_store,\n    [\"$robloxStore\"] = bind_roblox_store,\n");
                 }
@@ -2021,7 +2024,7 @@ impl Module {
                     out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
                 }
                 if self.has_spatial {
-                    for helper in ["fromVector3", "fromCFrame", "toVector3", "toCFrame"] {
+                    for helper in ["fromVector3", "fromCFrame", "toVector3", "toCFrame", "toColor3"] {
                         writeln!(out, "    [\"${helper}\"] = engine.spatial.{helper},").unwrap();
                     }
                 }

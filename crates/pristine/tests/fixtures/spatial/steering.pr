@@ -77,3 +77,5 @@ pub fn clonedRef(session: Folder, parent: Folder) -> bool uses reads,writes {
 }
 pub fn makeVector(x: number) -> Vector3 { Engine.vector(x,2,3) }
 pub fn makeFrame(x: number) -> CFrame { Engine.pose(makeVector(x),0,0,0) }
+
+pub fn tint(r: int, g: int, b: int) -> Color3 { Engine.rgb(r, g, b) }

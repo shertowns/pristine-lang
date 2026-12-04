@@ -9,6 +9,15 @@ function deque.len(handle: any): number
     return atom_values[handle].size
 end
 
+function deque.toArray(handle: any): {any}
+    local q = atom_values[handle]
+    local result = table.create(q.size)
+    local first = math.min(q.size, q.capacity - q.head)
+    if first > 0 then table.move(q.data, q.head + 1, q.head + first, 1, result) end
+    if first < q.size then table.move(q.data, 1, q.size - first, first + 1, result) end
+    return table.freeze(result)
+end
+
 function deque.append(handle: any, item: any): true
     local q = atom_values[handle]
     local value = immutable_snapshot(item)

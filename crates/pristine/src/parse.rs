@@ -1043,6 +1043,7 @@ pub(super) fn module_at(
         at: 0,
     };
     let mut decoders = Vec::new();
+    let mut factories = Vec::new();
     let mut constants = Vec::new();
     let mut serves = Vec::new();
     let mut remotes = Vec::new();
@@ -1108,6 +1109,15 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if p.take("factory") {
+                let name = p.name()?;
+                if !public { return Err(error("E0240", name.span, "a host factory requires pub")); }
+                p.expect("=")?;
+                let producer = p.name()?;
+                p.expect(";")?;
+                factories.push(HostFactory { name, producer });
+                continue;
+            }
             if p.take("decoder") {
                 let name = p.name()?;
                 if !public { return Err(error("E0240", name.span, "a host decoder requires pub")); }
@@ -1289,6 +1299,7 @@ pub(super) fn module_at(
             source_routes: Default::default(),
             declaration_types: p.declaration_types,
             decoders,
+            factories,
             serves,
             store_binding: None,
             store_authorized: false,

@@ -407,6 +407,11 @@ struct HostDecoder {
     max_entries: Option<DecoderLimit>,
 }
 
+struct HostFactory {
+    name: Name,
+    producer: Name,
+}
+
 #[derive(Default)]
 pub struct Module {
     right_shifts: std::collections::BTreeMap<std::path::PathBuf, Vec<usize>>,
@@ -415,6 +420,7 @@ pub struct Module {
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     declaration_types: Vec<(Type, Span)>,
     decoders: Vec<HostDecoder>,
+    factories: Vec<HostFactory>,
     has_asset_types: bool,
     assets: contracts::Assets,
     serves: Vec<serve::Binding>,

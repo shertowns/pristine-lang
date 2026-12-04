@@ -36,7 +36,7 @@ local function wrap(inst)
 end
 local env = {
     game=wrap(tree),task={defer=function(f) table.insert(queue,f) end,delay=function(_,f) table.insert(timers,f);return f end},
-    CFrame=rbx.CFrame,Vector3=rbx.Vector3,Enum={RaycastFilterType={Exclude="Exclude"}},RaycastParams={new=function() return {} end},
+    Color3=rbx.Color3,CFrame=rbx.CFrame,Vector3=rbx.Vector3,Enum={RaycastFilterType={Exclude="Exclude"}},RaycastParams={new=function() return {} end},
     typeof=function(v) return if objects[v] then "Instance" else typeof(v) end,
 }
 local api
@@ -45,6 +45,7 @@ local function load(inst)
 end
 env.require=function(target) api=load(target.instance);return api end
 load(tree.ReplicatedFirst.Boot)
+assert(api["$toColor3"](api.tint(17, 128, 254)) == rbx.Color3.fromRGB(17, 128, 254))
 assert(api.maths()==4 and api.coords())
 local h=assert(api["$engineHandle"](hull))
 local saved = hull.frame

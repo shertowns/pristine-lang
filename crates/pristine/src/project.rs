@@ -182,6 +182,7 @@ impl Build<'_> {
         self.output.has_scopes |= module.has_scopes;
         if root {
             self.output.decoders = std::mem::take(&mut module.decoders);
+            self.output.factories = std::mem::take(&mut module.factories);
             self.output.marketplace_authorized = package.capabilities.contains(&Effect::Io("marketplace"));
             self.output.store_authorized = package.realm == packages::Realm::Server
                 && [Effect::Io("datastore"), Effect::Yields].iter().all(|e| package.capabilities.contains(e));

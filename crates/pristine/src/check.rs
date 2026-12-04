@@ -1924,7 +1924,12 @@ pub(super) fn module(
             return Err(error("E0202", name.span, "duplicate host export"));
         }
         c.check_grant_scope(*ty, name.span)?;
-        c.check_decoder(*ty, name.span, &mut Vec::new(), &mut checked_decoder_types)?;
+        c.check_host_schema(decoder::HostSchema::Decoder, *ty, name.span, &mut Vec::new(), &mut checked_decoder_types)?;
+    }
+    for factory in &m.factories {
+        if !host_names.insert(&factory.name.text) {
+            return Err(error("E0202", factory.name.span, "duplicate host export"));
+        }
     }
     for &(ty, span) in &m.declaration_types { c.check_grant_scope(ty, span)?; }
     for remote in &m.remotes {
@@ -2039,6 +2044,21 @@ pub(super) fn module(
         }
     }
     c.serve_scope.leave();
+    let mut checked_factory_types = Vec::new();
+    for factory in &mut m.factories {
+        let producer = &mut factory.producer;
+        let symbol = format!("{prefix}{}", producer.text);
+        let f = m.functions.iter().find(|f| f.name.text == symbol)
+            .ok_or_else(|| error("E0204", producer.span, "expected a local factory producer function"))?;
+        if f.generic || f.native || f.deinit || f.acquires || !f.params.is_empty()
+            || !f.effects.invocation.is_empty() || !f.effects.authority.is_empty()
+        {
+            return Err(error("E0240", producer.span, "factory producer must be a pure nongeneric source function with no parameters"));
+        }
+        c.check_grant_scope(f.result, producer.span)?;
+        c.check_host_schema(decoder::HostSchema::Factory, f.result, producer.span, &mut Vec::new(), &mut checked_factory_types)?;
+        producer.text = symbol;
+    }
     let mut served = HashSet::new();
     for binding in &m.serves {
         if !served.insert(&binding.endpoint.text) { return Err(error("E0251", binding.endpoint.span, "duplicate serve binding")); }

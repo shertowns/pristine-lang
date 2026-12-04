@@ -319,3 +319,78 @@ fn lune_cli_constructs_native_geometry() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout, b"16777216\n");
 }
+
+#[test]
+fn authored_rgb_checks_channels_and_exports_native_color() {
+    let source = "
+        pub fn rgb(r: int, g: int, b: int) -> Color3 { Engine.rgb(r, g, b) }
+        pub fn identity(color: Color3) -> Color3 { color }
+        test \"authored colors\" {
+            assert rgb(0, 17, 255) == Engine.rgb(0, 17, 255)
+            assert rgb(0, 17, 255) != Engine.rgb(0, 18, 255)
+        }";
+    let module = pristine::compile(source).unwrap();
+    let channels = [0, 17, 255].map(Value::Int);
+    assert_eq!(
+        module.run("rgb", &channels).unwrap(),
+        Value::Spatial(spatial::SpatialValue::Color([0, 17, 255]))
+    );
+    for bad in [[-1, 0, 255], [0, 256, 255], [0, 0, -1]] {
+        assert_eq!(
+            module.run("rgb", &bad.map(Value::Int)).unwrap_err().code,
+            "R0001"
+        );
+    }
+    assert!(pristine::compile("fn bad() -> Color3 { Engine.rgb(1.5, 0, 0) }").is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    fs::write(dir.path().join("api.luau"), code).unwrap();
+    fs::write(dir.path().join("color.pr"), source).unwrap();
+    fs::write(
+        dir.path().join("run.luau"),
+        r#"
+        local rbx = require("@lune/roblox")
+        local source = require("@lune/fs").readFile("api.luau")
+        local api = require("@lune/luau").load(source, {
+            environment = {Color3 = rbx.Color3}, injectGlobals = true
+        })()
+        local convert = api["$toColor3"]
+        for channel = 0, 255 do
+            local color = api.rgb(channel, 128, 255-channel)
+            assert(convert(api.identity(color)) == rbx.Color3.fromRGB(channel, 128, 255-channel))
+            assert(api["$toVector3"](color) == nil)
+        end
+        local foreign = require("./api").rgb(1, 2, 3)
+        for _, bad in {foreign, table.freeze({1, 2, 3}), rbx.Color3.fromRGB(1, 2, 3)} do
+            assert(convert(bad) == nil and not pcall(api.identity, bad))
+        end
+        assert(not pcall(api.rgb, -1, 0, 0) and not pcall(api.rgb, 0, 256, 0))
+        assert(not pcall(api.rgb, 0, 0, 1.5))
+    "#,
+    )
+    .unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let output = Command::new(&lune)
+        .current_dir(dir.path())
+        .args(["run", "run.luau"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for backend in ["reference", "lune"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .current_dir(dir.path())
+            .env("PRISTINE_LUNE", &lune)
+            .args(["test", "color.pr", "--backend", backend])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
