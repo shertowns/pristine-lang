@@ -151,6 +151,13 @@ pub fn compare(old: &Summary, new: &Summary) -> Diff {
         let interface = |f: &Export| json!({"signature":f.signature,"resolved_types":f.resolved_types,"invocation":f.invocation,"context":f.context,"authority":f.authority,"scalar_parameters":f.scalar_parameters,"scalar_result":f.scalar_result});
         diff.change(name, "callable interface", interface(a), interface(b));
         let interface_changed = start != diff.changes.len();
+        let helpers = |f: &Export| {
+            f.clause_helpers.iter().map(|(name, c)| (name.clone(), c.text.clone())).collect::<BTreeMap<_, _>>()
+        };
+        let old_helpers = helpers(a);
+        let new_helpers = helpers(b);
+        let helpers_changed = old_helpers != new_helpers;
+        diff.change(name, "contract helper definitions", json!(old_helpers), json!(new_helpers));
         let mut evidence_changed = false;
         for (label, evidence_label, old, new) in [
             (
@@ -190,8 +197,17 @@ pub fn compare(old: &Summary, new: &Summary) -> Diff {
         if start == diff.changes.len() {
             continue;
         }
-        let mut verdict = if interface_changed {
+        let constraint = "type_parameter_requires_dense_element";
+        let mut verdict = if a.signature == b.signature
+            && a.resolved_types["bound"].is_null()
+            && a.resolved_types[constraint] == false
+            && b.resolved_types[constraint] == true
+        {
+            Verdict::new("incompatible", "optional type arguments are no longer admitted")
+        } else if interface_changed {
             Verdict::new("unestablished", "callable interface changed")
+        } else if helpers_changed {
+            Verdict::new("unestablished", "a function used in the public contract changed")
         } else {
             compatibility::compare(a, b)
         };

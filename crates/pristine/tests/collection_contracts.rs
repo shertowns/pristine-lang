@@ -220,3 +220,28 @@ fn checked_call_retains_collection_contracts_across_mutation() {
     let row: Value = serde_json::from_slice(&rejected.stderr).unwrap();
     assert_eq!(row["code"], "V0002", "{rejected:?}");
 }
+
+#[test]
+fn unit_parameters_have_exactly_one_inhabitant() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("unit.pr");
+    for (op, body, code) in [
+        ("==", "true", "V0000"),
+        ("!=", "true", "V0002"),
+        ("==", "false", "V0001"),
+    ] {
+        let source = format!(
+            "pub fn enter(m: inout Map<int,int>, token: ()) -> bool
+             requires token {op} () ensures result {{ {body} }}"
+        );
+        fs::write(&file, source).unwrap();
+        let out = cli("verify", &file, &["--json"]);
+        let bytes = if out.status.success() { &out.stdout } else { &out.stderr };
+        let report: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(out.status.success(), code == "V0000", "{report}");
+        assert_eq!(report[0]["code"], code, "{report}");
+        if code == "V0001" {
+            assert_eq!(report[0]["model"].get("token"), Some(&Value::Null));
+        }
+    }
+}

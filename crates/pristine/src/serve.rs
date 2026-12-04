@@ -81,7 +81,7 @@ pub(super) fn emit(module: &Module, out: &mut String) {
         };
         writeln!(
             out,
-            "serve_event({endpoint}, remote_endpoints[{endpoint}].receiver, {handler})"
+            "serve_event({endpoint}, served_receivers[{endpoint}], {handler})"
         )
         .unwrap();
     }

@@ -60,11 +60,7 @@ impl<'a> Reader<'a> {
                         values.push((field.text.clone(), parsed.unwrap()));
                     }
                 }
-                Ok(values.map(|mut fields| {
-                    // Reference records compare fields in canonical name order.
-                    fields.sort_by(|a, b| a.0.cmp(&b.0));
-                    module.model_record(decl, fields)
-                }))
+                Ok(values.map(|fields| module.model_record(decl, fields)))
             }
             Type::Applied(id) => {
                 let Applied::Array(child) = module.applied[id] else {

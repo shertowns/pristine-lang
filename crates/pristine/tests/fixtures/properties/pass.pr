@@ -6,6 +6,7 @@ fn hp(f: Fighter)->Positive { f.hp }
 
 test "inline" { assert true }
 property "generated fields" (team: Team, n: number where self > 0, x: Length, a: i32, b: int, yes: bool) {
+    assert Fighter { armor: team.lead.armor, hp: team.lead.hp } == team.lead
     assert hp(team.lead) > 0 && team.lead.hp <= 100
     assert n > 0
     assert x == x && a == a && b == b && yes == yes

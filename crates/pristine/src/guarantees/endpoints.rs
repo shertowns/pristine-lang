@@ -89,38 +89,7 @@ impl Endpoint {
         let mut requires = vec![];
         let mut ensures = vec![];
         if let Some(f) = transition {
-            let mut work: Vec<_> = f
-                .references
-                .iter()
-                .filter(|(site, _)| {
-                    f.requires
-                        .iter()
-                        .chain(&f.ensures)
-                        .any(|e| e.span.start <= site.start && site.end <= e.span.end)
-                })
-                .map(|(_, name)| name)
-                .collect();
-            while let Some(symbol) = work.pop() {
-                let helper = m.functions.iter().find(|f| f.name.text == *symbol).unwrap();
-                let src = helper.source.as_ref().unwrap();
-                let file = &m.source_routes[&src.path];
-                let key = format!(
-                    "{file}::{}",
-                    &src.text[helper.name.span.start..helper.name.span.end]
-                );
-                if clause_helpers.contains_key(&key) {
-                    continue;
-                }
-                let span = Span {
-                    start: helper.name.span.start,
-                    end: helper.body.span.end,
-                };
-                clause_helpers.insert(
-                    key,
-                    clause(src, file, span, "source definition used by clause"),
-                );
-                work.extend(helper.references.iter().map(|(_, name)| name));
-            }
+            clause_helpers = helper_definitions(m, f, &m.source_routes);
             let src = f.source.as_ref().unwrap();
             requires.extend(
                 f.requires

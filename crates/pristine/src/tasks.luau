@@ -83,7 +83,7 @@ local payloadDrops: {[any]: Step} = setmetatable({}, {__mode = "k"}) :: any
 local profiling: {[thread]: boolean} = {}
 local controlExits: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 local function controlExit(value: any): any
-    if profiling[coroutine.running()] then controlExits[value] = true end
+    controlExits[value] = true
     return value
 end
 
@@ -129,7 +129,7 @@ local function protected(body: () -> any, cleanup: Step): any
 				error(primary, 0)
 			end
 		end
-		if ok or value == cancelled or value == loopBreak or value == loopContinue then error(fault, 0) end
+		if ok or value == cancelled or controlExits[value] then error(fault, 0) end
 		local primary = capture(value)
 		table.insert(primary.attached, capture(fault))
 		error(primary, 0)
@@ -140,12 +140,19 @@ end
 
 local nativeResources: {[any]: any} = setmetatable({}, {__mode="k"}) :: any
 
+-- Only buffers created by the ownership runtime may be drained in place.
+local payloadBuffer = table.freeze({})
+local function newPayloadBuffer(size: number): any
+	return {[payloadBuffer] = true, n = size}
+end
+
 local function dropPayload(value: any, queueItems: boolean?)
 	if type(value) ~= "table" then return end
 	local drop = payloadDrops[value]
 	if drop then payloadDrops[value] = nil; drop(); return end
-	if value.n == nil then
-		if value.p_0 ~= nil then dropPayload(value.p_0) end
+	if not rawget(value, payloadBuffer) then
+		local payload = rawget(value, "p_0")
+		if payload ~= nil then dropPayload(payload) end
 		return
 	end
 	local primary: Panic? = nil
@@ -181,6 +188,7 @@ local function recordTicket(fields: any, ownedKeys: {string}, stamp: (any) -> ()
 		local function drop()
 			if not live then return end
 			live = false
+			payloadDrops[ticket] = nil
 			recordFields[ticket] = nil
 			local primary: Panic? = nil
 			for i = #ownedKeys, 1, -1 do
@@ -234,7 +242,8 @@ local function ownerMap(): any
 		return old
 	end
 	map.drain = function(): any
-		local queue: any = {n = #entries, keys = {}}
+		local queue: any = newPayloadBuffer(#entries)
+		queue.keys = {}
 		for i, entry in entries do queue[i] = entry.value; queue.keys[i] = entry.raw end
 		table.clear(entries)
 		return queue
@@ -361,7 +370,7 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 			first = last + 1
 			return {present = present, value = value}
 		end
-		local drained: any = {n = last - first + 1}
+		local drained: any = newPayloadBuffer(last - first + 1)
 		for i = first, last do drained[i-first+1] = values[i] end
 		table.clear(values)
 		first = last + 1
@@ -674,7 +683,7 @@ end
 -- Every slot owns its arm result from production through the final join.
 local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolean, works: {Work<any>}): {any}
 	local controls = {cancel = function() end}
-	local values: any = {n = #works}
+	local values: any = newPayloadBuffer(#works)
 	local winner: number? = nil
 	local decided = false
 	local function elect()
@@ -705,7 +714,7 @@ local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolea
 	local ok, reason = pcall(function() scope.join(); return true end)
 	if current then current.onCancel(nil) end
 	local masked = current and current.mask(true)
-	local retained: any = {n = #works}
+	local retained: any = newPayloadBuffer(#works)
 	for i = 1, #works do
 		if ok and (not race or i == winner) then
 			retained[if race then 1 else i] = values[i]
@@ -747,9 +756,13 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		local scope = newScope(enqueue, nil, kinds)
 		local function issue(): any
 			local handle: any = {}
-			local function drain(action: Step)
+			local function consume()
 				assert(kinds[handle] ~= nil, "owner already consumed")
 				kinds[handle] = nil
+				payloadDrops[handle] = nil
+			end
+			local function drain(action: Step)
+				consume()
 				action()
 			end
 			local function cleanup()
@@ -773,8 +786,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 				if observe then observe(name, "acquired") end
 			end
 			handle.take = function()
-				assert(kinds[handle] ~= nil)
-				kinds[handle] = nil
+				consume()
 				return scope.close
 			end
 			handle.close = function() drain(scope.close) end
@@ -782,8 +794,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 			handle.drop = cleanup
 			handle.withOwner = function(run: () -> any) return protected(run, cleanup) end
 			handle.move = function()
-				assert(kinds[handle] ~= nil, "owner already consumed")
-				kinds[handle] = nil
+				consume()
 				return issue()
 			end
 			table.freeze(handle)

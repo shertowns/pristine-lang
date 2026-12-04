@@ -1,6 +1,6 @@
 -- Trusted host supplies the RemoteEvent, monotonic clock and application handler.
 local function wire_receiver<T>(decode: (buffer) -> T, bytes: number, rate: number, seconds: number)
-    return function(event: any, clock: () -> number, accept: (number, T) -> ())
+    return function(event: any, clock: () -> number, accept: (number, T, any) -> ())
         type Window = {times: {number}, first: number, count: number, last: number}
         local windows: {[number]: Window} = {}
         local sweep = -math.huge
@@ -29,7 +29,7 @@ local function wire_receiver<T>(decode: (buffer) -> T, bytes: number, rate: numb
             w.count += 1
             w.last = now
             local ok, request = pcall(decode, data)
-            if ok then accept(sender, request) end
+            if ok then accept(sender, request, player) end
         end)
     end
 end

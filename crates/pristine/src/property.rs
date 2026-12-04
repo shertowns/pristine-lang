@@ -164,14 +164,13 @@ impl Input {
             let Shape::Record(fields) = &d.shape else {
                 unreachable!()
             };
-            return Self::Record(
-                id,
-                d.name.text.clone(),
-                fields
-                    .iter()
-                    .map(|(n, t)| (n.text.clone(), Self::build(m, *t, pools, rng)))
-                    .collect(),
-            );
+            // Assign generator slots in declaration order. Render the resulting
+            // record in the same canonical field order as the evaluator.
+            let mut members = fields.iter()
+                .map(|(n, t)| (n.text.clone(), Self::build(m, *t, pools, rng)))
+                .collect::<Vec<_>>();
+            members.sort_by(|a, b| a.0.cmp(&b.0));
+            return Self::Record(id, d.name.text.clone(), members);
         }
         pools.push(domain(ty, rng));
         Self::Leaf(pools.len() - 1)

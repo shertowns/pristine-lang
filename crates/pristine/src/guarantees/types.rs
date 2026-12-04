@@ -14,7 +14,11 @@ impl TypeSources {
         let params = f.params.iter().map(|(_, t)| render(*t)).collect::<Vec<_>>();
         let result = render(f.result);
         let bound = f.bound.map(render);
-        json!({"parameters":params,"result":result,"bound":bound,"definitions":definitions})
+        let mut signature = json!({"parameters":params,"result":result,"bound":bound,"definitions":definitions});
+        if f.generic {
+            signature["type_parameter_requires_dense_element"] = json!(f.dense);
+        }
+        signature
     }
 
     fn render(&self, m: &Module, ty: Type, defs: &mut BTreeMap<String, Value>) -> Value {

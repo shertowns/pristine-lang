@@ -9,6 +9,7 @@ client["$remotes"].BuyItem.installSender({FireServer = function(_, frame) bytes 
 local disk = {}
 local diskWrites = 0
 local ambiguous = false
+local holdReply, held = false, nil
 local buyers = { [11] = { UserId = 11 }, [12] = { UserId = 12 }, [13] = { UserId = 13 } }
 
 local function boot(mode)
@@ -30,6 +31,10 @@ local function boot(mode)
                                 diskWrites += 1
                                 disk[key] = updated
                                 if ambiguous then error("lost reply after commit") end
+                            end
+                            if holdReply then
+                                held = coroutine.running()
+                                coroutine.yield()
                             end
                             return updated
                         end}
@@ -82,7 +87,7 @@ end})
         send = function(buyer, id, item, ...)
             bytes = nil
             client.send(id, item)
-            callback(buyers[buyer], assert(bytes), ...)
+            callback(if type(buyer) == "number" then buyers[buyer] else buyer, assert(bytes), ...)
             if mode == "durable" then task.wait() end
         end,
         replies = replies,
@@ -126,3 +131,34 @@ for _, key in {"11", "12"} do
     assert(disk[key].fields["1"] == 8 and disk[key].fields["2"] == 1)
 end
 fresh.close()
+
+-- A deferred callback belongs to the Player instance that sent it.
+for _, mode in {"atom", "durable"} do
+    local server = boot(mode)
+    local origin = buyers[11]
+    buyers[11] = { UserId = origin.UserId }
+    server.send(origin, "queued", 1)
+    assert(#server.replies == 0)
+    server.close()
+end
+
+-- Shutdown waits for a submitted store operation but suppresses its late reply.
+for _, cancel in {false, true} do
+    local server = boot("durable")
+    local before = diskWrites
+    holdReply = true
+    held = nil
+    server.send(12, if cancel then "cancel" else "keep", 1)
+    assert(held and diskWrites == before + 1 and #server.replies == 0)
+    local shutdown = coroutine.create(server.close)
+    if cancel then
+        assert(coroutine.resume(shutdown))
+        assert(coroutine.status(shutdown) == "suspended")
+    end
+    holdReply = false
+    assert(coroutine.resume(held))
+    task.wait()
+    if not cancel then assert(coroutine.resume(shutdown)) end
+    assert(coroutine.status(shutdown) == "dead")
+    assert(#server.replies == (if cancel then 0 else 1))
+end

@@ -575,7 +575,7 @@ impl Module {
     fn parse_argument(&self, input: &str, ty: Type) -> Option<Value> {
         let input = input.trim();
         let Some(shape) = Applied::of(ty, &self.applied) else {
-            return Value::parse_typed(input, ty);
+            return Value::parse_typed(input, ty).filter(|v| v.valid(ty, self));
         };
         if let Applied::Array(t) = shape {
             return generic::array_arguments(input)?
@@ -697,7 +697,10 @@ impl Module {
     pub(super) fn model_record(&self, decl: &Declaration, fields: Vec<(String, Value)>) -> Value {
         self.model_nominal(decl, None, fields)
     }
-    pub(super) fn model_nominal(&self, decl: &Declaration, tag: Option<String>, fields: Vec<(String, Value)>) -> Value {
+    pub(super) fn model_nominal(&self, decl: &Declaration, tag: Option<String>, mut fields: Vec<(String, Value)>) -> Value {
+        if tag.is_none() {
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         Value::Aggregate(Arc::new(Aggregate {
             module: self.identity.clone(),
             name: decl.name.text.clone(),

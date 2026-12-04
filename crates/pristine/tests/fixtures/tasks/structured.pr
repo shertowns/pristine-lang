@@ -141,3 +141,29 @@ pub fn engine_probe(folder: Folder) -> bool uses reads, yields {
     close(won)
     true
 }
+
+fn payload(key: string) -> Map<string, int> {
+    var m: Map<string, int> = Map()
+    m.set(key, 1)
+    m
+}
+pub fn receive_map(key: string) -> int uses writes, yields {
+    let (tx, rx) = channel<Map<string, int>>()
+    tx.send(payload(key));
+    var total = 0
+    for item in rx { total = item[key] ?? 0; break }
+    total
+}
+pub fn race_maps(key: string) -> int uses yields {
+    let won = race { payload(key) } { payload(key) }
+    won[key] ?? 0
+}
+
+resource Broken { deinit { assert 101 == 102 } }
+fn outcome(ok: bool) -> Result<int, bool> { if ok { Ok(3) } else { Err(false) } }
+pub fn try_with_broken_cleanup(ok: bool) -> Result<int,bool> uses writes {
+    let a = Broken.new()
+    let x = try outcome(ok)
+    dispose(a)
+    Ok(x)
+}

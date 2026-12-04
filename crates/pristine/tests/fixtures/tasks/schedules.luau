@@ -250,3 +250,33 @@ invoke(compiled.cancel_during_join, function(ok, why)
     -- join would become the primary panic if cancellation missed its checkpoint.
     assert(not ok and type(why) == "table" and #why.attached == 0)
 end)
+
+-- A weak-key registry's disposer may itself close over its key. Each way of
+-- consuming the ticket must unlink it before invoking user cleanup.
+do
+    local host = Tasks.host(enqueue)
+    local observed: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+    local function cycle()
+        host.owned(function(handle)
+            observed[handle] = true
+            local moved = handle.move()
+            observed[moved] = true
+            moved.take()()
+            return true
+        end)
+        host.owned(function(handle) observed[handle] = true; handle.close(); return true end)
+        host.owned(function(handle) observed[handle] = true; handle.join(); return true end)
+        host.owned(function(handle) observed[handle] = true; return true end)
+        local record = host.record({}, {}, noop)
+        observed[record] = true
+        record.drop()
+    end
+    coroutine.wrap(function()
+        for _ = 1, 100 do cycle() end
+    end)()
+    for _ = 1, 100 do
+        local pressure = table.create(1000)
+        for i = 1, 1000 do pressure[i] = table.create(64, i) end
+    end
+    assert(next(observed) == nil, "consumed ownership tickets stayed reachable")
+end

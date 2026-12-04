@@ -22,6 +22,7 @@ pub struct Report {
 /// Machine-readable entry values from a reproduced counterexample.
 pub fn model_json(value: &Value) -> serde_json::Value {
     match value {
+        Value::Unit => serde_json::Value::Null,
         Value::String(s) => s.clone().into(),
         Value::Bool(b) => (*b).into(),
         Value::Int(i) => (*i).into(),

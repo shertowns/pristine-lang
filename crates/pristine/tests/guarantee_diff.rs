@@ -231,3 +231,25 @@ fn old_type_alias_bounds_and_checked_arithmetic_survive_serialization() {
         json!({"x":9007199254740991_i64,"skip":true})
     );
 }
+
+#[test]
+fn transitive_predicate_bodies_and_dense_constraints_survive_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.pr");
+    let snapshot = dir.path().join("old.json");
+    let source = "fn allowed(x:int)->bool { x >= 0 }
+                  fn forwarded(x:int)->bool { allowed(x) }
+                  pub fn enter(x:int)->bool requires forwarded(x) { true }
+                  pub fn keep<T>(x:T)->T { x }";
+    fs::write(&file, source).unwrap();
+    fs::write(&snapshot, run("guarantees", &[&file], true)).unwrap();
+    fs::write(&file, format!("// moved spans\n{source}")).unwrap();
+    assert_eq!(diff(&snapshot, &file)["changes"], json!([]));
+    fs::write(&file, source.replace("x >= 0", "x > 0").replace("{ x }", "{ let items = [x]; x }")).unwrap();
+    let changes = diff(&snapshot, &file);
+    assert_eq!(changes["compatibility"]["enter"]["status"], "unestablished");
+    assert_eq!(changes["compatibility"]["keep"]["status"], "incompatible");
+    let changes = changes["changes"].as_array().unwrap();
+    assert!(changes.iter().any(|c| c["name"] == "enter" && c["aspect"] == "contract helper definitions"));
+    assert!(changes.iter().any(|c| c["name"] == "keep" && c["after"]["resolved_types"]["type_parameter_requires_dense_element"] == true));
+}

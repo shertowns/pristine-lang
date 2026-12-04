@@ -44,6 +44,8 @@ pub struct Elision {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Export {
+    #[serde(default)]
+    pub clause_helpers: BTreeMap<String, Clause>,
     pub resolved_types: serde_json::Value,
     pub release_elisions: Vec<Elision>,
     pub signature: String,
@@ -114,6 +116,47 @@ fn clause(src: &SourceFile, file: &str, span: Span, evidence: &str) -> Clause {
         evidence: evidence.into(),
         source: location(file, span),
     }
+}
+
+fn helper_definitions(
+    m: &Module,
+    f: &Function,
+    files: &BTreeMap<PathBuf, String>,
+) -> BTreeMap<String, Clause> {
+    let mut clause_helpers = BTreeMap::new();
+    let mut work: Vec<_> = f
+        .references
+        .iter()
+        .filter(|(site, _)| {
+            f.requires
+                .iter()
+                .chain(&f.ensures)
+                .any(|e| e.span.start <= site.start && site.end <= e.span.end)
+        })
+        .map(|(_, name)| name)
+        .collect();
+    while let Some(symbol) = work.pop() {
+        let helper = m.functions.iter().find(|f| f.name.text == *symbol).unwrap();
+        let src = helper.source.as_ref().unwrap();
+        let file = &files[&src.path];
+        let key = format!(
+            "{file}::{}",
+            &src.text[helper.name.span.start..helper.name.span.end]
+        );
+        if clause_helpers.contains_key(&key) {
+            continue;
+        }
+        let span = Span {
+            start: helper.name.span.start,
+            end: helper.body.span.end.max(helper.signature_end),
+        };
+        clause_helpers.insert(
+            key,
+            clause(src, file, span, "source definition used by clause"),
+        );
+        work.extend(helper.references.iter().map(|(_, name)| name));
+    }
+    clause_helpers
 }
 
 fn scalar(ty: Type) -> Option<String> {
@@ -280,6 +323,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
         summary.functions.insert(
             name.into(),
             Export {
+                clause_helpers: helper_definitions(&module, f, &files),
                 resolved_types: type_sources.signature(&module, f),
                 release_elisions: sites
                     .iter()

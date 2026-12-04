@@ -46,6 +46,7 @@ fn witness_constraint(
     types: &mut Vec<Type>,
 ) -> Check<()> {
     let term = match ty {
+        Type::Unit => "unit".into(),
         Type::String => format!("(text {})", scalar(&mut machine.enc, types, Type::Int)?),
         Type::Int | Type::Bool => scalar(&mut machine.enc, types, ty)?,
         Type::Nominal(i) => {
@@ -93,6 +94,7 @@ fn witness_constraint(
 fn witness_value(m: &Module, t: Type, values: &mut impl Iterator<Item = Value>) -> Check<Value> {
     let missing = || unknown("invalid collection counterexample");
     match t {
+        Type::Unit => Ok(Value::Unit),
         Type::Int | Type::Bool => values.next().ok_or_else(missing),
         Type::String => match values.next() {
             Some(Value::Int(id)) => Ok(Value::String(id.to_string())),
@@ -103,11 +105,10 @@ fn witness_value(m: &Module, t: Type, values: &mut impl Iterator<Item = Value>) 
             let Shape::Record(fs) = &d.shape else {
                 return Err(missing());
             };
-            let mut fields = fs
+            let fields = fs
                 .iter()
                 .map(|(n, t)| Ok((n.text.clone(), witness_value(m, *t, values)?)))
                 .collect::<Check<Vec<_>>>()?;
-            fields.sort_by(|a, b| a.0.cmp(&b.0));
             Ok(m.model_record(d, fields))
         }
         Type::Applied(i) => match m.applied[i] {

@@ -563,9 +563,6 @@ impl Module {
                         value,
                     ));
                 }
-                if tag.is_none() {
-                    decoded.sort_by(|a, b| a.0.cmp(&b.0));
-                }
                 self.model_nominal(d, tag, decoded)
             }
             _ => unreachable!(),

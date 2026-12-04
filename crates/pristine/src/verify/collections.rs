@@ -52,7 +52,8 @@ impl Machine<'_> {
         let (id, variants) = match t {
             Type::String => return Ok("Text".into()),
             Type::Int => return Ok("Int".into()),
-            Type::Bool | Type::Unit => return Ok("Bool".into()),
+            Type::Bool => return Ok("Bool".into()),
+            Type::Unit => return Ok("Unit".into()),
             Type::Nominal(i) => {
                 let d = &self.m.declarations[i];
                 if d.resource || d.opaque {
@@ -201,7 +202,7 @@ impl Machine<'_> {
                 }
             }
             ExprKind::Bool(b) => b.to_string(),
-            ExprKind::Unit => "true".into(),
+            ExprKind::Unit => "unit".into(),
             ExprKind::Name(n) => {
                 return env
                     .get(&n.text)
@@ -508,7 +509,7 @@ impl Machine<'_> {
         }
         let mut result = match &f.body.value {
             Some(e) => self.statement_value(e, env, &path)?,
-            None if f.result == Type::Unit => "true".into(),
+            None if f.result == Type::Unit => "unit".into(),
             None => return Err(unknown("missing return")),
         };
         for (cond, frame, value) in exits.into_iter().rev() {
@@ -539,7 +540,7 @@ impl Machine<'_> {
             ) = (&b.statements[..], b.value.as_deref())
             {
                 self.map_set(p, k, v, env, path)?;
-                return Ok("true".into());
+                return Ok("unit".into());
             }
             return Err(unknown("unsupported collection block"));
         } else if let ExprKind::Call(n, args) = &e.kind {
@@ -599,6 +600,7 @@ pub(super) fn prove(m: &Module, f: &Function) -> Check<Outcome> {
     // Text is opaque here: equality and membership are its only supported operations.
     // Distinct integer labels give replayable representatives for text equivalence classes.
     machine.enc.script.push_str(concat!(
+        "(declare-datatypes () ((Unit unit)))\n",
         "(declare-datatypes () ((Text (text (textId Int)))))\n",
         "(declare-datatypes () ((TextPair (textPair (user Int) (id Text)))))\n",
         "(declare-datatypes () ((Cell absent (present (amount Int))) (Pair (pair (first Int) (second Int)))))\n",

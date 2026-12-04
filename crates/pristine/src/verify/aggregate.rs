@@ -20,12 +20,11 @@ struct Input<'a> {
 impl Input<'_> {
     fn value(&self, m: &Module, leaves: &mut impl Iterator<Item = Value>) -> Value {
         if let Some(decl) = self.decl {
-            let mut fields: Vec<_> = self
+            let fields: Vec<_> = self
                 .fields
                 .iter()
                 .map(|(k, input)| (k.clone(), input.value(m, leaves)))
                 .collect();
-            fields.sort_by(|a, b| a.0.cmp(&b.0));
             m.model_record(decl, fields)
         } else {
             leaves.next().expect("one model value per scalar input")

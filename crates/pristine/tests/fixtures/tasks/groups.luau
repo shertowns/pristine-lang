@@ -10,6 +10,9 @@ local host = tasks.host(enqueue, function(_, phase)
 end)
 compiled["$setTaskHost"](host)
 local main = coroutine.create(function()
+    for _, key in {"n", "safe", "p_0"} do
+        assert(compiled.receive_map(key) == 1 and compiled.race_maps(key) == 1)
+    end
     assert(compiled.order() == 123)
     assert(compiled.tuple_and_captures() == 18)
     assert(compiled.delayed_first() == 2)
@@ -31,6 +34,12 @@ local main = coroutine.create(function()
     compiled.optional(true)
     compiled.optional(false)
     assert(acquired == 12 and released == 12)
+    for _, normal in {true, false} do
+        local ok, reason = pcall(compiled.try_with_broken_cleanup, normal)
+        local cause = if type(reason) == "table" then reason.cause else reason
+        assert(not ok and string.find(tostring(cause), "R0002"))
+    end
+    assert(acquired == 14 and released == 14)
 end)
 assert(coroutine.resume(main))
 while #turns > 0 do step() end
