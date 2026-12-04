@@ -215,6 +215,16 @@ Unary minus follows the operand type. Each literal must fit its inferred type be
 
 A divisor must be a nonzero literal, have a checked interval excluding zero, or be an immutable binding guarded by a comparison with zero, as in `ratio`. The checker also follows the opposite branch of `b == 0` and short-circuit conditions such as `b != 0 && a / b > 1`. An unguarded divisor is a compile error (`E0207`). Runtime division checks the denominator and the finiteness of the quotient.
 
+Checked numeric functions use bracket calls in a failure context. For example, `format_fixed[parse_number[".125"], 2] ?? "invalid"` produces `"0.12"`.
+
+| Call | Result | Behavior |
+| --- | --- | --- |
+| `pow[x, y]` | `number` | Raises `x` to `y`. A non-finite result fails, including overflow and a negative base with a fractional exponent. `pow[0, 0]` returns one. |
+| `log10[x]` | `number` | Computes the base-ten logarithm. Zero and negative inputs fail. |
+| `parse_number[text]` | `number` | Reads an optionally signed decimal with at least one ASCII digit and an optional signed decimal exponent. Accepts `".5"` and `"2."`. Whitespace, hexadecimal, separators, trailing characters and non-finite results fail. Underflow may yield signed zero. |
+| `number_text[x]` | `string` | Emits 17 significant decimal digits in scientific notation with a lowercase `e` and an unpadded exponent. Parsing recovers the binary64 value, including the sign of zero. |
+| `format_fixed[x, digits]` | `string` | Emits exactly `digits` fractional digits, rounding the binary64 input to nearest with ties to even. Precision must be an `int` from 0 through 17. Fixed output includes all integer digits, up to 328 characters including sign and fraction. |
+
 ### Bounded numbers and units
 
 ```pristine
@@ -635,3 +645,47 @@ The promo example coordinates a limited-stock campaign key with a player key. A 
 `Engine.cameraOverride(scope, priority, |dt| pose)` registers a render callback that returns a checked `CFrame`. The client function needs `reads` and `writes`. Its callback runs in the frame context and can read a published atom snapshot with `.get()`. The scope may be an ordinary `Scope` or the realm's `AppScope`.
 
 The newest live override controls the camera. On each render, the adapter samples `Workspace.CurrentCamera`, saves that instance's original `CameraType` and `CFrame`, sets the mode to `Scriptable`, and applies the supplied pose. It restores a displaced camera and waits through frames where the current camera is absent. Disposal unbinds that session. Removing the active override resumes the preceding live pose or restores the saved camera state. Camera subject, zoom, avatar and input policy stay under game control. [Executable provider](../crates/pristine/tests/fixtures/spatial/camera.pr)
+
+### Native camera subjects and authored client objects
+
+A client package can import typed handles and operations from `std/client`. Add `client = { path = "../../std/client" }` under `[dependencies]`, adjust the path to your checkout, and declare the `reads` and `writes` capabilities.
+
+```pristine
+use client::BasePart;
+use client::partSubject;
+use client::followCameraSubject;
+
+pub fn follow(hull: BasePart) -> Connection uses reads,writes {
+    followCameraSubject(partSubject(hull))
+}
+pub fn stop(following: Connection) uses writes { dispose(following) }
+```
+
+The connection switches the current camera to Roblox's native `Custom` behavior and follows the hull. A camera replacement restores the displaced camera's saved subject and type, then captures the replacement's baseline. Disposing the last follow restores that baseline. A saved subject that has left the tree falls back to the local character's current Humanoid when available. Lexical scopes and the client app can own the connection.
+
+In an existing LocalScript, pass a checked engine handle to the generated module. `pristine emit CLIENT_PROJECT -o Dive.luau` produces a standalone ModuleScript. A linked Rojo client uses the same source API.
+
+```luau
+local dive = require(script.Parent.Dive)
+local hull = assert(dive["$clientHandle"]("BasePart", hullInstance))
+local following = dive.follow(hull)
+-- On exit:
+dive.stop(following)
+```
+
+Each standalone module owns its handle registry. Import the raw instance through the module receiving it. In a linked client realm, packages share the registry. `child(node,name)` returns an optional unique, reviewed child. Use `asPart`, `asHumanoid`, `asGui` or `asButton` for class checks. Authored GUI operations check that the target still belongs to the local PlayerGui. `onChildrenChanged`, `onCameraChanged`, `onActivated` and `onInputBegan` return disposable connections. An input callback receives the input type name, key code name and processed flag.
+
+The compiler checks every `native client fn` against its built-in catalog and executes the embedded implementation in Roblox client Luau. Project authors can add ordinary Pristine wrappers. Extending the set of native members requires a compiler change. [Client catalog](../std/client/src/lib.pr) · [Cross-package example](../crates/pristine/tests/fixtures/client_adapter/consumer.pr) · [Roblox camera reference](https://create.roblox.com/docs/reference/engine/classes/Camera#CameraSubject)
+
+### Decoding ordinary Luau data
+
+Declare a public host decoder in the root module to import saved data or other ordinary Luau values. The exported function returns a typed snapshot on success and `nil` for malformed input.
+
+```pristine
+record DailyRewards { claimedCount: int, lastClaimDay: int }
+pub decoder decodeDaily: DailyRewards;
+pub decoder decodeNames: Array<string>;
+pub fn count(d: DailyRewards) -> int { d.claimedCount }
+```
+
+In Luau, `api.count(assert(api.decodeDaily({claimedCount=1, lastClaimDay=20000})))` returns `1`. Record decoding reads required fields by their source names and ignores extra fields. Arrays require exactly the integer keys from 1 through their length. Both accept ordinary tables without metatables. The decoder copies nested data before freezing it. Decoder schemas must be nonrecursive. Supported leaf types are booleans, UTF-8 strings, finite numbers, checked numeric refinements, measured numbers, and exact integers. Application rules such as a seven-day claim limit belong in Pristine, after decoding. [Reward example and rejection cases](../crates/pristine/tests/fixtures/decoders/daily.luau)

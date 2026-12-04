@@ -1,4 +1,5 @@
 mod arithmetic;
+mod decoder;
 mod remote_events;
 mod shared;
 mod ui;
@@ -226,6 +227,8 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    constants: HashMap<String, constants::Constant>,
+    constant_records: HashSet<usize>,
     remote_uses: std::collections::BTreeSet<String>,
     references: Vec<(Span, String)>,
     serve_scope: serve::GrantScope,
@@ -290,6 +293,10 @@ impl Checker {
             self.check_grant_scope(ty, f.name.span)?;
         }
         realm::check_init(f)?;
+        if f.native_client {
+            self.acquires = f.result == Type::Owner(OwnerKind::Connection);
+            return native::client::check(f, &self.applied, &self.declarations, self.first_local_declaration);
+        }
         if f.native { return native::check_signature(f, &self.applied,&self.declarations); }
         self.bound = f.bound;
         if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
@@ -444,7 +451,7 @@ impl Checker {
             return Err(error("E0201", base, "expected record"));
         };
         let accessible = self.declarations.get(&id)
-            .filter(|d| id >= self.first_local_declaration || d.wire_fields);
+            .filter(|d| id >= self.first_local_declaration || d.wire_fields || self.constant_records.contains(&id));
         let Some(Shape::Record(fs)) = accessible.map(|d| &d.shape) else {
             return Err(error("E0201", base, "expected local record"));
         };
@@ -962,7 +969,7 @@ impl Checker {
             }
             ExprKind::Int(_) => None,
             ExprKind::Number(_) | ExprKind::Sin(_) => Some(Type::Number),
-            ExprKind::Name(n) => locals.types.get(&n.text).copied(),
+            ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
                 match Applied::of(locals.types[&n.text], &self.applied)? {
@@ -974,7 +981,7 @@ impl Checker {
                 .functions
                 .get(&n.text)
                 .map(|s| s.result)
-                .or_else(|| failure::Primitive::named(&n.text).map(|_| Type::Int)),
+                .or_else(|| failure::Primitive::named(&n.text).map(|op| op.result())),
             ExprKind::Block(b) => b.value.as_ref().and_then(|v| self.anchor(v, locals)),
             ExprKind::OptionBlock(_) => None,
             ExprKind::Default(a, b) => self.anchor(a, locals).or_else(|| self.anchor(b, locals)),
@@ -1126,6 +1133,15 @@ impl Checker {
             if locals.scopes.contains_key(&n.text) {
                 locals.require_open(n)?;
                 return Err(error("E0230", n.span, "resource owner cannot be copied"));
+            }
+        }
+        if let ExprKind::Name(name) = &e.kind {
+            if !locals.types.contains_key(&name.text) {
+                if let Some(constant) = self.constants.get(&name.text) {
+                    e.kind = constant.value.kind.clone();
+                    e.ty = Some(constant.ty);
+                    return Ok(constant.ty);
+                }
             }
         }
         if hint.is_some_and(|t| t.dimension().is_some()) && matches!(e.kind, ExprKind::Neg(_)) {
@@ -1462,7 +1478,8 @@ impl Checker {
                 if locals.failure_depth == 0 {
                     return Err(error("E0209", e.span, "failable operation requires a failure context"));
                 }
-                let (ty, count) = op.signature();
+                let params = op.params();
+                let count = params.len();
                 if args.len() != count {
                     return Err(error(
                         "E0205",
@@ -1470,7 +1487,7 @@ impl Checker {
                         format!("expected {count} arguments"),
                     ));
                 }
-                for arg in args {
+                for (arg, &ty) in args.iter_mut().zip(params) {
                     matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
                 }
                 op.result()
@@ -1786,6 +1803,7 @@ mod serve;
 pub(super) fn module(
     m: &mut Module,
     imports: HashMap<String, Signature>,
+    constants: HashMap<String, constants::Constant>,
     prefix: &str,
     linked: &[Declaration],
     capabilities: Option<&Effects>,
@@ -1794,7 +1812,13 @@ pub(super) fn module(
     if m.has_ui && realm != packages::Realm::Client {
         return Err(error("E0231", Span { start: 0, end: 0 }, "UI requires a client package"));
     }
+    let mut constant_records = HashSet::new();
+    for constant in constants.values() {
+        constants::Constant::collect_types(&constant.value, &mut constant_records)?;
+    }
     let mut c = Checker {
+        constants,
+        constant_records,
         remote_uses: Default::default(),
         references: vec![],
         serve_scope: serve::GrantScope::from_module(m)?,
@@ -1846,6 +1870,16 @@ pub(super) fn module(
         };
         c.declarations.insert(id, d.clone());
     }
+    let mut host_names: HashSet<_> = m.functions.iter().map(|f| f.name.text.as_str())
+        .chain(m.constants.iter().map(|c| c.name.text.as_str())).collect();
+    let mut checked_decoder_types = Vec::new();
+    for (name, ty) in &m.decoders {
+        if !host_names.insert(&name.text) {
+            return Err(error("E0202", name.span, "duplicate host export"));
+        }
+        c.check_grant_scope(*ty, name.span)?;
+        c.check_decoder(*ty, name.span, &mut Vec::new(), &mut checked_decoder_types)?;
+    }
     for &(ty, span) in &m.declaration_types { c.check_grant_scope(ty, span)?; }
     for remote in &m.remotes {
         if realm != packages::Realm::Shared {
@@ -1860,7 +1894,23 @@ pub(super) fn module(
     for &(key, span) in &m.map_keys {
         c.key_paths(key, span)?;
     }
+    for constant in &mut m.constants {
+        let span = constant.name.span;
+        let name = &constant.name.text;
+        if c.functions.contains_key(name) || c.constants.contains_key(name)
+            || m.aliases.contains_key(name) || m.declarations.iter().any(|d| d.name.text == *name)
+        {
+            return Err(error("E0202", span, "duplicate constant name"));
+        }
+        let ty = c.expr(&mut constant.value, &Locals::default(), Some(constant.ty))?;
+        matches_type(ty, constant.ty, constant.value.span)?;
+        constants::Constant::collect_types(&constant.value, &mut c.constant_records)?;
+        c.constants.insert(name.clone(), constant.clone());
+    }
     for (index, f) in m.functions.iter().enumerate() {
+        if c.constants.contains_key(&f.name.text) {
+            return Err(error("E0202", f.name.span, "function conflicts with constant name"));
+        }
         let mut sig = Signature::imported(f);
         sig.local_index = Some(index);
         sig.symbol = format!("{prefix}{}", f.name.text);

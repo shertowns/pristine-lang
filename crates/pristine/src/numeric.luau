@@ -14,6 +14,43 @@ function numeric.finite(x: number): number?
     return nil
 end
 
+--@helper pow finite
+function numeric.pow(x: number, y: number): number?
+    return numeric.finite(x ^ y)
+end
+
+--@helper log10 finite
+function numeric.log10(x: number): number?
+    return numeric.finite(math.log10(x))
+end
+
+--@helper parse_number finite
+function numeric.parse_number(text: string): number?
+    local exponent = string.find(text, "[eE]")
+    local mantissa = text
+    if exponent then
+        if not string.match(text, "^[eE][+-]?%d+$", exponent) then return nil end
+        mantissa = string.sub(text, 1, exponent - 1)
+    end
+    if not (string.match(mantissa, "^[+-]?%d+$")
+        or string.match(mantissa, "^[+-]?%d+%.%d*$")
+        or string.match(mantissa, "^[+-]?%.%d+$")) then return nil end
+    local x = tonumber(text)
+    return if x ~= nil then numeric.finite(x) else nil
+end
+
+--@helper format_fixed
+function numeric.format_fixed(x: number, digits: number): string?
+    if digits < 0 or digits > 17 then return nil end
+    return string.format("%." .. tostring(digits) .. "f", x)
+end
+
+--@helper number_text
+function numeric.number_text(x: number): string
+    local mantissa, exponent = string.match(string.format("%.16e", x), "^(.-)e([+-]?%d+)$")
+    return assert(mantissa) .. "e" .. tostring(assert(tonumber(exponent)))
+end
+
 --@helper refine
 function numeric.refine(x: number, lower: number, upper: number): number?
     return if lower <= x and x <= upper then x else nil

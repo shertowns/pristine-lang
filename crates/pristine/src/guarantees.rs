@@ -252,7 +252,9 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
         let header = &src.text[f.name.span.start..f.signature_end];
         let signature = format!(
             "{}fn {}",
-            if f.native_wait {
+            if f.native_client {
+                "native client "
+            } else if f.native_wait {
                 "native wait "
             } else if f.native {
                 "native "
@@ -267,7 +269,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                 NativePromise {
                     resolved_types: type_sources.signature(&module, f),
                     signature,
-                    evidence: "trusted native-review.json".into(),
+                    evidence: if f.native_client { "reviewed compiler client binding" } else { "trusted native-review.json" }.into(),
                     reviewed_modules: module.native_modules[&src.path].modules.clone(),
                     reviewed_code_sha256: format!(
                         "{:x}",

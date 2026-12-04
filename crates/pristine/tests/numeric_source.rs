@@ -1,3 +1,6 @@
+#[path = "support/luau_analyze.rs"]
+mod luau_analyze;
+
 use pristine::{compile, EmitTarget, Value, MAX_INT};
 use std::io::Write;
 use std::path::Path;
@@ -29,6 +32,12 @@ fn typed_literals_calls_and_guards() {
             "R0001",
         ),
         ("twice", vec![Value::Number(f64::NAN)], "E0301"),
+        ("scientific", vec![Value::Number(f64::INFINITY)], "E0301"),
+        (
+            "fixed",
+            vec![Value::Number(f64::NAN), Value::Int(2)],
+            "E0301",
+        ),
         ("times_three", vec![Value::Int(MAX_INT + 1)], "E0301"),
         ("signed", vec![Value::U32(0)], "E0301"),
     ] {
@@ -53,6 +62,10 @@ fn typed_literals_calls_and_guards() {
             "E0207",
         ),
         ("fn f()->number { 1 / -0.0 }", "E0207"),
+        ("fn f()->string { number_text[1] }", "E0209"),
+        (r#"fn f()->string { format_fixed[1, 2.0] ?? "" }"#, "E0201"),
+        ("fn f()->number { parse_number[1] ?? 2 }", "E0201"),
+        ("fn f()->number { pow[1] ?? 2 }", "E0205"),
         ("fn f(x:int)->int { div_floor[x,2] }", "E0209"),
     ] {
         assert_eq!(compile(src).err().unwrap().code, code, "{src}");
@@ -80,6 +93,16 @@ fn exported_numeric_boundaries_at_each_optimization_level() {
     let module = compile(SOURCE).unwrap();
     let source = module.emit(EmitTarget::Module, None).unwrap();
     let tests = module.emit(EmitTarget::Tests, None).unwrap();
+    luau_analyze::check("numeric-exports", &source);
+    luau_analyze::check("numeric-tests", &tests);
+    let extreme_fixed = format!("{:.17}", -f64::MAX);
+    assert_eq!(extreme_fixed.len(), 328);
+    assert_eq!(
+        module
+            .run("fixed", &[Value::Number(-f64::MAX), Value::Int(17)])
+            .unwrap(),
+        Value::String(extreme_fixed.clone())
+    );
     let runner = format!(
         r#"
 local luau = require("@lune/luau")
@@ -99,6 +122,11 @@ for level = 0, 2 do
     rejects("E0301", m.ratio, 9007199254740992, 1)
     rejects("E0301", m.twice, 0/0)
     rejects("E0301", m.twice, math.huge)
+    rejects("E0301", m.scientific, math.huge)
+    rejects("E0301", m.fixed, 0/0, 2)
+    assert(m.fixed(-1.7976931348623157e308, 17) == "{extreme_fixed}")
+    assert(m.parsed(string.rep("1", 4096) .. "x") == 42)
+    assert(m.parsed("1" .. string.char(0) .. "2") == 42)
     assert(1/m.quotient(-0.0, 2) == -math.huge)
     assert(1/m.ratio(-0.0, 2) == math.huge)
 end

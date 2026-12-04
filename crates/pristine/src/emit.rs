@@ -1,5 +1,6 @@
 use super::*;
 mod realm;
+mod decoder;
 mod profile;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -1313,9 +1314,10 @@ impl Module {
             writeln!(out, "--!optimize {level}").unwrap();
         }
         out.push_str("--!strict\n");
-        if !self.native_modules.is_empty() {
+        let client_catalog = self.native_modules.values().any(|n| n.client_catalog);
+        if self.native_modules.values().any(|n| !n.client_catalog) {
             let part = part.ok_or_else(|| error("E0240", Span {start:0,end:0}, "native module requires a linked build"))?;
-            if let Some(native) = self.native_modules.get(&part.source) { out.push_str(&native.code); }
+            if let Some(native) = self.native_modules.get(&part.source).filter(|n| !n.client_catalog) { out.push_str(&native.code); }
         }
         if let Some(part) = part {
             part.write_prelude(&mut out, self.has_analytics);
@@ -1324,6 +1326,16 @@ impl Module {
                 out.push_str(include_str!("ui.luau"));
                 out.push_str("state.ui = ui_runtime\n");
             }
+        }
+        if client_catalog {
+            if part.is_none_or(|p| p.root) {
+                out.push_str(include_str!("native/client.luau"));
+                if part.is_some() { out.push_str("state.client_api = client_api\n"); }
+            } else {
+                out.push_str("local client_api = state.client_api\n");
+            }
+        }
+        if let Some(part) = part {
             if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
         }
         if self.has_ui {
@@ -1340,6 +1352,8 @@ impl Module {
         if self.has_scopes || self.has_engine {
             if part.is_some() {
                 out.push_str("local task_state = state.task_state\n");
+            } else if client_catalog && matches!(target, Target::Module) {
+                out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
             } else if matches!(target, Target::Module) || !self.has_scopes {
                 // A standalone native module can receive the scheduler host after loading.
                 out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
@@ -1734,14 +1748,19 @@ impl Module {
                 {
                     out.push_str("functions.f_start()\n");
                 }
+                let decoders = decoder::emit(self, &mut emitter, &mut out);
                 out.push_str("return {\n");
+                for constant in self.constants.iter().filter(|c| c.public) {
+                    constant.emit_export(&mut out);
+                }
+                out.push_str(&decoders);
                 if self.store_binding.is_some() {
                     out.push_str("    [\"$store\"] = bind_store,\n    [\"$robloxStore\"] = bind_roblox_store,\n");
                 }
                 if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
-                    if part.is_some_and(|p| self.native_modules.contains_key(&p.source)) {
+                    if part.is_some_and(|p| self.native_modules.get(&p.source).is_some_and(|n| !n.client_catalog)) {
                         out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
                     }
                 }
@@ -1751,6 +1770,9 @@ impl Module {
                 if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
                 if self.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
+                }
+                if client_catalog {
+                    native::client::emit_host_import(self, &mut out);
                 }
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");

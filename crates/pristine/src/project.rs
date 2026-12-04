@@ -34,7 +34,11 @@ pub enum InputError {
 }
 
 type BuildResult<T> = std::result::Result<T, InputError>;
-type Exports = HashMap<String, Option<check::Signature>>;
+enum Export {
+    Function(check::Signature),
+    Constant(constants::Constant),
+}
+type Exports = HashMap<String, Option<Export>>;
 
 struct Build<'a> {
     aliases: BTreeMap<PathBuf, HashMap<String, generic::Alias>>,
@@ -78,6 +82,7 @@ impl Build<'_> {
             module.has_scopes = true;
         }
         let mut imports = HashMap::new();
+        let mut constants = HashMap::new();
         for (alias, name) in declarations {
             let path = package.dependencies.get(&alias.text).ok_or_else(|| {
                 located(error(
@@ -86,13 +91,13 @@ impl Build<'_> {
                     format!("unknown dependency '{}'", alias.text),
                 ))
             })?;
-            let signature = self.exports[path]
+            let export = self.exports[path]
                 .get(&name.text)
                 .ok_or_else(|| {
                     located(error(
                         "E0401",
                         name.span,
-                        format!("unknown function '{}' in '{}'", name.text, alias.text),
+                        format!("unknown value '{}' in '{}'", name.text, alias.text),
                     ))
                 })?
                 .as_ref()
@@ -100,15 +105,22 @@ impl Build<'_> {
                     located(error(
                         "E0402",
                         name.span,
-                        format!("function '{}' in '{}' is private", name.text, alias.text),
+                        format!("value '{}' in '{}' is private", name.text, alias.text),
                     ))
                 })?;
-            if imports.insert(name.text, signature.clone()).is_some() {
+            let conflicts_with_type = matches!(export, Export::Constant(_))
+                && (module.aliases.contains_key(&name.text)
+                    || module.declarations.iter().any(|d| d.name.text == name.text));
+            if imports.contains_key(&name.text) || constants.contains_key(&name.text) || conflicts_with_type {
                 return Err(located(error(
                     "E0202",
                     name.span,
-                    "duplicate imported function",
+                    "duplicate imported name",
                 )));
+            }
+            match export {
+                Export::Function(signature) => { imports.insert(name.text, signature.clone()); }
+                Export::Constant(constant) => { constants.insert(name.text, constant.clone()); }
             }
         }
         let root = directory == self.graph.root;
@@ -122,6 +134,7 @@ impl Build<'_> {
         check::module(
             &mut module,
             imports,
+            constants,
             &prefix,
             &self.output.declarations,
             Some(&package.capabilities),
@@ -135,10 +148,19 @@ impl Build<'_> {
             }
             exports.insert(
                 f.name.text[prefix.len()..].to_owned(),
-                f.public.then(|| check::Signature::imported(f)),
+                f.public.then(|| Export::Function(check::Signature::imported(f))),
             );
             f.public &= root;
             f.source = Some(source.clone());
+        }
+        for constant in module.constants.drain(..) {
+            exports.insert(
+                constant.name.text.clone(),
+                constant.public.then(|| Export::Constant(constant.clone())),
+            );
+            if root && constant.public {
+                self.output.constants.push(constant);
+            }
         }
         for t in &mut module.tests {
             t.source = Some(source.clone());
@@ -157,6 +179,7 @@ impl Build<'_> {
         self.output.remote_uses.append(&mut module.remote_uses);
         self.output.has_scopes |= module.has_scopes;
         if root {
+            self.output.decoders = std::mem::take(&mut module.decoders);
             self.output.marketplace_authorized = package.capabilities.contains(&Effect::Io("marketplace"));
             self.output.store_authorized = package.realm == packages::Realm::Server
                 && [Effect::Io("datastore"), Effect::Yields].iter().all(|e| package.capabilities.contains(e));

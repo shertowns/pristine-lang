@@ -8,6 +8,20 @@ A value has snapshot semantics. After `let old = count`, assigning `count.n = co
 
 Use an `atom<T>` when two owners need to observe the same changing value. `get()` reads a snapshot. `transact(transition, req)` gives a pure function a private draft and publishes once on `Ok`. An `Err` or panic discards the draft. In the shop fixture, inventory overflow after a tentative debit leaves both the balance and the receipt set unchanged. [Purchase transition](../crates/pristine/tests/fixtures/transactions/purchase.pr) · [Atom operations](compiler-cli.md#atoms-and-value-sets)
 
+### Typed constants
+
+A package can declare configuration values and share them through ordinary imports.
+
+```pristine
+record Zone { modelName: string, holdSeconds: number }
+pub const HOLD_SECONDS: number = 3.0
+pub const SURFACE: Zone = Zone { modelName: "SurfaceZone", holdSeconds: 3.0 }
+```
+
+With a dependency named `settings`, write `use settings::SURFACE;` and read `SURFACE.modelName`. Each constant needs an explicit type. Initializers accept scalar literals (`bool`, `string`, `int`, `i32`, `u32`, or `number`) and complete record literals composed of those values, including nested records. Computations and references to other constants belong in functions. A plain `const` is private to its package.
+
+For a root package that declares these values, Luau can read `require(root).HOLD_SECONDS` and `require(root).SURFACE.modelName`. The latter reads a recursively frozen table whose keys use the declared field names. Pristine expressions keep the declared nominal record type. [Constant tests](../crates/pristine/tests/constants.rs)
+
 ### Numbers and absence
 
 `int` covers the exact integers from −(2⁵³ − 1) to 2⁵³ − 1. Adding one to the upper bound raises `R0001`. Use `u32` or `i32` when the calculation needs 32-bit wrapping. `number` is finite binary64. A unit such as `number<studs / s>` is checked at compile time. A refinement such as `Health = number where 0 <= self && self <= 1000` also constrains the value. `Health[x] ?? 0` checks a computed number and supplies a fallback. [Numeric expressions](compiler-cli.md#numeric-expressions) · [Bounded numbers and units](compiler-cli.md#bounded-numbers-and-units)

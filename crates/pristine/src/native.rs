@@ -1,5 +1,6 @@
 //! Closed, root-reviewed Luau modules. The review pins both the declared ABI
 //! and the bytes emitted, including dependencies and module initialization.
+pub(super) mod client;
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -128,6 +129,7 @@ pub(super) fn check_signature(
 }
 
 pub(super) struct Reviewed {
+    pub client_catalog: bool,
     pub code: String,
     pub modules: BTreeMap<String,String>,
 }
@@ -139,6 +141,12 @@ pub(super) fn review(
     realm: packages::Realm,
     functions: &[Function],
 ) -> std::result::Result<Reviewed, String> {
+    if functions.iter().any(|f| f.native_client) {
+        if realm != packages::Realm::Client || functions.iter().any(|f| f.native && !f.native_client) {
+            return Err("native client bindings require a client package with only catalog externs".into());
+        }
+        return Ok(Reviewed { client_catalog: true, code: include_str!("native/client.luau").into(), modules: BTreeMap::new() });
+    }
     let client_net = functions.iter().any(|f| f.native_net.is_some());
     if client_net {
         if realm != packages::Realm::Client || functions.iter().any(|f| f.native && f.native_net.is_none()) {
@@ -265,10 +273,11 @@ pub(super) fn review(
         index + 1
     ));
     code.push_str("local native_values: {[any]: any} = setmetatable({}, {__mode='k'}) :: any\n");
-    Ok(Reviewed { code, modules: review.modules.iter().map(|m|(m.path.clone(),m.sha256.clone())).collect() })
+    Ok(Reviewed { client_catalog: false, code, modules: review.modules.iter().map(|m|(m.path.clone(),m.sha256.clone())).collect() })
 }
 
 pub(super) fn body(f: &Function, types: &[Applied], guard: String) -> String {
+    if f.native_client { return client::body(f,types); }
     let mut args = f
         .params
         .iter()

@@ -165,6 +165,7 @@ impl<'a> Parser<'a> {
                     | "match"
                     | "fn"
                     | "pub"
+                    | "const"
                     | "if"
                     | "else"
                     | "let"
@@ -1000,6 +1001,8 @@ pub(super) fn module_at(
         tokens,
         at: 0,
     };
+    let mut decoders = Vec::new();
+    let mut constants = Vec::new();
     let mut serves = Vec::new();
     let mut remotes = Vec::new();
     let mut imports = Vec::new();
@@ -1064,6 +1067,26 @@ pub(super) fn module_at(
             });
         } else {
             let public = p.take("pub");
+            if p.take("decoder") {
+                let name = p.name()?;
+                if !public { return Err(error("E0240", name.span, "a host decoder requires pub")); }
+                p.expect(":")?;
+                let ty = p.ty()?;
+                p.expect(";")?;
+                decoders.push((name, ty));
+                continue;
+            }
+            if p.take("const") {
+                let name = p.name()?;
+                p.expect(":")?;
+                let ty = p.ty()?;
+                p.expect("=")?;
+                let value = p.expr(0)?;
+                constants::Constant::validate_literal(&value)?;
+                p.take(";");
+                constants.push(constants::Constant { name, public, ty, value });
+                continue;
+            }
             if matches!(p.peek().s, "scene" | "asset" | "config") {
                 functions.push(p.content_declaration(public)?);
                 continue;
@@ -1117,8 +1140,9 @@ pub(super) fn module_at(
                 continue;
             }
             let native = p.take("native");
-            let native_wait = native && p.take("wait");
-            let native_net = if native && p.take("net") {
+            let native_client = native && p.take("client");
+            let native_wait = native && !native_client && p.take("wait");
+            let native_net = if native && !native_client && p.take("net") {
                 p.expect("(")?;
                 let endpoint = p.name()?;
                 let request = *p.types.get(&format!("{}.Request", endpoint.text))
@@ -1173,6 +1197,7 @@ pub(super) fn module_at(
                 native,
                 native_wait,
                 native_net,
+                native_client,
                 deinit: false, acquires: false,
                 explicit_authority,
                 bound,
@@ -1198,11 +1223,13 @@ pub(super) fn module_at(
     }
     Ok((
         Module {
+            constants,
             has_asset_types: p.has_asset_types,
             assets: Default::default(),
             serve_type_sources: Default::default(),
             source_routes: Default::default(),
             declaration_types: p.declaration_types,
+            decoders,
             serves,
             store_binding: None,
             store_authorized: false,

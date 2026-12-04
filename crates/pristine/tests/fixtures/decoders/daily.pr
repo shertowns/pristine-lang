@@ -1,0 +1,10 @@
+record DailyRewards { claimedCount: int, lastClaimDay: int }
+pub decoder decodeDaily: DailyRewards;
+pub decoder decodeNames: Array<string>;
+pub decoder decodeHistory: Array<DailyRewards>;
+pub decoder decodeFlag: bool;
+
+pub fn valid(d: DailyRewards) -> bool {
+    d.claimedCount >= 0 && d.claimedCount <= 7 && (if d.claimedCount == 0 { d.lastClaimDay == -1 } else { d.lastClaimDay >= 0 })
+}
+pub fn count(d: DailyRewards) -> int { d.claimedCount }

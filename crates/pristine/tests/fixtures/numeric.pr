@@ -18,3 +18,31 @@ test "scalar arithmetic" {
     assert ratio(3, 2) == 1.5 && quotient(0.75, 0.5) == 1.5
     assert twice(0.25) + 0.125 - 0.125 == half
 }
+pub fn parsed(text:string)->number { parse_number[text] ?? 42.0 }
+pub fn fixed(x:number, digits:int)->string { format_fixed[x, digits] ?? "invalid" }
+pub fn scientific(x:number)->string { number_text[x] ?? "invalid" }
+
+test "checked binary64 primitives" {
+    assert (pow[-2, 3] ?? 42) == -8
+    assert (pow[4, 0.5] ?? 42) == 2
+    assert (pow[0, 0] ?? 42) == 1
+    assert (pow[0, -1] ?? 42) == 42
+    assert (pow[-1, 0.5] ?? 42) == 42
+    assert (pow[2, 1024] ?? 42) == 42
+    assert scientific(pow[-0.0, 3] ?? 42) == "-0.0000000000000000e0"
+    assert (log10[1000] ?? 42) == 3
+    assert (log10[-1] ?? 42) == 42
+    assert (log10[0] ?? 42) == 42
+    assert parsed("+.5E+1") == 5 && parsed("2.") == 2
+    assert parsed("1e309") == 42 && parsed("nan") == 42
+    assert parsed(" 2") == 42 && parsed("0x10") == 42
+    assert parsed("1e+") == 42 && parsed("1.2.3") == 42
+    assert parsed("1_000") == 42 && parsed(".") == 42
+    assert scientific(parsed("-1e-9999")) == "-0.0000000000000000e0"
+    assert scientific(parsed("5e-324")) == "4.9406564584124654e-324"
+    assert scientific(parsed("1.7976931348623157e308")) == "1.7976931348623157e308"
+    assert fixed(-0.0, 2) == "-0.00"
+    assert fixed(2.5, 0) == "2" && fixed(3.5, 0) == "4"
+    assert fixed(0.1, 17) == "0.10000000000000001"
+    assert fixed(1, -1) == "invalid" && fixed(1, 18) == "invalid"
+}

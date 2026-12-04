@@ -229,7 +229,7 @@ impl Parser<'_> {
             references: Vec::new(),
             config: None,
             signature_end: name.span.end,
-            native: false, native_wait: false, native_net: None,
+            native: false, native_wait: false, native_net: None, native_client: false,
             deinit: !asynchronous,
             acquires: false,
             public: false,

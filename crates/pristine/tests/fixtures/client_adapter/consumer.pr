@@ -1,0 +1,50 @@
+use client::BasePart;
+use client::CameraSubject;
+use client::ClientNode;
+use client::GuiButton;
+use client::localGui;
+use client::asGui;
+use client::workspaceRoot;
+use client::child;
+use client::asPart;
+use client::partSubject;
+use client::followCameraSubject;
+use client::currentCamera;
+use client::cameraSubject;
+use client::guiVisible;
+use client::setGuiVisible;
+use client::onActivated;
+use client::onChildrenChanged;
+use client::onCameraChanged;
+use client::onInputBegan;
+
+pub fn lookup(name: string) -> Option<BasePart> uses reads {
+    match child(workspaceRoot(), name) { Some(node) => asPart(node), None => None }
+}
+pub fn current() -> Option<CameraSubject> uses reads {
+    match currentCamera() { Some(camera) => cameraSubject(camera), None => None }
+}
+pub fn follow(part: BasePart) -> Connection uses reads,writes {
+    followCameraSubject(partSubject(part))
+}
+fn toggle() uses reads,writes in no_yield {
+    match localGui() {
+        Some(root) => match child(root, "Panel") {
+            Some(frame) => match asGui(frame) {
+                Some(gui) => setGuiVisible(gui, !guiVisible(gui)), None => ()
+            }, None => ()
+        }, None => ()
+    }
+}
+pub fn button(button: GuiButton) -> Connection uses reads,writes {
+    onActivated(button, toggle)
+}
+pub fn children(parent: ClientNode) -> Connection uses reads,writes {
+    onChildrenChanged(parent, toggle)
+}
+pub fn camera() -> Connection uses reads,writes { onCameraChanged(toggle) }
+fn keyDown(kind: string, key: string, processed: bool) uses reads,writes in no_yield {
+    if kind == "Keyboard" && key == "F" && !processed { toggle() } else { () }
+}
+pub fn input() -> Connection uses reads,writes { onInputBegan(keyDown) }
+pub fn stop(c: Connection) uses writes { dispose(c) }

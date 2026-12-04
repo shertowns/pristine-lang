@@ -34,6 +34,8 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
+The client adapter, public constants, host decoders, and binary64 formatting were added after the `0.1.0` binary. Build the current checkout to use them. [Client integration](docs/compiler-cli.md#native-camera-subjects-and-authored-client-objects) · [Typed constants](docs/language-design.md#typed-constants) · [Host decoders](docs/compiler-cli.md#decoding-ordinary-luau-data) · [Numeric operations](docs/compiler-cli.md#numeric-expressions)
+
 ## Language and tools
 
 - [Language and CLI guide](docs/compiler-cli.md) — implemented syntax, types, ownership, tasks, package manifests, commands, and runnable examples. Start with the [source subset](docs/compiler-cli.md#source-subset).

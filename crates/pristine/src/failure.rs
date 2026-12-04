@@ -5,6 +5,11 @@ pub(super) const FAILED: &str = "R0004";
 #[derive(Debug, Copy, Clone)]
 pub(super) enum Primitive {
     Refine(super::Bounds),
+    Pow,
+    Log10,
+    ParseNumber,
+    FormatFixed,
+    NumberText,
     DivFloor,
     Mod,
     Floor,
@@ -15,6 +20,11 @@ pub(super) enum Primitive {
 impl Primitive {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "pow" => Self::Pow,
+            "log10" => Self::Log10,
+            "parse_number" => Self::ParseNumber,
+            "format_fixed" => Self::FormatFixed,
+            "number_text" => Self::NumberText,
             "div_floor" => Self::DivFloor,
             "mod" => Self::Mod,
             "floor" => Self::Floor,
@@ -24,16 +34,24 @@ impl Primitive {
         })
     }
 
-    pub fn signature(self) -> (Type, usize) {
+    pub fn params(self) -> &'static [Type] {
         match self {
-            Self::DivFloor | Self::Mod => (Type::Int, 2),
-            _ => (Type::Number, 1),
+            Self::DivFloor | Self::Mod => &[Type::Int, Type::Int],
+            Self::Pow => &[Type::Number, Type::Number],
+            Self::FormatFixed => &[Type::Number, Type::Int],
+            Self::ParseNumber => &[Type::String],
+            _ => &[Type::Number],
         }
     }
 
     pub fn luau(self) -> &'static str {
         match self {
             Self::Refine(_) => "refine",
+            Self::Pow => "pow",
+            Self::Log10 => "log10",
+            Self::ParseNumber => "parse_number",
+            Self::FormatFixed => "format_fixed",
+            Self::NumberText => "number_text",
             Self::DivFloor => "div_floor",
             Self::Mod => "modulo",
             Self::Floor => "floor",
@@ -45,22 +63,38 @@ impl Primitive {
     pub fn result(self) -> Type {
         match self {
             Self::Refine(bounds) => Type::Refined(bounds),
+            Self::Pow | Self::Log10 | Self::ParseNumber => Type::Number,
+            Self::FormatFixed | Self::NumberText => Type::String,
             _ => Type::Int,
         }
     }
 
     pub fn apply(self, args: &[Value]) -> Option<Value> {
-        if let (Self::Refine(bounds), [Value::Number(x)]) = (self, args) {
-            return bounds.contains(*x).then_some(Value::Number(*x));
-        }
         match (self, args) {
-            (Self::DivFloor, [Value::Int(a), Value::Int(b)]) => numeric::div_floor(*a, *b),
-            (Self::Mod, [Value::Int(a), Value::Int(b)]) => numeric::modulo(*a, *b),
-            (Self::Floor, [Value::Number(x)]) => numeric::floor(*x),
-            (Self::Round, [Value::Number(x)]) => numeric::round(*x),
-            (Self::Trunc, [Value::Number(x)]) => numeric::trunc(*x),
+            (Self::Refine(bounds), [Value::Number(x)]) => {
+                bounds.contains(*x).then_some(Value::Number(*x))
+            }
+            (Self::Pow, [Value::Number(x), Value::Number(y)]) => {
+                numeric::finite(x.powf(*y)).map(Value::Number)
+            }
+            (Self::Log10, [Value::Number(x)]) => numeric::finite(x.log10()).map(Value::Number),
+            (Self::ParseNumber, [Value::String(text)]) => text
+                .parse::<f64>()
+                .ok()
+                .and_then(numeric::finite)
+                .map(Value::Number),
+            (Self::FormatFixed, [Value::Number(x), Value::Int(digits)]) => (0..=17)
+                .contains(digits)
+                .then(|| Value::String(format!("{:.*}", *digits as usize, x))),
+            (Self::NumberText, [Value::Number(x)]) => Some(Value::String(format!("{x:.16e}"))),
+            (Self::DivFloor, [Value::Int(a), Value::Int(b)]) => {
+                numeric::div_floor(*a, *b).map(Value::Int)
+            }
+            (Self::Mod, [Value::Int(a), Value::Int(b)]) => numeric::modulo(*a, *b).map(Value::Int),
+            (Self::Floor, [Value::Number(x)]) => numeric::floor(*x).map(Value::Int),
+            (Self::Round, [Value::Number(x)]) => numeric::round(*x).map(Value::Int),
+            (Self::Trunc, [Value::Number(x)]) => numeric::trunc(*x).map(Value::Int),
             _ => unreachable!("checked primitive signature"),
         }
-        .map(Value::Int)
     }
 }

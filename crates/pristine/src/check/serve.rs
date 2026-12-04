@@ -300,7 +300,7 @@ impl Checker {
             signature_end: span.end,
             native: false,
             native_wait: false,
-            native_net: None,
+            native_net: None, native_client: false,
             deinit: false,
             acquires: false,
             explicit_authority: false,

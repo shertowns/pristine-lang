@@ -1,6 +1,7 @@
 //! Single-module pure compiler. Only a checked module can be executed or emitted.
 use pristine_packages::effects::{Context, Contract as EffectContract, Effect, Effects};
 pub mod bindings;
+mod constants;
 mod contracts;
 pub use contracts::AssetKind;
 mod resource;
@@ -347,6 +348,7 @@ struct Function {
     native: bool,
     native_wait: bool,
     native_net: Option<(Name, Type)>,
+    native_client: bool,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
@@ -378,9 +380,11 @@ struct Test {
 }
 #[derive(Default)]
 pub struct Module {
+    constants: Vec<constants::Constant>,
     serve_type_sources: std::collections::BTreeMap<usize, String>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     declaration_types: Vec<(Type, Span)>,
+    decoders: Vec<(Name, Type)>,
     has_asset_types: bool,
     assets: contracts::Assets,
     serves: Vec<serve::Binding>,
@@ -441,6 +445,7 @@ pub fn compile(source: &str) -> Result<Module> {
     module.assets = contracts::Assets::resolve(&mut module, None)?;
     check::module(
         &mut module,
+        Default::default(),
         Default::default(),
         "",
         &[],
