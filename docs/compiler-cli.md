@@ -426,7 +426,25 @@ For a local `TaskScope`, `let handle = tasks.spawner()` borrows the open owner l
 
 A task can capture a copied spawner for a provably distinct local scope. Immutable direct copies retain the scope identity across owner moves. For helper parameters, returned handles and handles inside aggregates, the checker conservatively rejects a capture that could refer to the submission target. The check follows imported record and enum fields. Spawner submissions support the same endpoint moves as app submissions, including a oneshot sender or a receiver with synchronously disposable payloads. Scope owners and close-only receivers cannot be captured.
 
-The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The place artifact contains the linked sources. The Rojo source tree retains its markers. See the [custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json), [Rojo project format](https://rojo.space/docs/v7/project-format/), and [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations).
+The supported module locations are folder hierarchies under ReplicatedFirst, ReplicatedStorage, ServerScriptService and ServerStorage. Server source must be in one of the latter two. A server bootstrap runs in ServerScriptService. A client bootstrap may be a LocalScript in ReplicatedFirst or a supported starter container (StarterGui, StarterPack, StarterPlayerScripts, StarterCharacterScripts), or a Script with Client RunContext in ReplicatedFirst or ReplicatedStorage. Sandboxed paths, ambiguous child names and unsupported ancestry produce build errors. The `build` command writes the linked scripts into its place artifact. [Custom placement fixture](../crates/pristine/tests/fixtures/placement/custom.project.json) · [Rojo project format](https://rojo.space/docs/v7/project-format/) · [Roblox script types and locations](https://create.roblox.com/docs/scripting/locations)
+
+### Live sync into an existing Studio place
+
+`pristine emit-tree` writes linked Luau directly into the script files mapped by your Rojo project. Keep the project's existing service mounts, `servePlaceIds`, and `$ignoreUnknownInstances` settings for Studio-authored content. The command uses Rojo locally to validate the mounted tree. A declared remote or scene path must be present in that tree for the linker to check it. Studio-only objects outside those contracts can stay in the open place.
+
+1. Mount one dedicated `.lua` or `.luau` file per bootstrap and package copy. Either an explicit `$path` or a directory mount works. Put only the slot comment in each new file. For a server and client built together, a server boot file contains `-- pristine:bootstrap server` and its root module contains `-- pristine:module server/PACKAGE`. Use `client` for the other realm. Give each realm its own file for shared dependencies. For a single realm use `-- pristine:bootstrap` and `-- pristine:module PACKAGE`.
+2. Run the two commands below from the game repository. Substitute your server and client Pristine package directories, or omit `--client CLIENT_PROJECT` for a single realm.
+
+   ```sh
+   pristine emit-tree SERVER_PROJECT --client CLIENT_PROJECT --rojo default.project.json
+   rojo serve default.project.json
+   ```
+
+3. Connect the Rojo Studio plugin to that server in the already-open place. After editing Pristine, rerun `emit-tree` while Rojo serves. It skips unchanged files and preserves their timestamps. Restart the Studio play session to exercise newly required modules or a changed bootstrap.
+
+Edit the `.pr` inputs. Generated Luau has a slot identifier and checksum. The next emission rejects hand edits to a generated file. To regenerate it deliberately, replace its contents with its original slot comment and rerun. Each target must map to a distinct physical source file. Inline `$properties.Source` markers work for place builds. Live sync needs file-backed slots with the file controlling `Source`.
+
+The command resolves and checks both realms before writing, then asks Rojo to read back the generated sources. Each file replacement is atomic. Rojo can observe individual updates during a multi-file rebuild. If the process is interrupted, rerun the command before playtesting. The [file-backed client layout](../crates/pristine/tests/fixtures/placement/custom.project.json) shows how to mount the scripts. The [two-realm regression](../crates/pristine/tests/emit_tree.rs) runs the steering harness from the same files that Rojo serves.
 
 ### Source-owned tasks
 

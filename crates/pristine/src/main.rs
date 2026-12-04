@@ -16,6 +16,7 @@ pristine bindings inspect CLASS MEMBER call|read|write
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
+pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
 pristine guarantees FILE_OR_PROJECT [--json]
 pristine guarantee-diff OLD NEW [--json]
@@ -162,7 +163,7 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build"
+        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build" | "emit-tree"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
@@ -199,7 +200,7 @@ fn execute() -> std::result::Result<(), String> {
                     _ => return Err("optimization level must be 0, 1 or 2".into()),
                 })
             }
-            "--dev-blocked-wait-ms" if command == "build" && dev_blocked_wait_ms.is_none() => {
+            "--dev-blocked-wait-ms" if matches!(command.as_str(), "build" | "emit-tree") && dev_blocked_wait_ms.is_none() => {
                 dev_blocked_wait_ms =
                     Some(args.next().and_then(|n| n.parse().ok()).ok_or(
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
@@ -209,10 +210,10 @@ fn execute() -> std::result::Result<(), String> {
                 store_schema = Some(args.next().ok_or("--store requires a schema file")?);
             }
             "--copy-report" if command == "emit" => copy_report = true,
-            "--client" if matches!(command.as_str(), "check" | "build") && client_root.is_none() => {
+            "--client" if matches!(command.as_str(), "check" | "build" | "emit-tree") && client_root.is_none() => {
                 client_root = Some(PathBuf::from(args.next().ok_or("--client requires a client project")?));
             }
-            "--rojo" if matches!(command.as_str(), "check" | "build") && rojo.is_none() => {
+            "--rojo" if matches!(command.as_str(), "check" | "build" | "emit-tree") && rojo.is_none() => {
                 rojo = Some(PathBuf::from(args.next().ok_or("missing Rojo project")?));
             }
             "-o" | "--output"
@@ -237,16 +238,19 @@ fn execute() -> std::result::Result<(), String> {
         InputError::Verification(r) => diag(r.diagnostic),
         InputError::Load(message) => message,
     };
-    if command == "build" || rojo.is_some() || client_root.is_some() {
+    if matches!(command.as_str(), "build" | "emit-tree") || rojo.is_some() || client_root.is_some() {
+        use pristine::placement::LinkOutput;
         let tree = rojo.ok_or("place linking requires --rojo FILE.project.json")?;
-        if command == "build" && output.is_none() {
-            return Err("build requires -o PLACE.rbxlx".into());
-        }
-        return pristine::placement::build_realms(
+        let destination = match command.as_str() {
+            "emit-tree" => LinkOutput::SourceTree,
+            "build" => LinkOutput::Place(Path::new(output.as_deref().ok_or("build requires -o PLACE.rbxlx")?)),
+            _ => LinkOutput::Check,
+        };
+        return pristine::placement::link_realms(
             &path,
             client_root.as_deref(),
             &tree,
-            output.as_deref().map(Path::new),
+            destination,
             dev_blocked_wait_ms,
         )
         .map_err(input_error);

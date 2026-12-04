@@ -12,6 +12,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod live;
+mod sourcemap;
+
 type Result<T> = std::result::Result<T, String>;
 type Element<'a> = Node<'a, 'a>;
 
@@ -98,18 +101,20 @@ fn class(item: Element<'_>) -> &str {
     item.attribute("class").unwrap_or("")
 }
 
-struct Slot {
+struct Slot<'a> {
     service: String,
     path: String,
     class: String,
     context: String,
     enabled: bool,
-    source: Range<usize>,
+    source: Element<'a>,
+    marker: &'a str,
+    ancestry: Vec<String>,
     starter: bool,
 }
 
-impl Slot {
-    fn resolve(item: Element<'_>, source: Range<usize>) -> Result<Self> {
+impl<'a> Slot<'a> {
+    fn resolve(item: Element<'a>, source: Element<'a>, marker: &'a str) -> Result<Self> {
         let chain: Vec<_> = item
             .ancestors()
             .filter(|n| n.has_tag_name("Item"))
@@ -142,6 +147,7 @@ impl Slot {
             return Err(format!("ambiguous service {service}"));
         }
         let mut path = format!("game:GetService({})", luau_literal(service));
+        let mut ancestry = vec![prop_text(chain[0], "Name").unwrap_or(service).to_owned()];
         for (index, node) in chain.iter().copied().enumerate() {
             for (key, ty) in [
                 ("Name", "string"),
@@ -165,6 +171,7 @@ impl Slot {
                 continue;
             }
             let name = prop_text(node, "Name").ok_or("instance has no Name")?;
+            ancestry.push(name.to_owned());
             if node
                 .parent()
                 .unwrap()
@@ -199,9 +206,21 @@ impl Slot {
                 && prop_text(item, "Enabled").unwrap_or("true") == "true",
             path,
             source,
+            marker,
+            ancestry,
             service: service.into(),
             starter,
         })
+    }
+
+    fn linked(&self, code: String) -> LinkedScript {
+        LinkedScript {
+            range: self.source.range(),
+            ancestry: self.ancestry.clone(),
+            marker: self.marker.to_owned(),
+            original: self.source.text().unwrap_or_default().to_owned(),
+            code,
+        }
     }
 
     fn server_only(&self) -> bool {
@@ -312,18 +331,19 @@ fn served_event_slot(document: &Document<'_>, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn slots(
-    document: &Document<'_>,
+fn slots<'a>(
+    document: &'a Document<'a>,
     namespace: Option<&str>,
-) -> Result<(BTreeMap<String, Slot>, Slot)> {
+) -> Result<(BTreeMap<String, Slot<'a>>, Slot<'a>)> {
     let mut modules = BTreeMap::new();
     let mut bootstrap = None;
     for node in document.descendants().filter(|n| n.has_tag_name("Item")) {
         let Some(source) = property(node, "Source") else {
             continue;
         };
-        let marker = source.text().unwrap_or("").trim();
-        let Some(marker) = marker.strip_prefix("-- pristine:") else {
+        let Some(marker) = live::marker(source.text().unwrap_or_default())
+            .map_err(|why| format!("{}: {why}", prop_text(node, "Name").unwrap_or(class(node))))?
+        else {
             continue;
         };
         let (kind, argument) = marker.split_once(' ').unwrap_or((marker, ""));
@@ -359,13 +379,13 @@ fn slots(
         };
         if kind == "bootstrap" {
             if bootstrap
-                .replace(Slot::resolve(node, source.range())?)
+                .replace(Slot::resolve(node, source, marker)?)
                 .is_some()
             {
                 return Err("multiple bootstrap slots".into());
             }
         } else {
-            let slot = Slot::resolve(node, source.range())?;
+            let slot = Slot::resolve(node, source, marker)?;
             if slot.class != "ModuleScript" {
                 return Err(format!("{name}: expected ModuleScript at {}", slot.path));
             }
@@ -479,14 +499,20 @@ fn compile_realm(
     })
 }
 
-type Replacement = (Range<usize>, String);
+struct LinkedScript {
+    range: Range<usize>,
+    ancestry: Vec<String>,
+    marker: String,
+    original: String,
+    code: String,
+}
 
 fn link_realm(
     compiled: &CompiledRealm,
     document: &Document<'_>,
     namespace: Option<&str>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
-) -> std::result::Result<Vec<Replacement>, InputError> {
+) -> std::result::Result<Vec<LinkedScript>, InputError> {
     let CompiledRealm {
         graph,
         module,
@@ -553,13 +579,13 @@ fn link_realm(
         let (source, _) = module
             .emit_linked(EmitTarget::Module, None, Some(&part))
             .map_err(InputError::Source)?;
-        replacements.push((slot.source.clone(), source));
+        replacements.push(slot.linked(source));
     }
     if slots.len() != graph.packages.len() {
         return Err(err("module slot for a package outside this graph".into()));
     }
     let target = slots[&root.name].require_from(root.realm).map_err(err)?;
-    replacements.push((bootstrap.source, format!("--!strict\nrequire({target})\n")));
+    replacements.push(bootstrap.linked(format!("--!strict\nrequire({target})\n")));
     Ok(replacements)
 }
 
@@ -570,6 +596,69 @@ pub fn build_realms(
     client: Option<&Path>,
     rojo_project: &Path,
     output: Option<&Path>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+) -> std::result::Result<(), InputError> {
+    link_realms(
+        first,
+        client,
+        rojo_project,
+        output.map_or(LinkOutput::Check, LinkOutput::Place),
+        dev_blocked_wait_ms,
+    )
+}
+
+pub enum LinkOutput<'a> {
+    Check,
+    Place(&'a Path),
+    SourceTree,
+}
+
+fn resolve_place(project: &Path) -> Result<String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let place = scratch.path().join("resolved.rbxlx");
+    let result = Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
+        .arg("build")
+        .arg(project)
+        .arg("-o")
+        .arg(&place)
+        .output()
+        .map_err(|e| format!("run rojo build: {e}"))?;
+    if !result.status.success() {
+        return Err(format!("rojo build: {}", String::from_utf8_lossy(&result.stderr)));
+    }
+    fs::read_to_string(place).map_err(|e| e.to_string())
+}
+
+fn verify_live_sources(project: &Path, scripts: &[LinkedScript]) -> Result<()> {
+    let xml = resolve_place(project)?;
+    let document = Document::parse(&xml).map_err(|e| format!("invalid Rojo place XML: {e}"))?;
+    for script in scripts {
+        let mut item = document.root_element();
+        for name in &script.ancestry {
+            let mut matching = item.children().filter(|n| {
+                n.has_tag_name("Item") && prop_text(*n, "Name").unwrap_or(class(*n)) == name
+            });
+            item = matching.next()
+                .ok_or_else(|| format!("Rojo no longer maps {:?}", script.ancestry))?;
+            if matching.next().is_some() {
+                return Err(format!("ambiguous Rojo path {:?}", script.ancestry));
+            }
+        }
+        if prop_text(item, "Source") != Some(live::render(script)?.as_str()) {
+            return Err(format!(
+                "Rojo did not use the generated file at {:?}. Check for a Source override in the project or .meta.json",
+                script.ancestry
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn link_realms(
+    first: &Path,
+    client: Option<&Path>,
+    rojo_project: &Path,
+    output: LinkOutput<'_>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
 ) -> std::result::Result<(), InputError> {
     let err = InputError::Load;
@@ -595,22 +684,7 @@ pub fn build_realms(
             }
         }
     }
-    let scratch = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
-    let place = scratch.path().join("resolved.rbxlx");
-    let result = Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
-        .arg("build")
-        .arg(rojo_project)
-        .arg("-o")
-        .arg(&place)
-        .output()
-        .map_err(|e| err(format!("run rojo build: {e}")))?;
-    if !result.status.success() {
-        return Err(err(format!(
-            "rojo build: {}",
-            String::from_utf8_lossy(&result.stderr)
-        )));
-    }
-    let mut xml = fs::read_to_string(place).map_err(|e| err(e.to_string()))?;
+    let mut xml = resolve_place(rojo_project).map_err(err)?;
     let document =
         Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
     let mut replacements = link_realm(
@@ -622,24 +696,34 @@ pub fn build_realms(
     if let Some(other) = secondary {
         replacements.extend(link_realm(&other, &document, Some("client"), None)?);
     }
-    replacements.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
-    for (range, code) in replacements {
-        replace_source(&mut xml, range, &code);
-    }
-    if let Some(path) = output {
-        if path.extension().is_none_or(|x| x != "rbxlx") {
-            return Err(err("place output must end in .rbxlx".into()));
+    drop(document);
+    let path = match output {
+        LinkOutput::Check => return Ok(()),
+        LinkOutput::SourceTree => {
+            drop(xml);
+            return live::publish(rojo_project, &replacements, || {
+                verify_live_sources(rojo_project, &replacements)
+            })
+            .map_err(err);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(
-            path.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )
-        .map_err(|e| err(e.to_string()))?;
-        tmp.write_all(xml.as_bytes())
-            .map_err(|e| err(format!("{}: {e}", path.display())))?;
-        tmp.persist(path)
-            .map_err(|e| err(format!("{}: {e}", path.display())))?;
+        LinkOutput::Place(path) => path,
+    };
+    if path.extension().is_none_or(|x| x != "rbxlx") {
+        return Err(err("place output must end in .rbxlx".into()));
     }
+    replacements.sort_by_key(|s| std::cmp::Reverse(s.range.start));
+    for script in replacements {
+        replace_source(&mut xml, script.range, &script.code);
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )
+    .map_err(|e| err(e.to_string()))?;
+    tmp.write_all(xml.as_bytes())
+        .map_err(|e| err(format!("{}: {e}", path.display())))?;
+    tmp.persist(path)
+        .map_err(|e| err(format!("{}: {e}", path.display())))?;
     Ok(())
 }

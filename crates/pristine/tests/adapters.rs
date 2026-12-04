@@ -129,6 +129,21 @@ fn reviewed_client_native_requests_typed_send() {
         include_str!("fixtures/remotes/place.luau"),
         "client.rbxlx",
     );
+    success(cli(root, &["emit-tree", ".", "--rojo", "place.project.json"]));
+    success(
+        Command::new(std::env::var_os("PRISTINE_ROJO").unwrap_or_else(|| "rojo".into()))
+            .current_dir(root)
+            .args(["build", "place.project.json", "-o", "client.rbxlx"])
+            .output()
+            .unwrap(),
+    );
+    success(
+        Command::new(repo().join("tools/.bin/lune"))
+            .current_dir(root)
+            .args(["run", "driver.luau"])
+            .output()
+            .unwrap(),
+    );
 
     for (path, body, why) in [
         ("net.luau", NATIVE, "native digest"),
