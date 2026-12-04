@@ -266,8 +266,7 @@ fn server_implementation_stays_out_of_public_module() {
     }
 }
 
-#[test]
-fn server_bootstrap_coordinates_shutdown_on_the_linked_task_runtime() {
+fn shutdown_fixture() -> Fixture {
     let f = Fixture::new();
     fs::write(
         f.path("src/lib.pr"),
@@ -290,6 +289,12 @@ fn server_bootstrap_coordinates_shutdown_on_the_linked_task_runtime() {
         tree["ServerStorage"]["App"] = tree["ReplicatedFirst"]["Loading UI"]["App"].take();
         tree.as_object_mut().unwrap().remove("ReplicatedFirst");
     });
+    f
+}
+
+#[test]
+fn server_bootstrap_coordinates_shutdown_on_the_linked_task_runtime() {
+    let f = shutdown_fixture();
     let build = f.cli("build");
     assert!(
         build.status.success(),
@@ -500,4 +505,69 @@ fn rejects_invalid_realm_source_before_linking() {
         close_only,
         "cannot capture a close-only endpoint",
     );
+}
+
+#[test]
+fn blocked_shutdown_wait_uses_development_clock() {
+    let f = shutdown_fixture();
+    fs::write(
+        f.path("src/lib.pr"),
+        include_str!("fixtures/realm/blocked.pr"),
+    )
+    .unwrap();
+    let manifest = f.path("pristine.toml");
+    let source = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("\"fails\"", "\"fails\", \"writes\", \"awaits\"");
+    fs::write(manifest, source).unwrap();
+    for dev in [false, true] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_pristine"));
+        build.current_dir(f.0.path()).args([
+            "build",
+            ".",
+            "--rojo",
+            "custom.project.json",
+            "-o",
+            "output.rbxlx",
+        ]);
+        if dev {
+            build.args(["--dev-blocked-wait-ms", "250"]);
+        }
+        let out = build.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let xml = fs::read_to_string(f.path("output.rbxlx")).unwrap();
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let source = doc
+            .descendants()
+            .filter(|n| n.attribute("name") == Some("Source"))
+            .filter_map(|n| n.text())
+            .find(|s| s.contains("local realm_runtime"))
+            .unwrap();
+        assert_eq!(source.contains("task.delay"), dev);
+        luau_analyze::check("blocked_wait", &source.replacen("--!strict\n",
+            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n", 1));
+        fs::write(
+            f.path("blocked.luau"),
+            include_str!("fixtures/realm/blocked.luau"),
+        )
+        .unwrap();
+        let lune = std::env::var_os("PRISTINE_LUNE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
+        let out = Command::new(lune)
+            .current_dir(f.0.path())
+            .args(["run", "blocked.luau", if dev { "dev" } else { "prod" }])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }

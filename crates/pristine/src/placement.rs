@@ -19,6 +19,7 @@ pub(crate) struct Part<'a> {
     pub source: PathBuf,
     pub root: bool,
     realm: Realm,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
     name: &'a str,
     requires: Vec<&'a str>,
     declarations: Vec<Range<usize>>,
@@ -42,7 +43,13 @@ impl Part<'_> {
             } else {
                 "nil"
             };
-            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end)").unwrap();
+            let mut instrument = "nil";
+            if let (Realm::Server, Some(ms)) = (self.realm, self.dev_blocked_wait_ms) {
+                code.push_str(include_str!("realm_diagnostics.luau"));
+                writeln!(code, "local instrument = blockedWaitDiagnostic({ms} / 1000, task.delay, task.cancel, warn)").unwrap();
+                instrument = "instrument";
+            }
+            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument})").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none}\n");
             if self.realm == Realm::Server {
                 code.push_str("state.playersService = function() return game:GetService('Players') end\n");
@@ -285,6 +292,15 @@ pub fn build(
     rojo_project: &Path,
     output: Option<&Path>,
 ) -> std::result::Result<(), InputError> {
+    build_with_diagnostics(project, rojo_project, output, None)
+}
+
+pub fn build_with_diagnostics(
+    project: &Path,
+    rojo_project: &Path,
+    output: Option<&Path>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+) -> std::result::Result<(), InputError> {
     let err = InputError::Load;
     let graph = packages::resolve(project, false).map_err(err)?;
     let root = &graph.packages[&graph.root];
@@ -360,6 +376,7 @@ pub fn build(
             name: &package.name,
             root: package.directory == graph.root,
             realm: root.realm,
+            dev_blocked_wait_ms,
             requires,
             declarations: deps.into_iter().map(|d| ranges[d].clone()).collect(),
         };

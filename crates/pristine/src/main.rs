@@ -11,7 +11,7 @@ pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT --rojo FILE.project.json
-pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx
+pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
@@ -150,6 +150,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut copy_report = false;
     let mut output = None;
     let mut rojo = None;
+    let mut dev_blocked_wait_ms = None;
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -168,6 +169,12 @@ fn execute() -> std::result::Result<(), String> {
                     Some("2") => 2,
                     _ => return Err("optimization level must be 0, 1 or 2".into()),
                 })
+            }
+            "--dev-blocked-wait-ms" if command == "build" && dev_blocked_wait_ms.is_none() => {
+                dev_blocked_wait_ms =
+                    Some(args.next().and_then(|n| n.parse().ok()).ok_or(
+                        "--dev-blocked-wait-ms requires a positive integer in milliseconds",
+                    )?);
             }
             "--copy-report" if command == "emit" => copy_report = true,
             "--rojo" if matches!(command.as_str(), "check" | "build") && rojo.is_none() => {
@@ -200,8 +207,13 @@ fn execute() -> std::result::Result<(), String> {
         if command == "build" && output.is_none() {
             return Err("build requires -o PLACE.rbxlx".into());
         }
-        return pristine::placement::build(&path, &tree, output.as_deref().map(Path::new))
-            .map_err(input_error);
+        return pristine::placement::build_with_diagnostics(
+            &path,
+            &tree,
+            output.as_deref().map(Path::new),
+            dev_blocked_wait_ms,
+        )
+        .map_err(input_error);
     }
     let m = compile_input(&path).map_err(input_error)?;
     match command.as_str() {

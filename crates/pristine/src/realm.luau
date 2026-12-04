@@ -6,15 +6,19 @@ type Report = (Panic) -> ()
 -- Host ABI. Work and completion are the tasks runtime's unchanged values.
 -- own takes the disposer with its resource captured. Only the bootstrap has
 -- the root owner. The client supplies no native shutdown registrar.
-local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step) -> ())?, report: Report)
+local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step) -> ())?, report: Report,
+    instrument: ((submit: (any) -> any, handler: () -> number?) -> (any) -> any)?)
     local root = runtime.newScope(enqueue)
     local spawner = root.spawner()
     local completions: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
-    local handling: {[thread]: boolean} = {}
+    local handling: {[thread]: number} = {}
     local function submit(work: any): any
         local admission = spawner.submit(work)
         if admission.tag == "Ok" then completions[admission.completion] = true end
         return admission
+    end
+    if instrument then
+        submit = instrument(submit, function() return handling[coroutine.running()] end)
     end
     local handlers: {Step} = {}
     local resources: {Step} = {}
@@ -58,10 +62,10 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
         local remaining = #handlers
         if remaining > 0 then
             local native = coroutine.running()
-            for _, handler in handlers do
+            for index, handler in handlers do
                 enqueue(function()
                     local thread = coroutine.running()
-                    handling[thread] = true
+                    handling[thread] = index
                     local ok, fault = protect(handler)
                     handling[thread] = nil
                     if not ok then report(fault) end
@@ -86,7 +90,7 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
         app = app,
         bindToClose = bind,
         isCompletion = function(value: any) return completions[value] == true end,
-        inShutdownHandler = function() return handling[coroutine.running()] == true end,
+        inShutdownHandler = function() return handling[coroutine.running()] ~= nil end,
     })
 end
 
