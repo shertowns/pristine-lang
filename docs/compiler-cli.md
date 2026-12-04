@@ -398,3 +398,27 @@ handles before submission and passes their replacement handles to the task.
 The same `work.drop()` releases remaining captures on rejection, pre-entry
 cancellation, or task exit. Receiver cleanup releases queued tokens. After a
 receive or finish, the recipient owns the transferred payloads independently.
+
+## Release integer check report
+
+Run `pristine check-report FILE_OR_PROJECT` to list the integer arithmetic
+operators emitted for a module. Add `--json` for an array of decisions. Each
+row gives the function, source file, half-open byte span, operation, and
+`retained` or `elided` status. An elided row includes the input and result
+intervals and the spans of the entry type check, branch comparisons or checked
+preconditions that justify the direct Luau operation. For example, in
+`tests/fixtures/contracts/increment.pr` under the compiler crate, the true arm
+of `x < 9007199254740991` admits a largest input of 9007199254740990 and
+emits `(v_x + 1)`. The advisory-only increment retains its overflow check.
+
+The analysis handles addition and subtraction of integer literals from a
+by-value integer parameter with an emitted entry type guard. It follows
+simple comparisons in either arm of an `if`. Verified entry preconditions
+can contribute a bound when the function enforces them in release. An
+advisory clause, cast, mutable place or alias supplies no evidence. Analysis
+stops at intervening statements and does not carry branch facts through a
+join. The reference interpreter continues to evaluate checked arithmetic.
+
+Library users can call `Module::emit_with_check_report(target, optimize)` to
+receive the generated source and its `Vec<release_checks::CheckSite>` in
+one pass. In-memory compilation leaves the optional file path empty.

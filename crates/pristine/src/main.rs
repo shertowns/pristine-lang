@@ -13,6 +13,7 @@ pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT --rojo FILE.project.json
 pristine build PROJECT --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
+pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--backend reference|lune] [--optimize 0|1|2]
@@ -139,7 +140,7 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "run" | "check" | "verify" | "emit" | "test" | "build"
+        "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
@@ -154,7 +155,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" if matches!(command.as_str(), "check" | "verify") && !json => json = true,
+            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report") && !json => json = true,
             "--backend" if matches!(command.as_str(), "run" | "test") && backend.is_none() => {
                 let b = args.next().ok_or("missing backend")?;
                 if !matches!(b.as_str(), "lune" | "reference") {
@@ -247,6 +248,28 @@ fn execute() -> std::result::Result<(), String> {
                 return Err(output);
             }
             println!("{output}");
+        }
+        "check-report" => {
+            let (_, sites) = m.emit_with_check_report(EmitTarget::Module, None).map_err(diag)?;
+            if json {
+                println!("{}", serde_json::to_string(&sites).unwrap());
+            } else {
+                for site in sites {
+                    let file = site.file.as_deref().unwrap_or(&path);
+                    let prefix = if site.operation == "postcondition" { "" } else { "int " };
+                    print!("{} bytes {}..{} {}: {prefix}{} {}", file.display(), site.span.start,
+                        site.span.end, site.function, site.operation, site.status);
+                    if let Some(proof) = site.proof {
+                        print!(" ({} in {:?}, result in {:?}", proof.input, proof.input_range,
+                            proof.result_range);
+                        for p in proof.premises {
+                            print!(", {} at bytes {}..{}", p.kind, p.span.start, p.span.end);
+                        }
+                        print!(")");
+                    }
+                    println!();
+                }
+            }
         }
         "emit" => {
             let (code, copies) = m

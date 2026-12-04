@@ -18,6 +18,7 @@ pub enum ModelPlayerEvent {
 mod channels;
 mod check;
 mod emit;
+pub mod release_checks;
 mod eval;
 mod failure;
 mod generic;
@@ -38,7 +39,7 @@ pub mod verify;
 pub use eval::Value;
 pub use numeric::MAX_INT;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Span {
     pub start: usize,
     pub end: usize,

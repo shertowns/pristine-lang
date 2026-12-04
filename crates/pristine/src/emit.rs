@@ -21,6 +21,10 @@ struct Emitter<'a> {
     mutation_runtime: bool,
     snapshots: bool,
     copies: Vec<String>,
+    proofs: release_checks::Proofs,
+    check_sites: Option<Vec<release_checks::CheckSite>>,
+    function: String,
+    file: Option<std::path::PathBuf>,
 }
 
 fn applied_id(e: &Expr) -> usize {
@@ -124,7 +128,32 @@ impl Emitter<'_> {
         out
     }
 
-    fn arithmetic(&mut self, ty: Type, op: &str, a: &str, b: &str, at: usize) -> String {
+    fn arithmetic(&mut self, ty: Type, op: &'static str, a: &str, b: &str, e: &Expr) -> String {
+        let at = e.span.start;
+        if ty == Type::Int {
+            let proof = self.proofs.get(e);
+            if let Some(sites) = &mut self.check_sites {
+                sites.push(release_checks::CheckSite {
+                    file: self.file.clone(),
+                    function: self.function.clone(),
+                    span: e.span,
+                    operation: match e.kind {
+                        ExprKind::Neg(_) => "neg",
+                        _ => op,
+                    },
+                    status: if proof.is_some() { "elided" } else { "retained" },
+                    proof: proof.cloned(),
+                });
+            }
+            if proof.is_some() {
+                let symbol = match op {
+                    "add" => "+",
+                    "sub" => "-",
+                    _ => unreachable!(),
+                };
+                return format!("({a} {symbol} {b})");
+            }
+        }
         let prefix = match ty {
             Type::Int => "int",
             Type::Number => "number",
@@ -965,7 +994,7 @@ impl Emitter<'_> {
                 if ty == Type::Number {
                     format!("(-({a}))")
                 } else {
-                    self.arithmetic(ty, "sub", "0", &a, e.span.start)
+                    self.arithmetic(ty, "sub", "0", &a, e)
                 }
             }
             ExprKind::Not(a) => format!("(not {})", self.expr(a)),
@@ -999,7 +1028,7 @@ impl Emitter<'_> {
                             Op::Mul => "mul",
                             _ => "div",
                         };
-                        return self.arithmetic(e.ty.unwrap(), name, &a, &b, e.span.start);
+                        return self.arithmetic(e.ty.unwrap(), name, &a, &b, e);
                     }
                     Op::Eq => "==",
                     Op::Ne => "~=",
@@ -1133,6 +1162,20 @@ impl Module {
         optimize: Option<u8>,
         part: Option<&placement::Part<'_>>,
     ) -> Result<(String, Vec<String>)> {
+        self.emit_reported(target, optimize, part, false)
+            .map(|(code, copies, _)| (code, copies))
+    }
+
+    /// Integer arithmetic check decisions from the same pass that emits each operation.
+    pub fn emit_with_check_report(&self, target: Target<'_>, optimize: Option<u8>)
+        -> Result<(String, Vec<release_checks::CheckSite>)> {
+        self.emit_reported(target, optimize, None, true)
+            .map(|(code, _, checks)| (code, checks))
+    }
+
+    fn emit_reported(&self, target: Target<'_>, optimize: Option<u8>,
+        part: Option<&placement::Part<'_>>, report: bool)
+        -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>)> {
         let mut out = String::new();
         if let Some(level) = optimize {
             if level > 2 {
@@ -1327,12 +1370,18 @@ impl Module {
         let mut emitter = Emitter {
             applied: &self.applied,
             failure_runtime: has_maps,
+            check_sites: report.then(Vec::new),
             ..Default::default()
         };
         for &idx in &self.order {
             let f = &self.functions[idx];
             if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
                 continue;
+            }
+            emitter.proofs = Default::default();
+            if report {
+                emitter.function.clone_from(&f.name.text);
+                emitter.file = f.source.as_ref().map(|s| s.path.clone());
             }
             if self.project {
                 emitter.set_source(f.source.as_deref());
@@ -1378,6 +1427,7 @@ impl Module {
                     .unwrap();
                 }
             }
+            emitter.proofs = release_checks::Proofs::for_body(f);
             let mut body = if f.native { native::body(f,&self.applied,emitter.guard(f.result, "value")) } else { emitter.block(&f.body, "    ") };
             if !f.native && f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
@@ -1425,6 +1475,7 @@ impl Module {
             )
             .unwrap();
         }
+        emitter.proofs = Default::default();
         emitter.inout.clear();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
             writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
@@ -1474,6 +1525,10 @@ impl Module {
             }
             Target::Tests => {
                 for t in &self.tests {
+                    if report {
+                        emitter.function.clone_from(&t.name.text);
+                        emitter.file = t.source.as_ref().map(|s| s.path.clone());
+                    }
                     emitter.mutable.clear();
                     if self.project {
                         emitter.set_source(t.source.as_deref());
@@ -1550,6 +1605,6 @@ impl Module {
             out.insert_str(mutation_offset, include_str!("mutation.luau"));
         }
         out.insert_str(header_len, &emitter.runtime());
-        Ok((out, emitter.copies))
+        Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default()))
     }
 }
