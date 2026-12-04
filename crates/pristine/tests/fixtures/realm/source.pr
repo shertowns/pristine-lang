@@ -84,6 +84,28 @@ pub fn submit_token(app: AppScope, panic: bool) uses writes {
     } { Ok(_) => (), Err(work) => dispose(work) }
 }
 
+// Each closure resolves its own endpoint bindings before moving free handles.
+pub fn two_senders(app: AppScope) uses writes, yields {
+    let (a, first) = oneshot<int>()
+    let (b, second) = oneshot<int>()
+    let (unused, last) = oneshot<int>()
+    match detach(app) {
+        let (unused, inner) = oneshot<int>()
+        dispose(unused);
+        inner.finish();
+        a.send(3);
+        b.send(5);
+    } { Ok(_) => (), Err(work) => dispose(work) };
+    dispose(unused);
+    last.finish();
+    let x = first.receive()
+    let y = second.receive()
+    assert match x { Some(n) => n == 3, None => false }
+    assert match y { Some(n) => n == 5, None => false }
+    first.finish();
+    second.finish();
+}
+
 pub fn reject_both(app: AppScope) uses writes, yields {
     let copy = app
     let (gate, rx) = oneshot<int>()
@@ -100,4 +122,24 @@ pub fn reject_both(app: AppScope) uses writes, yields {
     let closed2 = rx2.receive()
     assert match closed2 { Some(_) => false, None => true }
     rx2.finish();
+}
+
+resource AsyncToken { async close uses io(datastore) {} }
+
+pub fn own_async_token(app: AppScope) uses writes, yields, io(datastore) {
+    let owned = AsyncToken.new()
+    app.own(owned)
+}
+
+fn submit_disposer(app: AppScope, gate: OneshotSender<AsyncToken>) uses writes in no_yield authority(writes) {
+    match spawn(app) { dispose(gate); } { Ok(_) => (), Err(work) => dispose(work) }
+}
+
+pub fn observe_disposer(app: AppScope) uses writes, yields, io(datastore) {
+    let (gate, rx) = oneshot<AsyncToken>()
+    submit_disposer(app, gate);
+    let result = rx.receive()
+    match result { None => {}, Some(t) => { close(t); assert false } };
+    let rest = rx.finish()
+    match rest { None => {}, Some(t) => { close(t); assert false } };
 }

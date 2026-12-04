@@ -12,6 +12,14 @@ mod payload;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone)]
+struct CaptureCandidate {
+    declaration: usize,
+    consumed_at_entry: bool,
+    shadowed: bool,
+    used: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
 #[derive(Clone, Default)]
 struct Locals {
     scopes: HashMap<String, tasks::ScopeState>,
@@ -20,7 +28,7 @@ struct Locals {
     incoming_endpoints: Vec<Name>,
     endpoints: HashMap<String, channels::Endpoint>,
     // Shared across nested blocks while resolving a submitted task's free endpoints.
-    capture_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
+    capture_uses: HashMap<String, CaptureCandidate>,
     task_defer: bool,
     captured_places: HashSet<String>,
     loans: Vec<Place>,
@@ -42,6 +50,27 @@ fn literal_number(e: &Expr) -> Option<f64> {
 }
 
 impl Locals {
+    fn record_endpoint_use(&self, n: &Name) {
+        if let Some(candidate) = self.capture_uses.get(&n.text).filter(|c| !c.shadowed) {
+            candidate.used.set(true);
+        }
+    }
+
+    fn shadow_unused_capture(&mut self, n: &Name) {
+        if let Some(candidate) = self.capture_uses.get_mut(&n.text) {
+            if !candidate.shadowed && !candidate.used.get()
+                && (candidate.consumed_at_entry || !self.endpoints[&n.text].consumed)
+            {
+                candidate.shadowed = true;
+                self.endpoints.remove(&n.text);
+            }
+        }
+    }
+
+    fn shadows_capture(&self, owner: &Name) -> bool {
+        self.capture_uses.get(&owner.text).is_some_and(|c| c.declaration == owner.span.start && c.shadowed)
+    }
+
     fn speculative(&self) -> Self {
         let mut scope = self.clone();
         scope.failure_depth += 1;
@@ -173,6 +202,7 @@ fn consume_owner(n: &Name, owned: &[Name], locals: &mut Locals) -> Result<()> {
     Ok(())
 }
 fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
+    locals.shadow_unused_capture(name);
     if locals.endpoints.contains_key(&name.text) || locals.scopes.contains_key(&name.text)
         || locals.types.insert(name.text.clone(), ty).is_some()
     {
@@ -485,12 +515,13 @@ impl Checker {
             .map(|e| self.expr(e, &locals, hint))
             .transpose()?;
         for owner in &channel_owners {
-            let ep=locals.endpoints[&owner.text];
-            if let Some(used) = locals.capture_uses.get(&owner.text) {
-                if ep.consumed { used.set(true); }
-                if !used.get() { continue; }
+            if locals.shadows_capture(owner) { continue; }
+            let ep = locals.endpoints[&owner.text];
+            if let Some(candidate) = locals.capture_uses.get(&owner.text).filter(|c| c.declaration == owner.span.start) {
+                if ep.consumed { candidate.used.set(true); }
+                if !candidate.used.get() { continue; }
             }
-            if ep.obligation() || ep.kind==channels::Kind::Drained && !ep.consumed && self.token_kind(ep.item).is_some() {
+            if ep.obligation() || ep.kind==channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations) {
                 let message = match ep.kind {
                     channels::Kind::Payload => "channel payload must be moved or released",
                     channels::Kind::Drained => "iterate the Drained to handle its owned payloads",

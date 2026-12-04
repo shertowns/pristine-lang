@@ -337,7 +337,7 @@ fn source_initializers_and_shutdown_run_on_the_linked_realm() {
             fs::read_to_string(&path)
                 .unwrap()
                 .replace("client", "server")
-                .replace("\"fails\"", "\"writes\", \"awaits\""),
+                .replace("\"fails\"", "\"writes\", \"awaits\", \"datastore\""),
         )
         .unwrap();
     }
@@ -458,12 +458,46 @@ fn rejects_invalid_realm_source_before_linking() {
     ] {
         let start = source.rfind(site).unwrap();
         let end = start + name.len();
-        rejected("server", "'writes'", source, &format!("E0230: channel endpoint already consumed (bytes {start}..{end})"));
+        rejected(
+            "server",
+            "'writes'",
+            source,
+            &format!("E0230: channel endpoint already consumed (bytes {start}..{end})"),
+        );
     }
     let repeat = "fn init(app: AppScope) uses writes { let (gate, rx) = oneshot<int>() match detach(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; match spawn(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; rx.finish(); }";
-    rejected("server", "'writes'", repeat, "channel endpoint already consumed");
+    rejected(
+        "server",
+        "'writes'",
+        repeat,
+        "channel endpoint already consumed",
+    );
     let branch = "fn init(app: AppScope) uses writes { let (gate, rx) = oneshot<int>() match spawn(app) { dispose(gate); } { Ok(_) => (), Err(w) => dispose(w) }; if true { let retry = gate.send(1) } else {} rx.finish(); }";
-    rejected("server", "'writes'", branch, "channel endpoint already consumed");
+    rejected(
+        "server",
+        "'writes'",
+        branch,
+        "channel endpoint already consumed",
+    );
+    let borrowed = "fn init(app: AppScope) uses writes, yields { let (tx, rx) = channel<int>() match detach(app) { let read = rx.receive() } { Ok(_) => (), Err(w) => dispose(w) }; let rest = rx.finish() }";
+    rejected(
+        "server",
+        "'writes','yields'",
+        borrowed,
+        "channel endpoint must be consumed",
+    );
+    let send = "resource T { async close uses io(datastore) {} } fn bad(app: AppScope, gate: OneshotSender<Option<T>>) uses writes, yields { match spawn(app) { let sent = gate.send(None) match sent { Ok(_) => {}, Err(back) => { match back { None => {}, Some(t) => { close(t); } }; } }; } { Ok(_) => (), Err(w) => dispose(w) } }";
+    rejected(
+        "server",
+        "'writes','yields','datastore'",
+        send,
+        "undeclared effect 'io(datastore)'",
+    );
     let close_only = "resource Lease { async close {} } fn init(app: AppScope) uses writes, yields { let copy = app let (tx, rx) = channel<Lease>() match detach(copy) { let items = rx.finish() for item in items { close(item); } } { Ok(_) => (), Err(w) => dispose(w) } }";
-    rejected("server", "'writes','yields'", close_only, "cannot capture a close-only endpoint");
+    rejected(
+        "server",
+        "'writes','yields'",
+        close_only,
+        "cannot capture a close-only endpoint",
+    );
 }

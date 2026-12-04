@@ -133,9 +133,7 @@ impl Checker {
         let Some(ep) = self.endpoint_shape(locals, name)? else {
             return Ok(None);
         };
-        if let Some(used) = locals.capture_uses.get(&name.text) {
-            used.set(true);
-        }
+        locals.record_endpoint_use(name);
         let name = name.clone();
         if self.token_kind(ep.item).is_some() && op != Op::Dispose {
             return Err(error(

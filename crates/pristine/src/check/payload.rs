@@ -54,9 +54,7 @@ impl Checker {
         if op == Op::Dispose || op == Op::Finish && !ep.one {
             return Ok(false);
         }
-        if let Some(used) = locals.capture_uses.get(&tx.text) {
-            used.set(true);
-        }
+        locals.record_endpoint_use(tx);
         let tx = tx.clone();
         if ep.consumed || locals.failure_depth != 0 {
             return Err(error(

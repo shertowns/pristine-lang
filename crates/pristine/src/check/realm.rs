@@ -55,6 +55,9 @@ impl Checker {
         self.realm_write(owner.span, locals)?;
         let mut capture = self.callback_capture(locals);
         for name in owners {
+            if locals.shadows_capture(name) {
+                continue;
+            }
             let ep = locals.endpoints[&name.text];
             if ep.copyable()
                 || !matches!(ep.kind, channels::Kind::Receiver | channels::Kind::Sender)
@@ -62,23 +65,36 @@ impl Checker {
                 continue;
             }
             capture.endpoints.insert(name.text.clone(), ep);
-            if ep.consumed {
-                continue;
+            if !ep.consumed {
+                capture.incoming_endpoints.push(name.clone());
             }
-            capture.incoming_endpoints.push(name.clone());
-            capture
-                .capture_uses
-                .insert(name.text.clone(), Default::default());
+            capture.capture_uses.insert(
+                name.text.clone(),
+                CaptureCandidate {
+                    declaration: name.span.start,
+                    consumed_at_entry: ep.consumed,
+                    used: Default::default(),
+                    shadowed: false,
+                },
+            );
         }
         let uses = capture.capture_uses.clone();
         let task_ty = self.task_body(body.span, body, capture)?;
         matches_type(task_ty.unwrap_or(Type::Unit), Type::Unit, body.span)?;
         for name in owners {
-            if !uses.get(&name.text).is_some_and(|used| used.get()) {
+            if !uses
+                .get(&name.text)
+                .is_some_and(|c| c.declaration == name.span.start && c.used.get())
+            {
                 continue;
             }
             let ep = locals.endpoints[&name.text];
-            if let Some(cleanup) = self.token_kind(ep.item) {
+            // Only a receiver owns queued payloads. An unsent oneshot sender
+            // merely wakes the receiver when work abandons it.
+            if let Some(cleanup) = self
+                .token_kind(ep.item)
+                .filter(|_| ep.kind == channels::Kind::Receiver)
+            {
                 if cleanup.close_only() {
                     return Err(error(
                         "E0230",

@@ -7,6 +7,7 @@ impl Locals {
         kind: OwnerKind,
         owned: &mut Vec<Name>,
     ) -> Result<()> {
+        self.shadow_unused_capture(n);
         if self.types.contains_key(&n.text)
             || self.scopes.contains_key(&n.text)
             || self.endpoints.contains_key(&n.text)
