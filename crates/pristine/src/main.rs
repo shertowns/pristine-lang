@@ -8,7 +8,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 mod guarantee_cli;
 
-const HELP: &str = "pristine resolve PROJECT [--offline]
+const HELP: &str = "pristine --version
+pristine resolve PROJECT [--offline]
 pristine store-lock PROJECT
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write
@@ -92,16 +93,21 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
 }
 
 fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
-    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     let runner = env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if local.is_file() {
-                local
-            } else {
-                "lune".into()
+        .or_else(|| {
+            // A binary moved out of target/<profile> must use its installation's tools.
+            let exe = env::current_exe().ok()?;
+            let target = exe.parent()?.parent()?;
+            if target.file_name()? != "target" {
+                return None;
             }
-        });
+            let workspace = target.parent()?;
+            let runner = workspace.join("tools/.bin/lune");
+            (workspace.join("crates/pristine/Cargo.toml").is_file() && runner.is_file())
+                .then_some(runner)
+        })
+        .unwrap_or_else(|| "lune".into());
     let mut child = Command::new(&runner)
         .args(["run", "-"])
         .stdin(Stdio::piped())
@@ -129,6 +135,10 @@ fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
 fn execute() -> std::result::Result<(), String> {
     let mut args = env::args().skip(1);
     let command = args.next().ok_or(HELP)?;
+    if command == "--version" || command == "-V" {
+        println!("pristine {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if command == "--help" || command == "-h" {
         println!("{HELP}");
         return Ok(());

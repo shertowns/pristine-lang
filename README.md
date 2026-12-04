@@ -1,0 +1,44 @@
+# Pristine
+
+Pristine is an experimental, statically typed language that compiles to Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local interpreter, verify supported contracts with Z3, and link server and client packages into a Roblox place.
+
+## Try it
+
+Build the source for tag `0.1.0` with Rust and a C toolchain. Run the following in the repository root.
+
+```sh
+cargo build --locked --release -p pristine
+export PATH="$PWD/target/release:$PATH"
+pristine --version
+```
+
+Save this program as `debit.pr`. The last expression of each branch is its return value. The inline test checks that an exact balance pays the price and an insufficient balance is declined.
+
+```pristine
+pub fn debit(balance: int, price: int) -> int {
+    if balance >= price { balance - price } else { -1 }
+}
+
+test "affordability" {
+    assert debit(10, 10) == 0
+    assert debit(9, 10) == -1
+}
+```
+
+```sh
+pristine check debit.pr
+pristine test debit.pr
+pristine run debit.pr debit 10 10
+pristine emit debit.pr -o debit.luau
+```
+
+The call prints `0`. These commands work with the binary alone.
+
+## Language and tools
+
+- [Language and CLI guide](docs/compiler-cli.md) — implemented syntax, types, ownership, tasks, package manifests, commands, and runnable examples. Start with the [source subset](docs/compiler-cli.md#source-subset).
+- [Language design](docs/language-design.md) — why the language works this way, its design goals, and open questions.
+- [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
+- [Acceptance tests](docs/acceptance-tests.md) and [formal model](formal/README.md) — the behaviors exercised by the test suites and the subset modeled in Lean.
+
+Install Lune 0.11.2 for `--backend lune`, Rojo 7 for place builds, or Z3 for contract verification. From a source checkout, [the Lune setup script](tools/setup-lune.sh) installs the pinned runner. The Roblox integration suite runs generated places under Lune with simulated services. Live Studio and production DataStore behavior need separate validation.
