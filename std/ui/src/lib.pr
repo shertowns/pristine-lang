@@ -3,8 +3,13 @@ pub fn box() -> UiView { UiCore.box() }
 pub fn row() -> UiView { UiCore.row() }
 pub fn column() -> UiView { UiCore.column() }
 pub fn scroll() -> UiView { UiCore.scroll() }
+pub fn canvas() -> UiView { UiCore.canvas() }
 pub fn text(label: string) -> UiView { UiCore.text(label) }
 pub fn button(label: string) -> UiView { UiCore.button(label) }
+pub fn text_input(placeholder: string) -> UiView { UiCore.text_input(placeholder) }
+pub fn image(asset: ImageAsset) -> UiView { UiCore.image(asset) }
+pub fn image_url(url: string) -> UiView { UiCore.image_url(url) }
+pub fn image_button(asset: ImageAsset) -> UiView { UiCore.image_button(asset) }
 pub fn spacer(width: int, height: int) -> UiView { UiCore.spacer(width, height) }
 
 // Pure layout, color, and font constructors for ergonomic UI authoring.

@@ -1,3 +1,5 @@
 /target/
 **/target/pristine-proof-cache/
 **/.pristine/packages/
+**/__pycache__/
+*.pyc

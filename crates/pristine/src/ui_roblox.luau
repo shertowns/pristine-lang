@@ -39,6 +39,10 @@ local ui_host = (function()
         create = function(kind: string, parent: any): any
             local class = if kind == "text" then "TextLabel"
                 elseif kind == "button" then "TextButton"
+                elseif kind == "text_input" then "TextBox"
+                elseif kind == "image" then "ImageLabel"
+                elseif kind == "image_button" then "ImageButton"
+                elseif kind == "canvas" then "CanvasGroup"
                 elseif kind == "scroll" then "ScrollingFrame"
                 else "Frame"
             local raw: any = Instance.new(class)
@@ -125,6 +129,20 @@ local ui_host = (function()
 
             if m.layout then
                 m.layout.Padding = UDim.new(0, spec.gap)
+                if spec.alignH then
+                    m.layout.HorizontalAlignment = toEnum("HorizontalAlignment", spec.alignH)
+                    m.hadAlignH = true
+                elseif m.hadAlignH then
+                    m.layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+                    m.hadAlignH = nil
+                end
+                if spec.alignV then
+                    m.layout.VerticalAlignment = toEnum("VerticalAlignment", spec.alignV)
+                    m.hadAlignV = true
+                elseif m.hadAlignV then
+                    m.layout.VerticalAlignment = Enum.VerticalAlignment.Top
+                    m.hadAlignV = nil
+                end
             end
 
             local pad = spec.padding
@@ -187,8 +205,57 @@ local ui_host = (function()
                 m.strokeProps = nil
             end
 
-            if raw:IsA("TextLabel") or raw:IsA("TextButton") then
-                raw.Text = spec.text
+            if raw:IsA("CanvasGroup") then
+                if spec.groupTransparency ~= nil then
+                    raw.GroupTransparency = spec.groupTransparency
+                    m.hadGroupTransparency = true
+                elseif m.hadGroupTransparency then
+                    raw.GroupTransparency = 0
+                    m.hadGroupTransparency = nil
+                end
+            end
+
+            if raw:IsA("ImageLabel") or raw:IsA("ImageButton") then
+                raw.Image = if spec.image ~= nil then spec.image else ""
+                if spec.imageColor then
+                    raw.ImageColor3 = toColor3(spec.imageColor)
+                    m.hadImageColor = true
+                elseif m.hadImageColor then
+                    raw.ImageColor3 = Color3.fromRGB(255, 255, 255)
+                    m.hadImageColor = nil
+                end
+                if spec.imageTransparency ~= nil then
+                    raw.ImageTransparency = spec.imageTransparency
+                    m.hadImageTransparency = true
+                elseif m.hadImageTransparency then
+                    raw.ImageTransparency = 0
+                    m.hadImageTransparency = nil
+                end
+                if spec.scaleType then
+                    raw.ScaleType = toEnum("ScaleType", spec.scaleType)
+                    m.hadScaleType = true
+                elseif m.hadScaleType then
+                    raw.ScaleType = Enum.ScaleType.Stretch
+                    m.hadScaleType = nil
+                end
+            end
+
+            if raw:IsA("TextLabel") or raw:IsA("TextButton") or raw:IsA("TextBox") then
+                if raw:IsA("TextBox") then
+                    raw.PlaceholderText = if spec.placeholder ~= nil then spec.placeholder else ""
+                    if spec.value ~= nil and raw.Text ~= spec.value then
+                        raw.Text = spec.value
+                    end
+                    if spec.clearOnFocus ~= nil then
+                        raw.ClearTextOnFocus = spec.clearOnFocus
+                        m.hadClearOnFocus = true
+                    elseif m.hadClearOnFocus then
+                        raw.ClearTextOnFocus = true
+                        m.hadClearOnFocus = nil
+                    end
+                else
+                    raw.Text = spec.text
+                end
                 if spec.textColor then
                     if not m.hadTextColor then m.defaultTextColor = raw.TextColor3 end
                     raw.TextColor3 = toColor3(spec.textColor)
@@ -223,12 +290,26 @@ local ui_host = (function()
                     raw.TextXAlignment = Enum.TextXAlignment.Center
                     m.hadTextAlign = nil
                 end
+                if spec.textYAlign then
+                    raw.TextYAlignment = toEnum("TextYAlignment", spec.textYAlign)
+                    m.hadTextYAlign = true
+                elseif m.hadTextYAlign then
+                    raw.TextYAlignment = Enum.TextYAlignment.Center
+                    m.hadTextYAlign = nil
+                end
                 if spec.textWrapped ~= nil then
                     raw.TextWrapped = spec.textWrapped
                     m.hadTextWrapped = true
                 elseif m.hadTextWrapped then
                     raw.TextWrapped = false
                     m.hadTextWrapped = nil
+                end
+                if spec.textScaled ~= nil then
+                    raw.TextScaled = spec.textScaled
+                    m.hadTextScaled = true
+                elseif m.hadTextScaled then
+                    raw.TextScaled = false
+                    m.hadTextScaled = nil
                 end
                 if spec.textTransparency ~= nil then
                     raw.TextTransparency = spec.textTransparency
@@ -269,6 +350,18 @@ local ui_host = (function()
                 local ok, up = pcall(function() return raw.InputEnded:Connect(function() invoke(false) end) end)
                 if not ok then down:Disconnect(); error(up, 0) end
                 return function() down:Disconnect(); up:Disconnect() end
+            elseif event == "text_change" then
+                if raw:IsA("TextBox") then
+                    local c = raw:GetPropertyChangedSignal("Text"):Connect(function() invoke(raw.Text) end)
+                    return function() c:Disconnect() end
+                end
+                return function() end
+            elseif event == "submit" then
+                if raw:IsA("TextBox") then
+                    local c = raw.FocusLost:Connect(function(enterPressed: boolean) invoke(enterPressed == true) end)
+                    return function() c:Disconnect() end
+                end
+                return function() end
             end
             error("unknown UI event " .. event, 0)
         end,

@@ -292,7 +292,10 @@ impl<'a> Parser<'a> {
                         if self.take(",") { args.push(self.expr(0)?); }
                         self.expect(")")?;
                         args
-                    } else if matches!(field.text.as_str(), "on_input" | "on_click" | "on_hover" | "on_press")
+                    } else if matches!(
+                        field.text.as_str(),
+                        "on_input" | "on_click" | "on_hover" | "on_press" | "on_text_change" | "on_submit"
+                    )
                         && (self.peek().s == "|" || self.peek().s == "||")
                     {
                         let param = if self.take("||") {

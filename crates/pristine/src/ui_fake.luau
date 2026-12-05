@@ -58,8 +58,20 @@ local ui_host = (function()
             raw.textSize = spec.textSize
             raw.font = spec.font
             raw.textAlign = spec.textAlign
+            raw.textYAlign = spec.textYAlign
             raw.textWrapped = spec.textWrapped
+            raw.textScaled = spec.textScaled
             raw.textTransparency = spec.textTransparency
+            raw.image = spec.image
+            raw.imageColor = spec.imageColor
+            raw.imageTransparency = spec.imageTransparency
+            raw.scaleType = spec.scaleType
+            raw.groupTransparency = spec.groupTransparency
+            raw.alignH = spec.alignH
+            raw.alignV = spec.alignV
+            raw.placeholder = spec.placeholder
+            raw.value = spec.value
+            raw.clearOnFocus = spec.clearOnFocus
         end,
         connect = function(raw: any, event: string, invoke: (...any) -> ()): () -> ()
             stats.connected += 1
@@ -71,7 +83,7 @@ local ui_host = (function()
             end
         end,
         destroy = function(raw: any)
-            assert(live[raw.id] and not raw.input and not raw.click and not raw.hover and not raw.press)
+            assert(live[raw.id] and not raw.input and not raw.click and not raw.hover and not raw.press and not raw.text_change and not raw.submit)
             live[raw.id] = nil
             stats.destroyed += 1
         end,

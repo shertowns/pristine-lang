@@ -123,9 +123,17 @@ impl Assets {
             Some((span, file)) => error("E0261", span, why).at(file),
             None => error("E0261", Span { start: 0, end: 0 }, why),
         };
-        let root = root.ok_or_else(|| {
-            diagnostic("asset types require a project asset manifest (assets.json)".into())
-        })?;
+        let Some(root) = root else {
+            if source.is_none() {
+                return Ok(Self::default());
+            }
+            return Err(diagnostic(
+                "asset types require a project asset manifest (assets.json)".into(),
+            ));
+        };
+        if source.is_none() && !root.join("assets.json").exists() {
+            return Ok(Self::default());
+        }
         let assets = Self::load(root).map_err(diagnostic)?;
         for f in &mut module.functions {
             let Some(expr) = f.body.value.as_deref_mut() else {

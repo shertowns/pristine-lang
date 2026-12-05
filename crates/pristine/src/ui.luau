@@ -4,7 +4,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     local brands: {[any]: string} = setmetatable({}, {__mode = "k"}) :: any
     local surfaces: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
     local surfaceMeta: {[any]: {name: string, displayOrder: number, resetOnSpawn: boolean}} = setmetatable({}, {__mode = "k"}) :: any
-    local EVENTS = {"input", "click", "hover", "press"}
+    local EVENTS = {"input", "click", "hover", "press", "text_change", "submit"}
     local EMPTY_PADDING = table.freeze({top = 0, right = 0, bottom = 0, left = 0})
     local EMPTY_HANDLERS = table.freeze({})
     local EMPTY_CHILDREN = table.freeze({})
@@ -38,8 +38,21 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.row = function(_: any) return view("row", "") end
     api.column = function(_: any) return view("column", "") end
     api.scroll = function(_: any) return view("scroll", "") end
+    api.canvas = function(_: any) return view("canvas", "") end
     api.text = function(_: any, label: string) return view("text", label) end
     api.button = function(_: any, label: string) return view("button", label) end
+    api.text_input = function(_: any, placeholder: string)
+        return withField(view("text_input", ""), "placeholder", placeholder)
+    end
+    api.image = function(_: any, uri: string)
+        return withField(view("image", ""), "image", uri)
+    end
+    api.image_url = function(_: any, uri: string)
+        return withField(view("image", ""), "image", uri)
+    end
+    api.image_button = function(_: any, uri: string)
+        return withField(view("image_button", ""), "image", uri)
+    end
     api.spacer = function(_: any, width: number, height: number)
         return view("spacer", "", table.freeze({math.clamp(width, 0, 4096), math.clamp(height, 0, 4096)}))
     end
@@ -100,10 +113,24 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.text_size = function(base: any, size: number): any return withField(base, "textSize", math.clamp(size, 1, 100)) end
     api.font = function(base: any, font: any): any return withField(base, "font", font) end
     api.text_align = function(base: any, align: any): any return withField(base, "textAlign", align) end
+    api.text_y_align = function(base: any, align: any): any return withField(base, "textYAlign", align) end
     api.text_wrapped = function(base: any, wrapped: boolean): any return withField(base, "textWrapped", wrapped) end
+    api.text_scaled = function(base: any, scaled: boolean): any return withField(base, "textScaled", scaled) end
     api.text_transparency = function(base: any, transparency: number): any
         return withField(base, "textTransparency", math.clamp(transparency, 0, 1))
     end
+    api.image_color = function(base: any, color: any): any return withField(base, "imageColor", color) end
+    api.image_transparency = function(base: any, transparency: number): any
+        return withField(base, "imageTransparency", math.clamp(transparency, 0, 1))
+    end
+    api.scale_type = function(base: any, mode: any): any return withField(base, "scaleType", mode) end
+    api.group_transparency = function(base: any, transparency: number): any
+        return withField(base, "groupTransparency", math.clamp(transparency, 0, 1))
+    end
+    api.align_h = function(base: any, align: any): any return withField(base, "alignH", align) end
+    api.align_v = function(base: any, align: any): any return withField(base, "alignV", align) end
+    api.value = function(base: any, textValue: string): any return withField(base, "value", textValue) end
+    api.clear_on_focus = function(base: any, clear: boolean): any return withField(base, "clearOnFocus", clear) end
 
     local function withHandler(base: any, event: string, handler: any): any
         local handlers = table.clone(base.handlers)
@@ -114,6 +141,8 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.on_click = function(base: any, handler: any): any return withHandler(base, "click", handler) end
     api.on_hover = function(base: any, handler: any): any return withHandler(base, "hover", handler) end
     api.on_press = function(base: any, handler: any): any return withHandler(base, "press", handler) end
+    api.on_text_change = function(base: any, handler: any): any return withHandler(base, "text_change", handler) end
+    api.on_submit = function(base: any, handler: any): any return withHandler(base, "submit", handler) end
 
     local function unique(spec: any): boolean
         local seen: {[any]: boolean} = {}

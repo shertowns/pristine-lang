@@ -532,3 +532,188 @@ fn ordinary_instance_lookup_filters_gui_classes() {
         assert_eq!(found.to_string(), "None", "{name}");
     }
 }
+
+#[test]
+fn image_textbox_canvas_and_layout_alignment_widgets_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("pristine.toml"),
+        format!(
+            "[crate]\nname = \"widgets\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n\n[dependencies]\nui = {{ path = {:?} }}\n",
+            repo().join("std/ui")
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("assets.json"),
+        "[{\"name\":\"icon\",\"kind\":\"ImageAsset\",\"id\":\"123456\"}]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.pr"),
+        r#"
+use ui::builder;
+use ui::canvas;
+use ui::column;
+use ui::image;
+use ui::image_button;
+use ui::image_url;
+use ui::px;
+use ui::rgb;
+use ui::text;
+use ui::text_input;
+
+asset icon: ImageAsset = "icon";
+
+record Form { draft: string, submitted: bool, taps: int }
+
+pub fn render_form(state: atom<Form>, s: Form) -> UiView in no_yield authority(reads, writes) {
+    canvas()
+        .name("FormCanvas")
+        .size(px(320, 240))
+        .group_transparency(0.1)
+        .child(
+            column()
+                .name("Stack")
+                .align_h(Enum.HorizontalAlignment.Center)
+                .align_v(Enum.VerticalAlignment.Center)
+                .gap(8)
+                .child(
+                    text("Enter name")
+                        .text_y_align(Enum.TextYAlignment.Center)
+                        .text_scaled(true)
+                )
+                .child(
+                    image(icon())
+                        .name("Badge")
+                        .size(px(48, 48))
+                        .image_color(rgb(255, 220, 180))
+                        .image_transparency(0.2)
+                        .scale_type(Enum.ScaleType.Fit)
+                )
+                .child(image_url("rbxassetid://999").size(px(24, 24)))
+                .child(
+                    image_button(icon())
+                        .name("TapBtn")
+                        .size(px(32, 32))
+                        .on_click(|| { state.update(|cur| Form { ..cur, taps: cur.taps + 1 }) })
+                )
+                .child(
+                    text_input("Type here...")
+                        .name("DraftBox")
+                        .value(s.draft)
+                        .clear_on_focus(false)
+                        .on_text_change(|val| { state.update(|cur| Form { ..cur, draft: val }) })
+                        .on_submit(|enter| { state.update(|cur| Form { ..cur, submitted: enter }) })
+                )
+        )
+}
+
+pub fn make_state() -> atom<Form> uses writes {
+    atom(Form { draft: "init", submitted: false, taps: 0 })
+}
+
+pub fn mount_form(state: atom<Form>) -> Connection uses reads, writes {
+    let surface = builder().surface_named("FormHud")
+    surface.mount_state(state, |s| render_form(state, s))
+}
+
+pub fn read_form(state: atom<Form>) -> (string, bool, int) uses reads {
+    let snap = state.get();
+    (snap.draft, snap.submitted, snap.taps)
+}
+"#,
+    )
+    .unwrap();
+
+    // Check standalone module + Lune fake host execution + strict luau-analyze.
+    let emitted = cli(root, "emit", &[]);
+    assert!(emitted.status.success(), "{}", String::from_utf8_lossy(&emitted.stderr));
+    let luau = String::from_utf8(emitted.stdout).unwrap();
+    luau_analyze::check("ui-widgets-standalone", &luau);
+
+    let driver = dir.path().join("driver.luau");
+    fs::write(dir.path().join("mod.luau"), &luau).unwrap();
+    fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
+    fs::write(
+        &driver,
+        r#"
+local m = require("./mod")
+local tasks = require("./tasks")
+local runtime = tasks.host(function() error("unexpected wait") end)
+m["$setTaskHost"](runtime)
+local host = m["$uiHost"]
+local function byName(name)
+    for _, node in host.live do if node.name == name then return node end end
+    error("missing " .. name)
+end
+
+local state = m.make_state()
+runtime.withPayload(m.mount_form(state), function()
+    local canvas = byName("FormCanvas")
+    assert(canvas.kind == "canvas" and canvas.groupTransparency == 0.1)
+    local stack = byName("Stack")
+    assert(stack.alignH ~= nil and stack.alignV ~= nil)
+    local badge = byName("Badge")
+    assert(badge.kind == "image" and badge.image == "rbxassetid://123456" and badge.imageTransparency == 0.2 and badge.scaleType ~= nil)
+    local btn = byName("TapBtn")
+    assert(btn.kind == "image_button" and btn.click ~= nil)
+    local box = byName("DraftBox")
+    assert(box.kind == "text_input" and box.placeholder == "Type here..." and box.value == "init" and box.clearOnFocus == false)
+    assert(box.text_change ~= nil and box.submit ~= nil)
+
+    btn.click()
+    box.text_change("hello")
+    box.submit(true)
+    local snap = m.read_form(state)
+    assert(snap.f_0 == "hello" and snap.f_1 == true and snap.f_2 == 1)
+    assert(byName("DraftBox").value == "hello")
+end)
+assert(host.stats.destroyed == host.stats.created)
+assert(host.stats.connected == 3 and host.stats.disconnected == 3)
+"#,
+    )
+    .unwrap();
+    let run = Command::new(repo().join("tools/.bin/lune"))
+        .args(["run", driver.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Also link against a Rojo place to verify ui_roblox.luau passes check_roblox with zero getfenv().
+    let rojo = root.join("default.project.json");
+    fs::write(
+        &rojo,
+        r#"{
+  "name": "WidgetsPlace",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedFirst": {
+      "$className": "ReplicatedFirst",
+      "Ui": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module ui" } },
+      "Widgets": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module widgets" } },
+      "Boot": { "$className": "LocalScript", "$properties": { "Source": "-- pristine:bootstrap" } }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    let place = root.join("widgets.rbxlx");
+    let build = cli(root, "build", &["--rojo", rojo.to_str().unwrap(), "-o", place.to_str().unwrap()]);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let xml = fs::read_to_string(&place).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    for node in doc.descendants().filter(|n| n.attribute("name") == Some("Source")) {
+        let src = node.text().unwrap_or("");
+        if src.starts_with("--!strict\n") {
+            luau_analyze::check_roblox("ui-widgets-linked", src);
+        }
+    }
+}

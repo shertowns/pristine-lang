@@ -13,19 +13,22 @@ impl Checker {
         let view = Type::Ui(View);
         let surface = Type::Ui(Surface);
         let (params, result): (&[Type], _) = match (receiver, op.text.as_str()) {
-            (Builder, "box" | "row" | "column" | "scroll") => (&[], view),
-            (Builder, "text" | "button") => (&[Type::String], view),
+            (Builder, "box" | "row" | "column" | "scroll" | "canvas") => (&[], view),
+            (Builder, "text" | "button" | "text_input" | "image_url") => (&[Type::String], view),
+            (Builder, "image" | "image_button") => (&[Type::Asset(AssetKind::ImageAsset)], view),
             (Builder, "spacer") => (&[Type::Int, Type::Int], view),
             (Builder, "surface") => (&[], surface),
             (Builder, "surface_named") => (&[Type::String], surface),
             (View, "child") => (&[view], view),
-            (View, "name" | "stroke_name") => (&[Type::String], view),
+            (View, "name" | "stroke_name" | "value") => (&[Type::String], view),
             (View, "padding" | "gap" | "z_index" | "text_size") => (&[Type::Int], view),
             (View, "padding_xy") => (&[Type::Int, Type::Int], view),
             (View, "padding_edges") => (&[Type::Int, Type::Int, Type::Int, Type::Int], view),
             (View, "size" | "position") => (&[Type::Spatial(Kind::UDim2)], view),
             (View, "anchor") => (&[Type::Spatial(Kind::Vector2)], view),
-            (View, "visible" | "clips" | "text_wrapped") => (&[Type::Bool], view),
+            (View, "visible" | "clips" | "text_wrapped" | "text_scaled" | "clear_on_focus") => {
+                (&[Type::Bool], view)
+            }
             (View, "background") => (&[Type::Spatial(Kind::Color), Type::Number], view),
             (View, "corner") => (&[Type::Spatial(Kind::UDim)], view),
             (View, "stroke") => (
@@ -38,18 +41,32 @@ impl Checker {
                 ],
                 view,
             ),
-            (View, "text_color") => (&[Type::Spatial(Kind::Color)], view),
+            (View, "text_color" | "image_color") => (&[Type::Spatial(Kind::Color)], view),
             (View, "font") => (&[Type::Spatial(Kind::Font)], view),
             (View, "text_align") => (&[Type::Spatial(Kind::TextXAlignment)], view),
-            (View, "text_transparency") => (&[Type::Number], view),
-            (View, event @ ("on_input" | "on_click" | "on_hover" | "on_press")) => {
+            (View, "text_y_align") => (&[Type::Spatial(Kind::TextYAlignment)], view),
+            (View, "align_h") => (&[Type::Spatial(Kind::HorizontalAlignment)], view),
+            (View, "align_v") => (&[Type::Spatial(Kind::VerticalAlignment)], view),
+            (View, "scale_type") => (&[Type::Spatial(Kind::ScaleType)], view),
+            (View, "text_transparency" | "image_transparency" | "group_transparency") => {
+                (&[Type::Number], view)
+            }
+            (
+                View,
+                event @ ("on_input"
+                | "on_click"
+                | "on_hover"
+                | "on_press"
+                | "on_text_change"
+                | "on_submit"),
+            ) => {
                 let [handler] = args else {
                     return Err(error("E0205", op.span, format!("{event} requires a handler")));
                 };
-                let params = if matches!(event, "on_hover" | "on_press") {
-                    vec![Type::Bool]
-                } else {
-                    vec![]
+                let params = match event {
+                    "on_hover" | "on_press" | "on_submit" => vec![Type::Bool],
+                    "on_text_change" => vec![Type::String],
+                    _ => vec![],
                 };
                 let effects = Effects::from([Effect::Reads, Effect::Writes]);
                 let target = Callable {
