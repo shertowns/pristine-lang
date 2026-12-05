@@ -16,7 +16,7 @@ impl Checker {
         let mut contains = |t| self.may_contain_spawner(t, mask, seen);
         match ty {
             Type::Realm(RealmType::Spawner(m)) => m == mask,
-            Type::Param => self.bound.is_none_or(|t| contains(t)),
+            Type::Param => self.bound.is_none_or(&mut contains),
             Type::Applied(id) => match &self.applied[id] {
                 Applied::Endpoint(channels::Kind::Receiver | channels::Kind::Drained, t, _)
                 | Applied::Completion(t)

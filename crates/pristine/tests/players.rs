@@ -71,9 +71,9 @@ fn reference_snapshot_identity_ancestry_and_kick() {
         module.run("roster", &[]).unwrap(),
         Value::Array(vec![h.clone()])
     );
-    assert_eq!(module.run("id", &[h.clone()]).unwrap(), Value::Int(MAX_INT));
+    assert_eq!(module.run("id", std::slice::from_ref(&h)).unwrap(), Value::Int(MAX_INT));
     assert_eq!(
-        module.run("present", &[h.clone()]).unwrap(),
+        module.run("present", std::slice::from_ref(&h)).unwrap(),
         Value::Bool(true)
     );
     module.run("scoped", &[]).unwrap();
@@ -103,10 +103,10 @@ fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
     module.set_model_players(vec![next.clone()]);
     let d = module.run("marks", &[]).unwrap();
     module.queue_model_player_at_snapshot(ModelPlayerEvent::Removing, first.clone());
-    let saved = module.run("observed", &[d.clone()]).unwrap();
+    let saved = module.run("observed", std::slice::from_ref(&d)).unwrap();
     module.queue_model_player_at_snapshot(ModelPlayerEvent::Removing, next.clone());
-    module.run("observed", &[d.clone()]).unwrap();
-    module.run("prune", &[d.clone()]).unwrap();
+    module.run("observed", std::slice::from_ref(&d)).unwrap();
+    module.run("prune", std::slice::from_ref(&d)).unwrap();
     let (a, b) = (Value::Engine(first), Value::Engine(next));
     for (name, args, expected) in [
         ("member", [saved.clone(), a.clone()], true),
@@ -117,16 +117,16 @@ fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
         assert_eq!(module.run(name, &args).unwrap(), Value::Bool(expected));
     }
     let counter = module.run("counter", &[]).unwrap();
-    module.run("increment_task", &[counter.clone()]).unwrap();
+    module.run("increment_task", std::slice::from_ref(&counter)).unwrap();
     assert_eq!(
-        module.run("count", &[counter.clone()]).unwrap(),
+        module.run("count", std::slice::from_ref(&counter)).unwrap(),
         Value::Int(8)
     );
     module
         .run("reset", &[counter.clone(), Value::Int(MAX_INT)])
         .unwrap();
-    assert!(module.run("increment", &[counter.clone()]).is_err());
-    assert!(module.run("rollback", &[counter.clone()]).is_err());
+    assert!(module.run("increment", std::slice::from_ref(&counter)).is_err());
+    assert!(module.run("rollback", std::slice::from_ref(&counter)).is_err());
     assert_eq!(
         module.run("count", &[counter]).unwrap(),
         Value::Int(MAX_INT)

@@ -155,6 +155,9 @@ pub fn check_snapshot(current: &Value, path: &Path) -> Result<(), String> {
             }
         }
     }
+    if saved["binding"] != current["binding"] {
+        changes.push("binding".to_owned());
+    }
     if saved == *current {
         return Ok(());
     }

@@ -12,7 +12,7 @@ const HELP: &str = "pristine --version
 pristine resolve PROJECT [--offline]
 pristine store-lock PROJECT
 pristine bindings generate
-pristine bindings inspect CLASS MEMBER call|read|write
+pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]

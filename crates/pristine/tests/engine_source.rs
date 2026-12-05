@@ -85,9 +85,9 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     assert_eq!(descendant(&root), Value::Bool(true));
     audio.set_parent(None);
     assert_eq!(descendant(&root), Value::Bool(false));
-    assert_eq!(m.run("playing", &[h.clone()]).unwrap(), Value::Bool(true));
+    assert_eq!(m.run("playing", std::slice::from_ref(&h)).unwrap(), Value::Bool(true));
     assert_eq!(
-        m.run("cloneAndDispose", &[h.clone()]).unwrap(),
+        m.run("cloneAndDispose", std::slice::from_ref(&h)).unwrap(),
         Value::Bool(true)
     );
     m.run("rename", &[h.clone(), Value::String("renamed".into())])
@@ -101,7 +101,7 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     let copied = m.run("cloneTo", &[template.clone(), root.clone()]).unwrap();
     assert_ne!(copied, template);
     assert_eq!(
-        m.run("title", &[copied.clone()]).unwrap(),
+        m.run("title", std::slice::from_ref(&copied)).unwrap(),
         Value::String("copy".into())
     );
     assert_eq!(

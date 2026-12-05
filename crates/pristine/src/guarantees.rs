@@ -298,7 +298,7 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
                 .find(|g| {
                     g.source.as_ref().is_some_and(|s| {
                         s.path == assumption.file
-                            && &s.text[g.name.span.start..g.name.span.end] == assumption.callee
+                            && s.text[g.name.span.start..g.name.span.end] == assumption.callee
                     })
                 })
                 .unwrap();

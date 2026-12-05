@@ -80,7 +80,7 @@ pub(crate) fn finite_range(op: super::Op, a: [f64; 2], b: [f64; 2]) -> Option<[f
 fn converted(whole: f64) -> Option<i64> {
     (-(MAX_INT as f64)..=MAX_INT as f64)
         .contains(&whole)
-        .then(|| whole as i64)
+        .then_some(whole as i64)
 }
 
 pub fn floor(value: f64) -> Option<i64> {
@@ -97,7 +97,7 @@ pub fn trunc(value: f64) -> Option<i64> {
 }
 
 fn checked_int(result: i128) -> Option<i64> {
-    (result.abs() <= i128::from(MAX_INT)).then(|| result as i64)
+    (result.abs() <= i128::from(MAX_INT)).then_some(result as i64)
 }
 
 pub fn int_add(a: i64, b: i64) -> Option<i64> {

@@ -87,15 +87,17 @@ impl Module {
         Ok(match op {
             SignalOp::Connect => {
                 let handler = self.event_handler(&args[0], env).await?;
-                let mut signals = self.signal_handlers.borrow_mut();
-                let sig = signals.entry(name.text.clone()).or_default();
-                let id = sig
-                    .next_id
-                    .checked_add(1)
-                    .filter(|n| *n <= MAX_INT)
-                    .ok_or_else(|| error("R0001", name.span, "signal connection IDs exhausted"))?;
-                sig.next_id = id;
-                drop(signals);
+                let id = {
+                    let mut signals = self.signal_handlers.borrow_mut();
+                    let sig = signals.entry(name.text.clone()).or_default();
+                    let id = sig
+                        .next_id
+                        .checked_add(1)
+                        .filter(|n| *n <= MAX_INT)
+                        .ok_or_else(|| error("R0001", name.span, "signal connection IDs exhausted"))?;
+                    sig.next_id = id;
+                    id
+                };
                 let lifetime = if let Some(capture) = args.get(1) {
                     let Value::ChannelToken(token) = self.eval(capture, env).await? else {
                         unreachable!()

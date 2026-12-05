@@ -37,7 +37,7 @@ fn ite(c: &str, a: &str, b: &str) -> String {
 }
 fn supported_key(m: &Module, t: Type) -> bool {
     t == Type::Int
-        || matches!(Applied::of(t,&m.applied),Some(Applied::Tuple(ts)) if ts==&[Type::Int,Type::Int] || ts==&[Type::Int,Type::String])
+        || matches!(Applied::of(t,&m.applied),Some(Applied::Tuple(ts)) if ts == [Type::Int,Type::Int] || ts == [Type::Int,Type::String])
 }
 impl Machine<'_> {
     fn require(&mut self, path: &str, condition: &str) {
@@ -542,7 +542,7 @@ impl Machine<'_> {
                 self.map_set(p, k, v, env, path)?;
                 return Ok("unit".into());
             }
-            return Err(unknown("unsupported collection block"));
+            Err(unknown("unsupported collection block"))
         } else if let ExprKind::Call(n, args) = &e.kind {
             self.call(n, args, env, path)
         } else {

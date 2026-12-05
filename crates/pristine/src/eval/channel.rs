@@ -102,18 +102,19 @@ impl Channel {
         if !self.live.replace(false) {
             return Ok(());
         }
-        let mut state = self.state.borrow_mut();
-        if self.sender {
-            #[cfg(test)]
-            if !state.sent { task.abandoned_oneshot(); }
-            state.sent = true;
+        let items = {
+            let mut state = self.state.borrow_mut();
+            if self.sender {
+                #[cfg(test)]
+                if !state.sent { task.abandoned_oneshot(); }
+                state.sent = true;
+                state.notify();
+                return Ok(());
+            }
+            state.sealed = true;
             state.notify();
-            return Ok(());
-        }
-        state.sealed = true;
-        state.notify();
-        let items = std::mem::take(&mut state.items);
-        drop(state);
+            std::mem::take(&mut state.items)
+        };
         let mut tokens = Vec::new();
         for item in &items {
             track_payload(item, &mut tokens);

@@ -50,11 +50,11 @@ impl InstanceFacts {
                     kind: ExprKind::Name(n),
                     ..
                 }],
-            ) => {
+            )
                 // An incoming inout getter can observe a different host value on each read.
-                if !self.external.contains(&n.text) {
-                    self.guards.insert(n.text.clone(), self.version(n));
-                }
+                if !self.external.contains(&n.text) =>
+            {
+                self.guards.insert(n.text.clone(), self.version(n));
             }
             _ => {}
         }

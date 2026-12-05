@@ -56,12 +56,10 @@ impl Remote {
                         visit(a, span, decls, applied, active, done)?;
                         visit(b, span, decls, applied, active, done)
                     }
-                    Applied::Map(k, v)
-                        if matches!(
-                            k,
-                            Type::String | Type::Int | Type::Bool | Type::I32 | Type::U32
-                        ) =>
-                    {
+                    Applied::Map(
+                        Type::String | Type::Int | Type::Bool | Type::I32 | Type::U32,
+                        v,
+                    ) => {
                         visit(v, span, decls, applied, active, done)
                     }
                     _ => Err(error(
