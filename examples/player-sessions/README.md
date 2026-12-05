@@ -2,7 +2,7 @@
 
 Run `cargo test --locked --offline --test session_project --test session_lease` from the repository root with Rojo on PATH and the pinned analyzer and Lune installed by the setup scripts in `tools/`.
 
-[The server source](src/lib.pr) owns one session per Player instance and publishes progress through `profile_loaded`. The [lifecycle guide](../../docs/player-sessions.md) follows the lease from acquisition through departure or shutdown. Each successful saver leaves the coordinator's map. A panicking saver retains its scope until shutdown so the original failure can be reported.
+[The server source](src/lib.pr) owns one session per Player instance and publishes progress through `profile_loaded`. Each successful saver leaves the coordinator's map. A panicking saver retains its scope until shutdown so the original failure can be reported.
 
 The test builds the [server place](sessions.project.json) with Rojo and executes its bootstrap under Lune. The driver supplies Players signals and a stepped scheduler. The [offline adapter](offline_store.luau) connects the lease policy to the mock and exposes its clock. A [second supervisor](../../crates/pristine/tests/fixtures/sessions/cancel.pr) exercises owner cancellation during a load and during the final join. [Coordinator schedules](../../crates/pristine/tests/fixtures/sessions/source_decisions.luau)
 

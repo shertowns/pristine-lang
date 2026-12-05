@@ -81,6 +81,8 @@ jobs:
               return h
 
           md_files = sorted(Path(".").rglob("*.md"))
+          if Path("llms.txt").exists():
+              md_files.append(Path("llms.txt"))
           md_files = [
               p for p in md_files
               if not any(part in {"target", ".pristine", "node_modules"} for part in p.parts)
