@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  PRISTINE_API_REFRESH: "0"
+
+jobs:
+  verify:
+    name: Build, lint, and full acceptance suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Z3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+
+      - name: Install pinned Lune and luau-analyze
+        run: |
+          sh tools/setup-lune.sh
+          sh tools/setup-luau-analyze.sh
+
+      - name: Install Rojo 7
+        run: |
+          ROJO_VERSION=7.4.4
+          curl -fLsS "https://github.com/rojo-rbx/rojo/releases/download/v${ROJO_VERSION}/rojo-${ROJO_VERSION}-linux-x86_64.zip" -o /tmp/rojo.zip
+          unzip -p /tmp/rojo.zip rojo > /tmp/rojo
+          chmod +x /tmp/rojo
+          sudo mv /tmp/rojo /usr/local/bin/rojo
+          rojo --version
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run full release test suite (including Lune, Rojo, and Z3 tests)
+        run: cargo test --locked --release --workspace -- --include-ignored
+
+      - name: Smoke-test standard library and native UI example
+        run: |
+          cargo build --locked --release -p pristine
+          ./target/release/pristine test std/random
+          ./target/release/pristine test std/random --backend lune --optimize 2
+          ./target/release/pristine test std/replication
+          ./target/release/pristine test std/replication --backend lune --optimize 2
+          ./target/release/pristine check std/client
+          ./target/release/pristine check std/ui
+          ./target/release/pristine check std/analytics
+          ./target/release/pristine run examples/native-ui scoped_demo --backend lune
+
+      - name: Verify Markdown links and anchors
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          def slugify(heading: str) -> str:
+              h = heading.strip().lower()
+              h = re.sub(r"`([^`]*)`", r"\1", h)
+              h = re.sub(r"[^\w\s-]", "", h)
+              h = re.sub(r"\s+", "-", h)
+              return h
+
+          md_files = sorted(Path(".").rglob("*.md"))
+          md_files = [
+              p for p in md_files
+              if not any(part in {"target", ".pristine", "node_modules"} for part in p.parts)
+          ]
+          anchors = {}
+          for p in md_files:
+              seen = {}
+              slugs = set()
+              in_code = False
+              for line in p.read_text(encoding="utf-8").splitlines():
+                  if line.startswith("```"):
+                      in_code = not in_code
+                      continue
+                  if in_code:
+                      continue
+                  m = re.match(r"^#{1,6}\s+(.*)$", line)
+                  if m:
+                      base = slugify(m.group(1))
+                      n = seen.get(base, 0)
+                      seen[base] = n + 1
+                      slugs.add(base if n == 0 else f"{base}-{n}")
+              anchors[p.resolve()] = slugs
+
+          errors = []
+          inline_code_re = re.compile(r"`[^`]*`")
+          link_re = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+          for p in md_files:
+              in_code = False
+              for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                  if line.startswith("```"):
+                      in_code = not in_code
+                      continue
+                  if in_code:
+                      continue
+                  cleaned = inline_code_re.sub("", line)
+                  for target in link_re.findall(cleaned):
+                      if target.startswith(("http://", "https://", "mailto:")):
+                          continue
+                      file_part, _, frag = target.partition("#")
+                      dest = (p.parent / file_part).resolve() if file_part else p.resolve()
+                      if not dest.exists():
+                          errors.append(f"{p}:{lineno}: missing target {target}")
+                      elif frag and dest.is_file() and dest.suffix == ".md":
+                          if frag not in anchors.get(dest, set()):
+                              errors.append(f"{p}:{lineno}: missing anchor #{frag} in {file_part or p.name}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print(f"Verified {len(md_files)} Markdown files with 0 broken links or anchors.")
+          PY
