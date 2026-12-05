@@ -24,6 +24,51 @@ function numeric.log10(x: number): number?
     return numeric.finite(math.log10(x))
 end
 
+--@helper ln finite
+function numeric.ln(x: number): number?
+    return numeric.finite(math.log(x))
+end
+
+--@helper exp finite
+function numeric.exp(x: number): number?
+    return numeric.finite(math.exp(x))
+end
+
+--@helper sqrt finite
+function numeric.sqrt(x: number): number?
+    return numeric.finite(math.sqrt(x))
+end
+
+--@helper asin finite
+function numeric.asin(x: number): number?
+    return numeric.finite(math.asin(x))
+end
+
+--@helper acos finite
+function numeric.acos(x: number): number?
+    return numeric.finite(math.acos(x))
+end
+
+--@helper tan finite
+function numeric.tan(x: number): number?
+    return numeric.finite(math.tan(x))
+end
+
+--@helper deg finite
+function numeric.deg(x: number): number?
+    return numeric.finite(math.deg(x))
+end
+
+--@helper lerp finite
+function numeric.lerp(a: number, b: number, t: number): number?
+    return numeric.finite(a + (b - a) * t)
+end
+
+--@helper clamp
+function numeric.clamp(x: number, lo: number, hi: number): number
+    return math.min(math.max(x, lo), hi)
+end
+
 --@helper parse_number finite
 function numeric.parse_number(text: string): number?
     local exponent = string.find(text, "[eE]")
@@ -155,6 +200,11 @@ end
 --@helper signed WORD
 local function signed(bits: number): number
     return if bits >= 2147483648 then bits - WORD else bits
+end
+
+--@helper low_i32 signed WORD
+function numeric.low_i32(value: number): number
+    return signed((value % WORD) + 0)
 end
 
 --@helper i32_add signed u32_add

@@ -8,6 +8,14 @@ pub(super) enum Primitive {
     CheckedMul,
     Pow,
     Log10,
+    Ln,
+    Exp,
+    Sqrt,
+    Asin,
+    Acos,
+    Tan,
+    Deg,
+    Lerp,
     ParseNumber,
     FormatFixed,
     NumberText,
@@ -24,6 +32,14 @@ impl Primitive {
             "checked_mul" => Self::CheckedMul,
             "pow" => Self::Pow,
             "log10" => Self::Log10,
+            "ln" => Self::Ln,
+            "exp" => Self::Exp,
+            "sqrt" => Self::Sqrt,
+            "asin" => Self::Asin,
+            "acos" => Self::Acos,
+            "tan" => Self::Tan,
+            "deg" => Self::Deg,
+            "lerp" => Self::Lerp,
             "parse_number" => Self::ParseNumber,
             "format_fixed" => Self::FormatFixed,
             "number_text" => Self::NumberText,
@@ -40,6 +56,7 @@ impl Primitive {
         match self {
             Self::DivFloor | Self::Mod => &[Type::Int, Type::Int],
             Self::CheckedMul | Self::Pow => &[Type::Number, Type::Number],
+            Self::Lerp => &[Type::Number, Type::Number, Type::Number],
             Self::FormatFixed => &[Type::Number, Type::Int],
             Self::ParseNumber => &[Type::String],
             _ => &[Type::Number],
@@ -52,6 +69,14 @@ impl Primitive {
             Self::CheckedMul => "number_mul",
             Self::Pow => "pow",
             Self::Log10 => "log10",
+            Self::Ln => "ln",
+            Self::Exp => "exp",
+            Self::Sqrt => "sqrt",
+            Self::Asin => "asin",
+            Self::Acos => "acos",
+            Self::Tan => "tan",
+            Self::Deg => "deg",
+            Self::Lerp => "lerp",
             Self::ParseNumber => "parse_number",
             Self::FormatFixed => "format_fixed",
             Self::NumberText => "number_text",
@@ -66,7 +91,18 @@ impl Primitive {
     pub fn result(self) -> Type {
         match self {
             Self::Refine(bounds) => Type::Refined(bounds),
-            Self::CheckedMul | Self::Pow | Self::Log10 | Self::ParseNumber => Type::Number,
+            Self::CheckedMul
+            | Self::Pow
+            | Self::Log10
+            | Self::Ln
+            | Self::Exp
+            | Self::Sqrt
+            | Self::Asin
+            | Self::Acos
+            | Self::Tan
+            | Self::Deg
+            | Self::Lerp
+            | Self::ParseNumber => Type::Number,
             Self::FormatFixed | Self::NumberText => Type::String,
             _ => Type::Int,
         }
@@ -84,6 +120,16 @@ impl Primitive {
                 numeric::finite(x.powf(*y)).map(Value::Number)
             }
             (Self::Log10, [Value::Number(x)]) => numeric::finite(x.log10()).map(Value::Number),
+            (Self::Ln, [Value::Number(x)]) => numeric::finite(x.ln()).map(Value::Number),
+            (Self::Exp, [Value::Number(x)]) => numeric::finite(x.exp()).map(Value::Number),
+            (Self::Sqrt, [Value::Number(x)]) => numeric::finite(x.sqrt()).map(Value::Number),
+            (Self::Asin, [Value::Number(x)]) => numeric::finite(x.asin()).map(Value::Number),
+            (Self::Acos, [Value::Number(x)]) => numeric::finite(x.acos()).map(Value::Number),
+            (Self::Tan, [Value::Number(x)]) => numeric::finite(x.tan()).map(Value::Number),
+            (Self::Deg, [Value::Number(x)]) => numeric::finite(x.to_degrees()).map(Value::Number),
+            (Self::Lerp, [Value::Number(a), Value::Number(b), Value::Number(t)]) => {
+                numeric::finite(*a + (*b - *a) * *t).map(Value::Number)
+            }
             (Self::ParseNumber, [Value::String(text)]) => text
                 .parse::<f64>()
                 .ok()

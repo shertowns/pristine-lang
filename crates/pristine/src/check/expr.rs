@@ -51,7 +51,18 @@ impl Checker {
             ExprKind::Int(_) => None,
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
-            ExprKind::StringOp(op, _) => Some(op.signature().1),
+            ExprKind::MathOp(op, args) => match op {
+                numeric::MathOp::Atan2 | numeric::MathOp::Pi => Some(Type::Number),
+                _ => args
+                    .iter()
+                    .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
+                    .filter(|t| matches!(t, Type::Int | Type::Number)),
+            },
+            ExprKind::StringOp(op, args) => op.fixed_result().or_else(|| {
+                matches!(op, strings::Op::AsciiLower)
+                    .then(|| args.first().and_then(|a| self.anchor(a, locals)))
+                    .flatten()
+            }),
             ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
@@ -77,8 +88,15 @@ impl Checker {
                     if self.functions.contains_key(&n.text) || locals.types.contains_key(&n.text) {
                         return None;
                     }
-                    numeric::Unary::named(&n.text).map(|op| op.types().1)
-                        .or_else(|| strings::Op::named(&n.text).map(|op| op.signature().1))
+                    numeric::Unary::named(&n.text)
+                        .map(|op| op.types().1)
+                        .or_else(|| {
+                            numeric::MathOp::named(&n.text).and_then(|op| match op {
+                                numeric::MathOp::Atan2 | numeric::MathOp::Pi => Some(Type::Number),
+                                _ => None,
+                            })
+                        })
+                        .or_else(|| strings::Op::named(&n.text).and_then(|op| op.fixed_result()))
                 }),
             ExprKind::BitNot(a) | ExprKind::Bin(Op::Word(WordOp::Shl | WordOp::Shr), a, _) => self.anchor(a, locals),
             ExprKind::Neg(a) => self.anchor(a, locals).map(Type::unrefined),
@@ -281,6 +299,8 @@ impl Checker {
                         return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
                     }
                     e.kind = ExprKind::NumericUnary(op, Box::new(args.pop().unwrap()));
+                } else if let Some(op) = numeric::MathOp::named(&name.text) {
+                    e.kind = ExprKind::MathOp(op, std::mem::take(args));
                 } else if let Some(op) = strings::Op::named(&name.text) {
                     e.kind = ExprKind::StringOp(op, std::mem::take(args));
                 }
@@ -976,19 +996,84 @@ impl Checker {
                 matches_type(self.expr(arg, locals, Some(input))?, input, arg.span)?;
                 result
             }
-            ExprKind::StringOp(op, args) => {
-                let (params, result) = op.signature();
-                if args.len() != params.len() {
+            ExprKind::MathOp(op, args) => {
+                let expected = op.arity();
+                if args.len() != expected {
                     return Err(error(
                         "E0205",
                         e.span,
-                        format!("expected {} arguments, found {}", params.len(), args.len()),
+                        format!("expected {expected} arguments, found {}", args.len()),
                     ));
                 }
-                for (arg, &ty) in args.iter_mut().zip(params) {
-                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                match op {
+                    numeric::MathOp::Pi => Type::Number,
+                    numeric::MathOp::Atan2 => {
+                        for arg in args.iter_mut() {
+                            matches_type(self.expr(arg, locals, Some(Type::Number))?, Type::Number, arg.span)?;
+                        }
+                        Type::Number
+                    }
+                    numeric::MathOp::Abs
+                    | numeric::MathOp::Sign
+                    | numeric::MathOp::Min
+                    | numeric::MathOp::Max
+                    | numeric::MathOp::Clamp => {
+                        let target = hint
+                            .map(Type::unrefined)
+                            .filter(|t| matches!(t, Type::Int | Type::Number))
+                            .or_else(|| {
+                                args.iter()
+                                    .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
+                                    .filter(|t| matches!(t, Type::Int | Type::Number))
+                            })
+                            .unwrap_or(Type::Int);
+                        for arg in args.iter_mut() {
+                            let actual = self.expr(arg, locals, Some(target))?;
+                            matches_type(actual, target, arg.span)?;
+                        }
+                        target
+                    }
                 }
-                result
+            }
+            ExprKind::StringOp(op, args) => {
+                if matches!(op, strings::Op::AsciiLower) {
+                    if args.len() != 1 {
+                        return Err(error(
+                            "E0205",
+                            e.span,
+                            format!("expected 1 arguments, found {}", args.len()),
+                        ));
+                    }
+                    let expected = hint.filter(|t| matches!(t, Type::String | Type::Bytes));
+                    let ty = self.expr(&mut args[0], locals, expected)?;
+                    match ty {
+                        Type::String => {
+                            *op = strings::Op::AsciiLowerStr;
+                            Type::String
+                        }
+                        Type::Bytes => Type::Bytes,
+                        _ => {
+                            return Err(error(
+                                "E0201",
+                                args[0].span,
+                                "ascii_lower expects string or bytes",
+                            ));
+                        }
+                    }
+                } else {
+                    let (params, result) = op.signature(&mut self.applied);
+                    if args.len() != params.len() {
+                        return Err(error(
+                            "E0205",
+                            e.span,
+                            format!("expected {} arguments, found {}", params.len(), args.len()),
+                        ));
+                    }
+                    for (arg, ty) in args.iter_mut().zip(params) {
+                        matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                    }
+                    result
+                }
             }
             ExprKind::Number(n) => {
                 let ty = hint.filter(|t| t.dimension().is_some()).unwrap_or(Type::Number);

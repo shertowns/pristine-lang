@@ -1,14 +1,24 @@
-use super::{error, Result, Span, Type, Value};
+use super::{error, Applied, Result, Span, Type, Value};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Concat,
     AsciiUpper,
+    AsciiLowerStr,
     AsciiAlnum,
     ByteLen,
     TruncateBytes,
     IntText,
+    BoolText,
+    StrContains,
+    StartsWith,
+    EndsWith,
+    StrTrim,
+    StrSlice,
+    StrSplit,
+    StrReplace,
+    StrJoin,
     AsBytes,
     BytesConcat,
     BytesLen,
@@ -32,23 +42,67 @@ impl Op {
             "byte_len" => Self::ByteLen,
             "truncate_bytes" => Self::TruncateBytes,
             "int_text" => Self::IntText,
+            "bool_text" => Self::BoolText,
+            "str_contains" => Self::StrContains,
+            "starts_with" => Self::StartsWith,
+            "ends_with" => Self::EndsWith,
+            "str_trim" => Self::StrTrim,
+            "str_slice" => Self::StrSlice,
+            "str_split" => Self::StrSplit,
+            "str_replace" => Self::StrReplace,
+            "str_join" => Self::StrJoin,
             _ => return None,
         })
     }
 
-    pub fn signature(self) -> (&'static [Type], Type) {
+    pub fn fixed_result(self) -> Option<Type> {
+        use Type::{Bool, Bytes, Int, String};
+        Some(match self {
+            Self::AsBytes | Self::BytesConcat | Self::BytesTrim => Bytes,
+            Self::BytesLen | Self::ByteLen => Int,
+            Self::BytesContains | Self::StrContains | Self::StartsWith | Self::EndsWith => Bool,
+            Self::Concat
+            | Self::AsciiUpper
+            | Self::AsciiLowerStr
+            | Self::AsciiAlnum
+            | Self::TruncateBytes
+            | Self::IntText
+            | Self::BoolText
+            | Self::StrTrim
+            | Self::StrSlice
+            | Self::StrReplace
+            | Self::StrJoin => String,
+            Self::AsciiLower | Self::StrSplit => return None,
+        })
+    }
+
+    pub fn signature(self, applied: &mut Vec<Applied>) -> (Vec<Type>, Type) {
         use Type::{Bool, Bytes, Int, String};
         match self {
-            Self::AsBytes => (&[String], Bytes),
-            Self::BytesConcat => (&[Bytes, Bytes], Bytes),
-            Self::BytesLen => (&[Bytes], Int),
-            Self::BytesContains => (&[Bytes, Bytes], Bool),
-            Self::AsciiLower | Self::BytesTrim => (&[Bytes], Bytes),
-            Self::Concat => (&[String, String], String),
-            Self::AsciiUpper | Self::AsciiAlnum => (&[String], String),
-            Self::ByteLen => (&[String], Int),
-            Self::TruncateBytes => (&[String, Int], String),
-            Self::IntText => (&[Int], String),
+            Self::AsBytes => (vec![String], Bytes),
+            Self::BytesConcat => (vec![Bytes, Bytes], Bytes),
+            Self::BytesLen => (vec![Bytes], Int),
+            Self::BytesContains => (vec![Bytes, Bytes], Bool),
+            Self::AsciiLower | Self::BytesTrim => (vec![Bytes], Bytes),
+            Self::AsciiLowerStr | Self::AsciiUpper | Self::AsciiAlnum | Self::StrTrim => {
+                (vec![String], String)
+            }
+            Self::Concat => (vec![String, String], String),
+            Self::ByteLen => (vec![String], Int),
+            Self::TruncateBytes => (vec![String, Int], String),
+            Self::IntText => (vec![Int], String),
+            Self::BoolText => (vec![Bool], String),
+            Self::StrContains | Self::StartsWith | Self::EndsWith => (vec![String, String], Bool),
+            Self::StrSlice => (vec![String, Int, Int], String),
+            Self::StrSplit => {
+                let arr = Applied::intern(applied, Applied::Array(String));
+                (vec![String, String], arr)
+            }
+            Self::StrReplace => (vec![String, String, String], String),
+            Self::StrJoin => {
+                let arr = Applied::intern(applied, Applied::Array(String));
+                (vec![arr, String], String)
+            }
         }
     }
 
@@ -58,6 +112,7 @@ impl Op {
                 Value::String(format!("{a}{b}"))
             }
             (Self::AsciiUpper, [Value::String(s)]) => Value::String(s.to_ascii_uppercase()),
+            (Self::AsciiLowerStr, [Value::String(s)]) => Value::String(s.to_ascii_lowercase()),
             (Self::AsciiAlnum, [Value::String(s)]) => {
                 Value::String(s.chars().filter(char::is_ascii_alphanumeric).collect())
             }
@@ -70,6 +125,62 @@ impl Op {
                 }
                 Value::String(s[..end].to_owned())
             }
+            (Self::IntText, [Value::Int(i)]) => Value::String(i.to_string()),
+            (Self::BoolText, [Value::Bool(b)]) => {
+                Value::String(if *b { "true" } else { "false" }.into())
+            }
+            (Self::StrContains, [Value::String(a), Value::String(b)]) => {
+                Value::Bool(a.contains(b.as_str()))
+            }
+            (Self::StartsWith, [Value::String(s), Value::String(p)]) => {
+                Value::Bool(s.starts_with(p.as_str()))
+            }
+            (Self::EndsWith, [Value::String(s), Value::String(p)]) => {
+                Value::Bool(s.ends_with(p.as_str()))
+            }
+            (Self::StrTrim, [Value::String(s)]) => {
+                let trimmed = trim_bytes(s.as_bytes());
+                Value::String(std::str::from_utf8(trimmed).unwrap().to_owned())
+            }
+            (Self::StrSlice, [Value::String(s), Value::Int(start), Value::Int(end)]) => {
+                let len = s.len() as i64;
+                let mut lo = (*start).clamp(0, len) as usize;
+                let mut hi = (*end).clamp(0, len) as usize;
+                while lo < s.len() && !s.is_char_boundary(lo) {
+                    lo += 1;
+                }
+                while hi > 0 && !s.is_char_boundary(hi) {
+                    hi -= 1;
+                }
+                Value::String(if lo < hi { s[lo..hi].to_owned() } else { String::new() })
+            }
+            (Self::StrSplit, [Value::String(s), Value::String(sep)]) => {
+                let parts = if sep.is_empty() {
+                    s.chars().map(|c| Value::String(c.to_string())).collect()
+                } else {
+                    s.split(sep.as_str())
+                        .map(|part| Value::String(part.to_owned()))
+                        .collect()
+                };
+                Value::Array(parts)
+            }
+            (Self::StrReplace, [Value::String(s), Value::String(from), Value::String(to)]) => {
+                if from.is_empty() {
+                    Value::String(s.clone())
+                } else {
+                    Value::String(s.replace(from.as_str(), to.as_str()))
+                }
+            }
+            (Self::StrJoin, [Value::Array(parts), Value::String(sep)]) => {
+                let joined: Vec<&str> = parts
+                    .iter()
+                    .map(|v| match v {
+                        Value::String(s) => s.as_str(),
+                        _ => unreachable!("checked string array"),
+                    })
+                    .collect();
+                Value::String(joined.join(sep.as_str()))
+            }
             (Self::AsBytes, [Value::String(s)]) => Value::Bytes(s.as_bytes().to_vec()),
             (Self::BytesConcat, [Value::Bytes(a), Value::Bytes(b)]) => {
                 Value::Bytes([a.as_slice(), b.as_slice()].concat())
@@ -80,7 +191,6 @@ impl Op {
             }
             (Self::AsciiLower, [Value::Bytes(s)]) => Value::Bytes(s.to_ascii_lowercase()),
             (Self::BytesTrim, [Value::Bytes(s)]) => Value::Bytes(trim_bytes(s).to_vec()),
-            (Self::IntText, [Value::Int(i)]) => Value::String(i.to_string()),
             _ => unreachable!("checked string operation"),
         }
     }

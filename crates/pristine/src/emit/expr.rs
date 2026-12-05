@@ -525,12 +525,18 @@ impl Emitter<'_> {
                         return format!("({} .. {})", self.expr(&args[0]), self.expr(&args[1]));
                     }
                     strings::Op::ByteLen | strings::Op::BytesLen => return format!("(#({}))", self.expr(&args[0])),
-                    strings::Op::BytesContains => {
+                    strings::Op::BytesContains | strings::Op::StrContains => {
                         return format!("(string.find({}, {}, 1, true) ~= nil)", self.expr(&args[0]), self.expr(&args[1]));
                     }
-                    strings::Op::AsciiLower | strings::Op::BytesTrim => {
+                    strings::Op::BoolText => {
+                        return format!("(if {} then 'true' else 'false')", self.expr(&args[0]));
+                    }
+                    strings::Op::StrJoin => {
+                        return format!("table.concat({}, {})", self.expr(&args[0]), self.expr(&args[1]));
+                    }
+                    strings::Op::AsciiLower | strings::Op::AsciiLowerStr | strings::Op::BytesTrim | strings::Op::StrTrim => {
                         self.byte_runtime = true;
-                        let method = if matches!(op, strings::Op::AsciiLower) { "lower" } else { "trim" };
+                        let method = if matches!(op, strings::Op::AsciiLower | strings::Op::AsciiLowerStr) { "lower" } else { "trim" };
                         return format!("byte_ops.{method}({})", self.expr(&args[0]));
                     }
                     // Parentheses discard gsub's second result, the number of replacements.
@@ -540,6 +546,11 @@ impl Emitter<'_> {
                     strings::Op::AsciiUpper => "ascii_upper",
                     strings::Op::TruncateBytes => "truncate_bytes",
                     strings::Op::IntText => "int_text",
+                    strings::Op::StartsWith => "starts_with",
+                    strings::Op::EndsWith => "ends_with",
+                    strings::Op::StrSlice => "str_slice",
+                    strings::Op::StrSplit => "str_split",
+                    strings::Op::StrReplace => "str_replace",
                 };
                 self.string_runtime = true;
                 let args = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
@@ -549,10 +560,32 @@ impl Emitter<'_> {
                 let value = self.expr(x);
                 match op {
                     numeric::Unary::Sin => format!("math.sin({value})"),
+                    numeric::Unary::Cos => format!("math.cos({value})"),
+                    numeric::Unary::Atan => format!("math.atan({value})"),
+                    numeric::Unary::Rad => format!("math.rad({value})"),
                     // Modulo a power of two is exact throughout the safe integer
                     // domain. Normalize a possible negative zero to the word zero.
                     numeric::Unary::LowU32 => format!("(({value} % 4294967296) + 0)"),
-                    numeric::Unary::U32ToInt => value,
+                    numeric::Unary::U32ToInt | numeric::Unary::I32ToInt => value,
+                    numeric::Unary::LowI32 => {
+                        self.helpers.insert("low_i32".into());
+                        format!("numeric.low_i32({value})")
+                    }
+                }
+            }
+            ExprKind::MathOp(op, args) => {
+                let vals: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
+                match op {
+                    numeric::MathOp::Pi => "math.pi".into(),
+                    numeric::MathOp::Abs => format!("math.abs({})", vals[0]),
+                    numeric::MathOp::Sign => format!("math.sign({})", vals[0]),
+                    numeric::MathOp::Min => format!("math.min({}, {})", vals[0], vals[1]),
+                    numeric::MathOp::Max => format!("math.max({}, {})", vals[0], vals[1]),
+                    numeric::MathOp::Atan2 => format!("math.atan2({}, {})", vals[0], vals[1]),
+                    numeric::MathOp::Clamp => {
+                        self.helpers.insert("clamp".into());
+                        format!("numeric.clamp({}, {}, {})", vals[0], vals[1], vals[2])
+                    }
                 }
             }
             ExprKind::Number(n) => format!("{n:e}"),

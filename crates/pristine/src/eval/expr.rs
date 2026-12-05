@@ -440,10 +440,50 @@ impl Module {
             ExprKind::StringOp(op, args) => op.apply(&self.eval_args(args, env).await?),
             ExprKind::NumericUnary(op, x) => match (op, self.eval(x, env).await?) {
                 (numeric::Unary::Sin, Value::Number(n)) => Value::Number(n.sin()),
+                (numeric::Unary::Cos, Value::Number(n)) => Value::Number(n.cos()),
+                (numeric::Unary::Atan, Value::Number(n)) => Value::Number(n.atan()),
+                (numeric::Unary::Rad, Value::Number(n)) => Value::Number(n.to_radians()),
                 (numeric::Unary::LowU32, Value::Int(n)) => Value::U32(n as u32),
                 (numeric::Unary::U32ToInt, Value::U32(n)) => Value::Int(n.into()),
+                (numeric::Unary::LowI32, Value::Int(n)) => Value::I32(n as i32),
+                (numeric::Unary::I32ToInt, Value::I32(n)) => Value::Int(n.into()),
                 _ => unreachable!("checked numeric argument"),
             },
+            ExprKind::MathOp(op, args) => {
+                let values = self.eval_args(args, env).await?;
+                match (op, values.as_slice()) {
+                    (numeric::MathOp::Pi, []) => Value::Number(std::f64::consts::PI),
+                    (numeric::MathOp::Abs, [Value::Int(x)]) => Value::Int(x.abs()),
+                    (numeric::MathOp::Abs, [Value::Number(x)]) => Value::Number(x.abs()),
+                    (numeric::MathOp::Sign, [Value::Int(x)]) => Value::Int(x.signum()),
+                    (numeric::MathOp::Sign, [Value::Number(x)]) => Value::Number(if *x > 0.0 {
+                        1.0
+                    } else if *x < 0.0 {
+                        -1.0
+                    } else {
+                        0.0
+                    }),
+                    (numeric::MathOp::Min, [Value::Int(a), Value::Int(b)]) => Value::Int((*a).min(*b)),
+                    (numeric::MathOp::Min, [Value::Number(a), Value::Number(b)]) => {
+                        Value::Number(a.min(*b))
+                    }
+                    (numeric::MathOp::Max, [Value::Int(a), Value::Int(b)]) => Value::Int((*a).max(*b)),
+                    (numeric::MathOp::Max, [Value::Number(a), Value::Number(b)]) => {
+                        Value::Number(a.max(*b))
+                    }
+                    (numeric::MathOp::Clamp, [Value::Int(x), Value::Int(lo), Value::Int(hi)]) => {
+                        Value::Int((*x).max(*lo).min(*hi))
+                    }
+                    (
+                        numeric::MathOp::Clamp,
+                        [Value::Number(x), Value::Number(lo), Value::Number(hi)],
+                    ) => Value::Number(x.max(*lo).min(*hi)),
+                    (numeric::MathOp::Atan2, [Value::Number(y), Value::Number(x)]) => {
+                        Value::Number(y.atan2(*x))
+                    }
+                    _ => unreachable!("checked math operation"),
+                }
+            }
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),

@@ -215,6 +215,7 @@ enum ExprKind {
     Asset(AssetKind, String, String),
     ConstructionBound(Bounds, String, Box<Expr>),
     NumericUnary(numeric::Unary, Box<Expr>),
+    MathOp(numeric::MathOp, Vec<Expr>),
     StringOp(strings::Op, Vec<Expr>),
     Sleep(Box<Expr>),
     UiBuilder,

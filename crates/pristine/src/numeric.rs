@@ -6,16 +6,26 @@ pub const MAX_INT: i64 = (1 << 53) - 1;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Unary {
     Sin,
+    Cos,
+    Atan,
+    Rad,
     LowU32,
     U32ToInt,
+    LowI32,
+    I32ToInt,
 }
 
 impl Unary {
     pub(super) fn named(name: &str) -> Option<Self> {
         match name {
             "sin" => Some(Self::Sin),
+            "cos" => Some(Self::Cos),
+            "atan" => Some(Self::Atan),
+            "rad" => Some(Self::Rad),
             "low_u32" => Some(Self::LowU32),
             "u32_to_int" => Some(Self::U32ToInt),
+            "low_i32" => Some(Self::LowI32),
+            "i32_to_int" => Some(Self::I32ToInt),
             _ => None,
         }
     }
@@ -23,9 +33,46 @@ impl Unary {
     pub(super) fn types(self) -> (super::Type, super::Type) {
         use super::Type::*;
         match self {
-            Self::Sin => (Number, Number),
+            Self::Sin | Self::Cos | Self::Atan | Self::Rad => (Number, Number),
             Self::LowU32 => (Int, U32),
             Self::U32ToInt => (U32, Int),
+            Self::LowI32 => (Int, I32),
+            Self::I32ToInt => (I32, Int),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum MathOp {
+    Abs,
+    Sign,
+    Min,
+    Max,
+    Clamp,
+    Atan2,
+    Pi,
+}
+
+impl MathOp {
+    pub(super) fn named(name: &str) -> Option<Self> {
+        match name {
+            "abs" => Some(Self::Abs),
+            "sign" => Some(Self::Sign),
+            "min" => Some(Self::Min),
+            "max" => Some(Self::Max),
+            "clamp" => Some(Self::Clamp),
+            "atan2" => Some(Self::Atan2),
+            "pi" => Some(Self::Pi),
+            _ => None,
+        }
+    }
+
+    pub(super) fn arity(self) -> usize {
+        match self {
+            Self::Pi => 0,
+            Self::Abs | Self::Sign => 1,
+            Self::Min | Self::Max | Self::Atan2 => 2,
+            Self::Clamp => 3,
         }
     }
 }
