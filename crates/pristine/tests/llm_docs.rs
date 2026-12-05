@@ -114,27 +114,51 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
 
     // Core builtins, string/bytes ops, Engine ops, Enum families, and UI methods must stay listed.
     for token in [
-        // Bracket primitives
-        "div_floor", "mod[", "checked_mul", "pow[", "log10", "floor[", "round[", "trunc[",
+        // Bracket primitives & pure math
+        "div_floor", "mod[", "checked_mul", "pow[", "sqrt[", "ln[", "log10", "exp[",
+        "asin[", "acos[", "tan[", "deg[", "lerp[", "floor[", "round[", "trunc[",
         "parse_number", "format_fixed", "number_text",
+        "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()",
+        "low_u32", "u32_to_int", "low_i32", "i32_to_int",
+        // Array & Map ops
+        "arr.len()", "arr.get(", "arr.push(", "arr.concat(", "arr.slice(", "arr[i]",
+        "m.len()", "m.contains(", "m.remove(",
         // String & bytes builtins
-        "concat", "ascii_upper", "ascii_alnum", "byte_len", "truncate_bytes", "int_text",
-        "as_bytes", "bytes_concat", "bytes_len", "bytes_contains", "ascii_lower", "bytes_trim",
-        // Enum families
+        "concat", "ascii_upper", "ascii_lower", "ascii_alnum", "byte_len", "truncate_bytes",
+        "int_text", "bool_text", "str_contains", "starts_with", "ends_with", "str_trim",
+        "str_slice", "str_split", "str_replace", "str_join",
+        "as_bytes", "bytes_concat", "bytes_len", "bytes_contains", "bytes_trim",
+        // Enum families (all 18)
         "EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",
-        "Material", "HighlightDepthMode", "TextXAlignment", "ApplyStrokeMode", "BorderStrokePosition",
+        "Material", "HighlightDepthMode", "TextXAlignment", "TextYAlignment",
+        "HorizontalAlignment", "VerticalAlignment", "FillDirection", "ScaleType",
+        "AutomaticSize", "PartType", "HumanoidStateType", "ApplyStrokeMode", "BorderStrokePosition",
         // Engine spatial + world + players + services
         "Engine.rgb", "Engine.vector2", "Engine.udim", "Engine.udim2", "Engine.font",
         "Engine.numberKeypoint", "Engine.numberSequence", "Engine.vector", "Engine.pose",
-        "Engine.pivot", "Engine.pivotTo", "Engine.blockcast", "Engine.heartbeat",
-        "Engine.renderStep", "Engine.cameraOverride", "Engine.gameplaySeed",
+        "Engine.add", "Engine.scale", "Engine.dot", "Engine.cross", "Engine.magnitude",
+        "Engine.distance", "Engine.unit", "Engine.lerpVector", "Engine.lookAt", "Engine.lerpPose",
+        "Engine.rightVector", "Engine.upVector", "Engine.lookVector",
+        "Engine.pivot", "Engine.pivotTo", "Engine.blockcast", "Engine.raycast", "Engine.raycastAll",
+        "Engine.partsInBox", "Engine.partsInRadius", "Engine.create", "Engine.destroy",
+        "Engine.getAttrString", "Engine.setAttrString", "Engine.clearAttr",
+        "Engine.hasTag", "Engine.addTag", "Engine.removeTag", "Engine.getTagged",
+        "Engine.tweenNumber", "Engine.onTouched", "Engine.onPromptTriggered",
+        "Engine.httpGet", "Engine.httpPost", "Engine.messagingPublish", "Engine.messagingSubscribe",
+        "Engine.datastoreGet", "Engine.datastoreSet", "Engine.datastoreRemove",
+        "Engine.userOwnsGamePass", "Engine.promptProductPurchase", "Engine.promptGamePassPurchase",
+        "Engine.heartbeat", "Engine.renderStep", "Engine.cameraOverride", "Engine.gameplaySeed",
         "Engine.logCustomEvent", "Engine.getPlayers", "Engine.userId", "Engine.character",
         "Engine.currentCharacter", "Engine.renameCharacter", "Engine.kick",
         "Engine.playerAdded", "Engine.playerRemoving", "Engine.waitForChild", "Engine.clone",
         "Engine.isAudioPlayer", "Engine.under", "Engine.renameUnder",
         // UI surface & view methods
         "surface_named", "mount_state", "display_order", "reset_on_spawn", "is_mounted",
-        "keyed_rows", "on_click", "on_hover", "on_press", "on_input", "stroke_name",
+        "keyed_rows", "on_click", "on_hover", "on_press", "on_input", "on_text_change", "on_submit",
+        "stroke_name", "text_input", "image_button", "image_url", "canvas",
+        "align_h", "align_v", "scale_type", "group_transparency", "clear_on_focus",
+        // CLI sourcemap
+        "--sourcemap",
     ] {
         assert!(
             DOC.contains(token),

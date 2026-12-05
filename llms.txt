@@ -4,7 +4,7 @@
 
 ## Primary Reference (Load This Into Context)
 
-- [Complete Language, Stdlib, Roblox & CLI Reference](docs/llm-reference.md): Self-contained specification covering 100% of Pristine syntax, types, effects, builtins, Roblox Engine/Enum/Property/UI APIs, all `std/` libraries, remotes, durable stores, contracts, `pristine.toml`, Rojo linking, CLI commands, and diagnostic codes (~9,500 tokens).
+- [Complete Language, Stdlib, Roblox & CLI Reference](docs/llm-reference.md): Self-contained specification covering 100% of Pristine syntax, types, effects, builtins, Roblox Engine/Enum/Property/UI APIs, all `std/` libraries, remotes, durable stores, contracts, `pristine.toml`, Rojo linking, CLI commands, runtime source maps, and diagnostic codes (~10,500 tokens).
 
 ## Top Rules Before Writing Pristine Code
 
