@@ -204,8 +204,8 @@ pub fn generate(path: &Path) -> std::result::Result<Summary, project::InputError
             &graph.packages[&graph.root],
             ranges.into_values().collect(),
         );
-        let (_, _, sites) = module
-            .emit_reported(EmitTarget::Module, None, Some(&part), true)
+        let (_, _, sites, _) = module
+            .emit_reported(EmitTarget::Module, None, Some(&part), true, false)
             .map_err(project::InputError::Source)?;
         (module, sites)
     } else {

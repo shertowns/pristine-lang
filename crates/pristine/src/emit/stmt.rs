@@ -1,5 +1,39 @@
 use super::*;
 
+fn statement_span(s: &Statement) -> Option<Span> {
+    match s {
+        Statement::Let(n, _, _)
+        | Statement::Var(n, _, _)
+        | Statement::ForArray(n, _, _)
+        | Statement::ForMap(n, _, _, _)
+        | Statement::ForRange(n, _, _, _)
+        | Statement::ForReceiver(n, _, _)
+        | Statement::ForDrained(n, _, _)
+        | Statement::OpenScope(n, _, _)
+        | Statement::Own(n, _)
+        | Statement::MoveOwner(n, _)
+        | Statement::PassOwner(n, _)
+        | Statement::Spawn(n, _, _)
+        | Statement::Branch(n, _, _)
+        | Statement::Drain(n, _)
+        | Statement::Channel(n, _, _, _)
+        | Statement::SenderCopy(n, _)
+        | Statement::MoveEndpoint(n, _)
+        | Statement::PayloadLet(n, _)
+        | Statement::DrainOwnerMap(n, _)
+        | Statement::FinishQueue(n, _, _) => Some(n.span),
+        Statement::Assign(p, _) | Statement::MapSet(p, _, _, _) | Statement::MapRemove(p, _, _) => {
+            Some(p.root.span)
+        }
+        Statement::Discard(e) | Statement::Assert(e) => Some(e.span),
+        Statement::If(_, c, _, _) => Some(c.span),
+        Statement::LexicalDeinit(span, _) | Statement::Defer(span, _) => Some(*span),
+        Statement::ForOwnerMap(_, n, _, _) => Some(n.span),
+        Statement::UnpackRecord(_, _, n) => Some(n.span),
+        Statement::Group { arms, .. } => arms.first().map(|(b, _)| b.span),
+    }
+}
+
 impl Emitter<'_> {
     pub(super) fn block(&mut self, b: &Block, indent: &str) -> String {
         self.scoped_block(b, indent, BlockMode::Ordinary)
@@ -24,7 +58,9 @@ impl Emitter<'_> {
     pub(super) fn scoped_block(&mut self, b: &Block, indent: &str, mode: BlockMode) -> String {
         let mut out = String::new();
         let mut owners = Vec::new();
+        let mut marks = self.stmt_marks.take();
         for s in &b.statements {
+            let stmt_start = out.len();
             match s {
                 Statement::Channel(tx, rx, item, one) => {
                     let prefix = if b.value.is_some() { "return " } else { "" };
@@ -323,13 +359,29 @@ impl Emitter<'_> {
                 )
                 .unwrap(),
             }
+            if let Some(m) = &mut marks {
+                if let Some(span) = statement_span(s) {
+                    if out.len() > stmt_start {
+                        m.push((stmt_start, out.len(), span));
+                    }
+                }
+            }
         }
         if let Some(e) = &b.value {
+            let tail_start = out.len();
             if mode == BlockMode::NativeLoop {
                 self.discard(&mut out, indent, e, mode);
             } else {
                 writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
             }
+            if let Some(m) = &mut marks {
+                if out.len() > tail_start {
+                    m.push((tail_start, out.len(), e.span));
+                }
+            }
+        }
+        if marks.is_some() {
+            self.stmt_marks = marks;
         }
         let context = if mode == BlockMode::Task { "task_ctx" } else { "nil" };
         for kind in owners.into_iter().rev() {

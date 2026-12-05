@@ -117,26 +117,36 @@ impl Module {
         self.emit_linked(target, optimize, None)
     }
 
+    /// Emit Luau along with a Luau-line -> Pristine file:line:col source map.
+    pub fn emit_with_sourcemap(
+        &self,
+        target: Target<'_>,
+        optimize: Option<u8>,
+    ) -> Result<(String, sourcemap::SourceMap)> {
+        self.emit_reported(target, optimize, None, false, true)
+            .map(|(code, _, _, map)| (code, map))
+    }
+
     pub(crate) fn emit_linked(
         &self,
         target: Target<'_>,
         optimize: Option<u8>,
         part: Option<&placement::Part<'_>>,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_reported(target, optimize, part, false)
-            .map(|(code, copies, _)| (code, copies))
+        self.emit_reported(target, optimize, part, false, false)
+            .map(|(code, copies, _, _)| (code, copies))
     }
 
     /// Arithmetic check decisions from the same pass that emits each operation.
     pub fn emit_with_check_report(&self, target: Target<'_>, optimize: Option<u8>)
         -> Result<(String, Vec<release_checks::CheckSite>)> {
-        self.emit_reported(target, optimize, None, true)
-            .map(|(code, _, checks)| (code, checks))
+        self.emit_reported(target, optimize, None, true, false)
+            .map(|(code, _, checks, _)| (code, checks))
     }
 
     pub(crate) fn emit_reported(&self, target: Target<'_>, optimize: Option<u8>,
-        part: Option<&placement::Part<'_>>, report: bool)
-        -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>)> {
+        part: Option<&placement::Part<'_>>, report: bool, collect_map: bool)
+        -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>, sourcemap::SourceMap)> {
         let mut out = String::new();
         if let Some(level) = optimize {
             if level > 2 {
@@ -435,6 +445,7 @@ impl Module {
             ..Default::default()
         };
         let mut decoder_shapes = Vec::new();
+        let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
         emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
@@ -489,6 +500,7 @@ impl Module {
                 }
             }
             emitter.proofs = release_checks::Proofs::for_body(f);
+            emitter.stmt_marks = collect_map.then(Vec::new);
             let mut body = if f.native {
                 let record_decoder = if !f.native_client && matches!(f.result, Type::Nominal(_)) {
                     Some(decoder::emit_type(f.result, None, self, &mut emitter, &mut decoder_shapes, &mut out))
@@ -498,54 +510,83 @@ impl Module {
                 native::body(f, &self.applied, emitter.guard(f.result, "value"), record_decoder,
                     native_module.is_some_and(|n| n.host_library.is_some()))
             } else { emitter.block(&f.body, "    ") };
+            let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
+            let mut body_prefix_len = 0usize;
             if !f.native && f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
             }
             for (name, ty) in f.params.iter().rev() {
                 if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
-                    body=format!("    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n{body}    end)\n",name.text);
+                    let pre = format!("    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n", name.text);
+                    body_prefix_len += pre.len();
+                    body = format!("{pre}{body}    end)\n");
                 }
                 if matches!(Applied::of(*ty,&self.applied), Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
                 {
-                    body = format!(
-                        "    return task_state.withEndpoint(v_{0}, function(v_{0}: any)
-{body}    end)
-",
-                        name.text
-                    );
+                    let pre = format!("    return task_state.withEndpoint(v_{0}, function(v_{0}: any)\n", name.text);
+                    body_prefix_len += pre.len();
+                    body = format!("{pre}{body}    end)\n");
                 }
             }
             if let Some((n,Type::Owner(_))) = f.params.first().filter(|_|!f.native) {
-                body = format!("    return v_{}.withOwner(function()\n{body}    end)\n",n.text);
+                let pre = format!("    return v_{}.withOwner(function()\n", n.text);
+                body_prefix_len += pre.len();
+                body = format!("{pre}{body}    end)\n");
             }
             if f.propagates {
                 let Type::Applied(id) = f.result else {
                     unreachable!()
                 };
-                body = format!(
-                    "    return catch_result(-{}, function()\n{body}    end)\n",
-                    id + 1
-                );
+                let pre = format!("    return catch_result(-{}, function()\n", id + 1);
+                body_prefix_len += pre.len();
+                body = format!("{pre}{body}    end)\n");
             }
             let mut result = f.result.annotation(&self.applied);
             if f.effects.invocation.contains(&Effect::Fails) {
                 emitter.need_attempt = true;
-                body = format!("    return attempt(function()\n{body}    end)\n");
+                let pre = "    return attempt(function()\n";
+                body_prefix_len += pre.len();
+                body = format!("{pre}{body}    end)\n");
                 result = format!("(boolean, {result}?)");
             }
             if let Some((doc, bounds)) = &f.config {
                 writeln!(out, "-- {} (range {bounds:?})", strings::luau_contents(doc)).unwrap();
             }
-            writeln!(
-                out,
-                "function functions.f_{}{}({params}): {}\n{}{}end",
+            let fn_start = out.len();
+            let fn_header = format!(
+                "function functions.f_{}{}({params}): {}\n",
                 f.name.text,
                 if f.generic { "<P>" } else { "" },
-                result,
-                guards,
-                body
-            )
-            .unwrap();
+                result
+            );
+            out.push_str(&fn_header);
+            out.push_str(&guards);
+            let body_start = out.len() + body_prefix_len;
+            out.push_str(&body);
+            out.push_str("end\n");
+            let fn_end = out.len();
+            if collect_map {
+                let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, f.name.span);
+                raw_map.push(sourcemap::RawEntry {
+                    start_byte: fn_start,
+                    end_byte: fn_end,
+                    file,
+                    pr_line,
+                    pr_col,
+                    symbol: f.name.text.clone(),
+                });
+                for (rel_start, rel_end, span) in fn_marks {
+                    let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, span);
+                    raw_map.push(sourcemap::RawEntry {
+                        start_byte: body_start + rel_start,
+                        end_byte: body_start + rel_end,
+                        file,
+                        pr_line,
+                        pr_col,
+                        symbol: f.name.text.clone(),
+                    });
+                }
+            }
             if f.checked_return {
                 let mut wrapper = String::new();
                 emitter.proofs = Default::default();
@@ -696,14 +737,53 @@ impl Module {
                     }
                     emitter.mutable.clear();
                     emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
+                    emitter.stmt_marks = collect_map.then(Vec::new);
                     let code = emitter.block(&t.body, "    ");
-                    if let Some(params) = &t.params {
+                    let test_marks = emitter.stmt_marks.take().unwrap_or_default();
+                    let test_start = out.len();
+                    let body_start = if let Some(params) = &t.params {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
                         property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
+                        None
                     } else if t.body.value.is_some() {
-                        writeln!(out, "do local _ = (function()\n{code}end)() end").unwrap();
+                        let pre = "do local _ = (function()\n";
+                        out.push_str(pre);
+                        let start = out.len();
+                        out.push_str(&code);
+                        out.push_str("end)() end\n");
+                        Some(start)
                     } else {
-                        writeln!(out, "do\n{code}end").unwrap();
+                        out.push_str("do\n");
+                        let start = out.len();
+                        out.push_str(&code);
+                        out.push_str("end\n");
+                        Some(start)
+                    };
+                    let test_end = out.len();
+                    if collect_map {
+                        let label = format!("test \"{}\"", t.name.text);
+                        let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, t.name.span);
+                        raw_map.push(sourcemap::RawEntry {
+                            start_byte: test_start,
+                            end_byte: test_end,
+                            file,
+                            pr_line,
+                            pr_col,
+                            symbol: label.clone(),
+                        });
+                        if let Some(body_start) = body_start {
+                            for (rel_start, rel_end, span) in test_marks {
+                                let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, span);
+                                raw_map.push(sourcemap::RawEntry {
+                                    start_byte: body_start + rel_start,
+                                    end_byte: body_start + rel_end,
+                                    file,
+                                    pr_line,
+                                    pr_col,
+                                    symbol: label.clone(),
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -768,6 +848,7 @@ impl Module {
             out.push_str("end)\n");
         }
         if bind_root { out.push_str("end, abortStartup, task_runtime)\nend)\n"); }
+        let pre_insert_len = out.len();
         if emitter.snapshots {
             out.insert_str(mutation_offset, include_str!("../snapshot.luau"));
         }
@@ -826,6 +907,12 @@ impl Module {
         out.insert_str(header_len, &emitter.runtime());
         out.insert_str(header_len, &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control));
         if self.has_asset_types { out.insert_str(header_len, &self.assets.luau()); }
-        Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default()))
+        let map = if collect_map {
+            let shift = out.len() - pre_insert_len;
+            sourcemap::SourceMap::from_raw(&out, shift, raw_map)
+        } else {
+            sourcemap::SourceMap::default()
+        };
+        Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default(), map))
     }
 }

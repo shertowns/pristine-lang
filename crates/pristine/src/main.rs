@@ -22,7 +22,7 @@ pristine guarantees FILE_OR_PROJECT [--json]
 pristine host-abi FILE_OR_PROJECT [--json] [--check SNAPSHOT]
 pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
-pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [-o OUTPUT] [--optimize 0|1|2]
+pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--backend reference|lune] [--optimize 0|1|2]
 
@@ -94,7 +94,11 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
     row
 }
 
-fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
+fn lune(
+    script: &str,
+    optimize: Option<u8>,
+    sourcemap: Option<&pristine::SourceMap>,
+) -> std::result::Result<(), String> {
     let runner = env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -113,6 +117,8 @@ fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
     let mut child = Command::new(&runner)
         .args(["run", "-"])
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", runner.display()))?;
     let mut input = child.stdin.take().unwrap();
@@ -128,9 +134,23 @@ fn lune(script: &str, optimize: Option<u8>) -> std::result::Result<(), String> {
         input.write_all(script.as_bytes())
     };
     drop(input);
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("Lune exited with {status}"));
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.stdout.is_empty() {
+        let _ = std::io::stdout().write_all(&output.stdout);
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mapped = match sourcemap {
+            Some(map) => map.annotate_stack(&stderr),
+            None => stderr.into_owned(),
+        };
+        if !mapped.is_empty() {
+            let _ = std::io::stderr().write_all(mapped.as_bytes());
+        }
+        return Err(format!("Lune exited with {}", output.status));
+    }
+    if !output.stderr.is_empty() {
+        let _ = std::io::stderr().write_all(&output.stderr);
     }
     result.map_err(|e| format!("cannot write Lune script: {e}"))
 }
@@ -175,6 +195,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut backend = None;
     let mut optimize = None;
     let mut copy_report = false;
+    let mut sourcemap_out = None;
     let mut store_schema = None;
     let mut output = None;
     let mut rojo = None;
@@ -215,6 +236,9 @@ fn execute() -> std::result::Result<(), String> {
                 store_schema = Some(args.next().ok_or("--store requires a schema file")?);
             }
             "--copy-report" if command == "emit" => copy_report = true,
+            "--sourcemap" if command == "emit" && sourcemap_out.is_none() => {
+                sourcemap_out = Some(args.next().ok_or("--sourcemap requires an output file")?);
+            }
             "--client" if matches!(command.as_str(), "check" | "build" | "emit-tree") && client_root.is_none() => {
                 client_root = Some(PathBuf::from(args.next().ok_or("--client requires a client project")?));
             }
@@ -340,6 +364,13 @@ fn execute() -> std::result::Result<(), String> {
                     eprintln!("{site}");
                 }
             }
+            if let Some(map_path) = sourcemap_out {
+                let (_, map) = m
+                    .emit_with_sourcemap(EmitTarget::Module, optimize)
+                    .map_err(diag)?;
+                let encoded = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+                fs::write(&map_path, encoded).map_err(|e| format!("{map_path}: {e}"))?;
+            }
             if let Some(p) = output {
                 fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
             } else {
@@ -350,7 +381,10 @@ fn execute() -> std::result::Result<(), String> {
             let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
             let backend = if use_lune { "lune" } else { "reference" };
             let result = if use_lune {
-                lune(&m.emit(EmitTarget::SeededTests(seed), optimize).map_err(diag)?, optimize)
+                let (script, map) = m
+                    .emit_with_sourcemap(EmitTarget::SeededTests(seed), optimize)
+                    .map_err(diag)?;
+                lune(&script, optimize, Some(&map))
             } else {
                 m.run_tests_with_seed(seed).map_err(diag)
             };
@@ -367,11 +401,10 @@ fn execute() -> std::result::Result<(), String> {
                 .ok_or("run requires a function name")?;
             let values = m.parse_args(name, rest).map_err(diag)?;
             if use_lune {
-                lune(
-                    &m.emit(EmitTarget::Call(name, &values), optimize)
-                        .map_err(diag)?,
-                    optimize,
-                )?;
+                let (script, map) = m
+                    .emit_with_sourcemap(EmitTarget::Call(name, &values), optimize)
+                    .map_err(diag)?;
+                lune(&script, optimize, Some(&map))?;
             } else {
                 println!("{}", m.run(name, &values).map_err(diag)?);
             }

@@ -47,6 +47,8 @@ use std::sync::Arc;
 pub mod verify;
 pub mod guarantees;
 pub mod host_abi;
+pub mod sourcemap;
+pub use sourcemap::{SourceEntry, SourceMap};
 
 mod property;
 pub use property::DEFAULT_PROPERTY_SEED;

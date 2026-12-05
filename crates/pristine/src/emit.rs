@@ -64,6 +64,7 @@ struct Emitter<'a> {
     proofs: release_checks::Proofs,
     float_proofs: release_checks::FloatProofs,
     check_sites: Option<Vec<release_checks::CheckSite>>,
+    stmt_marks: Option<Vec<(usize, usize, Span)>>,
     function: String,
     file: Option<std::path::PathBuf>,
 }
