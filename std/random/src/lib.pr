@@ -7,6 +7,10 @@ pub fn seed_v1(value: int) -> RandomV1 {
     Stream { word: if n == 0 { 1 } else { n } }
 }
 
+pub fn state_v1(stream: RandomV1) -> int {
+    stream.word
+}
+
 pub fn next_v1(stream: inout RandomV1) -> int {
     assert stream.word > 0 && stream.word < 2147483647
     let word = mod[stream.word * 48271, 2147483647] ?? 0
@@ -36,21 +40,92 @@ pub fn index_v1(stream: inout RandomV1, count: int) -> int {
     selected
 }
 
+pub fn bool_v1(stream: inout RandomV1) -> bool {
+    index_v1(inout stream, 2) == 1
+}
+
+pub fn chance_v1(stream: inout RandomV1, probability: number) -> bool {
+    unit_v1(inout stream) < probability
+}
+
+// Uniform inclusive integer draw in [min, max].
+pub fn range_int_v1(stream: inout RandomV1, min: int, max: int) -> int {
+    assert min <= max
+    let span = max - min
+    assert span < 2147483646
+    min + index_v1(inout stream, span + 1)
+}
+
+// Continuous draw in [min, max] (half-open [min, max) except under float rounding).
+pub fn range_number_v1(stream: inout RandomV1, min: number, max: number) -> number {
+    assert min <= max
+    let u = unit_v1(inout stream)
+    min + u * (max - min)
+}
+
+// Weighted index selection over nonnegative integer weights.
+// Returns None when weights is empty or all weights are zero.
+pub fn weighted_index_v1(stream: inout RandomV1, weights: Array<int>) -> Option<int> {
+    var total = 0
+    for weight in weights {
+        assert weight >= 0
+        total = total + weight
+    }
+    if total == 0 {
+        None
+    } else {
+        let choice = index_v1(inout stream, total)
+        var cutoff = 0
+        var idx = 0
+        var selected = -1
+        for weight in weights {
+            cutoff = cutoff + weight
+            if choice < cutoff {
+                selected = idx
+                break
+            }
+            idx = idx + 1
+        }
+        assert selected >= 0
+        Some(selected)
+    }
+}
+
+// Derive an independent child stream while advancing the parent stream.
+pub fn fork_v1(stream: inout RandomV1) -> RandomV1 {
+    let word = next_v1(inout stream)
+    var child = seed_v1(word * 65537 + 1234567)
+    if child.word == stream.word {
+        child.word = next_v1(inout child)
+        child
+    } else {
+        child
+    }
+}
+
+// Pure deterministic sub-stream derivation for keyed procedural generation.
+pub fn derive_v1(stream: RandomV1, salt: int) -> RandomV1 {
+    let s = mod[salt, 2147483647] ?? 0
+    seed_v1(stream.word * 48271 + s * 65537 + 1234567)
+}
+
 test "published MINSTD vector and independent copies" {
     var stream = seed_v1(1)
+    assert state_v1(stream) == 1
     assert next_v1(inout stream) == 48271
     let checkpoint = stream
     assert next_v1(inout stream) == 182605794
     var retry = checkpoint
     assert next_v1(inout retry) == 182605794
     assert next_v1(inout retry) == 1291394886
-    assert stream.word == 182605794
+    assert state_v1(stream) == 182605794
     assert next_v1(inout stream) == 1291394886
+    assert seed_v1(state_v1(stream)) == stream
 }
 
 test "seed normalization and bounded draws" {
     var stream = seed_v1(-2147483647)
-    assert stream.word == 1
+    assert state_v1(stream) == 1
     assert index_v1(inout stream, 10) == 0
     assert index_v1(inout stream, 10) == 3
     assert unit_v1(inout stream) < 1.0
@@ -58,20 +133,43 @@ test "seed normalization and bounded draws" {
 
 test "replay a weighted treasure choice" {
     let weights = [1, 3, 2]
-    var total = 0
-    for weight in weights { total = total + weight }
     var stream = seed_v1(2)
     let checkpoint = stream
-    let choice = index_v1(inout stream, total)
-    var cutoff = 0
-    var which = 0
-    for weight in weights {
-        cutoff = cutoff + weight
-        if choice < cutoff { break }
-        which = which + 1
-    }
-    assert which == 1
+    assert weighted_index_v1(inout stream, weights) == Some(1)
     var replay = checkpoint
-    assert index_v1(inout replay, total) == choice
+    assert weighted_index_v1(inout replay, weights) == Some(1)
     assert replay == stream
+    assert weighted_index_v1(inout stream, []) == None
+    assert weighted_index_v1(inout stream, [0, 0, 0]) == None
+    for i in range(0, 12) {
+        assert weighted_index_v1(inout stream, [0, 5, 0]) == Some(1)
+    }
+}
+
+test "ranges, chances, booleans, fork, and derive" {
+    var stream = seed_v1(42)
+    assert range_int_v1(inout stream, 7, 7) == 7
+    assert range_number_v1(inout stream, 2.5, 2.5) == 2.5
+    var saw_true = false
+    var saw_false = false
+    for i in range(0, 32) {
+        let b = bool_v1(inout stream)
+        if b { saw_true = true } else { saw_false = true }
+        let n = range_int_v1(inout stream, -5, 5)
+        assert n >= -5 && n <= 5
+        let x = range_number_v1(inout stream, -2.0, 4.0)
+        assert x >= -2.0 && x <= 4.0
+    }
+    assert saw_true && saw_false
+    assert !chance_v1(inout stream, 0.0)
+    assert !chance_v1(inout stream, -0.5)
+    assert chance_v1(inout stream, 1.0)
+    assert chance_v1(inout stream, 2.0)
+    var child = fork_v1(inout stream)
+    assert state_v1(child) != state_v1(stream)
+    assert next_v1(inout child) != next_v1(inout stream)
+    let a = derive_v1(stream, -10)
+    let b = derive_v1(stream, 10)
+    assert state_v1(a) != state_v1(b)
+    assert derive_v1(stream, -10) == a
 }

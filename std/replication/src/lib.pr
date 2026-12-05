@@ -44,21 +44,48 @@ pub fn patch(c: inout Cursor, generation: int, revision: int) -> Decision {
     }
 }
 
+pub fn generation(c: Cursor) -> int { c.generation }
+pub fn revision(c: Cursor) -> int { c.revision }
+pub fn is_waiting(c: Cursor) -> bool { c.waiting }
+
+// Force the next snapshot at or above the current revision to be applied
+// without starting a new session generation.
+pub fn mark_stale(c: inout Cursor) {
+    c.waiting = true
+}
+
 pub fn should_apply(d: Decision) -> bool { d == StreamDecision.Apply }
 pub fn needs_snapshot(d: Decision) -> bool { d == StreamDecision.Refresh }
+pub fn is_ignored(d: Decision) -> bool { d == StreamDecision.Ignore }
 
 test "restart, reordering and gaps" {
     var c = cursor()
+    assert generation(c) == 0 && revision(c) == 0 && is_waiting(c)
     let first = restart(inout c)
-    assert patch(inout c, first, 3) == StreamDecision.Refresh
+    assert generation(c) == first && revision(c) == 0 && is_waiting(c)
+    let gapped = patch(inout c, first, 3)
+    assert needs_snapshot(gapped) && !should_apply(gapped) && !is_ignored(gapped)
+    assert revision(c) == 3 && is_waiting(c)
     assert snapshot(inout c, first, 2) == StreamDecision.Refresh
-    assert snapshot(inout c, first, 3) == StreamDecision.Apply
+    let synced = snapshot(inout c, first, 3)
+    assert should_apply(synced) && !is_waiting(c) && revision(c) == 3
     assert patch(inout c, first, 4) == StreamDecision.Apply
-    assert patch(inout c, first, 4) == StreamDecision.Ignore
+    assert revision(c) == 4 && !is_waiting(c)
+    let dup = patch(inout c, first, 4)
+    assert is_ignored(dup)
     assert patch(inout c, first, 6) == StreamDecision.Refresh
+    assert is_waiting(c) && revision(c) == 6
     let second = restart(inout c)
+    assert generation(c) == second && revision(c) == 0 && is_waiting(c)
     assert snapshot(inout c, first, 8) == StreamDecision.Ignore
     assert snapshot(inout c, second, 6) == StreamDecision.Apply
+    assert !is_waiting(c) && revision(c) == 6
     assert patch(inout c, first, 7) == StreamDecision.Ignore
     assert patch(inout c, second, 7) == StreamDecision.Apply
+    assert revision(c) == 7
+    mark_stale(inout c)
+    assert is_waiting(c) && generation(c) == second && revision(c) == 7
+    assert snapshot(inout c, second, 7) == StreamDecision.Apply
+    assert !is_waiting(c)
+    assert is_ignored(snapshot(inout c, second, 7))
 }
