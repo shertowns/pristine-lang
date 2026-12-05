@@ -13,6 +13,14 @@ pub enum Kind {
     TextXAlignment,
     ApplyStrokeMode,
     BorderStrokePosition,
+    TextYAlignment,
+    HorizontalAlignment,
+    VerticalAlignment,
+    FillDirection,
+    ScaleType,
+    AutomaticSize,
+    PartType,
+    HumanoidStateType,
     Font,
     Vector2,
     UDim,
@@ -34,6 +42,9 @@ impl Kind {
             | Self::EasingStyle | Self::EasingDirection | Self::KeyCode | Self::FontWeight
             | Self::FontStyle | Self::Material | Self::HighlightDepthMode | Self::TextXAlignment
             | Self::ApplyStrokeMode | Self::BorderStrokePosition
+            | Self::TextYAlignment | Self::HorizontalAlignment | Self::VerticalAlignment
+            | Self::FillDirection | Self::ScaleType | Self::AutomaticSize
+            | Self::PartType | Self::HumanoidStateType
             | Self::Font | Self::NumberSequenceKeypoint | Self::NumberSequence => Some(self.name()),
         }
     }
@@ -50,6 +61,14 @@ impl Kind {
             Self::TextXAlignment => "TextXAlignment",
             Self::ApplyStrokeMode => "ApplyStrokeMode",
             Self::BorderStrokePosition => "BorderStrokePosition",
+            Self::TextYAlignment => "TextYAlignment",
+            Self::HorizontalAlignment => "HorizontalAlignment",
+            Self::VerticalAlignment => "VerticalAlignment",
+            Self::FillDirection => "FillDirection",
+            Self::ScaleType => "ScaleType",
+            Self::AutomaticSize => "AutomaticSize",
+            Self::PartType => "PartType",
+            Self::HumanoidStateType => "HumanoidStateType",
             Self::Vector2 => "Vector2",
             Self::UDim => "UDim",
             Self::UDim2 => "UDim2",
@@ -96,6 +115,126 @@ fn subtract(a: Vector, b: Vector) -> Vector {
 }
 fn dot(a: Vector, b: Vector) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: Vector, b: Vector) -> Vector {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn scale(v: Vector, s: f64) -> Vector {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+fn magnitude(v: Vector) -> f64 {
+    dot(v, v).sqrt()
+}
+pub(crate) fn unit_vector(v: Vector) -> Option<Vector> {
+    let m = magnitude(v);
+    if !m.is_finite() || m == 0.0 {
+        return None;
+    }
+    let out = [v[0] / m, v[1] / m, v[2] / m];
+    out.into_iter().all(f64::is_finite).then_some(out)
+}
+pub(crate) fn look_at(pos: Vector, target: Vector) -> Option<Pose> {
+    let fwd = subtract(target, pos);
+    let m = magnitude(fwd);
+    if !m.is_finite() || m == 0.0 {
+        return None;
+    }
+    let z = [-fwd[0] / m, -fwd[1] / m, -fwd[2] / m];
+    let up = if z[1].abs() > 0.9999 {
+        [0.0, 0.0, -1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let x = unit_vector(cross(up, z))?;
+    let y = cross(z, x);
+    let p = Pose {
+        position: pos,
+        rotation: [
+            [x[0], y[0], z[0]],
+            [x[1], y[1], z[1]],
+            [x[2], y[2], z[2]],
+        ],
+    };
+    p.rigid().then_some(p)
+}
+fn matrix_to_quat(m: [Vector; 3]) -> [f64; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let (w, x, y, z) = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        (
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        )
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        (
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        )
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        (
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        )
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        (
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        )
+    };
+    let n = (w * w + x * x + y * y + z * z).sqrt();
+    [w / n, x / n, y / n, z / n]
+}
+fn quat_to_matrix([w, x, y, z]: [f64; 4]) -> [Vector; 3] {
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+fn lerp_pose(a: Pose, b: Pose, t: f64) -> Pose {
+    let pos = std::array::from_fn(|i| a.position[i] + (b.position[i] - a.position[i]) * t);
+    let q1 = matrix_to_quat(a.rotation);
+    let mut q2 = matrix_to_quat(b.rotation);
+    let mut d = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+    if d < 0.0 {
+        q2 = q2.map(|c| -c);
+        d = -d;
+    }
+    let q = if d > 0.9995 {
+        let raw = std::array::from_fn::<f64, 4, _>(|i| q1[i] + (q2[i] - q1[i]) * t);
+        let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
+        raw.map(|c| c / n)
+    } else {
+        let theta = d.clamp(-1.0, 1.0).acos();
+        let sin_t = theta.sin();
+        let s1 = ((1.0 - t) * theta).sin() / sin_t;
+        let s2 = (t * theta).sin() / sin_t;
+        let raw = std::array::from_fn::<f64, 4, _>(|i| s1 * q1[i] + s2 * q2[i]);
+        let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
+        raw.map(|c| c / n)
+    };
+    Pose {
+        position: pos,
+        rotation: quat_to_matrix(q),
+    }
 }
 fn transpose(m: [Vector; 3]) -> [Vector; 3] {
     std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]))
@@ -298,6 +437,19 @@ operations! {
     ToLocal => "toLocal",
     Position => "position",
     Delta => "delta",
+    Add => "add",
+    Scale => "scale",
+    Dot => "dot",
+    Cross => "cross",
+    Magnitude => "magnitude",
+    Distance => "distance",
+    Unit => "unit",
+    LerpVector => "lerpVector",
+    LookAt => "lookAt",
+    LerpPose => "lerpPose",
+    RightVector => "rightVector",
+    UpVector => "upVector",
+    LookVector => "lookVector",
     X => "x",
     Y => "y",
     Z => "z",
@@ -309,6 +461,10 @@ operations! {
     Pivot => "pivot",
     PivotTo => "pivotTo",
     Blockcast => "blockcast",
+    Raycast => "raycast",
+    RaycastAll => "raycastAll",
+    PartsInBox => "partsInBox",
+    PartsInRadius => "partsInRadius",
     HitDistance => "hitDistance",
     HitPosition => "hitPosition",
     HitNormal => "hitNormal",
@@ -326,6 +482,9 @@ impl Op {
             Self::Pivot => ("Model", "GetPivot", "call"),
             Self::PivotTo => ("Model", "PivotTo", "call"),
             Self::Blockcast => ("WorldRoot", "Blockcast", "call"),
+            Self::Raycast | Self::RaycastAll => ("WorldRoot", "Raycast", "call"),
+            Self::PartsInBox => ("WorldRoot", "GetPartBoundsInBox", "call"),
+            Self::PartsInRadius => ("WorldRoot", "GetPartBoundsInRadius", "call"),
             Self::HullSize => ("Instance", "GetAttribute", "call"),
             Self::FindModel | Self::FindFolder | Self::FindModelRef => {
                 ("Instance", "GetChildren", "call")
@@ -398,6 +557,37 @@ impl Op {
             (Self::Pose, [S(V(p)), N(x), N(y), N(z)]) => S(P(Arc::new(Pose::euler(*p, *x, *y, *z)))),
             (Self::Position, [S(P(p))]) => S(V(p.position)),
             (Self::Delta, [S(V(a)), S(V(b))]) => S(V(subtract(*a, *b))),
+            (Self::Add, [S(V(a)), S(V(b))]) => S(V(add(*a, *b))),
+            (Self::Scale, [S(V(v)), N(s)]) => S(V(scale(*v, *s))),
+            (Self::Dot, [S(V(a)), S(V(b))]) => {
+                let d = dot(*a, *b);
+                if !d.is_finite() {
+                    return Err(error("R0001", span, "nonfinite spatial result"));
+                }
+                N(d)
+            }
+            (Self::Cross, [S(V(a)), S(V(b))]) => S(V(cross(*a, *b))),
+            (Self::Magnitude, [S(V(v))]) => {
+                let m = magnitude(*v);
+                if !m.is_finite() {
+                    return Err(error("R0001", span, "nonfinite spatial result"));
+                }
+                N(m)
+            }
+            (Self::Distance, [S(V(a)), S(V(b))]) => {
+                let m = magnitude(subtract(*a, *b));
+                if !m.is_finite() {
+                    return Err(error("R0001", span, "nonfinite spatial result"));
+                }
+                N(m)
+            }
+            (Self::LerpVector, [S(V(a)), S(V(b)), N(t)]) => S(V(std::array::from_fn(|i| {
+                a[i] + (b[i] - a[i]) * *t
+            }))),
+            (Self::LerpPose, [S(P(a)), S(P(b)), N(t)]) => S(P(Arc::new(lerp_pose(**a, **b, *t)))),
+            (Self::RightVector, [S(P(p))]) => S(V([p.rotation[0][0], p.rotation[1][0], p.rotation[2][0]])),
+            (Self::UpVector, [S(P(p))]) => S(V([p.rotation[0][1], p.rotation[1][1], p.rotation[2][1]])),
+            (Self::LookVector, [S(P(p))]) => S(V([-p.rotation[0][2], -p.rotation[1][2], -p.rotation[2][2]])),
             (Self::X, [S(V(v))]) => N(v[0]),
             (Self::Y, [S(V(v))]) => N(v[1]),
             (Self::Z, [S(V(v))]) => N(v[2]),

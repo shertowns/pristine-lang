@@ -37,7 +37,7 @@ pub fn check_roblox(name: &str, source: &str) {
     let globals = concat!(
         "--!strict\n",
         "local game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n",
-        "local Instance: any, Enum: any, Random: any, RaycastParams: any = nil, nil, nil, nil\n",
+        "local Instance: any, Enum: any, Random: any, RaycastParams: any, OverlapParams: any, TweenInfo: any = nil, nil, nil, nil, nil, nil\n",
         "local Color3: any, Vector2: any, Vector3: any, CFrame: any = nil, nil, nil, nil\n",
         "local UDim: any, UDim2: any, Font: any = nil, nil, nil\n",
         "local NumberSequence: any, NumberSequenceKeypoint: any = nil, nil\n",

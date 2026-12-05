@@ -76,6 +76,38 @@ impl Module {
                 }
                 Ok(Spatial(Vector(local)))
             }
+            (Op::Unit, [Spatial(Vector(v))]) => {
+                Ok(self.option_value(ty, spatial::unit_vector(*v).map(|u| Spatial(Vector(u)))))
+            }
+            (Op::LookAt, [Spatial(Vector(pos)), Spatial(Vector(target))]) => {
+                Ok(self.option_value(ty, spatial::look_at(*pos, *target).map(|p| Spatial(Pose(Arc::new(p))))))
+            }
+            (Op::Raycast, [Spatial(Vector(origin)), Spatial(Vector(direction)), Engine(_exclude)]) => {
+                let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
+                    return Err(error("E0301", span, "invalid raycast origin or direction"));
+                }
+                Ok(self.option_value(ty, None))
+            }
+            (Op::RaycastAll, [Spatial(Vector(origin)), Spatial(Vector(direction))]) => {
+                let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
+                    return Err(error("E0301", span, "invalid raycast origin or direction"));
+                }
+                Ok(self.option_value(ty, None))
+            }
+            (Op::PartsInBox, [Spatial(Pose(p)), Spatial(Vector(size))]) => {
+                if size.iter().any(|v| !v.is_finite() || *v <= 0. || *v > 512.) || !p.finite() {
+                    return Err(error("E0301", span, "invalid overlap box dimensions"));
+                }
+                Ok(Value::Array(Vec::new()))
+            }
+            (Op::PartsInRadius, [Spatial(Vector(center)), Value::Number(radius)]) => {
+                if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || *radius <= 0. || *radius > 512. {
+                    return Err(error("E0301", span, "invalid overlap radius"));
+                }
+                Ok(Value::Array(Vec::new()))
+            }
             (Op::Pivot, [Engine(m)]) => Ok(Spatial(Pose(Arc::new(*m.0.pivot.read().unwrap())))),
             (Op::PivotTo, [Engine(m), Spatial(Pose(p))]) => {
                 *m.0.pivot.write().unwrap() = p

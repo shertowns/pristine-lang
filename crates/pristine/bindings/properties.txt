@@ -2,18 +2,56 @@ class Object <<<ROOT>>>
 class Instance Object
 class PVInstance Instance
 class BasePart PVInstance
+class FormFactorPart BasePart
+class Part FormFactorPart
+class WedgePart FormFactorPart
+class TrussPart BasePart
+class TriangleMeshPart BasePart
+class MeshPart TriangleMeshPart
+class Seat Part
+class VehicleSeat BasePart
 class Humanoid Instance
 class Camera PVInstance
 class GuiBase Instance
 class GuiBase2d GuiBase
+class LayerCollector GuiBase2d
+class ScreenGui LayerCollector
+class BillboardGui LayerCollector
+class SurfaceGuiBase LayerCollector
+class SurfaceGui SurfaceGuiBase
 class GuiObject GuiBase2d
+class Frame GuiObject
+class ScrollingFrame GuiObject
+class CanvasGroup GuiObject
+class TextBox GuiObject
 class GuiButton GuiObject
-class GuiLabel GuiObject
-class TextLabel GuiLabel
+class ImageButton GuiButton
 class TextButton GuiButton
+class GuiLabel GuiObject
+class ImageLabel GuiLabel
+class TextLabel GuiLabel
 class Model PVInstance
+class BackpackItem Model
+class Tool BackpackItem
 class Folder Instance
 class AudioPlayer Instance
+class Sound Instance
+class ProximityPrompt Instance
+class Highlight Instance
+class Light Instance
+class PointLight Light
+class SpotLight Light
+class SurfaceLight Light
+class ParticleEmitter Instance
+class Beam Instance
+class Trail Instance
+class Attachment Instance
+class Constraint Instance
+class LinearVelocity Constraint
+class AlignPosition Constraint
+class AlignOrientation Constraint
+class Animator Instance
+class AnimationTrack Instance
 prop Object ClassName string ro
 prop Instance Archivable bool rw
 prop Instance Name string rw
@@ -46,6 +84,21 @@ prop BasePart RootPriority int rw
 prop BasePart Rotation Vector3 rw
 prop BasePart Size Vector3 rw
 prop BasePart Transparency number rw
+prop Part Shape Enum.PartType rw
+prop TriangleMeshPart CollisionPrecision number ro
+prop TriangleMeshPart MeshSize Vector3 ro
+prop MeshPart DoubleSided bool rw
+prop Seat Disabled bool rw
+prop VehicleSeat AreHingesDetected int ro
+prop VehicleSeat Disabled bool rw
+prop VehicleSeat HeadsUpDisplay bool rw
+prop VehicleSeat MaxSpeed number rw
+prop VehicleSeat Steer int rw
+prop VehicleSeat SteerFloat number rw
+prop VehicleSeat Throttle int rw
+prop VehicleSeat ThrottleFloat number rw
+prop VehicleSeat Torque number rw
+prop VehicleSeat TurnSpeed number rw
 prop Humanoid AutoJumpEnabled bool rw
 prop Humanoid AutoRotate bool rw
 prop Humanoid AutomaticScalingEnabled bool rw
@@ -88,8 +141,38 @@ prop GuiBase2d AbsoluteRotation number ro
 prop GuiBase2d AbsoluteSize Vector2 ro
 prop GuiBase2d AutoLocalize bool rw
 prop GuiBase2d SelectionGroup bool rw
+prop LayerCollector Enabled bool rw
+prop LayerCollector ResetOnSpawn bool rw
+prop ScreenGui ClipToDeviceSafeArea bool rw
+prop ScreenGui DisplayOrder int rw
+prop ScreenGui IgnoreGuiInset bool rw
+prop BillboardGui Active bool rw
+prop BillboardGui AlwaysOnTop bool rw
+prop BillboardGui Brightness number rw
+prop BillboardGui ClipsDescendants bool rw
+prop BillboardGui CurrentDistance number ro
+prop BillboardGui DistanceStep number rw
+prop BillboardGui ExtentsOffset Vector3 rw
+prop BillboardGui ExtentsOffsetWorldSpace Vector3 rw
+prop BillboardGui LightInfluence number rw
+prop BillboardGui MaxDistance number rw
+prop BillboardGui Size UDim2 rw
+prop BillboardGui SizeOffset Vector2 rw
+prop BillboardGui StudsOffset Vector3 rw
+prop BillboardGui StudsOffsetWorldSpace Vector3 rw
+prop SurfaceGuiBase Active bool rw
+prop SurfaceGui AlwaysOnTop bool rw
+prop SurfaceGui Brightness number rw
+prop SurfaceGui CanvasSize Vector2 rw
+prop SurfaceGui ClipsDescendants bool rw
+prop SurfaceGui LightInfluence number rw
+prop SurfaceGui MaxDistance number rw
+prop SurfaceGui PixelsPerStud number rw
+prop SurfaceGui ToolPunchThroughDistance number rw
+prop SurfaceGui ZOffset number rw
 prop GuiObject Active bool rw
 prop GuiObject AnchorPoint Vector2 rw
+prop GuiObject AutomaticSize Enum.AutomaticSize rw
 prop GuiObject BackgroundColor3 Color3 rw
 prop GuiObject BackgroundTransparency number rw
 prop GuiObject BorderColor3 Color3 rw
@@ -104,27 +187,55 @@ prop GuiObject SelectionOrder int rw
 prop GuiObject Size UDim2 rw
 prop GuiObject Visible bool rw
 prop GuiObject ZIndex int rw
+prop ScrollingFrame AbsoluteCanvasSize Vector2 ro
+prop ScrollingFrame AbsoluteWindowSize Vector2 ro
+prop ScrollingFrame AutomaticCanvasSize Enum.AutomaticSize rw
+prop ScrollingFrame CanvasPosition Vector2 rw
+prop ScrollingFrame CanvasSize UDim2 rw
+prop ScrollingFrame ScrollBarImageColor3 Color3 rw
+prop ScrollingFrame ScrollBarImageTransparency number rw
+prop ScrollingFrame ScrollBarThickness int rw
+prop ScrollingFrame ScrollingEnabled bool rw
+prop CanvasGroup GroupColor3 Color3 rw
+prop CanvasGroup GroupTransparency number rw
+prop TextBox ClearTextOnFocus bool rw
+prop TextBox ContentText string ro
+prop TextBox CursorPosition int rw
+prop TextBox FontFace Font rw
+prop TextBox LineHeight number rw
+prop TextBox MaxVisibleGraphemes int rw
+prop TextBox MultiLine bool rw
+prop TextBox OpenTypeFeatures string rw
+prop TextBox OpenTypeFeaturesError string ro
+prop TextBox PlaceholderColor3 Color3 rw
+prop TextBox PlaceholderText string rw
+prop TextBox RichText bool rw
+prop TextBox SelectionStart int rw
+prop TextBox ShowNativeInput bool rw
+prop TextBox Text string rw
+prop TextBox TextBounds Vector2 ro
+prop TextBox TextColor3 Color3 rw
+prop TextBox TextEditable bool rw
+prop TextBox TextFits bool ro
+prop TextBox TextScaled bool rw
+prop TextBox TextSize number rw
+prop TextBox TextStrokeColor3 Color3 rw
+prop TextBox TextStrokeTransparency number rw
+prop TextBox TextTransparency number rw
+prop TextBox TextWrapped bool rw
+prop TextBox TextXAlignment Enum.TextXAlignment rw
+prop TextBox TextYAlignment Enum.TextYAlignment rw
 prop GuiButton AutoButtonColor bool rw
 prop GuiButton Modal bool rw
 prop GuiButton Selected bool rw
-prop TextLabel ContentText string ro
-prop TextLabel FontFace Font rw
-prop TextLabel LineHeight number rw
-prop TextLabel MaxVisibleGraphemes int rw
-prop TextLabel OpenTypeFeatures string rw
-prop TextLabel OpenTypeFeaturesError string ro
-prop TextLabel RichText bool rw
-prop TextLabel Text string rw
-prop TextLabel TextBounds Vector2 ro
-prop TextLabel TextColor3 Color3 rw
-prop TextLabel TextFits bool ro
-prop TextLabel TextScaled bool rw
-prop TextLabel TextSize number rw
-prop TextLabel TextStrokeColor3 Color3 rw
-prop TextLabel TextStrokeTransparency number rw
-prop TextLabel TextTransparency number rw
-prop TextLabel TextWrapped bool rw
-prop TextLabel TextXAlignment Enum.TextXAlignment rw
+prop ImageButton ImageColor3 Color3 rw
+prop ImageButton ImageRectOffset Vector2 rw
+prop ImageButton ImageRectSize Vector2 rw
+prop ImageButton ImageTransparency number rw
+prop ImageButton IsLoaded bool ro
+prop ImageButton ScaleType Enum.ScaleType rw
+prop ImageButton SliceScale number rw
+prop ImageButton TileSize UDim2 rw
 prop TextButton ContentText string ro
 prop TextButton FontFace Font rw
 prop TextButton LineHeight number rw
@@ -143,7 +254,41 @@ prop TextButton TextStrokeTransparency number rw
 prop TextButton TextTransparency number rw
 prop TextButton TextWrapped bool rw
 prop TextButton TextXAlignment Enum.TextXAlignment rw
+prop TextButton TextYAlignment Enum.TextYAlignment rw
+prop ImageLabel ImageColor3 Color3 rw
+prop ImageLabel ImageRectOffset Vector2 rw
+prop ImageLabel ImageRectSize Vector2 rw
+prop ImageLabel ImageTransparency number rw
+prop ImageLabel IsLoaded bool ro
+prop ImageLabel ScaleType Enum.ScaleType rw
+prop ImageLabel SliceScale number rw
+prop ImageLabel TileSize UDim2 rw
+prop TextLabel ContentText string ro
+prop TextLabel FontFace Font rw
+prop TextLabel LineHeight number rw
+prop TextLabel MaxVisibleGraphemes int rw
+prop TextLabel OpenTypeFeatures string rw
+prop TextLabel OpenTypeFeaturesError string ro
+prop TextLabel RichText bool rw
+prop TextLabel Text string rw
+prop TextLabel TextBounds Vector2 ro
+prop TextLabel TextColor3 Color3 rw
+prop TextLabel TextFits bool ro
+prop TextLabel TextScaled bool rw
+prop TextLabel TextSize number rw
+prop TextLabel TextStrokeColor3 Color3 rw
+prop TextLabel TextStrokeTransparency number rw
+prop TextLabel TextTransparency number rw
+prop TextLabel TextWrapped bool rw
+prop TextLabel TextXAlignment Enum.TextXAlignment rw
+prop TextLabel TextYAlignment Enum.TextYAlignment rw
 prop Model WorldPivot CFrame rw
+prop Tool CanBeDropped bool rw
+prop Tool Enabled bool rw
+prop Tool Grip CFrame rw
+prop Tool ManualActivationOnly bool rw
+prop Tool RequiresHandle bool rw
+prop Tool ToolTip string rw
 prop Folder IconTint Color3 rw
 prop AudioPlayer AutoLoad bool rw
 prop AudioPlayer AutoPlay bool rw
@@ -154,3 +299,123 @@ prop AudioPlayer PlaybackSpeed number rw
 prop AudioPlayer TimeLength number ro
 prop AudioPlayer TimePosition number rw
 prop AudioPlayer Volume number rw
+prop ProximityPrompt ActionText string rw
+prop ProximityPrompt AutoLocalize bool rw
+prop ProximityPrompt ClickablePrompt bool rw
+prop ProximityPrompt Enabled bool rw
+prop ProximityPrompt GamepadKeyCode Enum.KeyCode rw
+prop ProximityPrompt HoldDuration number rw
+prop ProximityPrompt KeyboardKeyCode Enum.KeyCode rw
+prop ProximityPrompt MaxActivationDistance number rw
+prop ProximityPrompt MaxIndicatorDistance number rw
+prop ProximityPrompt ObjectText string rw
+prop ProximityPrompt RequiresLineOfSight bool rw
+prop ProximityPrompt UIOffset Vector2 rw
+prop Highlight DepthMode Enum.HighlightDepthMode rw
+prop Highlight Enabled bool rw
+prop Highlight FillColor Color3 rw
+prop Highlight FillTransparency number rw
+prop Highlight OutlineColor Color3 rw
+prop Highlight OutlineTransparency number rw
+prop Light Brightness number rw
+prop Light Color Color3 rw
+prop Light Enabled bool rw
+prop Light Shadows bool rw
+prop PointLight Range number rw
+prop SpotLight Angle number rw
+prop SpotLight Range number rw
+prop SurfaceLight Angle number rw
+prop SurfaceLight Range number rw
+prop ParticleEmitter Acceleration Vector3 rw
+prop ParticleEmitter Brightness number rw
+prop ParticleEmitter DetailEnabled bool rw
+prop ParticleEmitter Drag number rw
+prop ParticleEmitter Enabled bool rw
+prop ParticleEmitter FlipbookBlendFrames bool rw
+prop ParticleEmitter FlipbookIncompatible string rw
+prop ParticleEmitter FlipbookSizeX int rw
+prop ParticleEmitter FlipbookSizeY int rw
+prop ParticleEmitter FlipbookStartRandom bool rw
+prop ParticleEmitter LightEmission number rw
+prop ParticleEmitter LightInfluence number rw
+prop ParticleEmitter LockedToPart bool rw
+prop ParticleEmitter Rate number rw
+prop ParticleEmitter ShapePartial number rw
+prop ParticleEmitter SpreadAngle Vector2 rw
+prop ParticleEmitter TimeScale number rw
+prop ParticleEmitter VelocityInheritance number rw
+prop ParticleEmitter WarpEnabled bool rw
+prop ParticleEmitter WindAffectsDrag bool rw
+prop ParticleEmitter ZOffset number rw
+prop Beam Brightness number rw
+prop Beam CurveSize0 number rw
+prop Beam CurveSize1 number rw
+prop Beam Enabled bool rw
+prop Beam FaceCamera bool rw
+prop Beam LightEmission number rw
+prop Beam LightInfluence number rw
+prop Beam Segments int rw
+prop Beam TextureLength number rw
+prop Beam TextureSpeed number rw
+prop Beam Width0 number rw
+prop Beam Width1 number rw
+prop Beam ZOffset number rw
+prop Trail Brightness number rw
+prop Trail Enabled bool rw
+prop Trail FaceCamera bool rw
+prop Trail Lifetime number rw
+prop Trail LightEmission number rw
+prop Trail LightInfluence number rw
+prop Trail MaxLength number rw
+prop Trail MinLength number rw
+prop Trail TextureLength number rw
+prop Attachment Axis Vector3 rw
+prop Attachment CFrame CFrame rw
+prop Attachment SecondaryAxis Vector3 rw
+prop Attachment Visible bool rw
+prop Attachment WorldAxis Vector3 rw
+prop Attachment WorldCFrame CFrame rw
+prop Attachment WorldSecondaryAxis Vector3 rw
+prop Constraint Active bool ro
+prop Constraint Enabled bool rw
+prop Constraint Visible bool rw
+prop LinearVelocity ForceLimitsEnabled bool rw
+prop LinearVelocity LineDirection Vector3 rw
+prop LinearVelocity LineVelocity number rw
+prop LinearVelocity MaxAxesForce Vector3 rw
+prop LinearVelocity MaxForce number rw
+prop LinearVelocity MaxPlanarAxesForce Vector2 rw
+prop LinearVelocity PlaneVelocity Vector2 rw
+prop LinearVelocity PrimaryTangentAxis Vector3 rw
+prop LinearVelocity ReactionForceEnabled bool rw
+prop LinearVelocity SecondaryTangentAxis Vector3 rw
+prop LinearVelocity VectorVelocity Vector3 rw
+prop AlignPosition ApplyAtCenterOfMass bool rw
+prop AlignPosition MaxAxesForce Vector3 rw
+prop AlignPosition MaxForce number rw
+prop AlignPosition MaxVelocity number rw
+prop AlignPosition Position Vector3 rw
+prop AlignPosition ReactionForceEnabled bool rw
+prop AlignPosition Responsiveness number rw
+prop AlignPosition RigidityEnabled bool rw
+prop AlignOrientation CFrame CFrame rw
+prop AlignOrientation LookAtPosition Vector3 rw
+prop AlignOrientation MaxAngularVelocity number rw
+prop AlignOrientation MaxTorque number rw
+prop AlignOrientation PrimaryAxis Vector3 rw
+prop AlignOrientation PrimaryAxisOnly bool rw
+prop AlignOrientation ReactionTorqueEnabled bool rw
+prop AlignOrientation Responsiveness number rw
+prop AlignOrientation RigidityEnabled bool rw
+prop AlignOrientation SecondaryAxis Vector3 rw
+prop Animator EvaluationThrottled bool ro
+prop Animator PreferLodEnabled bool rw
+prop Animator RootMotion CFrame ro
+prop Animator RootMotionWeight number ro
+prop AnimationTrack IsPlaying bool ro
+prop AnimationTrack Length number ro
+prop AnimationTrack Looped bool rw
+prop AnimationTrack Speed number ro
+prop AnimationTrack TimePosition number rw
+prop AnimationTrack WeightCurrent number ro
+prop AnimationTrack WeightTarget number ro

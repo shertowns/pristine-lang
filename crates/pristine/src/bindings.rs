@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "0d706e72c4ec069a33d5814b899c410385692b96e74aa523a00451d3ba5e3e1e";
+const REVIEW_SHA256: &str = "9997a84965c03d038016114ddf90510ddce63a2d95aa32571736d28f5782be57";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -209,12 +209,16 @@ impl Binding {
                     | "filter_protected_handle"
                     | "owned_clone_with_protected_filter"
                     | "owned_parent_transfer"
+                    | "owned_destroy"
                     | "best_effort"
                     | "native_store_tuple"
                     | "receipt_confirmation"
                     | "camera_adapter"
                     | "spatial_adapter"
                     | "players_adapter"
+                    | "world_adapter"
+                    | "service_result"
+                    | "service_adapter"
                     | "checked_safe_integer"
             )
             || self.overloads.is_empty()
@@ -252,10 +256,21 @@ impl Binding {
                     || callback.effects != ["reads", "writes"]
                     || callback.nil != "unit"
                     || callback.invocation != "signal"
-                    || callback.arguments != ["Player"]
+                    || !(callback.arguments == ["Player"] || callback.arguments == ["Instance"])
                     || callback.returns != [Vec::<String>::new()]
                 {
-                    return Err("unreviewed player event callback".into());
+                    return Err("unreviewed event callback".into());
+                }
+            } else if self.declared_on == "MessagingService" && self.member == "SubscribeAsync" {
+                if callback.context != "no_yield"
+                    || callback.argument != 1
+                    || callback.effects != ["reads", "writes"]
+                    || callback.nil != "unit"
+                    || callback.invocation != "signal"
+                    || callback.arguments != ["string"]
+                    || callback.returns != [Vec::<String>::new()]
+                {
+                    return Err("unreviewed messaging callback".into());
                 }
             } else if callback.context != "no_yield"
                 || callback.invocation != "retry_on_conflict"
@@ -274,7 +289,9 @@ impl Binding {
                 "bool"
                     | "string"
                     | "finite_positive_seconds"
-                    | "CFrame" | "Vector3" | "RaycastParams" | "Array<Instance>" | "Option<SpatialHit>" | "Option<Vector3>"
+                    | "CFrame" | "Vector3" | "RaycastParams" | "OverlapParams" | "Array<Instance>" | "Option<SpatialHit>" | "Option<Vector3>"
+                    | "AttributeValue" | "TweenInfo" | "PropertyGoal" | "Tween"
+                    | "Result<string, string>" | "Result<(), string>" | "Result<bool, string>" | "Result<Option<string>, string>"
                     | "transform"
                     | "Instance"
                     | "Option<Model>"
@@ -308,6 +325,9 @@ impl Binding {
     /// validate the dynamic receiver and enforce the indicated result handling.
     pub fn check_ordinary(&self, realm: pristine_packages::Realm) -> Result<()> {
         if self.result_handling == "spatial_adapter" {return Err("requires the pinned spatial adapter".into());}
+        if matches!(self.result_handling.as_str(), "world_adapter" | "service_adapter" | "service_result") {
+            return Err(format!("requires the pinned {} adapter", self.result_handling));
+        }
         if self.result_handling == "players_adapter" {
             return Err("requires the pinned native players adapter".into());
         }
@@ -380,7 +400,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
-            "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera" => Some(route.clone()),
+            "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera" | "http" | "messaging" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -473,6 +493,8 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             "Players.PlayerRemoving" => {
                                 vec![("player", "Player"), ("reason", "PlayerExitReason")]
                             }
+                            "BasePart.Touched" => vec![("otherPart", "BasePart")],
+                            "ProximityPrompt.Triggered" => vec![("playerWhoTriggered", "Player")],
                             _ => return Err(format!("unknown event {key}")),
                         };
                         if !member

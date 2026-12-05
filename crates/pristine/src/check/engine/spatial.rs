@@ -115,8 +115,15 @@ impl Checker {
             Pose => (vec![vector, number, number, number], pose),
             ToWorld | ToLocal => (vec![pose, pose], pose),
             Position => (vec![pose], vector),
-            Delta => (vec![vector, vector], vector),
-            X | Y | Z => (vec![vector], number),
+            Delta | Add | Cross => (vec![vector, vector], vector),
+            Scale => (vec![vector, number], vector),
+            Dot | Distance => (vec![vector, vector], number),
+            Magnitude | X | Y | Z => (vec![vector], number),
+            Unit => (vec![vector], Applied::intern(&mut self.applied, Applied::Option(vector))),
+            LerpVector => (vec![vector, vector, number], vector),
+            LookAt => (vec![vector, vector], Applied::intern(&mut self.applied, Applied::Option(pose))),
+            LerpPose => (vec![pose, pose, number], pose),
+            RightVector | UpVector | LookVector => (vec![pose], vector),
             PointToWorld | DirectionToWorld | PointToLocal | NativePointToLocal | DirectionToLocal => {
                 (vec![pose, vector], vector)
             }
@@ -125,6 +132,22 @@ impl Checker {
             Blockcast => (
                 vec![pose, vector, vector, model],
                 Applied::intern(&mut self.applied, Applied::Option(hit)),
+            ),
+            Raycast => (
+                vec![vector, vector, model],
+                Applied::intern(&mut self.applied, Applied::Option(hit)),
+            ),
+            RaycastAll => (
+                vec![vector, vector],
+                Applied::intern(&mut self.applied, Applied::Option(hit)),
+            ),
+            PartsInBox => (
+                vec![pose, vector],
+                Applied::intern(&mut self.applied, Applied::Array(Type::Engine(HandleClass::Instance))),
+            ),
+            PartsInRadius => (
+                vec![vector, number],
+                Applied::intern(&mut self.applied, Applied::Array(Type::Engine(HandleClass::Instance))),
             ),
             HitDistance => (vec![hit], number),
             HitPosition | HitNormal => (vec![hit], vector),

@@ -387,3 +387,98 @@ fn authored_rgb_checks_channels_and_exports_native_color() {
         );
     }
 }
+
+#[test]
+fn vector_pose_math_and_raycast_queries() {
+    let source = r#"
+pub fn probe_ray(origin: Vector3, dir: Vector3) -> Option<SpatialHit> uses reads in frame {
+    Engine.raycastAll(origin, dir)
+}
+
+pub fn probe_overlap(center: CFrame, size: Vector3, r: number) -> int uses reads in frame {
+    let a = Engine.partsInBox(center, size)
+    let b = Engine.partsInRadius(Engine.position(center), r)
+    a.len() + b.len()
+}
+
+test "vector3 and cframe math" {
+    let a = Engine.vector(1.0, 2.0, 3.0)
+    let b = Engine.vector(4.0, 5.0, 6.0)
+    let sum = Engine.add(a, b)
+    assert Engine.x(sum) == 5.0 && Engine.y(sum) == 7.0 && Engine.z(sum) == 9.0
+
+    let scaled = Engine.scale(a, 2.0)
+    assert Engine.x(scaled) == 2.0 && Engine.y(scaled) == 4.0 && Engine.z(scaled) == 6.0
+
+    assert Engine.dot(a, b) == 32.0
+    let c = Engine.cross(Engine.vector(1.0, 0.0, 0.0), Engine.vector(0.0, 1.0, 0.0))
+    assert Engine.x(c) == 0.0 && Engine.y(c) == 0.0 && Engine.z(c) == 1.0
+
+    assert abs(Engine.magnitude(Engine.vector(3.0, 4.0, 0.0)) - 5.0) < 1e-12
+    assert abs(Engine.distance(Engine.vector(1.0, 0.0, 0.0), Engine.vector(4.0, 4.0, 0.0)) - 5.0) < 1e-12
+
+    assert match Engine.unit(Engine.vector(0.0, 0.0, 0.0)) {
+        Some(_) => false,
+        None => true,
+    }
+    assert match Engine.unit(Engine.vector(0.0, 3.0, 4.0)) {
+        Some(u) => abs(Engine.y(u) - 0.6) < 1e-12 && abs(Engine.z(u) - 0.8) < 1e-12,
+        None => false,
+    }
+
+    let lv = Engine.lerpVector(Engine.vector(0.0, 0.0, 0.0), Engine.vector(10.0, 20.0, 30.0), 0.25)
+    assert abs(Engine.x(lv) - 2.5) < 1e-12 && abs(Engine.y(lv) - 5.0) < 1e-12 && abs(Engine.z(lv) - 7.5) < 1e-12
+
+    let same_pos = Engine.lookAt(Engine.vector(1.0, 2.0, 3.0), Engine.vector(1.0, 2.0, 3.0))
+    assert match same_pos { Some(_) => false, None => true }
+
+    let facing = Engine.lookAt(Engine.vector(0.0, 0.0, 0.0), Engine.vector(10.0, 0.0, 0.0))
+    assert match facing {
+        Some(cf) => {
+            let look = Engine.lookVector(cf)
+            let up = Engine.upVector(cf)
+            let right = Engine.rightVector(cf)
+            abs(Engine.x(look) - 1.0) < 1e-9
+                && abs(Engine.y(up) - 1.0) < 1e-9
+                && abs(Engine.z(right) - 1.0) < 1e-9
+        },
+        None => false,
+    }
+
+    let p0 = Engine.pose(Engine.vector(0.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+    let p1 = Engine.pose(Engine.vector(10.0, 0.0, 0.0), 0.0, pi() / 2.0, 0.0)
+    let mid = Engine.lerpPose(p0, p1, 0.5)
+    let mid_pos = Engine.position(mid)
+    let mid_look = Engine.lookVector(mid)
+    assert abs(Engine.x(mid_pos) - 5.0) < 1e-9
+    assert abs(Engine.x(mid_look) - (-0.7071067811865475)) < 1e-6
+    assert abs(Engine.z(mid_look) - (-0.7071067811865475)) < 1e-6
+}
+"#;
+
+    let module = pristine::compile(source).expect("compile vector_pose_math");
+    module.run_tests().expect("reference spatial math");
+
+    let luau_module = module.emit(pristine::EmitTarget::Module, None).unwrap();
+    luau_analyze::check("spatial-math-module", &luau_module);
+
+    let luau_tests = module.emit(pristine::EmitTarget::Tests, None).unwrap();
+    luau_analyze::check("spatial-math-tests", &luau_tests);
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("math.pr"), source).unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    for backend in ["reference", "lune"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .current_dir(dir.path())
+            .env("PRISTINE_LUNE", &lune)
+            .args(["test", "math.pr", "--backend", backend])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

@@ -12,6 +12,14 @@ const FAMILIES: &[Kind] = &[
     Kind::TextXAlignment,
     Kind::ApplyStrokeMode,
     Kind::BorderStrokePosition,
+    Kind::TextYAlignment,
+    Kind::HorizontalAlignment,
+    Kind::VerticalAlignment,
+    Kind::FillDirection,
+    Kind::ScaleType,
+    Kind::AutomaticSize,
+    Kind::PartType,
+    Kind::HumanoidStateType,
 ];
 
 struct Item {

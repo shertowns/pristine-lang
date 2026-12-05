@@ -185,6 +185,111 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid blockcast distance")
         return seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
     end
+    local function raycast(origin: Components, d: Components, exclude: EngineHandle?): Components?
+        local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
+        assert(length <= 15000, "invalid raycast direction")
+        local nativeOrigin, nativeDirection = nativeVector(origin), nativeVector(d)
+        if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
+        local hit: any
+        if exclude ~= nil then
+            local types = geometryTypes()
+            local params = types.RaycastParams.new()
+            params.FilterType = types.Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = {rawHandle(exclude, "Model")}
+            hit = service("Workspace"):Raycast(nativeOrigin, nativeDirection, params)
+        else
+            hit = service("Workspace"):Raycast(nativeOrigin, nativeDirection)
+        end
+        if hit == nil then return nil end
+        assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid raycast distance")
+        return seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
+    end
+    local function wrapList(rawList: {any}): {EngineHandle}
+        local out: {EngineHandle} = {}
+        for _, raw in rawList do
+            local h = wrap(raw)
+            if h ~= nil then table.insert(out, h) end
+        end
+        return table.freeze(out)
+    end
+    local function partsInBox(p: Components, size: Components): {EngineHandle}
+        for _, s in size do assert(s > 0 and s <= 512, "invalid overlap box dimensions") end
+        return wrapList(service("Workspace"):GetPartBoundsInBox(nativeFrame(p), nativeVector(size)))
+    end
+    local function partsInRadius(center: Components, radius: number): {EngineHandle}
+        assert(finite(radius) > 0 and radius <= 512, "invalid overlap radius")
+        return wrapList(service("Workspace"):GetPartBoundsInRadius(nativeVector(center), radius))
+    end
+    local function crossVec(a: Components, b: Components): Components
+        return vector(a[2]*b[3]-a[3]*b[2], a[3]*b[1]-a[1]*b[3], a[1]*b[2]-a[2]*b[1])
+    end
+    local function unitVec(v: Components): Components?
+        local m = math.sqrt(v[1]*v[1] + v[2]*v[2] + v[3]*v[3])
+        if not (m > 0 and m < math.huge) then return nil end
+        return vector(v[1]/m, v[2]/m, v[3]/m)
+    end
+    local function lookAtPose(pos: Components, target: Components): Components?
+        local fx, fy, fz = target[1]-pos[1], target[2]-pos[2], target[3]-pos[3]
+        local m = math.sqrt(fx*fx + fy*fy + fz*fz)
+        if not (m > 0 and m < math.huge) then return nil end
+        local zx, zy, zz = -fx/m, -fy/m, -fz/m
+        local ux, uy, uz = 0, 1, 0
+        if math.abs(zy) > 0.9999 then ux, uy, uz = 0, 0, -1 end
+        local x = unitVec({uy*zz - uz*zy, uz*zx - ux*zz, ux*zy - uy*zx})
+        if x == nil then return nil end
+        local yx, yy, yz = zy*x[3] - zz*x[2], zz*x[1] - zx*x[3], zx*x[2] - zy*x[1]
+        return seal("CFrame", {pos[1], pos[2], pos[3], x[1], yx, zx, x[2], yy, zy, x[3], yz, zz})
+    end
+    local function matToQuat(p: Components): (number, number, number, number)
+        local m00, m01, m02 = p[4], p[5], p[6]
+        local m10, m11, m12 = p[7], p[8], p[9]
+        local m20, m21, m22 = p[10], p[11], p[12]
+        local trace = m00 + m11 + m22
+        local w, x, y, z
+        if trace > 0 then
+            local s = math.sqrt(trace + 1) * 2
+            w, x, y, z = 0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s
+        elseif m00 > m11 and m00 > m22 then
+            local s = math.sqrt(1 + m00 - m11 - m22) * 2
+            w, x, y, z = (m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s
+        elseif m11 > m22 then
+            local s = math.sqrt(1 + m11 - m00 - m22) * 2
+            w, x, y, z = (m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s
+        else
+            local s = math.sqrt(1 + m22 - m00 - m11) * 2
+            w, x, y, z = (m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s
+        end
+        local n = math.sqrt(w*w + x*x + y*y + z*z)
+        return w/n, x/n, y/n, z/n
+    end
+    local function lerpPose(a: Components, b: Components, t: number): Components
+        finite(t)
+        local px, py, pz = a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t, a[3]+(b[3]-a[3])*t
+        local w1, x1, y1, z1 = matToQuat(a)
+        local w2, x2, y2, z2 = matToQuat(b)
+        local d = w1*w2 + x1*x2 + y1*y2 + z1*z2
+        if d < 0 then w2, x2, y2, z2, d = -w2, -x2, -y2, -z2, -d end
+        local w, x, y, z
+        if d > 0.9995 then
+            w, x, y, z = w1+(w2-w1)*t, x1+(x2-x1)*t, y1+(y2-y1)*t, z1+(z2-z1)*t
+        else
+            local theta = math.acos(math.clamp(d, -1, 1))
+            local sinT = math.sin(theta)
+            local s1, s2 = math.sin((1 - t) * theta) / sinT, math.sin(t * theta) / sinT
+            w, x, y, z = s1*w1+s2*w2, s1*x1+s2*x2, s1*y1+s2*y2, s1*z1+s2*z2
+        end
+        local n = math.sqrt(w*w + x*x + y*y + z*z)
+        w, x, y, z = w/n, x/n, y/n, z/n
+        local xx, yy, zz = x*x, y*y, z*z
+        local xy, xz, yz = x*y, x*z, y*z
+        local wx, wy, wz = w*x, w*y, w*z
+        return seal("CFrame", {
+            px, py, pz,
+            1-2*(yy+zz), 2*(xy-wz), 2*(xz+wy),
+            2*(xy+wz), 1-2*(xx+zz), 2*(yz-wx),
+            2*(xz-wy), 2*(yz+wx), 1-2*(xx+yy),
+        })
+    end
     local function register(owner: any, priority: number?, handler: (number) -> any): true
         local run = service("RunService")
         local disconnect = task_state.subscribe(function(invoke: any)
@@ -279,6 +384,24 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         vector = vector, pose = pose, position = position,
         literal = seal, fromFrame = fromFrame, nativeFrame = nativeFrame,
         delta = function(a: Components,b: Components) return vector(a[1]-b[1],a[2]-b[2],a[3]-b[3]) end,
+        add = function(a: Components, b: Components) return vector(a[1]+b[1], a[2]+b[2], a[3]+b[3]) end,
+        scale = function(v: Components, s: number) return vector(v[1]*s, v[2]*s, v[3]*s) end,
+        dot = function(a: Components, b: Components) return finite(a[1]*b[1] + a[2]*b[2] + a[3]*b[3]) end,
+        cross = crossVec,
+        magnitude = function(v: Components) return finite(math.sqrt(v[1]*v[1] + v[2]*v[2] + v[3]*v[3])) end,
+        distance = function(a: Components, b: Components)
+            local dx, dy, dz = a[1]-b[1], a[2]-b[2], a[3]-b[3]
+            return finite(math.sqrt(dx*dx + dy*dy + dz*dz))
+        end,
+        unit = unitVec,
+        lerpVector = function(a: Components, b: Components, t: number)
+            return vector(a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t, a[3]+(b[3]-a[3])*t)
+        end,
+        lookAt = lookAtPose,
+        lerpPose = lerpPose,
+        rightVector = function(p: Components) return vector(p[4], p[7], p[10]) end,
+        upVector = function(p: Components) return vector(p[5], p[8], p[11]) end,
+        lookVector = function(p: Components) return vector(-p[6], -p[9], -p[12]) end,
         x = function(v: Components) return v[1] end,
         y = function(v: Components) return v[2] end,
         z = function(v: Components) return v[3] end,
@@ -297,6 +420,10 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             return true
         end,
         blockcast = blockcast,
+        raycast = raycast,
+        raycastAll = function(origin: Components, d: Components) return raycast(origin, d, nil) end,
+        partsInBox = partsInBox,
+        partsInRadius = partsInRadius,
         hitDistance = function(h: Components) return h[1] end,
         hitPosition = function(h: Components) return vector(h[2],h[3],h[4]) end,
         hitNormal = function(h: Components) return vector(h[5],h[6],h[7]) end,
