@@ -1,11 +1,21 @@
 use client::BasePart;
+use client::Camera;
 use client::CameraSubject;
 use client::ClientNode;
 use client::GuiButton;
+use client::GuiObject;
+use client::Humanoid;
+use client::TextButton;
+use client::TextLabel;
 use client::localGui;
 use client::asGui;
 use client::workspaceRoot;
 use client::child;
+use client::findGui;
+use client::findButton;
+use client::findTextLabel;
+use client::findTextButton;
+use client::findPart;
 use client::asPart;
 use client::partSubject;
 use client::followCameraSubject;
@@ -14,13 +24,49 @@ use client::cameraSubject;
 use client::guiVisible;
 use client::setGuiVisible;
 use client::onActivated;
+use client::onMouseEnter;
+use client::onMouseLeave;
+use client::onMouseButton1Down;
+use client::onMouseButton1Up;
 use client::onChildrenChanged;
 use client::onCameraChanged;
 use client::onInputBegan;
+use client::onInputEnded;
 
 pub fn lookup(name: string) -> Option<BasePart> uses reads {
     match child(workspaceRoot(), name) { Some(node) => asPart(node), None => None }
 }
+pub fn lookupPath(path: Array<string>) -> Option<BasePart> uses reads { findPart(path) }
+pub fn lookupGui(path: Array<string>) -> Option<GuiObject> uses reads { findGui(path) }
+pub fn lookupButton(path: Array<string>) -> Option<GuiButton> uses reads { findButton(path) }
+pub fn lookupLabel(path: Array<string>) -> Option<TextLabel> uses reads { findTextLabel(path) }
+pub fn lookupTextButton(path: Array<string>) -> Option<TextButton> uses reads { findTextButton(path) }
+
+// Dump-driven Roblox property reads and writes on sealed client handles.
+pub fn labelOf(node: ClientNode) -> string uses reads { node.Name }
+pub fn classOf(node: ClientNode) -> string uses reads { node.ClassName }
+pub fn readText(label: TextLabel) -> string uses reads { label.Text }
+pub fn writeText(label: TextLabel, text: string) uses writes { label.setText(text) }
+pub fn buttonText(btn: TextButton) -> string uses reads { btn.Text }
+pub fn setButtonText(btn: TextButton, text: string) uses writes { btn.setText(text) }
+pub fn fov(camera: Camera) -> number uses reads { camera.FieldOfView }
+pub fn setFov(camera: Camera, value: number) uses writes { camera.setFieldOfView(value) }
+pub fn healthRatio(h: Humanoid) -> number uses reads {
+    let max = h.MaxHealth
+    if max != 0.0 { h.Health / max } else { 0.0 }
+}
+pub fn boostSpeed(h: Humanoid, speed: number) uses writes { h.setWalkSpeed(speed) }
+pub fn floorIsMetal(h: Humanoid) -> bool uses reads { h.FloorMaterial == Enum.Material.Metal }
+pub fn stylePart(part: BasePart) uses writes {
+    part.setAnchored(true)
+    part.setTransparency(0.25)
+    part.setColor(Engine.rgb(12, 180, 240))
+    part.setMaterial(Enum.Material.Neon)
+}
+pub fn isNeonPart(part: BasePart) -> bool uses reads {
+    part.Anchored && part.Material == Enum.Material.Neon && part.Color == Engine.rgb(12, 180, 240)
+}
+
 pub fn current() -> Option<CameraSubject> uses reads {
     match currentCamera() { Some(camera) => cameraSubject(camera), None => None }
 }
@@ -39,6 +85,18 @@ fn toggle() uses reads,writes in no_yield {
 pub fn button(button: GuiButton) -> Connection uses reads,writes {
     onActivated(button, toggle)
 }
+pub fn hoverEnter(gui: GuiObject) -> Connection uses reads,writes {
+    onMouseEnter(gui, toggle)
+}
+pub fn hoverLeave(gui: GuiObject) -> Connection uses reads,writes {
+    onMouseLeave(gui, toggle)
+}
+pub fn pressDown(button: GuiButton) -> Connection uses reads,writes {
+    onMouseButton1Down(button, toggle)
+}
+pub fn pressUp(button: GuiButton) -> Connection uses reads,writes {
+    onMouseButton1Up(button, toggle)
+}
 pub fn children(parent: ClientNode) -> Connection uses reads,writes {
     onChildrenChanged(parent, toggle)
 }
@@ -47,4 +105,5 @@ fn keyDown(kind: string, key: string, processed: bool) uses reads,writes in no_y
     if kind == "Keyboard" && key == "F" && !processed { toggle() } else { () }
 }
 pub fn input() -> Connection uses reads,writes { onInputBegan(keyDown) }
+pub fn inputEnd() -> Connection uses reads,writes { onInputEnded(keyDown) }
 pub fn stop(c: Connection) uses writes { dispose(c) }

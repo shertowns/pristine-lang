@@ -5,6 +5,8 @@ opaque record HumanoidHandle {}
 opaque record CameraSubjectHandle {}
 opaque record GuiObjectHandle {}
 opaque record GuiButtonHandle {}
+opaque record TextLabelHandle {}
+opaque record TextButtonHandle {}
 pub type ClientNode = ClientNodeHandle;
 pub type Camera = CameraHandle;
 pub type BasePart = BasePartHandle;
@@ -12,6 +14,8 @@ pub type Humanoid = HumanoidHandle;
 pub type CameraSubject = CameraSubjectHandle;
 pub type GuiObject = GuiObjectHandle;
 pub type GuiButton = GuiButtonHandle;
+pub type TextLabel = TextLabelHandle;
+pub type TextButton = TextButtonHandle;
 
 type Changed = fn() uses reads,writes in no_yield;
 type Input = fn(string,string,bool) uses reads,writes in no_yield;
@@ -23,8 +27,10 @@ pub native client fn child(parent: ClientNode, name: string) -> Option<ClientNod
 pub native client fn asPart(node: ClientNode) -> Option<BasePart> uses reads in no_yield;
 pub native client fn asHumanoid(node: ClientNode) -> Option<Humanoid> uses reads in no_yield;
 pub native client fn asGui(node: ClientNode) -> Option<GuiObject> uses reads in no_yield;
-
 pub native client fn asButton(node: ClientNode) -> Option<GuiButton> uses reads in no_yield;
+pub native client fn asTextLabel(node: ClientNode) -> Option<TextLabel> uses reads in no_yield;
+pub native client fn asTextButton(node: ClientNode) -> Option<TextButton> uses reads in no_yield;
+
 pub native client fn currentCamera() -> Option<Camera> uses reads in no_yield;
 pub native client fn localHumanoid() -> Option<Humanoid> uses reads in no_yield;
 pub native client fn cameraSubject(camera: Camera) -> Option<CameraSubject> uses reads in no_yield;
@@ -36,6 +42,70 @@ pub native client fn followCameraSubject(subject: CameraSubject) -> Connection u
 pub native client fn guiVisible(gui: GuiObject) -> bool uses reads in no_yield;
 pub native client fn setGuiVisible(gui: GuiObject, visible: bool) uses writes in no_yield;
 pub native client fn onActivated(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
+pub native client fn onMouseEnter(gui: GuiObject, handler: Changed) -> Connection uses reads,writes in no_yield;
+pub native client fn onMouseLeave(gui: GuiObject, handler: Changed) -> Connection uses reads,writes in no_yield;
+pub native client fn onMouseButton1Down(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
+pub native client fn onMouseButton1Up(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onCameraChanged(handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onChildrenChanged(node: ClientNode, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onInputBegan(handler: Input) -> Connection uses reads,writes in no_yield;
+pub native client fn onInputEnded(handler: Input) -> Connection uses reads,writes in no_yield;
+
+pub fn childPath(parent: ClientNode, path: Array<string>) -> Option<ClientNode> uses reads in no_yield {
+    var current: Option<ClientNode> = Some(parent)
+    for segment in path {
+        current = match current {
+            Some(node) => child(node, segment),
+            None => None
+        }
+        if current == None { break }
+    }
+    current
+}
+
+pub fn findGui(path: Array<string>) -> Option<GuiObject> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asGui(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findButton(path: Array<string>) -> Option<GuiButton> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asButton(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findTextLabel(path: Array<string>) -> Option<TextLabel> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asTextLabel(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findTextButton(path: Array<string>) -> Option<TextButton> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asTextButton(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findPart(path: Array<string>) -> Option<BasePart> uses reads in no_yield {
+    match childPath(workspaceRoot(), path) {
+        Some(node) => asPart(node),
+        None => None
+    }
+}

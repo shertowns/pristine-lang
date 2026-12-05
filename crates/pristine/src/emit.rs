@@ -1118,6 +1118,39 @@ impl Emitter<'_> {
             }
             ExprKind::Construct(..) => unreachable!(),
             ExprKind::Field(base, n) => format!("({}).f_{}", self.expr(base), n.text),
+            ExprKind::ClientPropertyRead(base, id, scope, prop) => {
+                let spec = bindings::properties::get(*prop);
+                let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
+                let spatial = if spec.ty.needs_spatial() {
+                    "engine.spatial"
+                } else {
+                    "nil"
+                };
+                format!(
+                    "client_api.readProp(client_api.raw({}, {id}, nominal_types), {:?}, {:?}, {:?}, {is_enum}, {spatial})",
+                    self.expr(base),
+                    scope,
+                    spec.name,
+                    spec.ty.runtime_tag()
+                )
+            }
+            ExprKind::ClientPropertyWrite(base, id, scope, prop, value) => {
+                let spec = bindings::properties::get(*prop);
+                let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
+                let spatial = if spec.ty.needs_spatial() {
+                    "engine.spatial"
+                } else {
+                    "nil"
+                };
+                format!(
+                    "client_api.writeProp(client_api.raw({}, {id}, nominal_types), {:?}, {:?}, {:?}, {is_enum}, {}, {spatial})",
+                    self.expr(base),
+                    scope,
+                    spec.name,
+                    spec.ty.runtime_tag(),
+                    self.expr(value)
+                )
+            }
             ExprKind::Match(value, arms) => {
                 let mut out = format!(
                     "(function(): {}\nlocal subject = {}\n",

@@ -1477,6 +1477,13 @@ impl Module {
                 };
                 v.fields.iter().find(|f| f.0 == n.text).unwrap().1.clone()
             }
+            ExprKind::ClientPropertyRead(..) | ExprKind::ClientPropertyWrite(..) => {
+                return Err(Exit::Diagnostic(error(
+                    "E0301",
+                    e.span,
+                    "Roblox client properties require the Luau client runtime",
+                )));
+            }
             ExprKind::Match(value, arms) => {
                 let Value::Aggregate(v) = self.eval(value, env).await? else {
                     unreachable!()

@@ -265,6 +265,8 @@ enum ExprKind {
         Option<Box<Expr>>,
     ),
     Field(Box<Expr>, Name),
+    ClientPropertyRead(Box<Expr>, usize, &'static str, bindings::properties::PropertyId),
+    ClientPropertyWrite(Box<Expr>, usize, &'static str, bindings::properties::PropertyId, Box<Expr>),
     Match(Box<Expr>, Vec<Arm>),
     Int(i64),
     Number(f64),

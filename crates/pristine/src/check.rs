@@ -296,7 +296,18 @@ impl Checker {
         realm::check_init(f)?;
         if f.native_client {
             self.acquires = f.result == Type::Owner(OwnerKind::Connection);
-            return native::client::check(f, &self.applied, &self.declarations, self.first_local_declaration);
+            let bound = native::client::check(
+                f,
+                &self.applied,
+                &self.declarations,
+                self.first_local_declaration,
+            )?;
+            for (id, class) in bound {
+                if let Some(decl) = self.declarations.get_mut(&id) {
+                    decl.client_class = Some(class);
+                }
+            }
+            return Ok(());
         }
         if f.native {
             return native::check_signature(f, &self.applied, &self.declarations, || {
@@ -458,6 +469,13 @@ impl Checker {
         let Type::Nominal(id) = t else {
             return Err(error("E0201", base, "expected record"));
         };
+        if let Some(class) = self.declarations.get(&id).and_then(|d| d.client_class) {
+            return Err(error(
+                "E0231",
+                name.span,
+                format!("use set{}(...) to write Roblox property {class}.{}", name.text, name.text),
+            ));
+        }
         let accessible = self.declarations.get(&id)
             .filter(|d| id >= self.first_local_declaration || d.wire_fields || self.constant_records.contains(&id));
         let Some(Shape::Record(fs)) = accessible.map(|d| &d.shape) else {
@@ -1059,9 +1077,20 @@ impl Checker {
                 let variants = self.variants(self.anchor(value, locals)?, value.span)?;
                 self.arm_anchor(arms, &variants, locals)
             }
-            ExprKind::Field(base, n) => self
-                .field_type(self.anchor(base, locals)?, n, base.span)
-                .ok(),
+            ExprKind::Field(base, n) => {
+                let base_ty = self.anchor(base, locals)?;
+                if let Type::Nominal(id) = base_ty {
+                    if let Some(class) = self.declarations.get(&id).and_then(|d| d.client_class) {
+                        return bindings::properties::lookup(class, &n.text)
+                            .map(|spec| spec.ty.to_type());
+                    }
+                }
+                self.field_type(base_ty, n, base.span).ok()
+            }
+            ExprKind::ClientPropertyRead(_, _, _, prop) => {
+                Some(bindings::properties::get(*prop).ty.to_type())
+            }
+            ExprKind::ClientPropertyWrite(..) => Some(Type::Unit),
             ExprKind::Scene(scene) => Some(scene.result),
             ExprKind::RobloxEnum(kind, _) => Some(Type::Spatial(*kind)),
             ExprKind::Asset(kind, ..) => Some(Type::Asset(*kind)),
@@ -1327,6 +1356,7 @@ impl Checker {
             e.ty = Some(Type::Unit);
             return Ok(Type::Unit);
         }
+        let mut rewrite = None;
         let mut ty = match &mut e.kind {
             ExprKind::ConstructionBound(b, _, arg) => {
                 let actual = self.expr(arg, locals, Some(Type::Number))?;
@@ -1394,9 +1424,72 @@ impl Checker {
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {
                 let ty = self.expr(base, locals, None)?;
-                if let Type::Ui(kind) = ty { self.ui_method(kind, method, args, locals)? }
-                else if let Some(result) = self.shared_method(ty, method, args, locals)? { result }
-                else { self.indirect_typed(base, ty, Some(method), args, locals)? }
+                if let Type::Ui(kind) = ty {
+                    self.ui_method(kind, method, args, locals)?
+                } else if let Some(result) = self.shared_method(ty, method, args, locals)? {
+                    result
+                } else if let Type::Nominal(id) = ty {
+                    if let Some(class) = self.declarations.get(&id).and_then(|d| d.client_class) {
+                        let Some(prop_name) =
+                            method.text.strip_prefix("set").filter(|s| !s.is_empty())
+                        else {
+                            return Err(error(
+                                "E0205",
+                                method.span,
+                                format!("unknown method '{}' on Roblox {} handle", method.text, class),
+                            ));
+                        };
+                        let spec = bindings::properties::lookup(class, prop_name).ok_or_else(|| {
+                            error(
+                                "E0204",
+                                method.span,
+                                format!("unknown Roblox property '{}' on {}", prop_name, class),
+                            )
+                        })?;
+                        if !spec.writable {
+                            return Err(error(
+                                "E0231",
+                                method.span,
+                                format!("Roblox property '{}.{}' is read-only", class, prop_name),
+                            ));
+                        }
+                        let value_ty = spec.ty.to_type();
+                        self.arguments(args, &[value_ty], locals, method.span)?;
+                        self.charge(
+                            &EffectContract {
+                                invocation: Effects::from([Effect::Writes]),
+                                authority: Effects::from([Effect::Writes]),
+                                context: Context::NoYield,
+                            },
+                            locals,
+                            method.span,
+                        )?;
+                        if spec.ty.needs_spatial() {
+                            self.uses_roblox_enum = true;
+                        }
+                        let receiver = std::mem::replace(
+                            base,
+                            Box::new(Expr {
+                                kind: ExprKind::Unit,
+                                span: base.span,
+                                ty: None,
+                            }),
+                        );
+                        let value = Box::new(args.pop().unwrap());
+                        rewrite = Some(ExprKind::ClientPropertyWrite(
+                            receiver,
+                            id,
+                            native::client::scope_for_class(class),
+                            spec.id,
+                            value,
+                        ));
+                        Type::Unit
+                    } else {
+                        self.indirect_typed(base, ty, Some(method), args, locals)?
+                    }
+                } else {
+                    self.indirect_typed(base, ty, Some(method), args, locals)?
+                }
             }
             ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
             ExprKind::Implement(ty, base) => {
@@ -1646,8 +1739,50 @@ impl Checker {
             }
             ExprKind::Field(base, n) => {
                 let t = self.expr(base, locals, None)?;
-                self.field_type(t, n, base.span)?
+                if let Type::Nominal(id) = t {
+                    if let Some(class) = self.declarations.get(&id).and_then(|d| d.client_class) {
+                        let spec = bindings::properties::lookup(class, &n.text).ok_or_else(|| {
+                            error(
+                                "E0204",
+                                n.span,
+                                format!("unknown Roblox property '{}' on {}", n.text, class),
+                            )
+                        })?;
+                        self.charge(
+                            &EffectContract {
+                                invocation: Effects::from([Effect::Reads]),
+                                authority: Effects::from([Effect::Reads]),
+                                context: Context::NoYield,
+                            },
+                            locals,
+                            n.span,
+                        )?;
+                        if spec.ty.needs_spatial() {
+                            self.uses_roblox_enum = true;
+                        }
+                        let receiver = std::mem::replace(
+                            base,
+                            Box::new(Expr {
+                                kind: ExprKind::Unit,
+                                span: base.span,
+                                ty: None,
+                            }),
+                        );
+                        rewrite = Some(ExprKind::ClientPropertyRead(
+                            receiver,
+                            id,
+                            native::client::scope_for_class(class),
+                            spec.id,
+                        ));
+                        spec.ty.to_type()
+                    } else {
+                        self.field_type(t, n, base.span)?
+                    }
+                } else {
+                    self.field_type(t, n, base.span)?
+                }
             }
+            ExprKind::ClientPropertyRead(..) | ExprKind::ClientPropertyWrite(..) => unreachable!(),
             ExprKind::Match(value, arms) => {
                 let t = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut value.kind {
                     let t = match value.ty { Some(t) => t, None => self.submission(owner, body, arms, locals, &[], moved)? };
@@ -1816,6 +1951,9 @@ impl Checker {
                 yes
             }
         };
+        if let Some(kind) = rewrite {
+            e.kind = kind;
+        }
         if resource::is_affine(ty, &self.applied, &self.declarations) {
             let transfers_connection = accept_connection
                 && ty == Type::Owner(OwnerKind::Connection)
@@ -2015,6 +2153,22 @@ pub(super) fn module(
             return Err(error("E0202", f.name.span, "duplicate function"));
         }
     }
+    for f in &m.functions {
+        if f.native_client {
+            if let Ok(bound) = native::client::check(
+                f,
+                &c.applied,
+                &c.declarations,
+                c.first_local_declaration,
+            ) {
+                for (id, class) in bound {
+                    if let Some(decl) = c.declarations.get_mut(&id) {
+                        decl.client_class = Some(class);
+                    }
+                }
+            }
+        }
+    }
     // Resolve a signature before using its latent authority, including when a
     // forward-declared function is merely copied. References affect ordering
     // and cycle detection. Only invocations and registration charge authority.
@@ -2146,6 +2300,13 @@ pub(super) fn module(
     }
     for f in &mut m.functions {
         f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);
+    }
+    for d in &mut m.declarations {
+        if let Type::Nominal(id) = d.id {
+            if let Some(checked) = c.declarations.get(&id) {
+                d.client_class = checked.client_class;
+            }
+        }
     }
     m.has_engine |= c.uses_roblox_enum;
     m.has_spatial |= c.uses_roblox_enum;

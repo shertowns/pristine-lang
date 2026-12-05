@@ -25,13 +25,13 @@ end
 local function exercise(linked)
     local instances = {}
     local function instance(class, name, parent)
-        local obj = {Name=name, Parent=parent, children={}}
+        local obj = {ClassName=class, Name=name, Parent=parent, children={}}
         instances[obj] = true
         if parent then table.insert(parent.children, obj) end
         function obj:IsA(wanted)
             return wanted == class or (class == "Part" and wanted == "BasePart")
                 or (class == "TextButton" and (wanted == "GuiButton" or wanted == "GuiObject"))
-                or (class == "Frame" and wanted == "GuiObject")
+                or ((class == "Frame" or class == "TextLabel") and wanted == "GuiObject")
         end
         function obj:IsDescendantOf(root)
             local p = self.Parent
@@ -45,7 +45,7 @@ local function exercise(linked)
         return obj
     end
     local world = instance("Workspace", "Workspace")
-    local changed, input = signal(), signal()
+    local changed, input, inputEnded = signal(), signal(), signal()
     function world:GetPropertyChangedSignal(name)
         assert(name == "CurrentCamera")
         return changed
@@ -54,28 +54,40 @@ local function exercise(linked)
     local player = instance("Player", "LocalPlayer")
     local playerGui = instance("PlayerGui", "PlayerGui", player)
     local panel = instance("Frame", "Panel", playerGui)
+    panel.MouseEnter, panel.MouseLeave = signal(), signal()
+    local title = instance("TextLabel", "Title", panel)
+    title.Text = "HUD"
     local button = instance("TextButton", "Button", panel)
+    button.Text = "Toggle"
     button.Activated = signal()
+    button.MouseEnter, button.MouseLeave = signal(), signal()
+    button.MouseButton1Down, button.MouseButton1Up = signal(), signal()
     panel.Visible = false
     player.Character = instance("Model", "Avatar", world)
     local humanoid = instance("Humanoid", "Humanoid", player.Character)
+    humanoid.Health, humanoid.MaxHealth, humanoid.WalkSpeed = 75, 100, 16
+    humanoid.FloorMaterial = roblox.Enum.Material.Metal
     local target = instance("Part", "Target", world)
+    target.Anchored, target.Transparency = false, 0
+    target.Color, target.Material = roblox.Color3.fromRGB(0, 0, 0), roblox.Enum.Material.Plastic
     local previous = instance("Part", "Previous", world)
     local first = instance("Camera", "First", world)
     local second = instance("Camera", "Second", world)
-    first.CameraType, first.CameraSubject = "Track", humanoid
-    second.CameraType, second.CameraSubject = "Scriptable", previous
+    first.CameraType, first.CameraSubject, first.FieldOfView = "Track", humanoid, 70
+    second.CameraType, second.CameraSubject, second.FieldOfView = "Scriptable", previous, 85
     world.CurrentCamera = first
 
     local tree = roblox.deserializePlace(fs.readFile("client.rbxlx"))
     local services = {
         Workspace=world, RunService={IsClient=function() return true end},
-        Players={LocalPlayer=player}, UserInputService={InputBegan=input},
+        Players={LocalPlayer=player}, UserInputService={InputBegan=input, InputEnded=inputEnded},
         ReplicatedFirst={WaitForChild=function(_, name) return tree.ReplicatedFirst[name] end},
     }
     local env = {
         game={GetService=function(_, name) return assert(services[name], name) end},
-        task=task, warn=error, Enum={CameraType={Custom="Custom"}},
+        task=task, warn=error,
+        Enum=roblox.Enum, Color3=roblox.Color3, Vector2=roblox.Vector2, Vector3=roblox.Vector3,
+        CFrame=roblox.CFrame, UDim=roblox.UDim, UDim2=roblox.UDim2, Font=roblox.Font,
         typeof=function(v) return if instances[v] then "Instance" else typeof(v) end,
     }
     local function loadModule(source, name)
@@ -100,6 +112,39 @@ local function exercise(linked)
     local wrap = api["$clientHandle"]
     local part = assert(wrap("BasePart", target))
     assert(part ~= target and api.lookup("Target") == part)
+    assert(api.lookupPath({"Target"}) == part and api.lookupPath({}) == nil)
+    local nodeHandle = assert(wrap("ClientNode", target))
+    assert(api.labelOf(nodeHandle) == "Target" and api.classOf(nodeHandle) == "Part")
+    assert(api.lookupGui({"Panel", "Title"}) == assert(wrap("GuiObject", title)))
+    assert(api.lookupButton({"Panel", "Button"}) == assert(wrap("GuiButton", button)))
+    assert(api.lookupButton({"Panel", "Title"}) == nil)
+    local labelHandle = assert(api.lookupLabel({"Panel", "Title"}))
+    assert(api.readText(labelHandle) == "HUD")
+    api.writeText(labelHandle, "Ready")
+    assert(title.Text == "Ready" and api.readText(labelHandle) == "Ready")
+    local textBtnHandle = assert(api.lookupTextButton({"Panel", "Button"}))
+    assert(api.buttonText(textBtnHandle) == "Toggle")
+    api.setButtonText(textBtnHandle, "Pressed")
+    assert(button.Text == "Pressed")
+
+    local camHandle = assert(wrap("Camera", first))
+    assert(api.fov(camHandle) == 70)
+    api.setFov(camHandle, 95)
+    assert(api.fov(camHandle) == 95 and first.FieldOfView == 95)
+
+    local humHandle = assert(wrap("Humanoid", humanoid))
+    assert(api.healthRatio(humHandle) == 0.75)
+    api.boostSpeed(humHandle, 24)
+    assert(humanoid.WalkSpeed == 24)
+    assert(api.floorIsMetal(humHandle) == true)
+
+    assert(api.isNeonPart(part) == false)
+    api.stylePart(part)
+    assert(target.Anchored == true and target.Transparency == 0.25)
+    assert(target.Color == roblox.Color3.fromRGB(12, 180, 240))
+    assert(target.Material == roblox.Enum.Material.Neon)
+    assert(api.isNeonPart(part) == true)
+
     assert(not api.lookup("First") and not api.lookup("Missing"))
     instance("Part", "Target", world)
     assert(not api.lookup("Target"), "ambiguous name must not select a child")
@@ -107,11 +152,11 @@ local function exercise(linked)
     assert(not wrap("GuiButton", instance("TextButton", "Foreign")) and not pcall(api.follow, target))
     assert(api.current() == wrap("CameraSubject", humanoid))
     local follow = api.follow(part)
-    assert(first.CameraType == "Custom" and first.CameraSubject == target)
+    assert(first.CameraType == roblox.Enum.CameraType.Custom and first.CameraSubject == target)
     world.CurrentCamera = second
     changed:fire()
     assert(first.CameraType == "Track" and first.CameraSubject == humanoid)
-    assert(second.CameraType == "Custom" and second.CameraSubject == target)
+    assert(second.CameraType == roblox.Enum.CameraType.Custom and second.CameraSubject == target)
     api.stop(follow)
     assert(second.CameraType == "Scriptable" and second.CameraSubject == previous)
     assert(changed.connected == 1 and changed.disconnected == 1)
@@ -149,11 +194,20 @@ local function exercise(linked)
     assert(changed.connected == 3 and changed.disconnected == 3)
 
     local activation = api.button(assert(wrap("GuiButton", button)))
+    local enter = api.hoverEnter(assert(wrap("GuiObject", panel)))
+    local leave = api.hoverLeave(assert(wrap("GuiObject", panel)))
+    local down = api.pressDown(assert(wrap("GuiButton", button)))
+    local up = api.pressUp(assert(wrap("GuiButton", button)))
     local hierarchy = api.children(assert(wrap("ClientNode", world)))
     local camera = api.camera()
     local keyboard = api.input()
+    local keyboardUp = api.inputEnd()
     local key = {UserInputType={Name="Keyboard"}, KeyCode={Name="F"}}
-    for _, s in {button.Activated, world.ChildAdded, world.ChildRemoved, changed} do
+    for _, s in {
+        button.Activated, panel.MouseEnter, panel.MouseLeave,
+        button.MouseButton1Down, button.MouseButton1Up,
+        world.ChildAdded, world.ChildRemoved, changed,
+    } do
         assert(not panel.Visible)
         s:fire()
         assert(panel.Visible)
@@ -167,11 +221,24 @@ local function exercise(linked)
     assert(not panel.Visible)
     input:fire(key, false)
     assert(panel.Visible)
+    inputEnded:fire(key, false)
+    assert(not panel.Visible)
+    input:fire(key, false)
+    assert(panel.Visible)
+    api.stop(keyboardUp)
     api.stop(keyboard)
     api.stop(camera)
     api.stop(hierarchy)
+    api.stop(up)
+    api.stop(down)
+    api.stop(leave)
+    api.stop(enter)
     api.stop(activation)
-    for _, s in {button.Activated, world.ChildAdded, world.ChildRemoved, changed, input} do
+    for _, s in {
+        button.Activated, panel.MouseEnter, panel.MouseLeave,
+        button.MouseButton1Down, button.MouseButton1Up,
+        world.ChildAdded, world.ChildRemoved, changed, input, inputEnded,
+    } do
         assert(s.connected == (if s == changed then 4 else 1))
         assert(s.disconnected == s.connected and next(s.connections) == nil)
         s:fire(key, false)

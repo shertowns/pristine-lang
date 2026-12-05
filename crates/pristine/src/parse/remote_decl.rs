@@ -99,6 +99,7 @@ impl Parser<'_> {
                 shape: Shape::Record(fields),
                 opaque: false,
                 wire_fields: true,
+                client_class: None,
                 resource: false,
             },
         ))

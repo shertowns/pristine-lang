@@ -7,6 +7,7 @@ fn shape(ty: Type, types: &[Applied], decls: &HashMap<usize, Declaration>) -> Op
     let name = match ty {
         Type::String => "string",
         Type::Bool => "bool",
+        Type::Number => "number",
         Type::Unit => "()",
         Type::Owner(OwnerKind::Connection) => "Connection",
         Type::Nominal(id) if decls[&id].opaque => &decls[&id].name.text,
@@ -40,6 +41,30 @@ fn contract(effects: &[Effect]) -> EffectContract {
         context: Context::NoYield,
     }
 }
+pub(crate) fn handle_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ClientNodeHandle" => "Instance",
+        "CameraHandle" => "Camera",
+        "BasePartHandle" => "BasePart",
+        "HumanoidHandle" => "Humanoid",
+        "GuiObjectHandle" => "GuiObject",
+        "GuiButtonHandle" => "GuiButton",
+        "TextLabelHandle" => "TextLabel",
+        "TextButtonHandle" => "TextButton",
+        _ => return None,
+    })
+}
+
+pub(crate) fn scope_for_class(class: &str) -> &'static str {
+    match class {
+        "Instance" => "node",
+        "Camera" => "camera",
+        "BasePart" | "Humanoid" => "workspace",
+        "GuiObject" | "GuiButton" | "TextLabel" | "TextButton" => "gui",
+        _ => "node",
+    }
+}
+
 fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
     use Effect::*;
     Some(match name {
@@ -50,6 +75,8 @@ fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
         "asHumanoid" => ("ClientNodeHandle->HumanoidHandle?", &[Reads]),
         "asGui" => ("ClientNodeHandle->GuiObjectHandle?", &[Reads]),
         "asButton" => ("ClientNodeHandle->GuiButtonHandle?", &[Reads]),
+        "asTextLabel" => ("ClientNodeHandle->TextLabelHandle?", &[Reads]),
+        "asTextButton" => ("ClientNodeHandle->TextButtonHandle?", &[Reads]),
         "currentCamera" => ("->CameraHandle?", &[Reads]),
         "localHumanoid" => ("->HumanoidHandle?", &[Reads]),
         "cameraSubject" => ("CameraHandle->CameraSubjectHandle?", &[Reads]),
@@ -60,9 +87,14 @@ fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
         "guiVisible" => ("GuiObjectHandle->bool", &[Reads]),
         "setGuiVisible" => ("GuiObjectHandle,bool->()", &[Writes]),
         "onActivated" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
+        "onMouseEnter" => ("GuiObjectHandle,fn()->Connection", &[Reads, Writes]),
+        "onMouseLeave" => ("GuiObjectHandle,fn()->Connection", &[Reads, Writes]),
+        "onMouseButton1Down" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
+        "onMouseButton1Up" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
         "onCameraChanged" => ("fn()->Connection", &[Reads, Writes]),
         "onChildrenChanged" => ("ClientNodeHandle,fn()->Connection", &[Reads, Writes]),
         "onInputBegan" => ("fn(string,string,bool)->Connection", &[Reads, Writes]),
+        "onInputEnded" => ("fn(string,string,bool)->Connection", &[Reads, Writes]),
         _ => return None,
     })
 }
@@ -71,7 +103,7 @@ pub(crate) fn check(
     types: &[Applied],
     decls: &HashMap<usize, Declaration>,
     first_local: usize,
-) -> Result<()> {
+) -> Result<Vec<(usize, &'static str)>> {
     let bad = || {
         error(
             "E0240",
@@ -86,14 +118,20 @@ pub(crate) fn check(
     if f.params.iter().any(|(name, _)| !names.insert(&name.text)) {
         return Err(bad());
     }
+    let mut bound = Vec::new();
     for ty in f.params.iter().map(|p| p.1).chain([f.result]) {
         let handle = if let Some(Applied::Option(inner)) = Applied::of(ty, types) {
             inner
         } else {
             ty
         };
-        if matches!(handle, Type::Nominal(id) if id < first_local) {
-            return Err(bad());
+        if let Type::Nominal(id) = handle {
+            if id < first_local {
+                return Err(bad());
+            }
+            if let Some(class) = handle_class(&decls[&id].name.text) {
+                bound.push((id, class));
+            }
         }
     }
     let (expected, effects) = signature(&f.name.text).ok_or_else(bad)?;
@@ -107,7 +145,7 @@ pub(crate) fn check(
     if format!("{}->{result}", args.join(",")) != expected || f.effects != contract(effects) {
         return Err(bad());
     }
-    Ok(())
+    Ok(bound)
 }
 pub(super) fn body(f: &Function, types: &[Applied]) -> String {
     let name = f

@@ -14,6 +14,7 @@ pub(super) struct Declaration {
     pub resource: bool,
     pub opaque: bool,
     pub wire_fields: bool,
+    pub client_class: Option<&'static str>,
 }
 #[derive(Debug, Clone)]
 pub(super) struct Arm {
