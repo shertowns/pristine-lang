@@ -95,7 +95,12 @@ pub(super) fn emit_type(
         }
         _ => {
             let guard = emitter.guard(ty, "raw");
-            writeln!(body, "    return if {guard} then raw else nil").unwrap();
+            let value = if matches!(ty, Type::Int | Type::I32 | Type::U32) {
+                "(if raw == 0 then 0 else raw)"
+            } else {
+                "raw"
+            };
+            writeln!(body, "    return if {guard} then {value} else nil").unwrap();
         }
     }
     writeln!(

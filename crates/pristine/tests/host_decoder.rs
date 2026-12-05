@@ -157,3 +157,50 @@ fn decoder_limit_rejects_invalid_constants_and_runtime_values() {
         assert_eq!(&source[err.span.start..err.span.end], rejected, "{source}");
     }
 }
+
+#[test]
+fn decoder_normalizes_negative_zero_for_integers_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = dir.path();
+    fs::write(
+        path.join("zeros.pr"),
+        r#"
+        record Zeros { i: int, s: i32, u: u32, f: number, list: Array<int> }
+        pub decoder decodeZeros: Zeros;
+        pub fn intDivText(z: Zeros) -> string { number_text[z.i / 1] ?? "err" }
+        pub fn floatText(z: Zeros) -> string { number_text[z.f] ?? "err" }
+    "#,
+    )
+    .unwrap();
+    let emitted = emitted(&path.join("zeros.pr"));
+    let code = String::from_utf8(emitted).unwrap();
+    luau_analyze::check("decoder-zeros", &code);
+    fs::write(path.join("zeros.luau"), code).unwrap();
+    fs::write(
+        path.join("driver.luau"),
+        r#"
+        local api = require("./zeros")
+        local z = assert(api.decodeZeros({ i = -0.0, s = -0.0, u = -0.0, f = -0.0, list = { -0.0 } }))
+        assert(1 / z.f_i == math.huge)
+        assert(1 / z.f_s == math.huge)
+        assert(1 / z.f_u == math.huge)
+        assert(1 / z.f_list[1] == math.huge)
+        assert(1 / z.f_f == -math.huge)
+        assert(api.intDivText(z) == "0.0000000000000000e0")
+        assert(api.floatText(z) == "-0.0000000000000000e0")
+    "#,
+    )
+    .unwrap();
+    let run = Command::new(root.join("tools/.bin/lune"))
+        .args(["run", "driver.luau"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
