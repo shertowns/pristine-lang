@@ -11,24 +11,67 @@ local ui_host = (function()
     return {
         stats = stats, live = live,
         setReady = function(value: boolean) ready = value end,
-        screen = function(): any return if ready then create("screen", nil) else nil end,
-        create = create,
-        update = function(raw: any, label: string, order: number, padding: number)
-            raw.text = label
-            raw.order = order
-            raw.padding = padding
+        screen = function(cfg: any): any
+            if not ready then return nil end
+            local s = create("screen", nil)
+            if cfg then
+                s.name = cfg.name
+                s.displayOrder = cfg.displayOrder
+                s.resetOnSpawn = cfg.resetOnSpawn
+            end
+            return s
         end,
-        connect = function(raw: any, invoke: () -> ()): () -> ()
+        updateScreen = function(screen: any, cfg: any)
+            screen.name = cfg.name
+            screen.displayOrder = cfg.displayOrder
+            screen.resetOnSpawn = cfg.resetOnSpawn
+        end,
+        create = create,
+        update = function(raw: any, spec: any, order: number)
+            raw.name = if spec.name ~= nil then spec.name else spec.kind
+            raw.text = spec.text
+            raw.order = order
+            raw.padding = spec.padding.top
+            raw.paddingEdges = spec.padding
+            raw.gap = spec.gap
+            raw.size = spec.size
+            raw.spacerSize = spec.spacerSize
+            raw.position = spec.position
+            raw.anchor = spec.anchor
+            raw.visible = spec.visible
+            raw.zIndex = spec.zIndex
+            raw.clips = spec.clips
+            raw.background = spec.background
+            raw.corner = spec.corner
+            if spec.stroke then
+                if not raw.stroke then raw.stroke = {} end
+                raw.stroke.name = if spec.strokeName ~= nil then spec.strokeName else "UIStroke"
+                raw.stroke.color = spec.stroke.color
+                raw.stroke.thickness = spec.stroke.thickness
+                raw.stroke.transparency = spec.stroke.transparency
+                raw.stroke.mode = spec.stroke.mode
+                raw.stroke.position = spec.stroke.position
+            else
+                raw.stroke = nil
+            end
+            raw.textColor = spec.textColor
+            raw.textSize = spec.textSize
+            raw.font = spec.font
+            raw.textAlign = spec.textAlign
+            raw.textWrapped = spec.textWrapped
+            raw.textTransparency = spec.textTransparency
+        end,
+        connect = function(raw: any, event: string, invoke: (...any) -> ()): () -> ()
             stats.connected += 1
-            raw.input = invoke
+            raw[event] = invoke
             return function()
-                assert(raw.input)
-                raw.input = nil
+                assert(raw[event])
+                raw[event] = nil
                 stats.disconnected += 1
             end
         end,
         destroy = function(raw: any)
-            assert(live[raw.id] and not raw.input)
+            assert(live[raw.id] and not raw.input and not raw.click and not raw.hover and not raw.press)
             live[raw.id] = nil
             stats.destroyed += 1
         end,

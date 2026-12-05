@@ -1,0 +1,8 @@
+[crate]
+name = "native_hud"
+version = "0.1.0"
+realm = "client"
+capabilities = ["reads", "writes", "yields"]
+
+[dependencies]
+ui = { path = "../../std/ui" }

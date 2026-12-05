@@ -46,6 +46,7 @@ impl<'a> Part<'a> {
             code.push_str(include_str!("nominal_state.luau"));
             code.push_str(include_str!("maps_state.luau"));
             code.push_str(include_str!("atom_state.luau"));
+            code.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             code.push_str(&crate::tasks::embedded_host(crate::tasks::Platform::Roblox));
             code.push_str("local realm_runtime = (function()\n");
             code.push_str(include_str!("realm.luau"));
@@ -69,7 +70,7 @@ impl<'a> Part<'a> {
             };
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, {register_abort})").unwrap();
             if bound_startup { code.push_str("return realm_runtime.startBound(function(): any\n"); }
-            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values}\n");
+            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers}\n");
             if self.realm == Realm::Server {
                 if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }
                 code.push_str("state.playersService = function() return game:GetService('Players') end\n");

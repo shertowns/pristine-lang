@@ -11,12 +11,15 @@ pub(crate) struct Handlers {
     entries: BTreeMap<usize, (engine::Operation, Handler)>,
 }
 
+#[cfg(test)]
+type HostCallback = std::rc::Rc<dyn Fn(&Module, &[Value]) -> Eval<()>>;
+
 #[derive(Clone)]
 pub(super) enum Handler {
     Function(Value),
     #[cfg(test)]
-    Host(std::rc::Rc<dyn Fn(&Module, &[Value]) -> Eval<()>>),
-    Inline(Name, Block, Env),
+    Host(HostCallback),
+    Inline(Option<Name>, Block, Box<Env>),
 }
 
 impl Handlers {
@@ -34,7 +37,7 @@ impl Module {
             captures.incoming.clear();
             captures.scopes.clear();
             captures.drained.clear();
-            Handler::Inline(param.clone(), body.clone(), captures)
+            Handler::Inline(param.clone(), body.clone(), Box::new(captures))
         } else {
             Handler::Function(self.eval(arg, env).await?)
         })
@@ -204,8 +207,10 @@ impl Module {
             Handler::Function(f) => self.call_value(f, values, caller).await,
             Handler::Inline(param, body, mut env) => {
                 env.task = caller.task.clone();
-                env.insert(param.text, values[0].clone());
-                Ok(self.eval_block(&body, env).await?.unwrap_or(Value::Unit))
+                if let Some(param) = param {
+                    env.insert(param.text, values[0].clone());
+                }
+                Ok(self.eval_block(&body, *env).await?.unwrap_or(Value::Unit))
             }
         }
     }

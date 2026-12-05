@@ -29,6 +29,12 @@ function shared.get(handle: any): any
 end
 function shared.set(handle: any, value: any): true
     atom_values[handle] = immutable_snapshot(value)
+    local watchers = if atom_watchers then atom_watchers[handle] else nil
+    if watchers then
+        local snapshot: {() -> ()} = {}
+        for _, notify in watchers do table.insert(snapshot, notify) end
+        for _, notify in snapshot do notify() end
+    end
     return true
 end
 function shared.inout_transform(transform: (any) -> any): (any) -> any

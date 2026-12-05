@@ -1,0 +1,251 @@
+use ui::box;
+use ui::builder;
+use ui::button;
+use ui::center;
+use ui::column;
+use ui::fill;
+use ui::font;
+use ui::px;
+use ui::radius;
+use ui::rgb;
+use ui::rim;
+use ui::row;
+use ui::scroll;
+use ui::spacer;
+use ui::text;
+use ui::udim2;
+
+record Quest { id: int, title: string, progress: string, done: bool }
+record HudState {
+    open: bool,
+    close_hovered: bool,
+    close_pressed: bool,
+    selected_id: int,
+    quests: Array<Quest>,
+}
+
+fn with_open(cur: HudState, open: bool) -> HudState {
+    HudState {
+        open,
+        close_hovered: if open { cur.close_hovered } else { false },
+        close_pressed: if open { cur.close_pressed } else { false },
+        selected_id: cur.selected_id,
+        quests: cur.quests,
+    }
+}
+
+fn with_close_hover(cur: HudState, close_hovered: bool) -> HudState {
+    HudState {
+        open: cur.open,
+        close_hovered,
+        close_pressed: cur.close_pressed,
+        selected_id: cur.selected_id,
+        quests: cur.quests,
+    }
+}
+
+fn with_close_press(cur: HudState, close_pressed: bool) -> HudState {
+    HudState {
+        open: cur.open,
+        close_hovered: cur.close_hovered,
+        close_pressed,
+        selected_id: cur.selected_id,
+        quests: cur.quests,
+    }
+}
+
+fn with_selected(cur: HudState, selected_id: int) -> HudState {
+    HudState {
+        open: cur.open,
+        close_hovered: cur.close_hovered,
+        close_pressed: cur.close_pressed,
+        selected_id,
+        quests: cur.quests,
+    }
+}
+
+fn default_state() -> HudState {
+    HudState {
+        open: true,
+        close_hovered: false,
+        close_pressed: false,
+        selected_id: 1,
+        quests: [
+            Quest { id: 1, title: "Find the Compass", progress: "1/1", done: true },
+            Quest { id: 2, title: "Dive to the Reef", progress: "2/5", done: false },
+            Quest { id: 3, title: "Open the Sunken Chest", progress: "0/1", done: false },
+        ],
+    }
+}
+
+fn quest_row(state: atom<HudState>, quest: Quest, selected_id: int) -> UiView in no_yield authority(reads, writes) {
+    let active = quest.id == selected_id
+    let bg = if active { rgb(52, 74, 118) } else { rgb(34, 40, 54) }
+    let title_color = if quest.done { rgb(160, 232, 184) } else { rgb(240, 244, 252) }
+    let badge_color = if active { rgb(255, 224, 128) } else { rgb(166, 178, 198) }
+    let id = quest.id
+    let base = row()
+        .name("QuestRow")
+        .size(udim2(1.0, 0, 0.0, 42))
+        .padding_xy(10, 6)
+        .gap(8)
+        .background(bg, 0.05)
+        .corner(radius(8))
+        .child(
+            text(quest.title)
+                .name("QuestTitle")
+                .text_color(title_color)
+                .text_size(15)
+                .text_align(Enum.TextXAlignment.Left)
+                .text_wrapped(true)
+        )
+        .child(spacer(8, 1))
+        .child(
+            text(quest.progress)
+                .name("QuestProgress")
+                .text_color(badge_color)
+                .text_size(14)
+                .text_align(Enum.TextXAlignment.Right)
+                .text_transparency(if quest.done { 0.25 } else { 0.0 })
+        )
+        .on_click(|| { state.update(|cur| with_selected(cur, id)) })
+    if active {
+        rim(base, "ActiveRim", rgb(140, 196, 255), 1.5, 0.15)
+    } else {
+        base
+    }
+}
+
+fn close_button(state: atom<HudState>, hovered: bool, pressed: bool) -> UiView in no_yield authority(reads, writes) {
+    let thickness = if pressed { 1.5 } else { 2.0 }
+    let rim_transparency = if pressed { 0.52 } else { if hovered { 0.0 } else { 0.35 } }
+    let bg_transparency = if pressed { 0.0 } else { if hovered { 0.05 } else { 0.15 } }
+    rim(
+        button("X")
+            .name("CloseButton")
+            .size(px(32, 32))
+            .background(rgb(218, 66, 74), bg_transparency)
+            .corner(radius(8))
+            .text_color(rgb(255, 255, 255))
+            .text_size(16)
+            .font(font("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal))
+            .on_hover(|over| { state.update(|cur| with_close_hover(cur, over)) })
+            .on_press(|down| { state.update(|cur| with_close_press(cur, down)) })
+            .on_click(|| { state.update(|cur| with_open(cur, false)) }),
+        "RimStroke",
+        rgb(255, 255, 255),
+        thickness,
+        rim_transparency
+    )
+}
+
+fn render_hud(state: atom<HudState>, s: HudState) -> UiView in no_yield authority(reads, writes) {
+    let header_font = font("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    let card = rim(
+        column()
+            .name("QuestCard")
+            .size(px(320, 260))
+            .position(udim2(0.5, 0, 0.5, 0))
+            .anchor(center())
+            .visible(s.open)
+            .z_index(10)
+            .clips(true)
+            .padding_xy(16, 14)
+            .gap(10)
+            .background(rgb(24, 28, 38), 0.08)
+            .corner(radius(12))
+            .child(
+                row()
+                    .name("Header")
+                    .size(udim2(1.0, 0, 0.0, 36))
+                    .gap(8)
+                    .child(
+                        text("Quests")
+                            .name("HeaderTitle")
+                            .font(header_font)
+                            .text_color(rgb(245, 248, 255))
+                            .text_size(20)
+                            .text_align(Enum.TextXAlignment.Left)
+                    )
+                    .child(spacer(12, 1))
+                    .child(close_button(state, s.close_hovered, s.close_pressed))
+            )
+            .child(
+                scroll()
+                    .name("QuestList")
+                    .size(udim2(1.0, 0, 0.0, 176))
+                    .padding_edges(4, 4, 4, 4)
+                    .gap(6)
+                    .clips(true)
+                    .keyed_rows(s.quests, |q| q.id, |q| quest_row(state, q, s.selected_id))
+            ),
+        "CardRim",
+        rgb(255, 255, 255),
+        1.0,
+        0.85
+    )
+    box().name("HudRoot").size(fill()).child(card)
+}
+
+pub fn make_surface() -> UiSurface uses writes {
+    builder().surface_named("QuestHud").display_order(20).reset_on_spawn(false)
+}
+
+pub fn make_state() -> atom<HudState> uses writes {
+    atom(default_state())
+}
+
+pub fn mount_hud(surface: UiSurface, state: atom<HudState>) -> Connection uses reads, writes {
+    surface.mount_state(state, |s| render_hud(state, s))
+}
+
+pub fn is_open(state: atom<HudState>) -> bool uses reads {
+    state.get().open
+}
+
+pub fn selected_id(state: atom<HudState>) -> int uses reads {
+    state.get().selected_id
+}
+
+pub fn reopen(state: atom<HudState>) uses reads, writes {
+    state.update(|cur| with_open(cur, true))
+}
+
+pub fn scoped_demo() uses reads, writes {
+    let scope = Scope.new()
+    let surface = make_surface()
+    assert !surface.is_mounted()
+    let state = make_state()
+    let mounted = mount_hud(surface, state)
+    scope.own(mounted)
+    assert surface.is_mounted()
+    assert is_open(state) && selected_id(state) == 1
+    state.update(|cur| with_selected(cur, 2))
+    assert selected_id(state) == 2
+    dispose(scope)
+    assert !surface.is_mounted()
+}
+
+fn retry_present(surface: UiSurface, state: atom<HudState>, delay: number) -> bool uses reads, writes, yields {
+    sleep(delay)
+    surface.update(render_hud(state, state.get()))
+}
+
+fn init(app: AppScope) uses reads, writes, yields {
+    let surface = make_surface()
+    let state = make_state()
+    let mounted = mount_hud(surface, state)
+    app.own(mounted)
+    if !surface.update(render_hud(state, state.get())) {
+        match detach(app) {
+            if retry_present(surface, state, 0.1)
+                || retry_present(surface, state, 0.5)
+                || retry_present(surface, state, 2.0)
+                || retry_present(surface, state, 5.0)
+            {} else {}
+        } {
+            Ok(_) => (),
+            Err(work) => dispose(work),
+        };
+    } else {}
+}

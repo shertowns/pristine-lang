@@ -8,38 +8,98 @@ impl Checker {
         args: &mut [Expr],
         locals: &Locals,
     ) -> Result<Type> {
+        use spatial::Kind;
         use UiType::*;
         let view = Type::Ui(View);
+        let surface = Type::Ui(Surface);
         let (params, result): (&[Type], _) = match (receiver, op.text.as_str()) {
-            (Builder, "row" | "column") => (&[], view),
-            (Builder, "text") => (&[Type::String], view),
-            (Builder, "surface") => (&[], Type::Ui(Surface)),
-            (View, "child") => (&[Type::Ui(View)], view),
-            (View, "on_input") => {
+            (Builder, "box" | "row" | "column" | "scroll") => (&[], view),
+            (Builder, "text" | "button") => (&[Type::String], view),
+            (Builder, "spacer") => (&[Type::Int, Type::Int], view),
+            (Builder, "surface") => (&[], surface),
+            (Builder, "surface_named") => (&[Type::String], surface),
+            (View, "child") => (&[view], view),
+            (View, "name" | "stroke_name") => (&[Type::String], view),
+            (View, "padding" | "gap" | "z_index" | "text_size") => (&[Type::Int], view),
+            (View, "padding_xy") => (&[Type::Int, Type::Int], view),
+            (View, "padding_edges") => (&[Type::Int, Type::Int, Type::Int, Type::Int], view),
+            (View, "size" | "position") => (&[Type::Spatial(Kind::UDim2)], view),
+            (View, "anchor") => (&[Type::Spatial(Kind::Vector2)], view),
+            (View, "visible" | "clips" | "text_wrapped") => (&[Type::Bool], view),
+            (View, "background") => (&[Type::Spatial(Kind::Color), Type::Number], view),
+            (View, "corner") => (&[Type::Spatial(Kind::UDim)], view),
+            (View, "stroke") => (
+                &[
+                    Type::Spatial(Kind::Color),
+                    Type::Number,
+                    Type::Number,
+                    Type::Spatial(Kind::ApplyStrokeMode),
+                    Type::Spatial(Kind::BorderStrokePosition),
+                ],
+                view,
+            ),
+            (View, "text_color") => (&[Type::Spatial(Kind::Color)], view),
+            (View, "font") => (&[Type::Spatial(Kind::Font)], view),
+            (View, "text_align") => (&[Type::Spatial(Kind::TextXAlignment)], view),
+            (View, "text_transparency") => (&[Type::Number], view),
+            (View, event @ ("on_input" | "on_click" | "on_hover" | "on_press")) => {
                 let [handler] = args else {
-                    return Err(error("E0205", op.span, "on_input requires a handler"));
+                    return Err(error("E0205", op.span, format!("{event} requires a handler")));
                 };
-                let effects = Effects::from([Effect::Writes]);
-                let ty = Applied::intern(
-                    &mut self.applied,
-                    Applied::Callable(Callable {
-                        params: vec![],
-                        result: Type::Unit,
-                        slot: None,
-                        effects: EffectContract {
-                            context: Context::NoYield,
-                            invocation: effects.clone(),
-                            authority: effects.clone(),
-                        },
-                    }),
-                );
-                matches_type(self.expr(handler, locals, Some(ty))?, ty, handler.span)?;
-                self.authority.extend(effects);
+                let params = if matches!(event, "on_hover" | "on_press") {
+                    vec![Type::Bool]
+                } else {
+                    vec![]
+                };
+                let effects = Effects::from([Effect::Reads, Effect::Writes]);
+                let target = Callable {
+                    params,
+                    result: Type::Unit,
+                    slot: None,
+                    effects: EffectContract {
+                        context: Context::NoYield,
+                        invocation: effects.clone(),
+                        authority: effects,
+                    },
+                };
+                let authority = self.handler(handler, &target, locals)?;
+                self.authority.extend(authority);
                 return Ok(view);
             }
-            (View, "padding") => (&[Type::Int], view),
-            (Surface, "update") => (&[Type::Ui(View)], Type::Bool),
+            (Surface, "display_order") => (&[Type::Int], surface),
+            (Surface, "reset_on_spawn") => (&[Type::Bool], surface),
+            (Surface, "update") => (&[view], Type::Bool),
             (Surface, "mount") => (&[], Type::Owner(OwnerKind::Connection)),
+            (Surface, "is_mounted") => (&[], Type::Bool),
+            (Surface, "mount_state") => {
+                let [state_arg, render] = args else {
+                    return Err(error(
+                        "E0205",
+                        op.span,
+                        "mount_state requires an atom and a render function",
+                    ));
+                };
+                let state_ty = self.expr(state_arg, locals, None)?;
+                let Some(Applied::Atom(item)) = Applied::of(state_ty, &self.applied) else {
+                    return Err(error("E0201", state_arg.span, "mount_state requires an atom"));
+                };
+                matches_type(
+                    self.ui_callback(render, item, Some(view), locals)?,
+                    view,
+                    render.span,
+                )?;
+                self.acquires = true;
+                self.charge(
+                    &EffectContract {
+                        invocation: [Effect::Reads, Effect::Writes].into(),
+                        authority: [Effect::Reads, Effect::Writes].into(),
+                        context: Context::NoYield,
+                    },
+                    locals,
+                    op.span,
+                )?;
+                return Ok(Type::Owner(OwnerKind::Connection));
+            }
             (View, "keyed_rows") => {
                 let [items, key, render] = args else {
                     return Err(error(
@@ -66,7 +126,20 @@ impl Checker {
             _ => return Err(error("E0205", op.span, "unknown UI builder method")),
         };
         self.arguments(args, params, locals, op.span)?;
-        if matches!(op.text.as_str(), "mount" | "update" | "surface") {
+        if op.text == "is_mounted" {
+            self.charge(
+                &EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::NoYield,
+                },
+                locals,
+                op.span,
+            )?;
+        } else if matches!(
+            op.text.as_str(),
+            "mount" | "update" | "surface" | "surface_named" | "display_order" | "reset_on_spawn"
+        ) {
             self.realm_write(op.span, locals)?;
         }
         Ok(result)
@@ -79,10 +152,11 @@ impl Checker {
         expected: Option<Type>,
         locals: &Locals,
     ) -> Result<Type> {
+        let authority = Effects::from([Effect::Reads, Effect::Writes]);
         if let ExprKind::Transform(param, body) = &mut expr.kind {
             let contract = EffectContract {
                 context: Context::NoYield.max(self.context.context),
-                authority: Effects::from([Effect::Writes]),
+                authority,
                 ..Default::default()
             };
             return self.transform_body(param, body, item, expected, locals, contract);
@@ -106,7 +180,7 @@ impl Checker {
             .effects
             .fits(&EffectContract {
                 context: Context::NoYield,
-                authority: Effects::from([Effect::Writes]),
+                authority,
                 ..Default::default()
             })
             .map_err(|why| error("E0222", expr.span, why))?;

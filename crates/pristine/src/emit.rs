@@ -964,12 +964,14 @@ impl Emitter<'_> {
             ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
                 let mut values = vec![self.expr(base)];
                 for arg in args {
-                    values.push(if arg.ty.is_some_and(|ty| matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))) {
+                    values.push(if matches!(arg.kind, ExprKind::EventHandler(..)) {
+                        self.expr(arg)
+                    } else if arg.ty.is_some_and(|ty| matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))) {
                         self.checked_callable(arg)
                     } else { self.expr(arg) });
                 }
                 let call = format!("ui_runtime.{}({})", op.text, values.join(", "));
-                if op.text == "mount" { format!("task_state.connection({call})") } else { call }
+                if matches!(op.text.as_str(), "mount" | "mount_state") { format!("task_state.connection({call})") } else { call }
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
@@ -1301,10 +1303,13 @@ impl Emitter<'_> {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
             ExprKind::Realm(op) => self.realm_expr(op, e.ty.unwrap()),
-            ExprKind::EventHandler(param,body) => {
-                let mut emitted = self.block(body,"    ");
-                if body.value.is_none() {emitted.push_str("    return true\n");}
-                format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied))
+            ExprKind::EventHandler(param, body) => {
+                let mut emitted = self.block(body, "    ");
+                if body.value.is_none() { emitted.push_str("    return true\n"); }
+                match param {
+                    Some(param) => format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied)),
+                    None => format!("function()\n{emitted}end"),
+                }
             }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
@@ -1615,6 +1620,8 @@ impl Module {
         if self.has_ui {
             match part {
                 None => {
+                    out.push_str(include_str!("atom_state.luau"));
+                    out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
                     out.push_str(include_str!("ui_fake.luau"));
                     out.push_str(include_str!("ui.luau"));
                 }
@@ -1787,9 +1794,10 @@ impl Module {
         }
         if self.applied.iter().any(|t| matches!(t, Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_))) {
             if part.is_some() {
-                out.push_str("local atom_values = state.atom_values\n");
-            } else {
+                out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
+            } else if !self.has_ui {
                 out.push_str(include_str!("atom_state.luau"));
+                out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             }
             out.push_str("local immutable_handles: {[number]: boolean} = {");
             for (id, ty) in self.applied.iter().enumerate() {

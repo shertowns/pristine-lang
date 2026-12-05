@@ -1,1 +1,38 @@
 pub fn builder() -> UiBuilder { UiCore }
+pub fn box() -> UiView { UiCore.box() }
+pub fn row() -> UiView { UiCore.row() }
+pub fn column() -> UiView { UiCore.column() }
+pub fn scroll() -> UiView { UiCore.scroll() }
+pub fn text(label: string) -> UiView { UiCore.text(label) }
+pub fn button(label: string) -> UiView { UiCore.button(label) }
+pub fn spacer(width: int, height: int) -> UiView { UiCore.spacer(width, height) }
+
+// Pure layout, color, and font constructors for ergonomic UI authoring.
+pub fn rgb(r: int, g: int, b: int) -> Color3 { Engine.rgb(r, g, b) }
+pub fn udim(scale: number, offset: int) -> UDim { Engine.udim(scale, offset) }
+pub fn udim2(xs: number, xo: int, ys: number, yo: int) -> UDim2 { Engine.udim2(xs, xo, ys, yo) }
+pub fn px(width: int, height: int) -> UDim2 { Engine.udim2(0.0, width, 0.0, height) }
+pub fn fill() -> UDim2 { Engine.udim2(1.0, 0, 1.0, 0) }
+pub fn radius(pixels: int) -> UDim { Engine.udim(0.0, pixels) }
+pub fn anchor(x: number, y: number) -> Vector2 { Engine.vector2(x, y) }
+pub fn center() -> Vector2 { Engine.vector2(0.5, 0.5) }
+pub fn font(family: string, weight: FontWeight, style: FontStyle) -> Font {
+    Engine.font(family, weight, style)
+}
+
+// Attach a named inner border stroke (ApplyStrokeMode.Border + BorderStrokePosition.Inner).
+pub fn rim(
+    view: UiView,
+    name: string,
+    color: Color3,
+    thickness: number,
+    transparency: number
+) -> UiView {
+    view.stroke(
+        color,
+        thickness,
+        transparency,
+        Enum.ApplyStrokeMode.Border,
+        Enum.BorderStrokePosition.Inner
+    ).stroke_name(name)
+}

@@ -1,46 +1,278 @@
 -- GUI lookup is non-yielding and only happens when presenting a view.
 local ui_host = (function()
+    local meta: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
+
+    local function env(): any return getfenv() end
+    local function toColor3(c: {number}): any return env().Color3.fromRGB(c[1], c[2], c[3]) end
+    local function toVector2(v: {number}): any return env().Vector2.new(v[1], v[2]) end
+    local function toUDim(u: {number}): any return env().UDim.new(u[1], u[2]) end
+    local function toUDim2(u: {number}): any return env().UDim2.new(u[1], u[2], u[3], u[4]) end
+    local function toEnum(family: string, item: {number}): any
+        return assert(env().Enum[family]:FromValue(item[1]), "unknown Roblox enum value")
+    end
+    local function toFont(f: any): any
+        local e = env()
+        return e.Font.new(f.family, e.Enum.FontWeight:FromValue(f.weight), e.Enum.FontStyle:FromValue(f.style))
+    end
+
+    local function applyScreen(screen: any, cfg: any)
+        if not cfg then return end
+        screen.Name = cfg.name
+        screen.DisplayOrder = cfg.displayOrder
+        screen.ResetOnSpawn = cfg.resetOnSpawn
+    end
+
     return {
-        screen = function(): any
-            local player = game:GetService("Players").LocalPlayer
+        screen = function(cfg: any): any
+            local e = env()
+            local player = e.game:GetService("Players").LocalPlayer
             local parent = if player then player:FindFirstChildOfClass("PlayerGui") else nil
             if not parent then return nil end
-            local screen = Instance.new("ScreenGui")
-            screen.Name = "PristineUI"
-            screen.ResetOnSpawn = false
+            local screen = e.Instance.new("ScreenGui")
+            screen.Name = if cfg then cfg.name else "PristineUI"
+            screen.DisplayOrder = if cfg then cfg.displayOrder else 0
+            screen.ResetOnSpawn = if cfg then cfg.resetOnSpawn else false
             screen.Parent = parent
             return screen
         end,
+        updateScreen = applyScreen,
         create = function(kind: string, parent: any): any
-            local raw: any = if kind == "text" then Instance.new("TextLabel") else Instance.new("Frame")
+            local e = env()
+            local class = if kind == "text" then "TextLabel"
+                elseif kind == "button" then "TextButton"
+                elseif kind == "scroll" then "ScrollingFrame"
+                else "Frame"
+            local raw: any = e.Instance.new(class)
             raw.Name = kind
             raw.BackgroundTransparency = 1
-            raw.Size = UDim2.fromOffset(0, 0)
-            raw.AutomaticSize = Enum.AutomaticSize.XY
-            local layout = Instance.new("UIListLayout")
-            layout.FillDirection = if kind == "row" then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
-            layout.SortOrder = Enum.SortOrder.LayoutOrder
-            layout.Parent = raw
-            local pad = Instance.new("UIPadding")
-            pad.Parent = raw
+            raw.BorderSizePixel = 0
+            raw.Size = e.UDim2.fromOffset(0, 0)
+            raw.AutomaticSize = e.Enum.AutomaticSize.XY
+            local entry: any = {}
+            if kind == "row" or kind == "column" or kind == "scroll" then
+                local layout = e.Instance.new("UIListLayout")
+                layout.FillDirection = if kind == "row" then e.Enum.FillDirection.Horizontal else e.Enum.FillDirection.Vertical
+                layout.SortOrder = e.Enum.SortOrder.LayoutOrder
+                layout.Parent = raw
+                entry.layout = layout
+                if kind == "scroll" then
+                    raw.CanvasSize = e.UDim2.fromOffset(0, 0)
+                    raw.AutomaticCanvasSize = e.Enum.AutomaticSize.Y
+                end
+            end
+            meta[raw] = entry
             raw.Parent = parent
             return raw
         end,
-        update = function(raw: any, label: string, order: number, padding: number)
+        update = function(raw: any, spec: any, order: number)
+            local e = env()
+            local m = meta[raw]
             raw.LayoutOrder = order
-            if raw:IsA("TextLabel") then raw.Text = label end
-            local offset = UDim.new(0, padding)
-            local pad = raw.UIPadding
-            pad.PaddingTop = offset
-            pad.PaddingBottom = offset
-            pad.PaddingLeft = offset
-            pad.PaddingRight = offset
+            raw.Name = if spec.name ~= nil then spec.name else spec.kind
+            raw.Visible = spec.visible
+
+            if spec.spacerSize then
+                raw.AutomaticSize = e.Enum.AutomaticSize.None
+                raw.Size = e.UDim2.fromOffset(spec.spacerSize[1], spec.spacerSize[2])
+            elseif spec.size then
+                raw.AutomaticSize = e.Enum.AutomaticSize.None
+                raw.Size = toUDim2(spec.size)
+            else
+                raw.AutomaticSize = e.Enum.AutomaticSize.XY
+                raw.Size = e.UDim2.fromOffset(0, 0)
+            end
+
+            if spec.position then
+                raw.Position = toUDim2(spec.position)
+                m.hadPos = true
+            elseif m.hadPos then
+                raw.Position = e.UDim2.fromOffset(0, 0)
+                m.hadPos = nil
+            end
+
+            if spec.anchor then
+                raw.AnchorPoint = toVector2(spec.anchor)
+                m.hadAnchor = true
+            elseif m.hadAnchor then
+                raw.AnchorPoint = e.Vector2.new(0, 0)
+                m.hadAnchor = nil
+            end
+
+            if spec.zIndex ~= nil then
+                raw.ZIndex = spec.zIndex
+                m.hadZIndex = true
+            elseif m.hadZIndex then
+                raw.ZIndex = 1
+                m.hadZIndex = nil
+            end
+
+            if spec.clips ~= nil then
+                raw.ClipsDescendants = spec.clips
+                m.hadClips = true
+            elseif m.hadClips then
+                raw.ClipsDescendants = false
+                m.hadClips = nil
+            end
+
+            if spec.background then
+                raw.BackgroundColor3 = toColor3(spec.background.color)
+                raw.BackgroundTransparency = spec.background.transparency
+                m.hadBg = true
+            elseif m.hadBg then
+                raw.BackgroundTransparency = 1
+                m.hadBg = nil
+            end
+
+            if m.layout then
+                m.layout.Padding = e.UDim.new(0, spec.gap)
+            end
+
+            local pad = spec.padding
+            if pad.top > 0 or pad.right > 0 or pad.bottom > 0 or pad.left > 0 then
+                local inst: any = m.pad
+                if not inst then
+                    inst = e.Instance.new("UIPadding")
+                    inst.Parent = raw
+                    m.pad = inst
+                end
+                inst.PaddingTop = e.UDim.new(0, pad.top)
+                inst.PaddingRight = e.UDim.new(0, pad.right)
+                inst.PaddingBottom = e.UDim.new(0, pad.bottom)
+                inst.PaddingLeft = e.UDim.new(0, pad.left)
+            elseif m.pad then
+                m.pad:Destroy()
+                m.pad = nil
+            end
+
+            if spec.corner then
+                local inst: any = m.corner
+                if not inst then
+                    inst = e.Instance.new("UICorner")
+                    inst.Parent = raw
+                    m.corner = inst
+                end
+                inst.CornerRadius = toUDim(spec.corner)
+            elseif m.corner then
+                m.corner:Destroy()
+                m.corner = nil
+            end
+
+            if spec.stroke then
+                local inst: any = m.stroke
+                if not inst then
+                    inst = e.Instance.new("UIStroke")
+                    inst.Parent = raw
+                    m.stroke = inst
+                    m.strokeProps = {}
+                end
+                local applied = m.strokeProps :: {[string]: any}
+                local targetName = if spec.strokeName ~= nil then spec.strokeName else "UIStroke"
+                local nextProps: {[string]: any} = {
+                    Name = targetName,
+                    Color = toColor3(spec.stroke.color),
+                    Thickness = spec.stroke.thickness,
+                    Transparency = spec.stroke.transparency,
+                    ApplyStrokeMode = toEnum("ApplyStrokeMode", spec.stroke.mode),
+                    BorderStrokePosition = toEnum("BorderStrokePosition", spec.stroke.position),
+                }
+                for key, value in nextProps do
+                    if applied[key] ~= value then
+                        inst[key] = value
+                        applied[key] = value
+                    end
+                end
+            elseif m.stroke then
+                m.stroke:Destroy()
+                m.stroke = nil
+                m.strokeProps = nil
+            end
+
+            if raw:IsA("TextLabel") or raw:IsA("TextButton") then
+                raw.Text = spec.text
+                if spec.textColor then
+                    raw.TextColor3 = toColor3(spec.textColor)
+                    m.hadTextColor = true
+                elseif m.hadTextColor then
+                    raw.TextColor3 = e.Color3.fromRGB(0, 0, 0)
+                    m.hadTextColor = nil
+                end
+                if spec.textSize ~= nil then
+                    raw.TextSize = spec.textSize
+                    m.hadTextSize = true
+                elseif m.hadTextSize then
+                    raw.TextSize = 14
+                    m.hadTextSize = nil
+                end
+                if spec.font then
+                    if not m.hadFont then
+                        m.defaultFont = raw.FontFace
+                    end
+                    raw.FontFace = toFont(spec.font)
+                    m.hadFont = true
+                elseif m.hadFont then
+                    raw.FontFace = m.defaultFont
+                    m.defaultFont = nil
+                    m.hadFont = nil
+                end
+                if spec.textAlign then
+                    raw.TextXAlignment = toEnum("TextXAlignment", spec.textAlign)
+                    m.hadTextAlign = true
+                elseif m.hadTextAlign then
+                    raw.TextXAlignment = e.Enum.TextXAlignment.Center
+                    m.hadTextAlign = nil
+                end
+                if spec.textWrapped ~= nil then
+                    raw.TextWrapped = spec.textWrapped
+                    m.hadTextWrapped = true
+                elseif m.hadTextWrapped then
+                    raw.TextWrapped = false
+                    m.hadTextWrapped = nil
+                end
+                if spec.textTransparency ~= nil then
+                    raw.TextTransparency = spec.textTransparency
+                    m.hadTextTransparency = true
+                elseif m.hadTextTransparency then
+                    raw.TextTransparency = 0
+                    m.hadTextTransparency = nil
+                end
+            end
         end,
-        connect = function(raw: any, invoke: () -> ()): () -> ()
-            raw.Active = true
-            local connection = raw.InputBegan:Connect(function() invoke() end)
-            return function() connection:Disconnect() end
+        connect = function(raw: any, event: string, invoke: (...any) -> ()): () -> ()
+            if event == "input" then
+                raw.Active = true
+                local c = raw.InputBegan:Connect(function() invoke() end)
+                return function() c:Disconnect() end
+            elseif event == "click" then
+                if raw:IsA("GuiButton") or raw:IsA("TextButton") then
+                    local c = raw.Activated:Connect(function() invoke() end)
+                    return function() c:Disconnect() end
+                end
+                raw.Active = true
+                local c = raw.InputBegan:Connect(function() invoke() end)
+                return function() c:Disconnect() end
+            elseif event == "hover" then
+                local enter = raw.MouseEnter:Connect(function() invoke(true) end)
+                local ok, leave = pcall(function() return raw.MouseLeave:Connect(function() invoke(false) end) end)
+                if not ok then enter:Disconnect(); error(leave, 0) end
+                return function() enter:Disconnect(); leave:Disconnect() end
+            elseif event == "press" then
+                if raw:IsA("GuiButton") or raw:IsA("TextButton") then
+                    local down = raw.MouseButton1Down:Connect(function() invoke(true) end)
+                    local ok, up = pcall(function() return raw.MouseButton1Up:Connect(function() invoke(false) end) end)
+                    if not ok then down:Disconnect(); error(up, 0) end
+                    return function() down:Disconnect(); up:Disconnect() end
+                end
+                raw.Active = true
+                local down = raw.InputBegan:Connect(function() invoke(true) end)
+                local ok, up = pcall(function() return raw.InputEnded:Connect(function() invoke(false) end) end)
+                if not ok then down:Disconnect(); error(up, 0) end
+                return function() down:Disconnect(); up:Disconnect() end
+            end
+            error("unknown UI event " .. event, 0)
         end,
-        destroy = function(raw: any) raw:Destroy() end,
+        destroy = function(raw: any)
+            meta[raw] = nil
+            raw:Destroy()
+        end,
     }
 end)()

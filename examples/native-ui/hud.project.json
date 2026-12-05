@@ -1,0 +1,11 @@
+{
+  "name": "NativeHud",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedFirst": {
+      "NativeHud": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module native_hud"}},
+      "UI": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module ui"}},
+      "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap"}}
+    }
+  }
+}

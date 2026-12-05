@@ -1,47 +1,119 @@
 -- Immutable layout descriptions are separate from live nodes owned by a mount.
-local ui_runtime = (function(host: any)
+local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     local api: any = {}
     local brands: {[any]: string} = setmetatable({}, {__mode = "k"}) :: any
     local surfaces: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
+    local surfaceMeta: {[any]: {name: string, displayOrder: number, resetOnSpawn: boolean}} = setmetatable({}, {__mode = "k"}) :: any
+    local EVENTS = {"input", "click", "hover", "press"}
+    local EMPTY_PADDING = table.freeze({top = 0, right = 0, bottom = 0, left = 0})
+    local EMPTY_HANDLERS = table.freeze({})
+    local EMPTY_CHILDREN = table.freeze({})
+
     local function brand(kind: string, value: any): any
         brands[value] = kind
         return table.freeze(value)
     end
     api.valid = function(value: any, kind: string) return brands[value] == kind end
     api.builder = brand("Builder", {})
-    local function view(kind: string, text: string): any
-        return brand("View", {kind = kind, text = text, children = table.freeze({}), padding = 0})
+
+    local function view(kind: string, text: string, spacerSize: {number}?): any
+        return brand("View", {
+            kind = kind,
+            text = text,
+            children = EMPTY_CHILDREN,
+            padding = EMPTY_PADDING,
+            gap = 0,
+            visible = true,
+            handlers = EMPTY_HANDLERS,
+            spacerSize = spacerSize,
+        })
     end
-    api.row = function(_: any) return view("row", "") end
-    api.column = function(_: any) return view("column", "") end
-    api.text = function(_: any, label: string) return view("text", label) end
-    local function withChildren(base: any, children: {any}): any
+    local function withField(base: any, key: string, value: any): any
         local copy = table.clone(base)
-        copy.children = table.freeze(children)
+        copy[key] = value
         return brand("View", copy)
     end
+
+    api.box = function(_: any) return view("box", "") end
+    api.row = function(_: any) return view("row", "") end
+    api.column = function(_: any) return view("column", "") end
+    api.scroll = function(_: any) return view("scroll", "") end
+    api.text = function(_: any, label: string) return view("text", label) end
+    api.button = function(_: any, label: string) return view("button", label) end
+    api.spacer = function(_: any, width: number, height: number)
+        return view("spacer", "", table.freeze({math.clamp(width, 0, 4096), math.clamp(height, 0, 4096)}))
+    end
+
+    api.name = function(base: any, value: string): any return withField(base, "name", value) end
     api.child = function(base: any, child: any): any
         local children = table.clone(base.children)
         table.insert(children, table.freeze({view = child}))
-        return withChildren(base, children)
+        return withField(base, "children", table.freeze(children))
     end
     api.keyed_rows = function(base: any, items: {any}, key: (any) -> any, render: (any) -> any): any
         local children = table.clone(base.children)
         for _, item in ipairs(items) do
             table.insert(children, table.freeze({key = key(item), view = render(item)}))
         end
-        return withChildren(base, children)
-    end
-    api.on_input = function(base: any, handler: () -> ()): any
-        local copy = table.clone(base)
-        copy.handler = handler
-        return brand("View", copy)
+        return withField(base, "children", table.freeze(children))
     end
     api.padding = function(base: any, pixels: number): any
-        local copy = table.clone(base)
-        copy.padding = math.clamp(pixels, 0, 1024)
-        return brand("View", copy)
+        local p = math.clamp(pixels, 0, 1024)
+        return withField(base, "padding", table.freeze({top = p, right = p, bottom = p, left = p}))
     end
+    api.padding_xy = function(base: any, x: number, y: number): any
+        local px, py = math.clamp(x, 0, 1024), math.clamp(y, 0, 1024)
+        return withField(base, "padding", table.freeze({top = py, right = px, bottom = py, left = px}))
+    end
+    api.padding_edges = function(base: any, top: number, right: number, bottom: number, left: number): any
+        return withField(base, "padding", table.freeze({
+            top = math.clamp(top, 0, 1024),
+            right = math.clamp(right, 0, 1024),
+            bottom = math.clamp(bottom, 0, 1024),
+            left = math.clamp(left, 0, 1024),
+        }))
+    end
+    api.gap = function(base: any, pixels: number): any
+        return withField(base, "gap", math.clamp(pixels, 0, 1024))
+    end
+    api.size = function(base: any, value: any): any return withField(base, "size", value) end
+    api.position = function(base: any, value: any): any return withField(base, "position", value) end
+    api.anchor = function(base: any, value: any): any return withField(base, "anchor", value) end
+    api.visible = function(base: any, value: boolean): any return withField(base, "visible", value) end
+    api.z_index = function(base: any, value: number): any return withField(base, "zIndex", value) end
+    api.clips = function(base: any, value: boolean): any return withField(base, "clips", value) end
+    api.background = function(base: any, color: any, transparency: number): any
+        return withField(base, "background", table.freeze({color = color, transparency = math.clamp(transparency, 0, 1)}))
+    end
+    api.corner = function(base: any, radius: any): any return withField(base, "corner", radius) end
+    api.stroke = function(base: any, color: any, thickness: number, transparency: number, mode: any, position: any): any
+        return withField(base, "stroke", table.freeze({
+            color = color,
+            thickness = math.max(thickness, 0),
+            transparency = math.clamp(transparency, 0, 1),
+            mode = mode,
+            position = position,
+        }))
+    end
+    api.stroke_name = function(base: any, value: string): any return withField(base, "strokeName", value) end
+    api.text_color = function(base: any, color: any): any return withField(base, "textColor", color) end
+    api.text_size = function(base: any, size: number): any return withField(base, "textSize", math.clamp(size, 1, 100)) end
+    api.font = function(base: any, font: any): any return withField(base, "font", font) end
+    api.text_align = function(base: any, align: any): any return withField(base, "textAlign", align) end
+    api.text_wrapped = function(base: any, wrapped: boolean): any return withField(base, "textWrapped", wrapped) end
+    api.text_transparency = function(base: any, transparency: number): any
+        return withField(base, "textTransparency", math.clamp(transparency, 0, 1))
+    end
+
+    local function withHandler(base: any, event: string, handler: any): any
+        local handlers = table.clone(base.handlers)
+        handlers[event] = handler
+        return withField(base, "handlers", table.freeze(handlers))
+    end
+    api.on_input = function(base: any, handler: any): any return withHandler(base, "input", handler) end
+    api.on_click = function(base: any, handler: any): any return withHandler(base, "click", handler) end
+    api.on_hover = function(base: any, handler: any): any return withHandler(base, "hover", handler) end
+    api.on_press = function(base: any, handler: any): any return withHandler(base, "press", handler) end
 
     local function unique(spec: any): boolean
         local seen: {[any]: boolean} = {}
@@ -55,8 +127,14 @@ local ui_runtime = (function(host: any)
         return true
     end
     local function release(node: any)
-        node.handler = nil
-        if node.disconnect then node.disconnect() end
+        for _, event in EVENTS do
+            node.handlers[event] = nil
+            local disconnect = node.disconnects[event]
+            if disconnect then
+                node.disconnects[event] = nil
+                disconnect()
+            end
+        end
         for _, entry in ipairs(node.children) do release(entry.node) end
         host.destroy(node.raw)
     end
@@ -66,15 +144,22 @@ local ui_runtime = (function(host: any)
             node = nil
         end
         if not node then
-            node = {kind = spec.kind, raw = host.create(spec.kind, parent), children = {}}
+            node = {kind = spec.kind, raw = host.create(spec.kind, parent), children = {}, handlers = {}, disconnects = {}}
         end
-        host.update(node.raw, spec.text, order, spec.padding)
-        node.handler = spec.handler
-        if node.handler and not node.disconnect then
-            node.disconnect = host.connect(node.raw, function() if node.handler then node.handler() end end)
-        elseif not node.handler and node.disconnect then
-            node.disconnect()
-            node.disconnect = nil
+        host.update(node.raw, spec, order)
+        for _, event in EVENTS do
+            local handler = spec.handlers[event]
+            node.handlers[event] = handler
+            if handler and not node.disconnects[event] then
+                node.disconnects[event] = host.connect(node.raw, event, function(...: any)
+                    local current = node.handlers[event]
+                    if current then current(...) end
+                end)
+            elseif not handler and node.disconnects[event] then
+                local disconnect = node.disconnects[event]
+                node.disconnects[event] = nil
+                disconnect()
+            end
         end
 
         local keyed: {[any]: any} = {}
@@ -101,7 +186,31 @@ local ui_runtime = (function(host: any)
         node.children = nextChildren
         return node
     end
-    api.surface = function(_: any): any return brand("Surface", {}) end
+
+    local function makeSurface(name: string): any
+        local surface = brand("Surface", {identity = newproxy(false)})
+        surfaceMeta[surface] = {name = name, displayOrder = 0, resetOnSpawn = false}
+        return surface
+    end
+    api.surface = function(_: any): any return makeSurface("PristineUI") end
+    api.surface_named = function(_: any, name: string): any return makeSurface(name) end
+    api.display_order = function(surface: any, order: number): any
+        local cfg = surfaceMeta[surface]
+        cfg.displayOrder = math.clamp(order, -2147483648, 2147483647)
+        local mount = surfaces[surface]
+        if mount and mount.screen and host.updateScreen then host.updateScreen(mount.screen, cfg) end
+        return surface
+    end
+    api.reset_on_spawn = function(surface: any, reset: boolean): any
+        local cfg = surfaceMeta[surface]
+        cfg.resetOnSpawn = reset
+        local mount = surfaces[surface]
+        if mount and mount.screen and host.updateScreen then host.updateScreen(mount.screen, cfg) end
+        return surface
+    end
+    api.is_mounted = function(surface: any): boolean
+        return surfaces[surface] ~= nil
+    end
     api.mount = function(surface: any): () -> ()
         assert(not surfaces[surface], "UI surface already mounted")
         local mount: any = {}
@@ -116,11 +225,57 @@ local ui_runtime = (function(host: any)
         local mount = surfaces[surface]
         if not mount or not unique(spec) then return false end
         if not mount.screen then
-            mount.screen = host.screen()
+            mount.screen = host.screen(surfaceMeta[surface])
             if not mount.screen then return false end
         end
         mount.root = patch(mount.root, spec, mount.screen, 1)
         return true
     end
+    api.mount_state = function(surface: any, state: any, render: (any) -> any): () -> ()
+        local unmount = api.mount(surface)
+        local token = newproxy(false)
+        local active = true
+        local rendering = false
+        local dirty = false
+        local function refresh()
+            if not active then return end
+            dirty = true
+            if rendering then return end
+            rendering = true
+            local passes = 0
+            local ok, err = pcall(function()
+                while dirty and active do
+                    dirty = false
+                    passes += 1
+                    assert(passes <= 32, "UI state update loop exceeded limit")
+                    api.update(surface, render(atom_values[state]))
+                end
+            end)
+            rendering = false
+            if not ok then error(err, 0) end
+        end
+        local watchers = atom_watchers[state]
+        if not watchers then
+            watchers = {}
+            atom_watchers[state] = watchers
+        end
+        watchers[token] = refresh
+        local function dispose()
+            if not active then return end
+            active = false
+            local current = atom_watchers[state]
+            if current then
+                current[token] = nil
+                if next(current) == nil then atom_watchers[state] = nil end
+            end
+            unmount()
+        end
+        local ok, err = pcall(refresh)
+        if not ok then
+            dispose()
+            error(err, 0)
+        end
+        return dispose
+    end
     return table.freeze(api)
-end)(ui_host)
+end)(ui_host, atom_values, atom_watchers)

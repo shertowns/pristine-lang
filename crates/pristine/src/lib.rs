@@ -218,7 +218,7 @@ enum ExprKind {
     Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
-    EventHandler(Name, Block),
+    EventHandler(Option<Name>, Block),
     TransferredToken(Name, Name),
     ClosePayload(Name),
     CheckedPayload(Box<Expr>),
