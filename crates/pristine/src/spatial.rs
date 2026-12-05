@@ -11,6 +11,8 @@ pub enum Kind {
     Material,
     HighlightDepthMode,
     TextXAlignment,
+    ApplyStrokeMode,
+    BorderStrokePosition,
     Font,
     Vector2,
     UDim,
@@ -31,6 +33,7 @@ impl Kind {
             Self::Vector | Self::Pose | Self::Color | Self::Vector2 | Self::UDim | Self::UDim2
             | Self::EasingStyle | Self::EasingDirection | Self::KeyCode | Self::FontWeight
             | Self::FontStyle | Self::Material | Self::HighlightDepthMode | Self::TextXAlignment
+            | Self::ApplyStrokeMode | Self::BorderStrokePosition
             | Self::Font | Self::NumberSequenceKeypoint | Self::NumberSequence => Some(self.name()),
         }
     }
@@ -45,6 +48,8 @@ impl Kind {
             Self::Material => "Material",
             Self::HighlightDepthMode => "HighlightDepthMode",
             Self::TextXAlignment => "TextXAlignment",
+            Self::ApplyStrokeMode => "ApplyStrokeMode",
+            Self::BorderStrokePosition => "BorderStrokePosition",
             Self::Vector2 => "Vector2",
             Self::UDim => "UDim",
             Self::UDim2 => "UDim2",

@@ -1,0 +1,195 @@
+//! Dump-driven Roblox property catalog loaded from `OUT_DIR/properties.txt`.
+use crate::spatial::Kind;
+use crate::Type;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PropertyId(pub u16);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PropertyType {
+    Bool,
+    Int,
+    Number,
+    String,
+    Spatial(Kind),
+}
+
+impl PropertyType {
+    pub fn to_type(self) -> Type {
+        match self {
+            Self::Bool => Type::Bool,
+            Self::Int => Type::Int,
+            Self::Number => Type::Number,
+            Self::String => Type::String,
+            Self::Spatial(kind) => Type::Spatial(kind),
+        }
+    }
+
+    pub fn needs_spatial(self) -> bool {
+        matches!(self, Self::Spatial(_))
+    }
+
+    pub fn runtime_tag(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Number => "number",
+            Self::String => "string",
+            Self::Spatial(kind) => kind.name(),
+        }
+    }
+
+    pub fn is_enum(self) -> bool {
+        matches!(self, Self::Spatial(kind) if Kind::enum_family(kind.name()).is_some())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertySpec {
+    pub id: PropertyId,
+    pub declared_on: &'static str,
+    pub name: &'static str,
+    pub ty: PropertyType,
+    pub writable: bool,
+}
+
+struct PropertyTable {
+    superclass: HashMap<&'static str, &'static str>,
+    specs: Vec<PropertySpec>,
+    by_class_name: HashMap<(&'static str, &'static str), PropertyId>,
+}
+
+fn parse_type(token: &str) -> PropertyType {
+    match token {
+        "bool" => PropertyType::Bool,
+        "int" => PropertyType::Int,
+        "number" => PropertyType::Number,
+        "string" => PropertyType::String,
+        "Color3" => PropertyType::Spatial(Kind::Color),
+        "Vector2" => PropertyType::Spatial(Kind::Vector2),
+        "Vector3" => PropertyType::Spatial(Kind::Vector),
+        "CFrame" => PropertyType::Spatial(Kind::Pose),
+        "UDim" => PropertyType::Spatial(Kind::UDim),
+        "UDim2" => PropertyType::Spatial(Kind::UDim2),
+        "Font" => PropertyType::Spatial(Kind::Font),
+        other => {
+            let family = other
+                .strip_prefix("Enum.")
+                .unwrap_or_else(|| panic!("unknown property catalog type: {other}"));
+            let kind = Kind::enum_family(family)
+                .unwrap_or_else(|| panic!("unknown enum family in property catalog: {family}"));
+            PropertyType::Spatial(kind)
+        }
+    }
+}
+
+fn table() -> &'static PropertyTable {
+    static TABLE: OnceLock<PropertyTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut superclass = HashMap::new();
+        let mut specs = Vec::new();
+        let mut by_class_name = HashMap::new();
+        for raw in include_str!(concat!(env!("OUT_DIR"), "/properties.txt")).lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&'static str> = line.split_ascii_whitespace().collect();
+            match parts.as_slice() {
+                ["class", name, parent] => {
+                    superclass.insert(*name, *parent);
+                }
+                ["prop", declared_on, name, ty, mode] => {
+                    let id = PropertyId(
+                        u16::try_from(specs.len()).expect("property catalog exceeds u16"),
+                    );
+                    let writable = match *mode {
+                        "rw" => true,
+                        "ro" => false,
+                        other => panic!("invalid property mode {other}"),
+                    };
+                    specs.push(PropertySpec {
+                        id,
+                        declared_on: *declared_on,
+                        name: *name,
+                        ty: parse_type(ty),
+                        writable,
+                    });
+                    by_class_name.insert((*declared_on, *name), id);
+                }
+                _ => panic!("malformed property catalog line: {line}"),
+            }
+        }
+        PropertyTable {
+            superclass,
+            specs,
+            by_class_name,
+        }
+    })
+}
+
+/// Look up a Roblox property by receiver class (walking its superclass chain).
+pub fn lookup(class: &str, name: &str) -> Option<&'static PropertySpec> {
+    let tbl = table();
+    let mut current = class;
+    let mut hops = 0;
+    while current != "<<<ROOT>>>" && hops < 32 {
+        if let Some(&id) = tbl.by_class_name.get(&(current, name)) {
+            return Some(&tbl.specs[usize::from(id.0)]);
+        }
+        current = tbl.superclass.get(current).copied()?;
+        hops += 1;
+    }
+    None
+}
+
+pub fn get(id: PropertyId) -> &'static PropertySpec {
+    &table().specs[usize::from(id.0)]
+}
+
+pub fn all() -> &'static [PropertySpec] {
+    &table().specs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_inherited_and_read_only_properties_from_api_dump() {
+        let health = lookup("Humanoid", "Health").unwrap();
+        assert_eq!(health.declared_on, "Humanoid");
+        assert_eq!(health.ty, PropertyType::Number);
+        assert!(health.writable);
+        assert_eq!(get(health.id), health);
+
+        let floor = lookup("Humanoid", "FloorMaterial").unwrap();
+        assert_eq!(floor.ty, PropertyType::Spatial(Kind::Material));
+        assert!(!floor.writable);
+
+        let cls = lookup("Humanoid", "ClassName").unwrap();
+        assert_eq!(cls.declared_on, "Object");
+        assert_eq!(cls.ty, PropertyType::String);
+        assert!(!cls.writable);
+
+        let name = lookup("TextButton", "Name").unwrap();
+        assert_eq!(name.declared_on, "Instance");
+        assert!(name.writable);
+
+        let visible = lookup("TextButton", "Visible").unwrap();
+        assert_eq!(visible.declared_on, "GuiObject");
+        assert_eq!(visible.ty, PropertyType::Bool);
+        assert!(visible.writable);
+
+        let text = lookup("TextLabel", "Text").unwrap();
+        assert_eq!(text.ty, PropertyType::String);
+        assert!(text.writable);
+
+        assert!(lookup("GuiObject", "Text").is_none());
+        assert!(lookup("Instance", "Sandboxed").is_none());
+        assert!(lookup("Model", "LevelOfDetail").is_none());
+        assert!(all().len() >= 100);
+    }
+}

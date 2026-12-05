@@ -1,0 +1,156 @@
+class Object <<<ROOT>>>
+class Instance Object
+class PVInstance Instance
+class BasePart PVInstance
+class Humanoid Instance
+class Camera PVInstance
+class GuiBase Instance
+class GuiBase2d GuiBase
+class GuiObject GuiBase2d
+class GuiButton GuiObject
+class GuiLabel GuiObject
+class TextLabel GuiLabel
+class TextButton GuiButton
+class Model PVInstance
+class Folder Instance
+class AudioPlayer Instance
+prop Object ClassName string ro
+prop Instance Archivable bool rw
+prop Instance Name string rw
+prop BasePart Anchored bool rw
+prop BasePart AssemblyAngularVelocity Vector3 rw
+prop BasePart AssemblyCenterOfMass Vector3 ro
+prop BasePart AssemblyLinearVelocity Vector3 rw
+prop BasePart AssemblyMass number ro
+prop BasePart AudioCanCollide bool rw
+prop BasePart CFrame CFrame rw
+prop BasePart CanCollide bool rw
+prop BasePart CanQuery bool rw
+prop BasePart CanTouch bool rw
+prop BasePart CastShadow bool rw
+prop BasePart CenterOfMass Vector3 ro
+prop BasePart CollisionGroup string rw
+prop BasePart Color Color3 rw
+prop BasePart EnableFluidForces bool rw
+prop BasePart ExtentsCFrame CFrame ro
+prop BasePart ExtentsSize Vector3 ro
+prop BasePart Locked bool rw
+prop BasePart Mass number ro
+prop BasePart Massless bool rw
+prop BasePart Material Enum.Material rw
+prop BasePart MaterialVariant string rw
+prop BasePart PivotOffset CFrame rw
+prop BasePart Reflectance number rw
+prop BasePart ResizeIncrement int ro
+prop BasePart RootPriority int rw
+prop BasePart Rotation Vector3 rw
+prop BasePart Size Vector3 rw
+prop BasePart Transparency number rw
+prop Humanoid AutoJumpEnabled bool rw
+prop Humanoid AutoRotate bool rw
+prop Humanoid AutomaticScalingEnabled bool rw
+prop Humanoid BreakJointsOnDeath bool rw
+prop Humanoid CameraOffset Vector3 rw
+prop Humanoid DisplayName string rw
+prop Humanoid EvaluateStateMachine bool rw
+prop Humanoid FloorMaterial Enum.Material ro
+prop Humanoid Health number rw
+prop Humanoid HealthDisplayDistance number rw
+prop Humanoid HipHeight number rw
+prop Humanoid Jump bool rw
+prop Humanoid JumpHeight number rw
+prop Humanoid JumpPower number rw
+prop Humanoid MaxHealth number rw
+prop Humanoid MaxSlopeAngle number rw
+prop Humanoid MoveDirection Vector3 ro
+prop Humanoid NameDisplayDistance number rw
+prop Humanoid PlatformStand bool rw
+prop Humanoid RequiresNeck bool rw
+prop Humanoid Sit bool rw
+prop Humanoid TargetPoint Vector3 rw
+prop Humanoid UseJumpPower bool rw
+prop Humanoid WalkSpeed number rw
+prop Humanoid WalkToPoint Vector3 rw
+prop Camera CFrame CFrame rw
+prop Camera DiagonalFieldOfView number rw
+prop Camera FieldOfView number rw
+prop Camera Focus CFrame rw
+prop Camera HeadLocked bool rw
+prop Camera HeadScale number rw
+prop Camera MaxAxisFieldOfView number rw
+prop Camera NearPlaneZ number ro
+prop Camera OrthographicSize number rw
+prop Camera VRTiltAndRollEnabled bool rw
+prop Camera ViewStretch number rw
+prop Camera ViewportSize Vector2 ro
+prop GuiBase2d AbsolutePosition Vector2 ro
+prop GuiBase2d AbsoluteRotation number ro
+prop GuiBase2d AbsoluteSize Vector2 ro
+prop GuiBase2d AutoLocalize bool rw
+prop GuiBase2d SelectionGroup bool rw
+prop GuiObject Active bool rw
+prop GuiObject AnchorPoint Vector2 rw
+prop GuiObject BackgroundColor3 Color3 rw
+prop GuiObject BackgroundTransparency number rw
+prop GuiObject BorderColor3 Color3 rw
+prop GuiObject BorderSizePixel int rw
+prop GuiObject ClipsDescendants bool rw
+prop GuiObject Interactable bool rw
+prop GuiObject LayoutOrder int rw
+prop GuiObject Position UDim2 rw
+prop GuiObject Rotation number rw
+prop GuiObject Selectable bool rw
+prop GuiObject SelectionOrder int rw
+prop GuiObject Size UDim2 rw
+prop GuiObject Visible bool rw
+prop GuiObject ZIndex int rw
+prop GuiButton AutoButtonColor bool rw
+prop GuiButton Modal bool rw
+prop GuiButton Selected bool rw
+prop TextLabel ContentText string ro
+prop TextLabel FontFace Font rw
+prop TextLabel LineHeight number rw
+prop TextLabel MaxVisibleGraphemes int rw
+prop TextLabel OpenTypeFeatures string rw
+prop TextLabel OpenTypeFeaturesError string ro
+prop TextLabel RichText bool rw
+prop TextLabel Text string rw
+prop TextLabel TextBounds Vector2 ro
+prop TextLabel TextColor3 Color3 rw
+prop TextLabel TextFits bool ro
+prop TextLabel TextScaled bool rw
+prop TextLabel TextSize number rw
+prop TextLabel TextStrokeColor3 Color3 rw
+prop TextLabel TextStrokeTransparency number rw
+prop TextLabel TextTransparency number rw
+prop TextLabel TextWrapped bool rw
+prop TextLabel TextXAlignment Enum.TextXAlignment rw
+prop TextButton ContentText string ro
+prop TextButton FontFace Font rw
+prop TextButton LineHeight number rw
+prop TextButton MaxVisibleGraphemes int rw
+prop TextButton OpenTypeFeatures string rw
+prop TextButton OpenTypeFeaturesError string ro
+prop TextButton RichText bool rw
+prop TextButton Text string rw
+prop TextButton TextBounds Vector2 ro
+prop TextButton TextColor3 Color3 rw
+prop TextButton TextFits bool ro
+prop TextButton TextScaled bool rw
+prop TextButton TextSize number rw
+prop TextButton TextStrokeColor3 Color3 rw
+prop TextButton TextStrokeTransparency number rw
+prop TextButton TextTransparency number rw
+prop TextButton TextWrapped bool rw
+prop TextButton TextXAlignment Enum.TextXAlignment rw
+prop Model WorldPivot CFrame rw
+prop Folder IconTint Color3 rw
+prop AudioPlayer AutoLoad bool rw
+prop AudioPlayer AutoPlay bool rw
+prop AudioPlayer IsPlaying bool ro
+prop AudioPlayer IsReady bool ro
+prop AudioPlayer Looping bool rw
+prop AudioPlayer PlaybackSpeed number rw
+prop AudioPlayer TimeLength number ro
+prop AudioPlayer TimePosition number rw
+prop AudioPlayer Volume number rw

@@ -1,16 +1,20 @@
-"""Reproduce the checked excerpt from the official Studio deployment file."""
+"""Reproduce checked bindings and property/enum catalogs from the official Studio API dump."""
 import argparse
 import hashlib
 import json
+import os
+import re
+import urllib.request
 from pathlib import Path
 
 BUILD = "version-7f4fdf0456f844a4"
 URL = f"https://setup.rbxcdn.com/{BUILD}-API-Dump.json"
+LIVE_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE"
 DIGEST = "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d"
 MEMBERS = {
     "Object": {"ClassName"}, "Instance": {"GetAttribute", "GetChildren", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
-    "Player": {"Kick", "UserId", "Character"}, "PVInstance": {"GetPivot","PivotTo"}, "Model": set(), "Folder": set(), "AudioPlayer": {"IsPlaying"},
+    "Player": {"Kick", "UserId", "Character"}, "PVInstance": {"GetPivot", "PivotTo"}, "Model": set(), "Folder": set(), "AudioPlayer": {"IsPlaying"},
     "Camera": {"CameraType", "CFrame"}, "Workspace": {"CurrentCamera"},
     "ValueBase": set(), "ObjectValue": {"Value"},
     "MarketplaceService": {"ProcessReceipt"},
@@ -18,20 +22,102 @@ MEMBERS = {
     "AnalyticsService": {"LogCustomEvent"},
     "GlobalDataStore": {"UpdateAsync"}, "DataStore": set(),
 }
+ENUM_FAMILIES = {
+    "EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",
+    "Material", "HighlightDepthMode", "TextXAlignment", "ApplyStrokeMode", "BorderStrokePosition",
+}
+PROPERTY_CLASSES = [
+    "Object", "Instance", "PVInstance", "BasePart", "Humanoid", "Camera",
+    "GuiBase", "GuiBase2d", "GuiObject", "GuiButton", "GuiLabel",
+    "TextLabel", "TextButton", "Model", "Folder", "AudioPlayer",
+]
+ALLOWED_PROPERTY_CAPS = {
+    "Basic", "UI", "Audio", "AvatarAppearance", "AvatarBehavior",
+    "Physics", "Animation", "Input", "Environment", "CSG",
+}
+SUPPORTED_DATATYPES = {"Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font"}
 EXCERPT = Path(__file__).with_name("api.json")
 
 
 def enum_catalog(dump):
-    families = {"EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",
-                "Material", "HighlightDepthMode", "TextXAlignment"}
     rows = []
     for family in dump["Enums"]:
-        if family["Name"] in families:
+        if family["Name"] in ENUM_FAMILIES:
             for item in family["Items"]:
                 # Only a single source identifier can follow Enum.Family.
                 aliases = [name for name in item.get("LegacyNames", []) if name.isascii() and name.isidentifier()]
                 rows.append([family["Name"], item["Value"], item["Name"], *aliases])
     return "".join(" ".join(map(str, row)) + "\n" for row in rows)
+
+
+def _caps_allowed(caps, direction):
+    if caps is None:
+        return True
+    if isinstance(caps, list):
+        return all(c in ALLOWED_PROPERTY_CAPS for c in caps)
+    if isinstance(caps, dict):
+        return all(c in ALLOWED_PROPERTY_CAPS for c in caps.get(direction, []))
+    return False
+
+
+def _map_property_type(value_type):
+    cat = value_type.get("Category")
+    name = value_type.get("Name")
+    if cat == "Primitive":
+        if name == "bool":
+            return "bool"
+        if name == "string":
+            return "string"
+        if name in {"int", "int64"}:
+            return "int"
+        if name in {"float", "double"}:
+            return "number"
+        return None
+    if cat == "DataType" and name in SUPPORTED_DATATYPES:
+        return name
+    if cat == "Enum" and name in ENUM_FAMILIES:
+        return f"Enum.{name}"
+    return None
+
+
+def property_catalog(dump):
+    by_name = {cls["Name"]: cls for cls in dump["Classes"]}
+    lines = []
+    for cname in PROPERTY_CLASSES:
+        cls = by_name.get(cname)
+        if cls is None:
+            raise ValueError(f"missing class {cname} in API dump")
+        lines.append(f"class {cname} {cls['Superclass']}\n")
+    for cname in PROPERTY_CLASSES:
+        cls = by_name[cname]
+        props = []
+        for member in cls["Members"]:
+            if member.get("MemberType") != "Property":
+                continue
+            name = member.get("Name", "")
+            if not (name.isascii() and name.isidentifier()):
+                continue
+            tags = set(member.get("Tags", []))
+            if tags & {"Deprecated", "NotScriptable", "Hidden"}:
+                continue
+            sec = member.get("Security")
+            if not isinstance(sec, dict) or sec.get("Read") != "None":
+                continue
+            caps = member.get("Capabilities")
+            if not _caps_allowed(caps, "Read"):
+                continue
+            pristine_ty = _map_property_type(member.get("ValueType", {}))
+            if pristine_ty is None:
+                continue
+            writable = (
+                sec.get("Write") == "None"
+                and "ReadOnly" not in tags
+                and _caps_allowed(caps, "Write")
+            )
+            props.append((name, pristine_ty, "rw" if writable else "ro"))
+        for name, pristine_ty, mode in sorted(props):
+            lines.append(f"prop {cname} {name} {pristine_ty} {mode}\n")
+    return "".join(lines)
 
 
 def extract(raw):
@@ -49,18 +135,69 @@ def extract(raw):
     return json.dumps(dict(Version=dump["Version"], Classes=classes), indent=2, sort_keys=True) + "\n"
 
 
+def fetch_latest_dump(cache_dir=None, timeout=5):
+    req = urllib.request.Request(LIVE_VERSION_URL, headers={"User-Agent": "pristine-build"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        meta = json.loads(resp.read().decode("utf-8"))
+    version = meta.get("clientVersionUpload", "")
+    if not re.fullmatch(r"version-[0-9a-f]+", version):
+        raise ValueError(f"unexpected Studio version string: {version!r}")
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached = cache_dir / f"{version}-API-Dump.json"
+        if cached.is_file():
+            return version, cached.read_bytes()
+    dump_url = f"https://setup.rbxcdn.com/{version}-API-Dump.json"
+    req = urllib.request.Request(dump_url, headers={"User-Agent": "pristine-build"})
+    with urllib.request.urlopen(req, timeout=max(timeout, 10)) as resp:
+        raw = resp.read()
+    if cache_dir is not None:
+        tmp = cache_dir / f".{version}-{os.getpid()}.tmp"
+        tmp.write_bytes(raw)
+        tmp.replace(cache_dir / f"{version}-API-Dump.json")
+    return version, raw
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dump", type=Path)
+    parser.add_argument("dump", nargs="?", type=Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--fetch", action="store_true")
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--emit-dir", type=Path)
+    parser.add_argument("--allow-unpinned", action="store_true")
+    parser.add_argument("--timeout", type=int, default=5)
     args = parser.parse_args()
-    raw = args.dump.read_bytes()
-    excerpt = extract(raw)
-    enums = enum_catalog(json.loads(raw))
-    enum_path = EXCERPT.with_name("enum_items.txt")
-    if args.check:
-        if excerpt != EXCERPT.read_text() or enums != enum_path.read_text():
-            parser.exit(1, "checked excerpt differs from pinned deployment\n")
+
+    if args.fetch:
+        _, raw = fetch_latest_dump(cache_dir=args.cache_dir, timeout=args.timeout)
+    elif args.dump is not None:
+        raw = args.dump.read_bytes()
     else:
-        EXCERPT.write_text(excerpt)
-        enum_path.write_text(enums)
+        parser.error("supply a dump path or --fetch")
+
+    dump = json.loads(raw)
+    enums = enum_catalog(dump)
+    props = property_catalog(dump)
+
+    if args.emit_dir is not None:
+        if not args.fetch and not args.allow_unpinned and hashlib.sha256(raw).hexdigest() != DIGEST:
+            parser.exit(1, f"expected pinned Studio dump from {URL} ({DIGEST})\n")
+        args.emit_dir.mkdir(parents=True, exist_ok=True)
+        (args.emit_dir / "enum_items.txt").write_text(enums)
+        (args.emit_dir / "properties.txt").write_text(props)
+    else:
+        excerpt = extract(raw)
+        enum_path = EXCERPT.with_name("enum_items.txt")
+        prop_path = EXCERPT.with_name("properties.txt")
+        if args.check:
+            if (
+                excerpt != EXCERPT.read_text()
+                or enums != enum_path.read_text()
+                or props != prop_path.read_text()
+            ):
+                parser.exit(1, "checked excerpt or catalogs differ from pinned deployment\n")
+        else:
+            EXCERPT.write_text(excerpt)
+            enum_path.write_text(enums)
+            prop_path.write_text(props)

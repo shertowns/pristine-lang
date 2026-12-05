@@ -10,6 +10,8 @@ const FAMILIES: &[Kind] = &[
     Kind::Material,
     Kind::HighlightDepthMode,
     Kind::TextXAlignment,
+    Kind::ApplyStrokeMode,
+    Kind::BorderStrokePosition,
 ];
 
 struct Item {
@@ -21,7 +23,7 @@ struct Item {
 fn items() -> &'static [Item] {
     static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
     ITEMS.get_or_init(|| {
-        include_str!("../../bindings/enum_items.txt")
+        include_str!(concat!(env!("OUT_DIR"), "/enum_items.txt"))
             .lines()
             .map(|line| {
                 let mut fields = line.split_ascii_whitespace();

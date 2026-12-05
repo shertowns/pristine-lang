@@ -1,3 +1,8 @@
+ApplyStrokeMode 0 Contextual
+ApplyStrokeMode 1 Border
+BorderStrokePosition 0 Outer
+BorderStrokePosition 1 Center
+BorderStrokePosition 2 Inner
 EasingDirection 0 In
 EasingDirection 1 Out
 EasingDirection 2 InOut

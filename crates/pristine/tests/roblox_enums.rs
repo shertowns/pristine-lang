@@ -40,6 +40,11 @@ fn enum_literals_use_pinned_values_and_distinct_family_types() {
         (Kind::Material, "Wood", 512),
         (Kind::HighlightDepthMode, "AlwaysOnTop", 0),
         (Kind::HighlightDepthMode, "Occluded", 1),
+        (Kind::ApplyStrokeMode, "Contextual", 0),
+        (Kind::ApplyStrokeMode, "Border", 1),
+        (Kind::BorderStrokePosition, "Outer", 0),
+        (Kind::BorderStrokePosition, "Center", 1),
+        (Kind::BorderStrokePosition, "Inner", 2),
         (Kind::TextXAlignment, "Left", 0),
         (Kind::TextXAlignment, "Center", 2),
         (Kind::TextXAlignment, "Right", 1),
@@ -65,6 +70,8 @@ fn enum_literals_use_pinned_values_and_distinct_family_types() {
         "fn pick() -> FontWeight { Enum.FontStyle.Bold }",
         "fn pick() -> FontStyle { Enum.UnknownFamily.Italic }",
         "fn pick() -> FontStyle { 1 }",
+        "fn pick() -> ApplyStrokeMode { Enum.BorderStrokePosition.Center }",
+        "fn pick() -> BorderStrokePosition { Enum.ApplyStrokeMode.Border }",
         "fn pick() -> TextXAlignment { Enum.HighlightDepthMode.Occluded }",
         "fn pick() -> HighlightDepthMode { Enum.TextXAlignment.Right }",
         "fn pick() -> Material { Enum.Material.Occluded }",
@@ -80,13 +87,15 @@ fn enum_literals_use_pinned_values_and_distinct_family_types() {
 fn compiled_factory_materializes_native_enum_items() {
     let source = r#"
         record Style { easing: EasingStyle, direction: EasingDirection, key: KeyCode, weight: FontWeight, styles: Array<FontStyle>,
-                       material: Material, metals: Array<Material>, depth: HighlightDepthMode, alignment: TextXAlignment }
+                       material: Material, metals: Array<Material>, depth: HighlightDepthMode, alignment: TextXAlignment,
+                       stroke: ApplyStrokeMode, position: BorderStrokePosition }
         fn defaults() -> Style {
             Style { easing: Enum.EasingStyle.Quad, direction: Enum.EasingDirection.Out,
                     key: Enum.KeyCode.W, weight: Enum.FontWeight.Bold,
                     styles: [Enum.FontStyle.Normal, Enum.FontStyle.Italic], material: Enum.Material.Metal,
                     metals: [Enum.Material.CorrodedMetal, Enum.Material.Aluminum],
-                    depth: Enum.HighlightDepthMode.Occluded, alignment: Enum.TextXAlignment.Right }
+                    depth: Enum.HighlightDepthMode.Occluded, alignment: Enum.TextXAlignment.Right,
+                    stroke: Enum.ApplyStrokeMode.Border, position: Enum.BorderStrokePosition.Inner }
         }
         pub fn key() -> KeyCode { Enum.KeyCode.W }
         pub fn accept(k: KeyCode) -> KeyCode { k }
@@ -118,6 +127,8 @@ fn compiled_factory_materializes_native_enum_items() {
     let fields = abi["definitions"][result_ref]["fields"].as_array().unwrap();
     for (field, family) in [
         ("material", "Material"),
+        ("stroke", "ApplyStrokeMode"),
+        ("position", "BorderStrokePosition"),
         ("depth", "HighlightDepthMode"),
         ("alignment", "TextXAlignment"),
     ] {
@@ -144,6 +155,8 @@ fn compiled_factory_materializes_native_enum_items() {
         assert(result.weight == enum.FontWeight.Bold)
         assert(result.styles[1] == enum.FontStyle.Normal and result.styles[2] == enum.FontStyle.Italic)
         for _, case in {
+            {"UIStroke", "ApplyStrokeMode", result.stroke, enum.ApplyStrokeMode.Border},
+            {"UIStroke", "BorderStrokePosition", result.position, enum.BorderStrokePosition.Inner},
             {"Part", "Material", result.material, enum.Material.Metal},
             {"Highlight", "DepthMode", result.depth, enum.HighlightDepthMode.Occluded},
             {"TextLabel", "TextXAlignment", result.alignment, enum.TextXAlignment.Right},

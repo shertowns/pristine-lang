@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+#[path = "bindings/properties.rs"]
+pub mod properties;
+
 /// Luau implementation of the guarded timeout overload for a trusted native host.
 pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.luau");
 
