@@ -65,6 +65,30 @@ local function destroy(raw: any)
     raw:Destroy()
 end
 
+-- @spatial-init
+local function anyInstanceRaw(h: EngineHandle): any
+    local raw = rawByHandle[h]
+    assert(typeof(raw) == nativeType and not owners[h] and (ordinary(raw) or raw.ClassName == "Model"), "invalid or protected engine receiver")
+    return raw
+end
+
+local function wrapResult(ok: boolean, val: any, id: number, sealValue: any): any
+    if ok then return sealValue(id, {tag = "Ok", p_0 = val}) end
+    return sealValue(id, {tag = "Err", p_0 = tostring(val)})
+end
+
+local function playTween(h: EngineHandle, prop: string, nativeVal: any, duration: number, style: any, dir: any): true
+    assert(type(duration) == "number" and duration > 0 and duration < math.huge, "tween duration must be finite and positive")
+    local raw = anyInstanceRaw(h)
+    local nativeStyle = assert(spatialApi and spatialApi.toEnum("EasingStyle", style), "invalid EasingStyle")
+    local nativeDir = assert(spatialApi and spatialApi.toEnum("EasingDirection", dir), "invalid EasingDirection")
+    local info = engineTweenInfo(duration, nativeStyle, nativeDir)
+    local goal: {[string]: any} = {}
+    goal[text(prop)] = nativeVal
+    engineService("TweenService"):Create(raw, info, goal):Play()
+    return true
+end
+
 return table.freeze({
     gameplaySeed = function(): number
         -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.
@@ -74,6 +98,181 @@ return table.freeze({
         return seed
     end,
     -- @analytics-methods
+    create = function(className: string, parent: EngineHandle): EngineHandle?
+        local cls = text(className)
+        if not (grants[cls] ~= nil or cls == "Model") then return nil end
+        local parentRaw = anyInstanceRaw(parent)
+        local created = engineInstanceNew(cls)
+        created.Parent = parentRaw
+        return wrap(created)
+    end,
+    destroy = function(h: EngineHandle): true
+        local raw = access(h, "Instance", "callDestroy")
+        raw:Destroy()
+        return true
+    end,
+    getAttrString = function(h: EngineHandle, attr: string): string?
+        local v = anyInstanceRaw(h):GetAttribute(text(attr))
+        return if type(v) == "string" and utf8.len(v) ~= nil then v else nil
+    end,
+    getAttrNumber = function(h: EngineHandle, attr: string): number?
+        local v = anyInstanceRaw(h):GetAttribute(text(attr))
+        return if type(v) == "number" and math.abs(v) < math.huge then v else nil
+    end,
+    getAttrBool = function(h: EngineHandle, attr: string): boolean?
+        local v = anyInstanceRaw(h):GetAttribute(text(attr))
+        return if type(v) == "boolean" then v else nil
+    end,
+    setAttrString = function(h: EngineHandle, attr: string, value: string): true
+        anyInstanceRaw(h):SetAttribute(text(attr), text(value))
+        return true
+    end,
+    setAttrNumber = function(h: EngineHandle, attr: string, value: number): true
+        assert(type(value) == "number" and math.abs(value) < math.huge, "R0001: nonfinite attribute")
+        anyInstanceRaw(h):SetAttribute(text(attr), value)
+        return true
+    end,
+    setAttrBool = function(h: EngineHandle, attr: string, value: boolean): true
+        anyInstanceRaw(h):SetAttribute(text(attr), value)
+        return true
+    end,
+    clearAttr = function(h: EngineHandle, attr: string): true
+        anyInstanceRaw(h):SetAttribute(text(attr), nil)
+        return true
+    end,
+    hasTag = function(h: EngineHandle, tag: string): boolean
+        return engineService("CollectionService"):HasTag(anyInstanceRaw(h), text(tag)) == true
+    end,
+    addTag = function(h: EngineHandle, tag: string): true
+        engineService("CollectionService"):AddTag(anyInstanceRaw(h), text(tag))
+        return true
+    end,
+    removeTag = function(h: EngineHandle, tag: string): true
+        engineService("CollectionService"):RemoveTag(anyInstanceRaw(h), text(tag))
+        return true
+    end,
+    getTagged = function(tag: string): {EngineHandle}
+        local out: {EngineHandle} = {}
+        for _, raw in engineService("CollectionService"):GetTagged(text(tag)) do
+            local h = wrap(raw)
+            if h ~= nil then table.insert(out, h) end
+        end
+        return table.freeze(out)
+    end,
+    tweenNumber = function(h: EngineHandle, prop: string, val: number, dur: number, style: any, dir: any): true
+        assert(type(val) == "number" and math.abs(val) < math.huge, "R0001: nonfinite tween value")
+        return playTween(h, prop, val, dur, style, dir)
+    end,
+    tweenColor = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
+        return playTween(h, prop, assert(spatialApi and spatialApi.toColor3(val), "invalid Color3"), dur, style, dir)
+    end,
+    tweenVector3 = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
+        return playTween(h, prop, assert(spatialApi and spatialApi.toVector3(val), "invalid Vector3"), dur, style, dir)
+    end,
+    tweenCFrame = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
+        return playTween(h, prop, assert(spatialApi and spatialApi.toCFrame(val), "invalid CFrame"), dur, style, dir)
+    end,
+    tweenUDim2 = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
+        return playTween(h, prop, assert(spatialApi and spatialApi.toUDim2(val), "invalid UDim2"), dur, style, dir)
+    end,
+    onTouched = function(owner: any, part: EngineHandle, handler: (EngineHandle) -> any): true
+        local raw = anyInstanceRaw(part)
+        assert(raw:IsA("BasePart"), "onTouched requires a BasePart instance")
+        local disconnect = task_state.subscribe(function(invoke: any)
+            local c = raw.Touched:Connect(function(other: any)
+                local wrapped = wrap(other)
+                if wrapped ~= nil then invoke(wrapped) end
+            end)
+            return function() c:Disconnect() end
+        end, handler, nil)
+        owner.own(disconnect)
+        return true
+    end,
+    onPromptTriggered = function(owner: any, prompt: EngineHandle, handler: (EngineHandle) -> any): true
+        local raw = anyInstanceRaw(prompt)
+        assert(raw:IsA("ProximityPrompt"), "onPromptTriggered requires a ProximityPrompt instance")
+        local disconnect = task_state.subscribe(function(invoke: any)
+            local c = raw.Triggered:Connect(function(player: any)
+                local wrapped = wrap(player)
+                if wrapped ~= nil then invoke(wrapped) end
+            end)
+            return function() c:Disconnect() end
+        end, handler, nil)
+        owner.own(disconnect)
+        return true
+    end,
+    httpGet = function(url: string, resId: number, sealValue: any): any
+        local ok, body = pcall(function()
+            return text(engineService("HttpService"):GetAsync(text(url), false))
+        end)
+        return wrapResult(ok, body, resId, sealValue)
+    end,
+    httpPost = function(url: string, data: string, contentType: string, resId: number, sealValue: any): any
+        local ok, body = pcall(function()
+            local http = engineService("HttpService")
+            return text(http:PostAsync(text(url), text(data), httpContentType(text(contentType)), false))
+        end)
+        return wrapResult(ok, body, resId, sealValue)
+    end,
+    messagingPublish = function(topic: string, message: string, resId: number, sealValue: any): any
+        local ok, err = pcall(function()
+            engineService("MessagingService"):PublishAsync(text(topic), text(message))
+            return true
+        end)
+        return wrapResult(ok, err, resId, sealValue)
+    end,
+    messagingSubscribe = function(owner: any, topic: string, handler: (string) -> any, resId: number, sealValue: any): any
+        local ok, err = pcall(function()
+            local conn = engineService("MessagingService"):SubscribeAsync(text(topic), function(packet: any)
+                local data = if type(packet) == "table" then packet.Data else packet
+                if type(data) == "string" and utf8.len(data) ~= nil then
+                    handler(data)
+                end
+            end)
+            owner.own(function() conn:Disconnect() end)
+            return true
+        end)
+        return wrapResult(ok, err, resId, sealValue)
+    end,
+    datastoreGet = function(storeName: string, key: string, resId: number, sealValue: any): any
+        local ok, value = pcall(function(): string?
+            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
+            local got = store:GetAsync(text(key))
+            if got == nil then return nil end
+            return text(got)
+        end)
+        return wrapResult(ok, value, resId, sealValue)
+    end,
+    datastoreSet = function(storeName: string, key: string, value: string, resId: number, sealValue: any): any
+        local ok, err = pcall(function()
+            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
+            store:SetAsync(text(key), text(value))
+            return true
+        end)
+        return wrapResult(ok, err, resId, sealValue)
+    end,
+    datastoreRemove = function(storeName: string, key: string, resId: number, sealValue: any): any
+        local ok, err = pcall(function()
+            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
+            store:RemoveAsync(text(key))
+            return true
+        end)
+        return wrapResult(ok, err, resId, sealValue)
+    end,
+    userOwnsGamePass = function(userId: number, passId: number, resId: number, sealValue: any): any
+        local ok, owns = pcall(function()
+            return engineService("MarketplaceService"):UserOwnsGamePassAsync(userId, passId) == true
+        end)
+        return wrapResult(ok, owns, resId, sealValue)
+    end,
+    promptProductPurchase = function(player: EngineHandle, productId: number): true
+        engineService("MarketplaceService"):PromptProductPurchase(adapterRaw(player, "Player"), productId)
+        return true
+    end,
+    promptGamePassPurchase = function(player: EngineHandle, passId: number): true
+        engineService("MarketplaceService"):PromptGamePassPurchase(adapterRaw(player, "Player"), passId)
+        return true
+    end,
     counts = function() return table.clone(counts) end,
     getPlayers = players.getPlayers,
     playerAdded = players.playerAdded,

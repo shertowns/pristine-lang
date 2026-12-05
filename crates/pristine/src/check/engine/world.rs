@@ -1,0 +1,497 @@
+use super::*;
+
+impl Checker {
+    fn check_scope_owner(&mut self, owner: &mut Expr, locals: &Locals) -> Result<()> {
+        let scope_name = match &owner.kind {
+            ExprKind::Name(n) if locals.owner_types.get(&n.text) == Some(&OwnerKind::Scope) => {
+                Some(n)
+            }
+            _ => None,
+        };
+        if let Some(n) = scope_name {
+            locals.require_open(n)?;
+            owner.ty = Some(Type::Owner(OwnerKind::Scope));
+            Ok(())
+        } else {
+            matches_type(
+                self.expr(owner, locals, None)?,
+                Type::Realm(RealmType::AppScope),
+                owner.span,
+            )
+        }
+    }
+
+    fn check_any_instance(&mut self, arg: &mut Expr, locals: &Locals) -> Result<HandleClass> {
+        let ty = self.expr(arg, locals, None)?;
+        match ty {
+            Type::Engine(
+                c @ (HandleClass::Instance
+                | HandleClass::Folder
+                | HandleClass::AudioPlayer
+                | HandleClass::Model),
+            ) => Ok(c),
+            _ => Err(error(
+                "E0231",
+                arg.span,
+                "expected an Instance, Folder, AudioPlayer, or Model handle",
+            )),
+        }
+    }
+
+    pub(super) fn world_or_service(
+        &mut self,
+        op: Operation,
+        args: &mut [Expr],
+        locals: &Locals,
+        span: Span,
+    ) -> Result<Option<Type>> {
+        use crate::spatial::Kind;
+        use Operation::*;
+        let inst = Type::Engine(HandleClass::Instance);
+        let player = Type::Engine(HandleClass::Player);
+        let err_str = Type::String;
+
+        let result_of = |applied: &mut Vec<Applied>, ok: Type| {
+            Applied::intern(applied, Applied::Result(ok, err_str))
+        };
+
+        let result = match op {
+            Create => {
+                let [class_arg, parent] = args else {
+                    return Err(error("E0205", span, "create requires className and parent"));
+                };
+                matches_type(
+                    self.expr(class_arg, locals, Some(Type::String))?,
+                    Type::String,
+                    class_arg.span,
+                )?;
+                self.check_any_instance(parent, locals)?;
+                let row = bindings::lookup("Instance", "Parent", "write")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Option(inst))
+            }
+            Destroy => {
+                let [target] = args else {
+                    return Err(error("E0205", span, "destroy requires one Instance"));
+                };
+                let class = self.check_any_instance(target, locals)?;
+                if class == HandleClass::Model {
+                    return Err(error(
+                        "E0231",
+                        target.span,
+                        "destroy requires an ordinary Instance handle",
+                    ));
+                }
+                let row = bindings::lookup("Instance", "Destroy", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Type::Unit
+            }
+            GetAttrString | GetAttrNumber | GetAttrBool => {
+                let [target, name] = args else {
+                    return Err(error("E0205", span, "attribute read requires handle and name"));
+                };
+                self.check_any_instance(target, locals)?;
+                matches_type(
+                    self.expr(name, locals, Some(Type::String))?,
+                    Type::String,
+                    name.span,
+                )?;
+                let row = bindings::lookup("Instance", "GetAttribute", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                let inner = match op {
+                    GetAttrString => Type::String,
+                    GetAttrNumber => Type::Number,
+                    GetAttrBool => Type::Bool,
+                    _ => unreachable!(),
+                };
+                Applied::intern(&mut self.applied, Applied::Option(inner))
+            }
+            SetAttrString | SetAttrNumber | SetAttrBool => {
+                let [target, name, value] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "attribute write requires handle, name, and value",
+                    ));
+                };
+                self.check_any_instance(target, locals)?;
+                matches_type(
+                    self.expr(name, locals, Some(Type::String))?,
+                    Type::String,
+                    name.span,
+                )?;
+                let expected = match op {
+                    SetAttrString => Type::String,
+                    SetAttrNumber => Type::Number,
+                    SetAttrBool => Type::Bool,
+                    _ => unreachable!(),
+                };
+                matches_type(self.expr(value, locals, Some(expected))?, expected, value.span)?;
+                let row = bindings::lookup("Instance", "SetAttribute", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Type::Unit
+            }
+            ClearAttr => {
+                let [target, name] = args else {
+                    return Err(error("E0205", span, "clearAttr requires handle and name"));
+                };
+                self.check_any_instance(target, locals)?;
+                matches_type(
+                    self.expr(name, locals, Some(Type::String))?,
+                    Type::String,
+                    name.span,
+                )?;
+                let row = bindings::lookup("Instance", "SetAttribute", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Type::Unit
+            }
+            HasTag | AddTag | RemoveTag => {
+                let [target, tag] = args else {
+                    return Err(error("E0205", span, "tag operation requires handle and tag"));
+                };
+                self.check_any_instance(target, locals)?;
+                matches_type(
+                    self.expr(tag, locals, Some(Type::String))?,
+                    Type::String,
+                    tag.span,
+                )?;
+                let member = match op {
+                    HasTag => "HasTag",
+                    AddTag => "AddTag",
+                    RemoveTag => "RemoveTag",
+                    _ => unreachable!(),
+                };
+                let row = bindings::lookup("CollectionService", member, "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                if op == HasTag { Type::Bool } else { Type::Unit }
+            }
+            GetTagged => {
+                self.arguments(args, &[Type::String], locals, span)?;
+                let row = bindings::lookup("CollectionService", "GetTagged", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Array(inst))
+            }
+            TweenNumber | TweenColor | TweenVector3 | TweenCFrame | TweenUDim2 => {
+                let [target, prop, value, duration, style, dir] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "tween requires handle, property, target, duration, EasingStyle, and EasingDirection",
+                    ));
+                };
+                let class = self.check_any_instance(target, locals)?;
+                matches_type(
+                    self.expr(prop, locals, Some(Type::String))?,
+                    Type::String,
+                    prop.span,
+                )?;
+                let expected = match op {
+                    TweenNumber => Type::Number,
+                    TweenColor => Type::Spatial(Kind::Color),
+                    TweenVector3 => Type::Spatial(Kind::Vector),
+                    TweenCFrame => Type::Spatial(Kind::Pose),
+                    TweenUDim2 => Type::Spatial(Kind::UDim2),
+                    _ => unreachable!(),
+                };
+                if let ExprKind::String(prop_name) = &prop.kind {
+                    if let Some(spec) = bindings::properties::lookup(class.name(), prop_name) {
+                        if !spec.writable {
+                            return Err(error(
+                                "E0231",
+                                prop.span,
+                                format!("Roblox property '{}.{}' is read-only", class.name(), prop_name),
+                            ));
+                        }
+                        if spec.ty.to_type() != expected {
+                            return Err(error(
+                                "E0201",
+                                value.span,
+                                format!(
+                                    "tween target type does not match '{}.{}'",
+                                    class.name(),
+                                    prop_name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                matches_type(self.expr(value, locals, Some(expected))?, expected, value.span)?;
+                matches_type(
+                    self.expr(duration, locals, Some(Type::Number))?,
+                    Type::Number,
+                    duration.span,
+                )?;
+                matches_type(
+                    self.expr(style, locals, Some(Type::Spatial(Kind::EasingStyle)))?,
+                    Type::Spatial(Kind::EasingStyle),
+                    style.span,
+                )?;
+                matches_type(
+                    self.expr(dir, locals, Some(Type::Spatial(Kind::EasingDirection)))?,
+                    Type::Spatial(Kind::EasingDirection),
+                    dir.span,
+                )?;
+                self.uses_roblox_enum = true;
+                let row = bindings::lookup("TweenService", "Create", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Type::Unit
+            }
+            OnTouched => {
+                let [owner, part, handler] = args else {
+                    return Err(error("E0205", span, "onTouched requires scope, part, and handler"));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                self.check_any_instance(part, locals)?;
+                let row = bindings::lookup("BasePart", "Touched", "connect")
+                    .map_err(|why| error("E0231", span, why))?;
+                let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let target = Callable {
+                    params: vec![inst],
+                    result: Type::Unit,
+                    slot: None,
+                    effects: row
+                        .callback
+                        .as_ref()
+                        .unwrap()
+                        .contract()
+                        .map_err(|why| error("E0231", span, why))?,
+                };
+                contract.authority = contract.invocation.clone();
+                contract.authority.extend(self.handler(handler, &target, locals)?);
+                self.charge(&contract, locals, span)?;
+                Type::Unit
+            }
+            OnPromptTriggered => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "onPromptTriggered requires a server crate",
+                    ));
+                }
+                let [owner, prompt, handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "onPromptTriggered requires scope, prompt, and handler",
+                    ));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                self.check_any_instance(prompt, locals)?;
+                let row = bindings::lookup("ProximityPrompt", "Triggered", "connect")
+                    .map_err(|why| error("E0231", span, why))?;
+                let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let target = Callable {
+                    params: vec![player],
+                    result: Type::Unit,
+                    slot: None,
+                    effects: row
+                        .callback
+                        .as_ref()
+                        .unwrap()
+                        .contract()
+                        .map_err(|why| error("E0231", span, why))?,
+                };
+                contract.authority = contract.invocation.clone();
+                contract.authority.extend(self.handler(handler, &target, locals)?);
+                self.charge(&contract, locals, span)?;
+                Type::Unit
+            }
+            HttpGet | HttpPost => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error("E0231", span, "HTTP operations require a server crate"));
+                }
+                let (member, params): (&str, &[Type]) = if op == HttpGet {
+                    ("GetAsync", &[Type::String])
+                } else {
+                    ("PostAsync", &[Type::String, Type::String, Type::String])
+                };
+                self.arguments(args, params, locals, span)?;
+                let row = bindings::lookup("HttpService", member, "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                result_of(&mut self.applied, Type::String)
+            }
+            MessagingPublish => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "MessagingService operations require a server crate",
+                    ));
+                }
+                self.arguments(args, &[Type::String, Type::String], locals, span)?;
+                let row = bindings::lookup("MessagingService", "PublishAsync", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                result_of(&mut self.applied, Type::Unit)
+            }
+            MessagingSubscribe => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "MessagingService operations require a server crate",
+                    ));
+                }
+                let [owner, topic, handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "messagingSubscribe requires scope, topic, and handler",
+                    ));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                matches_type(
+                    self.expr(topic, locals, Some(Type::String))?,
+                    Type::String,
+                    topic.span,
+                )?;
+                let row = bindings::lookup("MessagingService", "SubscribeAsync", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let target = Callable {
+                    params: vec![Type::String],
+                    result: Type::Unit,
+                    slot: None,
+                    effects: row
+                        .callback
+                        .as_ref()
+                        .unwrap()
+                        .contract()
+                        .map_err(|why| error("E0231", span, why))?,
+                };
+                contract.authority = contract.invocation.clone();
+                contract.authority.extend(self.handler(handler, &target, locals)?);
+                self.charge(&contract, locals, span)?;
+                result_of(&mut self.applied, Type::Unit)
+            }
+            DatastoreGet | DatastoreSet | DatastoreRemove => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "DataStore operations require a server crate",
+                    ));
+                }
+                let (member, params, ok_ty): (&str, &[Type], Type) = match op {
+                    DatastoreGet => (
+                        "GetAsync",
+                        &[Type::String, Type::String],
+                        Applied::intern(&mut self.applied, Applied::Option(Type::String)),
+                    ),
+                    DatastoreSet => (
+                        "SetAsync",
+                        &[Type::String, Type::String, Type::String],
+                        Type::Unit,
+                    ),
+                    DatastoreRemove => ("RemoveAsync", &[Type::String, Type::String], Type::Unit),
+                    _ => unreachable!(),
+                };
+                self.arguments(args, params, locals, span)?;
+                let row = bindings::lookup("GlobalDataStore", member, "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                result_of(&mut self.applied, ok_ty)
+            }
+            UserOwnsGamePass => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "Marketplace operations require a server crate",
+                    ));
+                }
+                self.arguments(args, &[Type::Int, Type::Int], locals, span)?;
+                let row = bindings::lookup("MarketplaceService", "UserOwnsGamePassAsync", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                result_of(&mut self.applied, Type::Bool)
+            }
+            PromptProductPurchase | PromptGamePassPurchase => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "Marketplace operations require a server crate",
+                    ));
+                }
+                self.arguments(args, &[player, Type::Int], locals, span)?;
+                let member = if op == PromptProductPurchase {
+                    "PromptProductPurchase"
+                } else {
+                    "PromptGamePassPurchase"
+                };
+                let row = bindings::lookup("MarketplaceService", member, "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Type::Unit
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

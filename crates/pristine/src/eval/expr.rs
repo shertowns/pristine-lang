@@ -531,8 +531,15 @@ impl Module {
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
-            ExprKind::Engine(op, args) if op.is_subscription() =>
-                self.register_player_handler(*op, args, env, e.span).await?,
+            ExprKind::Engine(op, args) if op.is_subscription() => match op {
+                engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => Value::Unit,
+                engine::Operation::MessagingSubscribe => self.variant_value(
+                    e.ty.unwrap(),
+                    "Err",
+                    Some(Value::String("service requires linked Roblox server".into())),
+                ),
+                _ => self.register_player_handler(*op, args, env, e.span).await?,
+            },
             ExprKind::Engine(op, args) => {
                 let args = self.eval_args(args, env).await?;
                 if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}

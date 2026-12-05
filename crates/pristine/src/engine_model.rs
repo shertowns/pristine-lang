@@ -1,11 +1,19 @@
 //! Deterministic engine tree for reference evaluation. Lookup observes the
 //! current tree immediately. The engine host controls real suspension.
 use super::*;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock, Weak};
 
 // Moving a node changes its parent and both child lists as one tree edit.
 static TREE_EDIT: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug)]
+enum AttrValue {
+    String(String),
+    Number(f64),
+    Bool(bool),
+}
 
 #[derive(Clone, Debug)]
 pub struct ModelInstance(Arc<Node>);
@@ -21,6 +29,8 @@ struct Node {
     pivot: RwLock<spatial::Pose>,
     reference: RwLock<Weak<Node>>,
     hull_size: RwLock<Option<spatial::Vector>>,
+    attributes: RwLock<HashMap<String, AttrValue>>,
+    tags: RwLock<BTreeSet<String>>,
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
     character: RwLock<Option<ModelInstance>>,
@@ -53,6 +63,8 @@ impl ModelInstance {
             pivot: Default::default(),
             reference: Default::default(),
             hull_size: Default::default(),
+            attributes: Default::default(),
+            tags: Default::default(),
             user_id: None,
             kicks: Default::default(),
             character: Default::default(),
@@ -151,7 +163,7 @@ impl ModelInstance {
         }
         !self.0.disposed.load(Ordering::Relaxed)
             && !self.0.owned.load(Ordering::Relaxed)
-            && matches!(self.0.class.as_str(), "Folder" | "AudioPlayer")
+            && engine::ORDINARY_CLASSES.contains(&self.0.class.as_str())
             && (class == HandleClass::Instance || self.0.class == class.name())
     }
 
@@ -178,6 +190,8 @@ impl ModelInstance {
             }
             *copy.0.hull_size.write().unwrap() = *source.0.hull_size.read().unwrap();
             *copy.0.pivot.write().unwrap() = *source.0.pivot.read().unwrap();
+            *copy.0.attributes.write().unwrap() = source.0.attributes.read().unwrap().clone();
+            *copy.0.tags.write().unwrap() = source.0.tags.read().unwrap().clone();
             copies.insert(source.identity(), copy.clone());
             copy
         }
@@ -247,10 +261,152 @@ impl Module {
                     .collect(),
             ));
         }
+        if op == Create {
+            let [Value::String(class_name), Value::Engine(parent)] = args else {
+                return Err(error("E0301", span, "create requires className and parent"));
+            };
+            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
+                return Err(error("E0301", span, "invalid or protected engine parent"));
+            }
+            let allowed = engine::ORDINARY_CLASSES.contains(&class_name.as_str()) || class_name == "Model";
+            let created = allowed.then(|| {
+                let inst = ModelInstance::new(class_name, class_name, vec![], false, true);
+                inst.set_parent(Some(parent));
+                Value::Engine(inst)
+            });
+            return Ok(self.option_value(ty, created));
+        }
+        if op == GetTagged {
+            let [Value::String(tag)] = args else {
+                return Err(error("E0301", span, "getTagged requires a tag"));
+            };
+            let mut found = Vec::new();
+            fn walk(node: &ModelInstance, tag: &str, out: &mut Vec<Value>) {
+                if (node.valid(HandleClass::Instance) || node.valid(HandleClass::Model))
+                    && node.0.tags.read().unwrap().contains(tag)
+                {
+                    out.push(Value::Engine(node.clone()));
+                }
+                let children = node.0.children.read().unwrap().clone();
+                for child in children {
+                    walk(&child, tag, out);
+                }
+            }
+            if let Some(root) = self.model_scene.borrow().as_ref() {
+                walk(root, tag, &mut found);
+            }
+            return Ok(Value::Array(found));
+        }
+        if matches!(
+            op,
+            HttpGet | HttpPost | MessagingPublish | DatastoreGet | DatastoreSet | DatastoreRemove | UserOwnsGamePass
+        ) {
+            return Ok(self.variant_value(
+                ty,
+                "Err",
+                Some(Value::String("service requires linked Roblox server".into())),
+            ));
+        }
+        if matches!(op, PromptProductPurchase | PromptGamePassPurchase) {
+            return Ok(Value::Unit);
+        }
         let [Value::Engine(receiver), rest @ ..] = args else {
             return Err(error("E0301", span, "expected an engine handle"));
         };
         let node = &receiver.0;
+        if matches!(
+            op,
+            GetAttrString
+                | GetAttrNumber
+                | GetAttrBool
+                | SetAttrString
+                | SetAttrNumber
+                | SetAttrBool
+                | ClearAttr
+                | HasTag
+                | AddTag
+                | RemoveTag
+                | TweenNumber
+                | TweenColor
+                | TweenVector3
+                | TweenCFrame
+                | TweenUDim2
+        ) {
+            if !(receiver.valid(HandleClass::Instance) || receiver.valid(HandleClass::Model)) {
+                return Err(error("E0301", span, "invalid or protected engine receiver"));
+            }
+            return Ok(match op {
+                GetAttrString => {
+                    let [Value::String(attr)] = rest else { unreachable!() };
+                    let found = match node.attributes.read().unwrap().get(attr) {
+                        Some(AttrValue::String(s)) => Some(Value::String(s.clone())),
+                        _ => None,
+                    };
+                    self.option_value(ty, found)
+                }
+                GetAttrNumber => {
+                    let [Value::String(attr)] = rest else { unreachable!() };
+                    let found = match node.attributes.read().unwrap().get(attr) {
+                        Some(AttrValue::Number(n)) => Some(Value::Number(*n)),
+                        _ => None,
+                    };
+                    self.option_value(ty, found)
+                }
+                GetAttrBool => {
+                    let [Value::String(attr)] = rest else { unreachable!() };
+                    let found = match node.attributes.read().unwrap().get(attr) {
+                        Some(AttrValue::Bool(b)) => Some(Value::Bool(*b)),
+                        _ => None,
+                    };
+                    self.option_value(ty, found)
+                }
+                SetAttrString => {
+                    let [Value::String(attr), Value::String(val)] = rest else { unreachable!() };
+                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::String(val.clone()));
+                    Value::Unit
+                }
+                SetAttrNumber => {
+                    let [Value::String(attr), Value::Number(val)] = rest else { unreachable!() };
+                    if !val.is_finite() {
+                        return Err(error("R0001", span, "nonfinite attribute"));
+                    }
+                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::Number(*val));
+                    Value::Unit
+                }
+                SetAttrBool => {
+                    let [Value::String(attr), Value::Bool(val)] = rest else { unreachable!() };
+                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::Bool(*val));
+                    Value::Unit
+                }
+                ClearAttr => {
+                    let [Value::String(attr)] = rest else { unreachable!() };
+                    node.attributes.write().unwrap().remove(attr);
+                    Value::Unit
+                }
+                HasTag => {
+                    let [Value::String(tag)] = rest else { unreachable!() };
+                    Value::Bool(node.tags.read().unwrap().contains(tag))
+                }
+                AddTag => {
+                    let [Value::String(tag)] = rest else { unreachable!() };
+                    node.tags.write().unwrap().insert(tag.clone());
+                    Value::Unit
+                }
+                RemoveTag => {
+                    let [Value::String(tag)] = rest else { unreachable!() };
+                    node.tags.write().unwrap().remove(tag);
+                    Value::Unit
+                }
+                TweenNumber | TweenColor | TweenVector3 | TweenCFrame | TweenUDim2 => {
+                    let [_, _, Value::Number(duration), _, _] = rest else { unreachable!() };
+                    if !duration.is_finite() || *duration <= 0.0 {
+                        return Err(error("E0301", span, "tween duration must be finite and positive"));
+                    }
+                    Value::Unit
+                }
+                _ => unreachable!(),
+            });
+        }
         if matches!(
             op,
             UserId | UnderPlayers | Character | CurrentCharacter | RenameCharacter | Kick
@@ -400,6 +556,11 @@ impl Module {
             ClassName => Value::String(node.class.clone()),
             IsAudioPlayer => Value::Bool(node.class == "AudioPlayer"),
             IsPlaying => Value::Bool(node.playing),
+            Destroy => {
+                receiver.set_parent(None);
+                node.disposed.store(true, Ordering::Relaxed);
+                Value::Unit
+            }
             _ => unreachable!(),
         })
     }

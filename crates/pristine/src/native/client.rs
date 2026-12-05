@@ -51,6 +51,14 @@ pub(crate) fn handle_class(name: &str) -> Option<&'static str> {
         "GuiButtonHandle" => "GuiButton",
         "TextLabelHandle" => "TextLabel",
         "TextButtonHandle" => "TextButton",
+        "ImageLabelHandle" => "ImageLabel",
+        "ImageButtonHandle" => "ImageButton",
+        "TextBoxHandle" => "TextBox",
+        "CanvasGroupHandle" => "CanvasGroup",
+        "ScrollingFrameHandle" => "ScrollingFrame",
+        "HighlightHandle" => "Highlight",
+        "ProximityPromptHandle" => "ProximityPrompt",
+        "SoundHandle" => "Sound",
         _ => return None,
     })
 }
@@ -59,8 +67,9 @@ pub(crate) fn scope_for_class(class: &str) -> &'static str {
     match class {
         "Instance" => "node",
         "Camera" => "camera",
-        "BasePart" | "Humanoid" => "workspace",
-        "GuiObject" | "GuiButton" | "TextLabel" | "TextButton" => "gui",
+        "BasePart" | "Humanoid" | "Highlight" | "ProximityPrompt" | "Sound" => "workspace",
+        "GuiObject" | "GuiButton" | "TextLabel" | "TextButton" | "ImageLabel" | "ImageButton"
+        | "TextBox" | "CanvasGroup" | "ScrollingFrame" => "gui",
         _ => "node",
     }
 }
@@ -77,6 +86,14 @@ fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
         "asButton" => ("ClientNodeHandle->GuiButtonHandle?", &[Reads]),
         "asTextLabel" => ("ClientNodeHandle->TextLabelHandle?", &[Reads]),
         "asTextButton" => ("ClientNodeHandle->TextButtonHandle?", &[Reads]),
+        "asImageLabel" => ("ClientNodeHandle->ImageLabelHandle?", &[Reads]),
+        "asImageButton" => ("ClientNodeHandle->ImageButtonHandle?", &[Reads]),
+        "asTextBox" => ("ClientNodeHandle->TextBoxHandle?", &[Reads]),
+        "asCanvasGroup" => ("ClientNodeHandle->CanvasGroupHandle?", &[Reads]),
+        "asScrollingFrame" => ("ClientNodeHandle->ScrollingFrameHandle?", &[Reads]),
+        "asHighlight" => ("ClientNodeHandle->HighlightHandle?", &[Reads]),
+        "asProximityPrompt" => ("ClientNodeHandle->ProximityPromptHandle?", &[Reads]),
+        "asSound" => ("ClientNodeHandle->SoundHandle?", &[Reads]),
         "currentCamera" => ("->CameraHandle?", &[Reads]),
         "localHumanoid" => ("->HumanoidHandle?", &[Reads]),
         "cameraSubject" => ("CameraHandle->CameraSubjectHandle?", &[Reads]),
@@ -89,6 +106,8 @@ fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
         "onMouseLeave" => ("GuiObjectHandle,fn()->Connection", &[Reads, Writes]),
         "onMouseButton1Down" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
         "onMouseButton1Up" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
+        "onTextChanged" => ("TextBoxHandle,fn(string)->Connection", &[Reads, Writes]),
+        "onFocusLost" => ("TextBoxHandle,fn(bool)->Connection", &[Reads, Writes]),
         "onCameraChanged" => ("fn()->Connection", &[Reads, Writes]),
         "onChildrenChanged" => ("ClientNodeHandle,fn()->Connection", &[Reads, Writes]),
         "onInputBegan" => ("fn(string,string,bool)->Connection", &[Reads, Writes]),

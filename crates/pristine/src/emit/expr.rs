@@ -618,18 +618,22 @@ impl Emitter<'_> {
                 let (handler, params) = args.split_last().unwrap();
                 let mut values: Vec<_> = params.iter().map(|arg| self.expr(arg)).collect();
                 values.push(if matches!(handler.kind, ExprKind::EventHandler(..)) {self.expr(handler)} else {self.checked_callable(handler)});
+                if op.returns_result() {
+                    values.push(format!("-{}", applied_id(e)));
+                    values.push("seal".into());
+                }
                 let path = if matches!(op, engine::Operation::Spatial(_)) { "engine.spatial" } else { "engine" };
                 format!("{path}.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
-            ExprKind::Engine(op, args) => format!(
-                "engine.{}({})",
-                op.name(),
-                args.iter()
-                    .map(|arg| self.expr(arg))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            ExprKind::Engine(op, args) => {
+                let mut values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
+                if op.returns_result() {
+                    values.push(format!("-{}", applied_id(e)));
+                    values.push("seal".into());
+                }
+                format!("engine.{}({})", op.name(), values.join(", "))
+            }
             ExprKind::Call(n, args) => format!(
                 "functions.{}_{}({})",
                 if self.checked_caller && self.checked_returns.contains(&n.text) { "post" } else { "f" },

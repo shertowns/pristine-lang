@@ -73,7 +73,7 @@ PROPERTY_CLASSES = [
     "Animator", "AnimationTrack",
 ]
 ALLOWED_PROPERTY_CAPS = {
-    "Basic", "UI", "Audio", "AvatarAppearance", "AvatarBehavior",
+    "Basic", "UI", "Audio", "LegacySound", "AvatarAppearance", "AvatarBehavior",
     "Physics", "Animation", "Input", "Environment", "CSG",
 }
 SUPPORTED_DATATYPES = {"Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font"}

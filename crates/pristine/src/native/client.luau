@@ -55,7 +55,7 @@ local client_api: any = (function(hostEnv: () -> any)
         local world = api.workspaceRoot()
         if raw == world then return true end
         if raw:IsDescendantOf(world) then
-            return is(raw,"Folder") or is(raw,"Model") or subject(raw) ~= nil
+            return is(raw,"Folder") or is(raw,"Model") or is(raw,"Highlight") or is(raw,"ProximityPrompt") or is(raw,"Sound") or subject(raw) ~= nil
         end
         return localGuiMember(raw) and (is(raw,"GuiObject") or is(raw,"LayerCollector") or is(raw,"PlayerGui") or is(raw,"Folder"))
     end
@@ -76,6 +76,14 @@ local client_api: any = (function(hostEnv: () -> any)
     function api.asButton(raw: any): any return if is(raw,"GuiButton") and localGuiMember(raw) then raw else nil end
     function api.asTextLabel(raw: any): any return if is(raw,"TextLabel") and localGuiMember(raw) then raw else nil end
     function api.asTextButton(raw: any): any return if is(raw,"TextButton") and localGuiMember(raw) then raw else nil end
+    function api.asImageLabel(raw: any): any return if is(raw,"ImageLabel") and localGuiMember(raw) then raw else nil end
+    function api.asImageButton(raw: any): any return if is(raw,"ImageButton") and localGuiMember(raw) then raw else nil end
+    function api.asTextBox(raw: any): any return if is(raw,"TextBox") and localGuiMember(raw) then raw else nil end
+    function api.asCanvasGroup(raw: any): any return if is(raw,"CanvasGroup") and localGuiMember(raw) then raw else nil end
+    function api.asScrollingFrame(raw: any): any return if is(raw,"ScrollingFrame") and localGuiMember(raw) then raw else nil end
+    function api.asHighlight(raw: any): any return if is(raw,"Highlight") then raw else nil end
+    function api.asProximityPrompt(raw: any): any return if is(raw,"ProximityPrompt") then raw else nil end
+    function api.asSound(raw: any): any return if is(raw,"Sound") then raw else nil end
     function api.import(class: string, value: any): any
         -- Existing LocalScripts may pass a genuine engine instance across this boundary.
         -- Pristine receives the same sealed handle as a checked lookup in this module.
@@ -87,10 +95,15 @@ local client_api: any = (function(hostEnv: () -> any)
         if class == "GuiButton" then return api.asButton(value) end
         if class == "TextLabel" then return api.asTextLabel(value) end
         if class == "TextButton" then return api.asTextButton(value) end
+        if class == "ImageLabel" then return api.asImageLabel(value) end
+        if class == "ImageButton" then return api.asImageButton(value) end
+        if class == "TextBox" then return api.asTextBox(value) end
+        if class == "CanvasGroup" then return api.asCanvasGroup(value) end
+        if class == "ScrollingFrame" then return api.asScrollingFrame(value) end
         if class == "Camera" then return if is(value,"Camera") and value == world.CurrentCamera then value else nil end
         if not value:IsDescendantOf(world) then return nil end
         if class == "CameraSubject" then return subject(value) end
-        if class == "Humanoid" or class == "BasePart" then return if is(value,class) then value else nil end
+        if class == "Humanoid" or class == "BasePart" or class == "Highlight" or class == "ProximityPrompt" or class == "Sound" then return if is(value,class) then value else nil end
         return nil
     end
     function api.currentCamera(): any return api.workspaceRoot().CurrentCamera end
@@ -156,6 +169,19 @@ local client_api: any = (function(hostEnv: () -> any)
         assert(is(gui,"GuiButton") and localGuiMember(gui), "expected a local GuiButton")
         return function(invoke: any)
             return listen(gui.MouseButton1Up, function() if localGuiMember(gui) then invoke() end end)
+        end
+    end
+    function api.onTextChanged(box: any): any
+        assert(is(box,"TextBox") and localGuiMember(box), "expected a local TextBox")
+        local signal = box:GetPropertyChangedSignal("Text")
+        return function(invoke: any)
+            return listen(signal, function() if localGuiMember(box) then invoke(box.Text) end end)
+        end
+    end
+    function api.onFocusLost(box: any): any
+        assert(is(box,"TextBox") and localGuiMember(box), "expected a local TextBox")
+        return function(invoke: any)
+            return listen(box.FocusLost, function(enterPressed: boolean) if localGuiMember(box) then invoke(enterPressed == true) end end)
         end
     end
     function api.onChildrenChanged(parent: any): any

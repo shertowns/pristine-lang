@@ -54,6 +54,36 @@ pub(crate) enum Operation {
     Clone,
     Dispose,
     ParentTo,
+    Create,
+    Destroy,
+    GetAttrString,
+    GetAttrNumber,
+    GetAttrBool,
+    SetAttrString,
+    SetAttrNumber,
+    SetAttrBool,
+    ClearAttr,
+    HasTag,
+    AddTag,
+    RemoveTag,
+    GetTagged,
+    TweenNumber,
+    TweenColor,
+    TweenVector3,
+    TweenCFrame,
+    TweenUDim2,
+    OnTouched,
+    OnPromptTriggered,
+    HttpGet,
+    HttpPost,
+    MessagingPublish,
+    MessagingSubscribe,
+    DatastoreGet,
+    DatastoreSet,
+    DatastoreRemove,
+    UserOwnsGamePass,
+    PromptProductPurchase,
+    PromptGamePassPurchase,
     Name,
     SetName,
     ClassName,
@@ -66,8 +96,27 @@ pub(crate) enum Operation {
 
 impl Operation {
     pub(crate) fn is_subscription(self) -> bool {
-        matches!(self, Self::PlayerAdded | Self::PlayerRemoving)
-            || matches!(self, Self::Spatial(op) if op.frame())
+        matches!(
+            self,
+            Self::PlayerAdded
+                | Self::PlayerRemoving
+                | Self::OnTouched
+                | Self::OnPromptTriggered
+                | Self::MessagingSubscribe
+        ) || matches!(self, Self::Spatial(op) if op.frame())
+    }
+    pub(crate) fn returns_result(self) -> bool {
+        matches!(
+            self,
+            Self::HttpGet
+                | Self::HttpPost
+                | Self::MessagingPublish
+                | Self::MessagingSubscribe
+                | Self::DatastoreGet
+                | Self::DatastoreSet
+                | Self::DatastoreRemove
+                | Self::UserOwnsGamePass
+        )
     }
     pub(crate) fn name(self) -> &'static str {
         use Operation::*;
@@ -90,6 +139,36 @@ impl Operation {
             Clone => "clone",
             ParentTo => "parent_to",
             Dispose => "dispose",
+            Create => "create",
+            Destroy => "destroy",
+            GetAttrString => "getAttrString",
+            GetAttrNumber => "getAttrNumber",
+            GetAttrBool => "getAttrBool",
+            SetAttrString => "setAttrString",
+            SetAttrNumber => "setAttrNumber",
+            SetAttrBool => "setAttrBool",
+            ClearAttr => "clearAttr",
+            HasTag => "hasTag",
+            AddTag => "addTag",
+            RemoveTag => "removeTag",
+            GetTagged => "getTagged",
+            TweenNumber => "tweenNumber",
+            TweenColor => "tweenColor",
+            TweenVector3 => "tweenVector3",
+            TweenCFrame => "tweenCFrame",
+            TweenUDim2 => "tweenUDim2",
+            OnTouched => "onTouched",
+            OnPromptTriggered => "onPromptTriggered",
+            HttpGet => "httpGet",
+            HttpPost => "httpPost",
+            MessagingPublish => "messagingPublish",
+            MessagingSubscribe => "messagingSubscribe",
+            DatastoreGet => "datastoreGet",
+            DatastoreSet => "datastoreSet",
+            DatastoreRemove => "datastoreRemove",
+            UserOwnsGamePass => "userOwnsGamePass",
+            PromptProductPurchase => "promptProductPurchase",
+            PromptGamePassPurchase => "promptGamePassPurchase",
             Name => "name",
             SetName => "setName",
             ClassName => "className",
@@ -139,6 +218,36 @@ impl Operation {
             Clone,
             Dispose,
             ParentTo,
+            Create,
+            Destroy,
+            GetAttrString,
+            GetAttrNumber,
+            GetAttrBool,
+            SetAttrString,
+            SetAttrNumber,
+            SetAttrBool,
+            ClearAttr,
+            HasTag,
+            AddTag,
+            RemoveTag,
+            GetTagged,
+            TweenNumber,
+            TweenColor,
+            TweenVector3,
+            TweenCFrame,
+            TweenUDim2,
+            OnTouched,
+            OnPromptTriggered,
+            HttpGet,
+            HttpPost,
+            MessagingPublish,
+            MessagingSubscribe,
+            DatastoreGet,
+            DatastoreSet,
+            DatastoreRemove,
+            UserOwnsGamePass,
+            PromptProductPurchase,
+            PromptGamePassPurchase,
             Name,
             SetName,
             ClassName,
@@ -154,21 +263,36 @@ impl Operation {
     }
 }
 
+pub(crate) const ORDINARY_CLASSES: &[&str] = &[
+    "Folder",
+    "AudioPlayer",
+    "Part",
+    "MeshPart",
+    "Sound",
+    "Highlight",
+    "ProximityPrompt",
+    "Attachment",
+    "PointLight",
+    "SpotLight",
+    "SurfaceLight",
+    "ParticleEmitter",
+];
+
 pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, target: &EmitTarget<'_>) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
     code.push_str("\nend)()\n");
     code.push_str("local grants: {[string]: {[string]: boolean}} = {\n");
-    for class in [HandleClass::Folder, HandleClass::AudioPlayer] {
+    for class in ORDINARY_CLASSES {
         let eligible = |member, mode| {
-            bindings::lookup(class.name(), member, mode)
+            bindings::lookup(class, member, mode)
                 .is_ok_and(|row| row.check_ordinary(packages::Realm::Shared).is_ok())
         };
         if !eligible("ClassName", "read") {
             continue;
         }
-        code.push_str(&format!("    {} = {{", class.name()));
+        code.push_str(&format!("    {class} = {{"));
         for (member, mode) in [
             ("Name", "read"),
             ("Name", "write"),
@@ -177,6 +301,7 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
             ("IsPlaying", "read"),
             ("WaitForChild", "call"),
             ("Clone", "call"),
+            ("Destroy", "call"),
             ("IsDescendantOf", "call"),
         ] {
             if eligible(member, mode) {
@@ -196,6 +321,11 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
         "local function randomHost(): any return Random end\n"
     } else {
         "local function randomHost(): any return getfenv().Random end\n"
+    });
+    code.push_str(if linked {
+        "local function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
+    } else {
+        "local function engineService(_name: string): any error('requires linked Roblox service', 0) end\nlocal function engineInstanceNew(_className: string): any error('requires linked Roblox runtime', 0) end\nlocal function engineTweenInfo(_d: number, _s: any, _dir: any): any error('requires linked Roblox runtime', 0) end\nlocal function httpContentType(mime: string): any return mime end\n"
     });
     if spatial {
         // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.

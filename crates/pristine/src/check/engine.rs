@@ -4,6 +4,8 @@ use engine::Operation;
 mod spatial;
 #[path = "engine/players.rs"]
 mod players;
+#[path = "engine/world.rs"]
+mod world;
 
 // Facts in sibling scopes have separate guards. A possible write in a nested
 // scope invalidates earlier guards in enclosing scopes as well.
@@ -174,6 +176,9 @@ impl Checker {
         }
         if let Some(review) = op.player_binding() {
             return self.player_operation(op, review, args, locals, span);
+        }
+        if let Some(ty) = self.world_or_service(op, args, locals, span)? {
+            return Ok(ty);
         }
         self.acquires |= op == Clone;
         let (receiver, rest) = args

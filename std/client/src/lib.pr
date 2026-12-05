@@ -7,6 +7,14 @@ opaque record GuiObjectHandle {}
 opaque record GuiButtonHandle {}
 opaque record TextLabelHandle {}
 opaque record TextButtonHandle {}
+opaque record ImageLabelHandle {}
+opaque record ImageButtonHandle {}
+opaque record TextBoxHandle {}
+opaque record CanvasGroupHandle {}
+opaque record ScrollingFrameHandle {}
+opaque record HighlightHandle {}
+opaque record ProximityPromptHandle {}
+opaque record SoundHandle {}
 pub type ClientNode = ClientNodeHandle;
 pub type Camera = CameraHandle;
 pub type BasePart = BasePartHandle;
@@ -16,8 +24,18 @@ pub type GuiObject = GuiObjectHandle;
 pub type GuiButton = GuiButtonHandle;
 pub type TextLabel = TextLabelHandle;
 pub type TextButton = TextButtonHandle;
+pub type ImageLabel = ImageLabelHandle;
+pub type ImageButton = ImageButtonHandle;
+pub type TextBox = TextBoxHandle;
+pub type CanvasGroup = CanvasGroupHandle;
+pub type ScrollingFrame = ScrollingFrameHandle;
+pub type Highlight = HighlightHandle;
+pub type ProximityPrompt = ProximityPromptHandle;
+pub type Sound = SoundHandle;
 
 type Changed = fn() uses reads,writes in no_yield;
+type TextChanged = fn(string) uses reads,writes in no_yield;
+type FocusLost = fn(bool) uses reads,writes in no_yield;
 type Input = fn(string,string,bool) uses reads,writes in no_yield;
 
 pub native client fn workspaceRoot() -> ClientNode uses reads in no_yield;
@@ -30,6 +48,14 @@ pub native client fn asGui(node: ClientNode) -> Option<GuiObject> uses reads in 
 pub native client fn asButton(node: ClientNode) -> Option<GuiButton> uses reads in no_yield;
 pub native client fn asTextLabel(node: ClientNode) -> Option<TextLabel> uses reads in no_yield;
 pub native client fn asTextButton(node: ClientNode) -> Option<TextButton> uses reads in no_yield;
+pub native client fn asImageLabel(node: ClientNode) -> Option<ImageLabel> uses reads in no_yield;
+pub native client fn asImageButton(node: ClientNode) -> Option<ImageButton> uses reads in no_yield;
+pub native client fn asTextBox(node: ClientNode) -> Option<TextBox> uses reads in no_yield;
+pub native client fn asCanvasGroup(node: ClientNode) -> Option<CanvasGroup> uses reads in no_yield;
+pub native client fn asScrollingFrame(node: ClientNode) -> Option<ScrollingFrame> uses reads in no_yield;
+pub native client fn asHighlight(node: ClientNode) -> Option<Highlight> uses reads in no_yield;
+pub native client fn asProximityPrompt(node: ClientNode) -> Option<ProximityPrompt> uses reads in no_yield;
+pub native client fn asSound(node: ClientNode) -> Option<Sound> uses reads in no_yield;
 
 pub native client fn currentCamera() -> Option<Camera> uses reads in no_yield;
 pub native client fn localHumanoid() -> Option<Humanoid> uses reads in no_yield;
@@ -44,6 +70,8 @@ pub native client fn onMouseEnter(gui: GuiObject, handler: Changed) -> Connectio
 pub native client fn onMouseLeave(gui: GuiObject, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onMouseButton1Down(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onMouseButton1Up(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
+pub native client fn onTextChanged(box: TextBox, handler: TextChanged) -> Connection uses reads,writes in no_yield;
+pub native client fn onFocusLost(box: TextBox, handler: FocusLost) -> Connection uses reads,writes in no_yield;
 pub native client fn onCameraChanged(handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onChildrenChanged(node: ClientNode, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onInputBegan(handler: Input) -> Connection uses reads,writes in no_yield;
@@ -104,6 +132,67 @@ pub fn findTextButton(path: Array<string>) -> Option<TextButton> uses reads in n
 pub fn findPart(path: Array<string>) -> Option<BasePart> uses reads in no_yield {
     match childPath(workspaceRoot(), path) {
         Some(node) => asPart(node),
+        None => None
+    }
+}
+
+pub fn findImageLabel(path: Array<string>) -> Option<ImageLabel> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asImageLabel(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findImageButton(path: Array<string>) -> Option<ImageButton> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asImageButton(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findTextBox(path: Array<string>) -> Option<TextBox> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asTextBox(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findScrollingFrame(path: Array<string>) -> Option<ScrollingFrame> uses reads in no_yield {
+    match localGui() {
+        Some(root) => match childPath(root, path) {
+            Some(node) => asScrollingFrame(node),
+            None => None
+        },
+        None => None
+    }
+}
+
+pub fn findHighlight(path: Array<string>) -> Option<Highlight> uses reads in no_yield {
+    match childPath(workspaceRoot(), path) {
+        Some(node) => asHighlight(node),
+        None => None
+    }
+}
+
+pub fn findProximityPrompt(path: Array<string>) -> Option<ProximityPrompt> uses reads in no_yield {
+    match childPath(workspaceRoot(), path) {
+        Some(node) => asProximityPrompt(node),
+        None => None
+    }
+}
+
+pub fn findSound(path: Array<string>) -> Option<Sound> uses reads in no_yield {
+    match childPath(workspaceRoot(), path) {
+        Some(node) => asSound(node),
         None => None
     }
 }
