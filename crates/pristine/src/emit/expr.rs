@@ -1,0 +1,643 @@
+use super::*;
+
+impl Emitter<'_> {
+    pub(super) fn expr(&mut self, e: &Expr) -> String {
+        if let Some(place) = Place::from_expr(e) {
+            let raw = self.raw(&place);
+            if self.mutable.contains(&place.root.text)
+                && matches!(
+                    e.ty,
+                    Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
+                )
+            {
+                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
+                    return format!("(map_snapshot({raw}) :: {})", e.ty.unwrap().annotation(self.applied));
+                }
+                self.snapshots = true;
+                return format!(
+                    "(snapshot({raw}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                );
+            }
+            return raw;
+        }
+        match &e.kind {
+            ExprKind::ProfileScope(label, body) => {
+                self.profile_runtime = true;
+                format!("profile_scope({}, function(): {} return {} end)", self.expr(label),
+                    body.ty.unwrap().annotation(self.applied), self.expr(body))
+            }
+            ExprKind::ReleaseRecord(n) => format!(
+                "(function() (v_{} :: any).drop(); return true end)()",
+                n.text
+            ),
+            ExprKind::MoveField(n) | ExprKind::MoveRecord(n) => {
+                format!("(v_{} :: any).move()", n.text)
+            }
+            ExprKind::OwnerMapContains(map, key, paths) => format!(
+                "v_{}.contains({})",
+                map.text,
+                paths.luau(&self.expr(key), key.ty.unwrap())
+            ),
+            ExprKind::OwnerMapNew => "task_state.ownerMap()".into(),
+            ExprKind::PackRecord(Type::Nominal(id), fields) => {
+                let mut out = String::from("(function(): any local fields: any = {}\n");
+                let mut keys = Vec::new();
+                for moved in [false, true] {
+                    for (n, arg) in fields
+                        .iter()
+                        .filter(|(_, e)| matches!(e.kind, ExprKind::MoveField(_)) == moved)
+                    {
+                        writeln!(out, "fields.f_{} = {}", n.text, self.expr(arg)).unwrap();
+                        if moved {
+                            keys.push(format!("'f_{}'", n.text));
+                        }
+                    }
+                }
+                write!(out,"return task_state.record(fields, {{{}}}, function(handle: any) seal({id}, handle) end) end)()",keys.join(", ")).unwrap();
+                out
+            }
+            ExprKind::PackRecord(..) => unreachable!(),
+            ExprKind::OwnerMapOp(map, op, key, paths, input, limit) => {
+                let raw = self.expr(key);
+                let path = paths.luau("raw", key.ty.unwrap());
+                let input = input
+                    .as_ref()
+                    .map_or_else(|| "nil".into(), |e| self.expr(e));
+                let limit = limit
+                    .as_ref()
+                    .map_or_else(|| "nil".into(), |v| self.expr(v));
+                let ty = e.ty.unwrap();
+                let Type::Applied(id) = ty else {
+                    unreachable!()
+                };
+                let call=format!("(function(raw: {}, limit: number?) return v_{}.edit(raw, {path}, {input}, limit) end)({raw}, {limit})",key.ty.unwrap().luau(),map.text);
+                if *op == maps::OwnerOp::TryInsert {
+                    format!("(function(): G_{id} local v = {call}; if v then return seal(-{}, {{tag='Err',p_0=v}} :: G_{id}) else return seal(-{}, {{tag='Ok',p_0=true}} :: G_{id}) end end)()",id+1,id+1)
+                } else {
+                    format!("(function(): {} local v = {call}; if v then return {} end; return nil end)()",ty.annotation(self.applied),self.some(ty,"v".into()))
+                }
+            }
+            ExprKind::TransferredToken(tx, n) => format!("v_{}.transfer(v_{})", tx.text, n.text),
+            ExprKind::ClosePayload(n) => format!("v_{}.close()", n.text),
+            ExprKind::CheckedPayload(inner) => self.expr(inner),
+            ExprKind::ChannelArg(n) => format!("v_{}", n.text),
+            ExprKind::ChannelOp(n, op, args) => {
+                let name = &n.text;
+                let ty = e.ty.unwrap();
+                match op {
+                    channels::Op::Dispose => format!("v_{name}.dispose()"),
+                    channels::Op::Send => {
+                        let Type::Applied(id) = ty else {
+                            unreachable!()
+                        };
+                        let payload = self.expr(&args[0]);
+                        format!("(function(): G_{id} local ok, value = v_{name}.send({payload}); if ok then return seal(-{}, {{tag = 'Ok', p_0 = true}} :: G_{id}) else return seal(-{}, {{tag = 'Err', p_0 = value}} :: G_{id}) end end)()",id+1,id+1)
+                    }
+                    channels::Op::Finish | channels::Op::Receive => {
+                        let read = if *op == channels::Op::Finish {
+                            format!("local box = v_{name}.finish(); local present, value = box.present, box.value")
+                        } else {
+                            format!("local present, value = v_{name}.receive()")
+                        };
+                        let some = self.some(ty, "value".into());
+                        format!("(function(): {} {read}; if present then return {some} end; return nil end)()",ty.annotation(self.applied))
+                    }
+                }
+            }
+            ExprKind::RemoteEvent(name, _, op, args) => {
+                let endpoint = format!("wire_transport[{:?}]", name.text);
+                if *op == remote::Op::SendTo {
+                    format!("{endpoint}.sendTo({}, {})", self.expr(&args[0]), self.expr(&args[1]))
+                } else {
+                    let handler = if matches!(args[0].kind, ExprKind::EventHandler(..)) {self.expr(&args[0])} else {self.checked_callable(&args[0])};
+                    format!("task_state.connection(task_state.subscribe({endpoint}.listen, {handler}, nil))")
+                }
+            }
+            ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
+            ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}')", self.expr(seconds), self.location(e.span.start)),
+            ExprKind::LoopExit(stop) if self.finite_loop.is_some() => {
+                self.finite_loop = Some(true);
+                format!("finite_exit({stop})")
+            }
+            ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
+            ExprKind::UiBuilder => "ui_runtime.builder".into(),
+            ExprKind::Unit => "true".into(),
+            ExprKind::FunctionValue(n) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, n.text)
+            }
+            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!(
+                    "seal(-{}, {{invoke = {}}})",
+                    id + 1,
+                    self.checked_callable(base)
+                )
+            }
+            ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
+            ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
+            ExprKind::EmptyDeque => format!("deque.new(-{})", applied_id(e)),
+            ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
+                format!("map_new(-{})", applied_id(e)),
+            ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
+            ExprKind::Transform(param, body) => format!("function(v_{}: any): any return {} end", param.text, self.expr(body)),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Deque(_))) => {
+                let mut values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>();
+                if matches!(op.text.as_str(), "get" | "popFront") && self.applied[applied_id(e)-1].boxed(self.applied) {
+                    values.push(format!("-{}", applied_id(e)));
+                }
+                format!("deque.{}({})", op.text, values.join(", "))
+            }
+            ExprKind::Method(base, op, args) if op.text == "transact" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_))) => {
+                let ExprKind::InoutTransform(name) = &args[0].kind else { unreachable!() };
+                let request = args.get(1).map(|arg| format!(", {}", self.expr(arg))).unwrap_or_default();
+                format!("shared.transact({}, functions.f_{}{request})", self.expr(base), name.text)
+            }
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_) | Applied::Set(_))) => {
+                let values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>().join(", ");
+                let runtime = if let Type::Applied(id) = base.ty.unwrap() {
+                    if composite_set(&self.applied[id]).is_some() { "value_set" } else { "shared" }
+                } else { unreachable!() };
+                format!("{runtime}.{}({values})", op.text)
+            }
+            ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
+                let mut values = vec![self.expr(base)];
+                for arg in args {
+                    values.push(if matches!(arg.kind, ExprKind::EventHandler(..)) {
+                        self.expr(arg)
+                    } else if arg.ty.is_some_and(|ty| matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))) {
+                        self.checked_callable(arg)
+                    } else { self.expr(arg) });
+                }
+                let call = format!("ui_runtime.{}({})", op.text, values.join(", "));
+                if matches!(op.text.as_str(), "mount" | "mount_state") { format!("task_state.connection({call})") } else { call }
+            }
+            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+                let target = self.checked_callable(base);
+                let arguments = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "({target}({arguments}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Signal(name, op, _, args) => {
+                self.need_signal = true;
+                let name = &name.text;
+                match op {
+                    SignalOp::Connect => format!(
+                        "task_state.connection(task_state.subscribe(function(invoke: any) return signal_connect('{name}', invoke) end, {}, {}))",
+                        if matches!(args[0].kind, ExprKind::EventHandler(..)) {self.expr(&args[0])} else {self.checked_callable(&args[0])},
+                        args.get(1).map(|arg| self.expr(arg)).unwrap_or_else(|| "nil".into())
+                    ),
+                    SignalOp::Emit => {
+                        let mut values = vec![format!("'{name}'")];
+                        values.extend(args.iter().map(|a| self.expr(a)));
+                        format!("signal_emit({})", values.join(", "))
+                    }
+                }
+            }
+            ExprKind::Inout(p) => {
+                if p.fields.is_empty() && self.inout.contains(&p.root.text) {
+                    return format!("v_{}", p.root.text);
+                }
+                let ty = e.ty.unwrap().annotation(self.applied);
+                let mut get = self.raw(p);
+                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
+                    get = format!("map_snapshot({get})");
+                }
+                let set = self.store(p, "value");
+                self.copies.push(format!(
+                    "{} {}: inout accessor (immediate write-back)",
+                    self.location(e.span.start), p.root.text
+                ));
+                format!("{{get = function(): {ty} return {get} end, set = function(value: {ty}) {set} end}}")
+            }
+            ExprKind::ExtractOption(base) => {
+                self.need_succeed = true;
+                let Type::Applied(id) = base.ty.unwrap() else {
+                    unreachable!()
+                };
+                let value = self.expr(base);
+                if self.applied[id].boxed(self.applied) {
+                    format!("succeed({value}).p_0")
+                } else {
+                    format!("succeed({value})")
+                }
+            }
+            ExprKind::EmptyMap => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                format!("map_new(-{})", id + 1)
+            }
+            ExprKind::MapGet(base, key, paths) => {
+                // A plain local or literal key cannot write the base while evaluating the key.
+                // More complex expressions must capture the ordinary snapshot first.
+                let simple_key = match &key.kind {
+                    ExprKind::Name(k) => !self.inout.contains(&k.text),
+                    ExprKind::String(_) => true,
+                    _ => false,
+                };
+                let base = match &base.kind {
+                    ExprKind::Name(n) if simple_key && matches!(key.ty, Some(Type::String | Type::Bytes)) => self.root(n),
+                    _ => self.expr(base),
+                };
+                format!(
+                    "(map_get({}, {}) :: {})",
+                    base,
+                    paths.luau(&self.expr(key), key.ty.unwrap()),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Tuple(fields) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                let body = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| format!("f_{i} = {}", self.expr(f)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("seal(-{}, {{{body}}})", id + 1)
+            }
+            ExprKind::Variant(n, args) => {
+                let ty = e.ty.unwrap();
+                let Type::Applied(id) = ty else {
+                    unreachable!()
+                };
+                if n.text == "None" {
+                    return "nil".into();
+                }
+                let payload = self.expr(&args[0]);
+                if n.text == "Some" {
+                    self.some(ty, payload)
+                } else {
+                    format!(
+                        "seal(-{}, {{tag = '{tag}', p_0 = {payload}}} :: G_{id})",
+                        id + 1,
+                        tag = n.text
+                    )
+                }
+            }
+            ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
+            ExprKind::ConstructionBound(bounds, field, arg) => format!(
+                "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}\"); return x end)({})",
+                bounds.lower(), bounds.upper(), self.location(e.span.start), self.expr(arg)),
+            ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
+                let mut fields = Vec::new();
+                if let Some(tag) = tag {
+                    fields.push(format!("tag = '{0}' :: '{0}'", tag.text));
+                }
+                for (i, (n, arg)) in args.iter().enumerate() {
+                    let key = n
+                        .as_ref()
+                        .map(|n| format!("f_{}", n.text))
+                        .unwrap_or_else(|| format!("p_{i}"));
+                    fields.push(format!("{key} = {}", self.expr(arg)));
+                }
+                if let Some(base) = base {
+                    self.copies.push(format!(
+                        "{}: record update clones base",
+                        self.location(e.span.start)
+                    ));
+                    let assignments = args
+                        .iter()
+                        .map(|(field, _)| {
+                            let name = &field.as_ref().unwrap().text;
+                            format!("value.f_{name} = edits.f_{name}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!("(function() local edits = {{{}}}; local value = table.clone({}); {assignments}; return seal({id}, value) end)()", fields.join(", "),self.expr(base))
+                } else {
+                    format!("seal({id}, {{{}}})", fields.join(", "))
+                }
+            }
+            ExprKind::Construct(..) => unreachable!(),
+            ExprKind::Field(base, n) => format!("({}).f_{}", self.expr(base), n.text),
+            ExprKind::RobloxPropertyRead(base, target, prop) => {
+                self.property_runtime = true;
+                let spec = bindings::properties::get(*prop);
+                let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
+                let spatial = if spec.ty.needs_spatial() {
+                    "engine.spatial"
+                } else {
+                    "nil"
+                };
+                let raw = match target {
+                    PropertyTarget::Client(id, scope) => format!(
+                        "client_api.checkedRaw({}, {id}, {:?}, nominal_types)",
+                        self.expr(base),
+                        scope
+                    ),
+                    PropertyTarget::Engine(class) => {
+                        format!("engine.propRaw({}, {:?})", self.expr(base), class.name())
+                    }
+                };
+                format!(
+                    "readRobloxProp({raw}, {:?}, {:?}, {is_enum}, {spatial})",
+                    spec.name,
+                    spec.ty.runtime_tag()
+                )
+            }
+            ExprKind::RobloxPropertyWrite(base, target, prop, value) => {
+                self.property_runtime = true;
+                let spec = bindings::properties::get(*prop);
+                let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
+                let spatial = if spec.ty.needs_spatial() {
+                    "engine.spatial"
+                } else {
+                    "nil"
+                };
+                let raw = match target {
+                    PropertyTarget::Client(id, scope) => format!(
+                        "client_api.checkedRaw({}, {id}, {:?}, nominal_types)",
+                        self.expr(base),
+                        scope
+                    ),
+                    PropertyTarget::Engine(class) => {
+                        format!("engine.propRaw({}, {:?})", self.expr(base), class.name())
+                    }
+                };
+                format!(
+                    "writeRobloxProp({raw}, {:?}, {:?}, {is_enum}, {}, {spatial})",
+                    spec.name,
+                    spec.ty.runtime_tag(),
+                    self.expr(value)
+                )
+            }
+            ExprKind::Match(value, arms) => {
+                let mut out = format!(
+                    "(function(): {}\nlocal subject = {}\n",
+                    e.ty.unwrap().annotation(self.applied),
+                    self.expr(value)
+                );
+                for (i, a) in arms.iter().enumerate() {
+                    let shape = Applied::of(value.ty.unwrap(), self.applied);
+                    let option = matches!(shape, Some(Applied::Option(_)));
+                    let condition = match (option, a.variant.text.as_str()) {
+                        (true, "Some") => "subject ~= nil".into(),
+                        (true, _) => "subject == nil".into(),
+                        _ => format!("subject.tag == '{}'", a.variant.text),
+                    };
+                    writeln!(
+                        out,
+                        "{} {condition} then",
+                        if i == 0 { "if" } else { "elseif" }
+                    )
+                    .unwrap();
+                    for (i, n) in a.bindings.iter().enumerate() {
+                        let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
+                            match a.variant.text.as_str() {
+                                "Done" => "subject.value", "Panicked" => "subject.panic", "Ok" => "subject.completion", "Err" => "subject.work", _ => unreachable!(),
+                            }.into()
+                        } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
+                            "subject".into()
+                        } else {
+                            format!("subject.p_{i}")
+                        };
+                        if n.text == "_" {
+                            writeln!(out, "local _ = {payload}").unwrap();
+                        } else {
+                            writeln!(out, "local v_{} = {payload}", n.text).unwrap();
+                        }
+                    }
+                    out.push_str(&self.block(&a.body, "    "));
+                }
+                out.push_str("end\nerror('invalid variant')\nend)()");
+                out
+            }
+            ExprKind::Block(b) => self.branch(b),
+            ExprKind::IfLet(n, init, a, b) => {
+                self.need_attempt = true;
+                format!("(function(): {} local ok, value = attempt(function() return {} end); if ok then local v_{} = value :: {}; return {} else return {} end end)()", e.ty.unwrap().annotation(self.applied),self.expr(init),n.text,init.ty.unwrap().annotation(self.applied),self.branch(a),self.branch(b))
+            }
+            ExprKind::OptionBlock(body) => {
+                self.need_attempt = true;
+                let expr = self.expr(body);
+                let present = self.some(
+                    e.ty.unwrap(),
+                    format!("(value :: {})", body.ty.unwrap().annotation(self.applied)),
+                );
+                format!("(function() local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
+            }
+            ExprKind::Default(a, b) => {
+                // Plain scalar operands cannot propagate bracket failure. The
+                // checked helper returns nil on failure; every number, including
+                // either signed zero, is truthy in Luau.
+                if let ExprKind::Primitive(failure::Primitive::Pow, args) = &a.kind {
+                    if args.iter().all(|arg| match &arg.kind {
+                        ExprKind::Number(_) | ExprKind::Int(_) => true,
+                        ExprKind::Name(n) => !self.inout.contains(&n.text),
+                        _ => false,
+                    }) {
+                        self.helpers.insert("pow".into());
+                        return format!("(numeric.pow({}, {}) or {})", self.expr(&args[0]), self.expr(&args[1]), self.expr(b));
+                    }
+                }
+                self.need_attempt = true;
+                format!("(function() local ok, value = attempt(function() return {} end); return if ok then (value :: {}) else {} end)()",self.expr(a),a.ty.unwrap().annotation(self.applied),self.expr(b))
+            }
+            ExprKind::Bracket(n, args) => {
+                self.need_propagate = true;
+                format!(
+                    "(propagate(functions.f_{}({})) :: {})",
+                    n.text,
+                    args.iter()
+                        .map(|a| self.expr(a))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::Primitive(op, args) => {
+                self.need_succeed = true;
+                self.helpers.insert(op.luau().into());
+                if let failure::Primitive::Refine(bounds) = op {
+                    return format!("succeed(numeric.refine({}, {:e}, {:e}))", self.expr(&args[0]), bounds.lower(), bounds.upper());
+                }
+                format!(
+                    "succeed(numeric.{}({}))",
+                    op.luau(),
+                    args.iter()
+                        .map(|a| self.expr(a))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            ExprKind::StringOp(op, args) => {
+                let helper = match op {
+                    strings::Op::AsBytes => return self.expr(&args[0]),
+                    strings::Op::Concat | strings::Op::BytesConcat => {
+                        return format!("({} .. {})", self.expr(&args[0]), self.expr(&args[1]));
+                    }
+                    strings::Op::ByteLen | strings::Op::BytesLen => return format!("(#({}))", self.expr(&args[0])),
+                    strings::Op::BytesContains => {
+                        return format!("(string.find({}, {}, 1, true) ~= nil)", self.expr(&args[0]), self.expr(&args[1]));
+                    }
+                    strings::Op::AsciiLower | strings::Op::BytesTrim => {
+                        self.byte_runtime = true;
+                        let method = if matches!(op, strings::Op::AsciiLower) { "lower" } else { "trim" };
+                        return format!("byte_ops.{method}({})", self.expr(&args[0]));
+                    }
+                    // Parentheses discard gsub's second result, the number of replacements.
+                    strings::Op::AsciiAlnum => {
+                        return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
+                    }
+                    strings::Op::AsciiUpper => "ascii_upper",
+                    strings::Op::TruncateBytes => "truncate_bytes",
+                    strings::Op::IntText => "int_text",
+                };
+                self.string_runtime = true;
+                let args = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+                format!("text_ops.{helper}({})", args.join(", "))
+            }
+            ExprKind::NumericUnary(op, x) => {
+                let value = self.expr(x);
+                match op {
+                    numeric::Unary::Sin => format!("math.sin({value})"),
+                    // Modulo a power of two is exact throughout the safe integer
+                    // domain. Normalize a possible negative zero to the word zero.
+                    numeric::Unary::LowU32 => format!("(({value} % 4294967296) + 0)"),
+                    numeric::Unary::U32ToInt => value,
+                }
+            }
+            ExprKind::Number(n) => format!("{n:e}"),
+            ExprKind::Int(n) => n.to_string(),
+            ExprKind::Instantiate(..) => unreachable!(),
+            ExprKind::Array(items) => format!(
+                "{{{}}}",
+                items
+                    .iter()
+                    .map(|x| self.expr(x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
+            ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
+            ExprKind::Scene(scene) => scene.emit(),
+            ExprKind::String(s) => strings::luau_literal(s),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Name(n) => format!("v_{}", n.text),
+            ExprKind::Realm(op) => self.realm_expr(op, e.ty.unwrap()),
+            ExprKind::EventHandler(param, body) => {
+                let mut emitted = self.block(body, "    ");
+                if body.value.is_none() { emitted.push_str("    return true\n"); }
+                match param {
+                    Some(param) => format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied)),
+                    None => format!("function()\n{emitted}end"),
+                }
+            }
+            ExprKind::Engine(op, args) if op.is_subscription() => {
+                let (handler, params) = args.split_last().unwrap();
+                let mut values: Vec<_> = params.iter().map(|arg| self.expr(arg)).collect();
+                values.push(if matches!(handler.kind, ExprKind::EventHandler(..)) {self.expr(handler)} else {self.checked_callable(handler)});
+                let path = if matches!(op, engine::Operation::Spatial(_)) { "engine.spatial" } else { "engine" };
+                format!("{path}.{}({})", op.name(), values.join(", "))
+            }
+            ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
+            ExprKind::Engine(op, args) => format!(
+                "engine.{}({})",
+                op.name(),
+                args.iter()
+                    .map(|arg| self.expr(arg))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            ExprKind::Call(n, args) => format!(
+                "functions.{}_{}({})",
+                if self.checked_caller && self.checked_returns.contains(&n.text) { "post" } else { "f" },
+                n.text,
+                args.iter()
+                    .map(|arg| self.expr(arg))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            ExprKind::Neg(a) => {
+                let a = self.expr(a);
+                let ty = e.ty.unwrap();
+                if ty.dimension().is_some() {
+                    format!("(-({a}))")
+                } else {
+                    self.arithmetic(ty, "sub", "0", &a, e)
+                }
+            }
+            ExprKind::BitNot(a) => {
+                let bits = format!("bit32.bnot({})", self.expr(a));
+                self.word_result(e.ty.unwrap(), bits)
+            }
+            ExprKind::Not(a) => format!("(not {})", self.expr(a)),
+            ExprKind::If(c, a, b) => format!(
+                "(if {} then {} else {})",
+                self.expr(c),
+                self.branch(a),
+                self.branch(b)
+            ),
+            ExprKind::Bin(op, a, b) => {
+                if matches!(op, Op::Eq | Op::Ne)
+                    && matches!(
+                        a.ty,
+                        Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
+                    )
+                {
+                    self.need_same_value = true;
+                    return format!(
+                        "({}same_value({}, {}))",
+                        if matches!(op, Op::Ne) { "not " } else { "" },
+                        self.expr(a),
+                        self.expr(b)
+                    );
+                }
+                let a = self.expr(a);
+                let b = self.expr(b);
+                let symbol = match op {
+                    Op::Word(op) => {
+                        let ty = e.ty.unwrap();
+                        let name = match op {
+                            WordOp::And => "band",
+                            WordOp::Or => "bor",
+                            WordOp::Xor => "bxor",
+                            WordOp::Shl => "lshift",
+                            WordOp::Shr if ty == Type::I32 => "arshift",
+                            WordOp::Shr => "rshift",
+                        };
+                        let rhs = if matches!(op, WordOp::Shl | WordOp::Shr) {
+                            format!("math.clamp({b}, -32, 32)")
+                        } else {
+                            b
+                        };
+                        return self.word_result(ty, format!("bit32.{name}({a}, {rhs})"));
+                    }
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                        let name = match op {
+                            Op::Add => "add",
+                            Op::Sub => "sub",
+                            Op::Mul => "mul",
+                            _ => "div",
+                        };
+                        return self.arithmetic(e.ty.unwrap(), name, &a, &b, e);
+                    }
+                    Op::Eq => "==",
+                    Op::Ne => "~=",
+                    Op::Lt => "<",
+                    Op::Le => "<=",
+                    Op::Gt => ">",
+                    Op::Ge => ">=",
+                    Op::And => "and",
+                    Op::Or => "or",
+                };
+                format!("({a} {symbol} {b})")
+            }
+        }
+    }
+}

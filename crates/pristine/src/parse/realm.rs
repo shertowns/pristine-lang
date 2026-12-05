@@ -6,6 +6,7 @@ impl Parser<'_> {
         let op = if matches!(tokens, [dot, method, left, right, ..] if dot.s == "." && method.s == "spawner" && left.s == "(" && right.s == ")") {
             self.at += 4;
             self.has_scopes = true;
+            self.has_scheduler = true;
             RealmExpr::Spawner(name.clone())
         } else if name.text == "game"
             && tokens

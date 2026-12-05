@@ -4,47 +4,297 @@ use super::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone)]
+pub(crate) struct SourceSegment {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) file: Arc<SourceFile>,
+    pub(crate) file_offset: usize,
+    pub(crate) file_id: usize,
+    pub(crate) relative_route: String,
+}
+
 #[derive(Debug)]
 pub struct SourceFile {
     pub path: PathBuf,
     pub text: String,
+    pub(crate) segments: Vec<SourceSegment>,
 }
 
 impl SourceFile {
     fn load(path: PathBuf) -> std::result::Result<Arc<Self>, InputError> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| InputError::Load(format!("{}: {e}", path.display())))?;
-        Ok(Arc::new(Self { path, text }))
+        Ok(Arc::new(Self { path, text, segments: Vec::new() }))
     }
+
+    /// Load an entry `.pr` file and recursively inline any top-level `mod name;`
+    /// declarations while recording exact per-file span mappings.
+    fn load_crate(entry_path: PathBuf, entry_route: &str) -> BuildResult<Arc<Self>> {
+        let root = Self::load(entry_path.clone())?;
+        let mods = parse::top_level_mods(&root.text)
+            .map_err(|d| InputError::Source(d.at(&Some(root.clone()))))?;
+        if mods.is_empty() {
+            return Ok(root);
+        }
+        let mut loaded = std::collections::HashSet::new();
+        if let Ok(canon) = std::fs::canonicalize(&entry_path) {
+            loaded.insert(canon);
+        }
+        let mut combined = String::new();
+        let mut segments = Vec::new();
+        let mut next_id = 0usize;
+        fn push_slice(
+            file: &Arc<SourceFile>,
+            file_id: usize,
+            route: &str,
+            slice_start: usize,
+            slice_end: usize,
+            combined: &mut String,
+            segments: &mut Vec<SourceSegment>,
+        ) {
+            if slice_end <= slice_start {
+                return;
+            }
+            let start = combined.len();
+            combined.push_str(&file.text[slice_start..slice_end]);
+            let end = combined.len();
+            segments.push(SourceSegment {
+                start,
+                end,
+                file: file.clone(),
+                file_offset: slice_start,
+                file_id,
+                relative_route: route.to_owned(),
+            });
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn expand(
+            file: Arc<SourceFile>,
+            route: &str,
+            is_entry: bool,
+            loaded: &mut std::collections::HashSet<PathBuf>,
+            combined: &mut String,
+            segments: &mut Vec<SourceSegment>,
+            next_id: &mut usize,
+        ) -> BuildResult<()> {
+            let file_id = *next_id;
+            *next_id += 1;
+            let mods = parse::top_level_mods(&file.text)
+                .map_err(|d| InputError::Source(d.at(&Some(file.clone()))))?;
+            let stem = file.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let is_dir_root = is_entry || stem == "lib" || stem == "mod";
+            let search_dir = if is_dir_root {
+                file.path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            } else {
+                file.path.with_extension("")
+            };
+            let route_dir = if is_dir_root {
+                route.rsplit_once('/').map_or("", |(d, _)| d)
+            } else {
+                route.strip_suffix(".pr").unwrap_or(route)
+            };
+            let mut cursor = 0usize;
+            for (mod_name, decl_span, name_span) in mods {
+                push_slice(&file, file_id, route, cursor, decl_span.start, combined, segments);
+                let file_cand = search_dir.join(format!("{mod_name}.pr"));
+                let dir_cand = search_dir.join(&mod_name).join("mod.pr");
+                let has_file = file_cand.is_file();
+                let has_dir = dir_cand.is_file();
+                let (child_path, child_route) = match (has_file, has_dir) {
+                    (true, true) => {
+                        return Err(InputError::Source(
+                            error(
+                                "E0401",
+                                name_span,
+                                format!(
+                                    "ambiguous module '{mod_name}': both {mod_name}.pr and {mod_name}/mod.pr exist"
+                                ),
+                            )
+                            .at(&Some(file.clone())),
+                        ));
+                    }
+                    (false, false) => {
+                        return Err(InputError::Source(
+                            error(
+                                "E0401",
+                                name_span,
+                                format!(
+                                    "module '{mod_name}' not found (expected {mod_name}.pr or {mod_name}/mod.pr)"
+                                ),
+                            )
+                            .at(&Some(file.clone())),
+                        ));
+                    }
+                    (true, false) => (
+                        file_cand,
+                        if route_dir.is_empty() {
+                            format!("{mod_name}.pr")
+                        } else {
+                            format!("{route_dir}/{mod_name}.pr")
+                        },
+                    ),
+                    (false, true) => (
+                        dir_cand,
+                        if route_dir.is_empty() {
+                            format!("{mod_name}/mod.pr")
+                        } else {
+                            format!("{route_dir}/{mod_name}/mod.pr")
+                        },
+                    ),
+                };
+                let canon = std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
+                if !loaded.insert(canon) {
+                    return Err(InputError::Source(
+                        error(
+                            "E0401",
+                            name_span,
+                            format!("duplicate or cyclic module '{mod_name}'"),
+                        )
+                        .at(&Some(file.clone())),
+                    ));
+                }
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                let child_file = SourceFile::load(child_path)?;
+                expand(child_file, &child_route, false, loaded, combined, segments, next_id)?;
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                cursor = decl_span.end;
+            }
+            push_slice(&file, file_id, route, cursor, file.text.len(), combined, segments);
+            Ok(())
+        }
+        expand(root, entry_route, true, &mut loaded, &mut combined, &mut segments, &mut next_id)?;
+        Ok(Arc::new(Self {
+            path: entry_path,
+            text: combined,
+            segments,
+        }))
+    }
+
+    pub(crate) fn resolve(&self, span: Span) -> Option<(Arc<SourceFile>, Span)> {
+        if self.segments.is_empty() {
+            return None;
+        }
+        let idx = self.segments.partition_point(|seg| seg.end <= span.start);
+        let seg = self.segments.get(idx).or_else(|| self.segments.last())?;
+        let start = if span.start >= seg.start && span.start <= seg.end {
+            seg.file_offset + (span.start - seg.start)
+        } else {
+            seg.file_offset + (seg.end - seg.start)
+        };
+        let end = if span.end >= seg.start && span.end <= seg.end {
+            seg.file_offset + (span.end - seg.start)
+        } else {
+            (seg.file_offset + (seg.end - seg.start)).max(start)
+        };
+        Some((seg.file.clone(), Span { start, end }))
+    }
+
+    pub(crate) fn file_id_at(&self, byte: usize) -> usize {
+        if self.segments.is_empty() {
+            return 0;
+        }
+        let idx = self.segments.partition_point(|seg| seg.end <= byte);
+        self.segments
+            .get(idx)
+            .or_else(|| self.segments.last())
+            .map_or(0, |seg| seg.file_id)
+    }
+}
+
+struct GeneratedSegment {
+    start: usize,
+    end: usize,
+    file_offset: usize,
+    path: String,
+    source: Arc<SourceFile>,
+    line_starts: Vec<usize>,
 }
 
 pub(super) struct GeneratedSource {
     path: String,
     source: Arc<SourceFile>,
     line_starts: Vec<usize>,
+    segments: Vec<GeneratedSegment>,
 }
 
 impl GeneratedSource {
+    fn line_starts(text: &str) -> Vec<usize> {
+        std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect()
+    }
+
     fn new(path: String, source: Arc<SourceFile>) -> Self {
-        let line_starts = std::iter::once(0)
-            .chain(source.text.match_indices('\n').map(|(i, _)| i + 1))
+        let line_starts = Self::line_starts(&source.text);
+        let prefix = path.strip_suffix("src/lib.pr").unwrap_or("");
+        let segments = source
+            .segments
+            .iter()
+            .map(|seg| GeneratedSegment {
+                start: seg.start,
+                end: seg.end,
+                file_offset: seg.file_offset,
+                path: format!("{prefix}{}", seg.relative_route),
+                source: seg.file.clone(),
+                line_starts: Self::line_starts(&seg.file.text),
+            })
             .collect();
-        Self { path, source, line_starts }
+        Self { path, source, line_starts, segments }
+    }
+
+    fn format_in(path: &str, text: &str, line_starts: &[usize], byte: usize) -> String {
+        let line = line_starts.partition_point(|&start| start <= byte);
+        match text.get(line_starts[line - 1]..byte) {
+            Some(prefix) => format!("{path}:{line}:{} at byte {byte}", prefix.chars().count() + 1),
+            None => format!("{path} at byte {byte}"),
+        }
     }
 
     pub(super) fn location(&self, byte: usize) -> String {
-        let line = self.line_starts.partition_point(|&start| start <= byte);
-        match self.source.text.get(self.line_starts[line - 1]..byte) {
-            Some(prefix) => format!("{}:{line}:{} at byte {byte}", self.path, prefix.chars().count() + 1),
-            None => format!("{} at byte {byte}", self.path),
+        if !self.segments.is_empty() {
+            let idx = self.segments.partition_point(|seg| seg.end <= byte);
+            if let Some(seg) = self.segments.get(idx) {
+                if byte >= seg.start && byte <= seg.end {
+                    let real = seg.file_offset + (byte - seg.start);
+                    return Self::format_in(&seg.path, &seg.source.text, &seg.line_starts, real);
+                }
+            }
         }
+        Self::format_in(&self.path, &self.source.text, &self.line_starts, byte)
     }
 }
 
 impl Diagnostic {
     pub(super) fn at(mut self, source: &Option<Arc<SourceFile>>) -> Self {
         if self.source.is_none() {
-            self.source.clone_from(source);
+            if let Some(src) = source {
+                if let Some((real_file, real_span)) = src.resolve(self.span) {
+                    self.source = Some(real_file);
+                    self.span = real_span;
+                } else {
+                    self.source = Some(src.clone());
+                }
+            }
+        }
+        for note in &mut self.attached {
+            if note.source.is_none() {
+                if let Some(src) = source {
+                    if let Some((real_file, real_span)) = src.resolve(note.span) {
+                        note.source = Some(real_file);
+                        note.span = real_span;
+                    } else {
+                        note.source = Some(src.clone());
+                    }
+                }
+            }
         }
         self
     }
@@ -80,7 +330,7 @@ impl Build<'_> {
         for dep in package.dependencies.values() {
             self.package(dep, root_id)?;
         }
-        let source = SourceFile::load(directory.join("src/lib.pr"))?;
+        let source = SourceFile::load_crate(directory.join("src/lib.pr"), "src/lib.pr")?;
         let route = &self.output.source_routes[&source.path];
         self.output.generated_sources.insert(source.path.clone(),
             GeneratedSource::new(format!("{root_id}/{route}"), source.clone()));
@@ -101,15 +351,20 @@ impl Build<'_> {
             std::mem::take(&mut self.output.applied),
             &aliases,
             Some(&source.path),
+            Some(&source),
         )
         .map_err(located)?;
         if module.functions.iter().any(|f| f.native) {
             let native = native::review(&self.graph.root, directory, &source, package.realm, &module.functions, &module.applied).map_err(InputError::Load)?;
+            if !native.client_catalog {
+                module.has_scheduler = true;
+            }
             self.output.native_modules.insert(source.path.clone(), native);
             module.has_scopes = true;
         }
         let mut imports = HashMap::new();
         let mut constants = HashMap::new();
+        let mut import_origins: HashMap<String, (String, usize)> = HashMap::new();
         for (alias, name) in declarations {
             let path = package.dependencies.get(&alias.text).ok_or_else(|| {
                 located(error(
@@ -135,16 +390,25 @@ impl Build<'_> {
                         format!("value '{}' in '{}' is private", name.text, alias.text),
                     ))
                 })?;
+            let file_id = source.file_id_at(name.span.start);
             let conflicts_with_type = matches!(export, Export::Constant(_))
                 && (module.aliases.contains_key(&name.text)
                     || module.declarations.iter().any(|d| d.name.text == name.text));
             if imports.contains_key(&name.text) || constants.contains_key(&name.text) || conflicts_with_type {
+                let same_from_other_file = !conflicts_with_type
+                    && import_origins
+                        .get(&name.text)
+                        .is_some_and(|(a, f)| a == &alias.text && *f != file_id);
+                if same_from_other_file {
+                    continue;
+                }
                 return Err(located(error(
                     "E0202",
                     name.span,
                     "duplicate imported name",
                 )));
             }
+            import_origins.insert(name.text.clone(), (alias.text, file_id));
             match export {
                 Export::Function(signature) => { imports.insert(name.text, signature.clone()); }
                 Export::Constant(constant) => { constants.insert(name.text, constant.clone()); }
@@ -206,6 +470,7 @@ impl Build<'_> {
         self.output.has_engine |= module.has_engine;
         self.output.remote_uses.append(&mut module.remote_uses);
         self.output.has_scopes |= module.has_scopes;
+        self.output.has_scheduler |= module.has_scheduler;
         if root {
             self.output.decoders = std::mem::take(&mut module.decoders);
             self.output.materialized_exports = std::mem::take(&mut module.materialized_exports);
@@ -247,7 +512,8 @@ impl Build<'_> {
 /// A file is standalone. A directory explicitly selects its resolved graph.
 pub fn compile_input(path: &Path) -> BuildResult<Module> {
     if !path.is_dir() {
-        let source = SourceFile::load(path.to_owned())?;
+        let route = path.file_name().and_then(|s| s.to_str()).unwrap_or("main.pr");
+        let source = SourceFile::load_crate(path.to_owned(), route)?;
         let mut module =
             compile_source(&source.text, Some(&source.path)).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
         for f in &mut module.functions {
@@ -308,7 +574,7 @@ mod tests {
 
     #[test]
     fn generated_location_handles_synthetic_offsets() {
-        let source = Arc::new(SourceFile { path: "real.pr".into(), text: "雪\n".into() });
+        let source = Arc::new(SourceFile { path: "real.pr".into(), text: "雪\n".into(), segments: Vec::new() });
         let file = GeneratedSource::new("logical.pr".into(), source);
         assert_eq!(file.location(1), "logical.pr at byte 1");
         assert_eq!(file.location(99), "logical.pr at byte 99");

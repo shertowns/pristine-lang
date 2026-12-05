@@ -182,12 +182,7 @@ fn generated_server_receivers() {
             .descendants()
             .filter(|n| n.attribute("name") == Some("Source"))
         {
-            let code = n.text().unwrap().replacen(
-                "--!strict\n",
-                "--!strict\nlocal game:any, task:any, warn:any, require:any = nil,nil,nil,nil\n",
-                1,
-            );
-            luau_analyze::check(mode, &code);
+            luau_analyze::check_roblox(mode, n.text().unwrap());
         }
     }
     package(&dir.join("client"),"client","client","'remotes'","[dependencies]\nschema={path='../schema'}",

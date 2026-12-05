@@ -89,12 +89,7 @@ fn generated_player_sessions() {
         .filter(|n| n.attribute("name") == Some("Source"))
         .enumerate()
     {
-        let source = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game:any,task:any,require:any,warn:any=nil,nil,nil,nil\n",
-            1,
-        );
-        luau_analyze::check(&format!("sessions_{index}"), &source);
+        luau_analyze::check_roblox(&format!("sessions_{index}"), node.text().unwrap());
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lune = std::env::var_os("PRISTINE_LUNE")

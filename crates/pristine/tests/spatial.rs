@@ -199,14 +199,7 @@ fn linked_client_calls_roblox_spatial_and_frame_apis() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        luau_analyze::check(
-            "steering",
-            &n.text().unwrap().replacen(
-                "--!strict\n",
-                "--!strict\nlocal game:any,task:any,require:any,warn:any=nil,nil,nil,nil\n",
-                1,
-            ),
-        );
+        luau_analyze::check_roblox("steering", n.text().unwrap());
     }
     fs::write(
         root.join("run.luau"),

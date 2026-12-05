@@ -56,7 +56,7 @@ impl Queue {
 }
 
 enum Turn {
-    Start(Scope, Block, Env),
+    Start(Scope, Block, Box<Env>),
     Resume(usize),
     Boundary,
 }
@@ -270,7 +270,7 @@ impl Scope {
         captures.task = task;
         queue
             .ready
-            .push_back(Turn::Start(self.clone(), body, captures));
+            .push_back(Turn::Start(self.clone(), body, Box::new(captures)));
     }
 
     pub(super) async fn group(
@@ -594,7 +594,7 @@ impl Task {
                 Turn::Resume(id) => (id, parked.remove(&id).expect("missing suspended task")),
                 Turn::Start(scope, body, env) => (
                     env.task.id,
-                    Box::pin(run_child(module, scope, body, env))
+                    Box::pin(run_child(module, scope, body, *env))
                         as Pin<Box<dyn Future<Output = ()>>>,
                 ),
             };

@@ -176,9 +176,9 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local nativeSize, nativeDirection = nativeVector(size), nativeVector(d)
         assert(nativeSize.X > 0 and nativeSize.Y > 0 and nativeSize.Z > 0,"blockcast size below engine precision")
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
-        local env: any = getfenv()
-        local params = env.RaycastParams.new()
-        params.FilterType = env.Enum.RaycastFilterType.Exclude
+        local types = geometryTypes()
+        local params = types.RaycastParams.new()
+        params.FilterType = types.Enum.RaycastFilterType.Exclude
         params.FilterDescendantsInstances = {rawHandle(exclude,"Model")}
         local hit = service("Workspace"):Blockcast(nativeFrame(p),nativeSize,nativeDirection,params)
         if hit == nil then return nil end

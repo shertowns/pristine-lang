@@ -140,7 +140,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                     Ok(entries.map(|entries| {
-                        Value::Map(Arc::new(maps::MapValue {
+                        Value::Map(std::rc::Rc::new(maps::MapValue {
                             ty,
                             module: module.identity.clone(),
                             entries,

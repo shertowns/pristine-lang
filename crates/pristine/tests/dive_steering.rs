@@ -45,12 +45,7 @@ fn two_client_steering_and_atomic_place_validation() {
         .collect();
     assert_eq!(scripts.len(), 6);
     for script in scripts {
-        let source = script.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game:any, task:any, warn:any, require:any = nil,nil,nil,nil\n",
-            1,
-        );
-        analyzer::check("steering", &source);
+        analyzer::check_roblox("steering", script.text().unwrap());
     }
     for level in ["0", "1", "2"] {
         passed(

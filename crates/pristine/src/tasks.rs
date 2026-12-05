@@ -38,7 +38,10 @@ pub(super) enum Platform {
 }
 
 pub(super) fn embedded_host(platform: Platform) -> String {
-    let source = LUAU.replace("export type ", "type ");
+    let source = LUAU
+        .strip_prefix("--!strict\n")
+        .unwrap_or(LUAU)
+        .replace("export type ", "type ");
     let (task, schedule) = match platform {
         Platform::Roblox => ("task", "task_clock.delay(seconds, fire)"),
         // Start the timer worker before exposing its cancellation handle.

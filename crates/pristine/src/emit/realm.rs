@@ -26,6 +26,7 @@ impl Emitter<'_> {
                 }
             }
             RealmExpr::Register(body) => {
+                self.need_realm_host = true;
                 let body = self.block(body, "    ");
                 let Type::Applied(id) = ty else {
                     unreachable!()

@@ -32,12 +32,7 @@ fn reviewed_ability_callbacks_follow_their_session() {
         .filter(|n| n.attribute("name") == Some("Source"))
         .enumerate()
     {
-        let source = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game:any,task:any,require:any,warn:any=nil,nil,nil,nil\n",
-            1,
-        );
-        luau_analyze::check(&format!("abilities_{index}"), &source);
+        luau_analyze::check_roblox(&format!("abilities_{index}"), node.text().unwrap());
     }
     let lune = std::env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)

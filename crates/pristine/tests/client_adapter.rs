@@ -130,7 +130,7 @@ fn exercises_standalone_and_linked_client_bindings() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        strict("linked", script.text().unwrap());
+        luau_analyze::check_roblox("linked", script.text().unwrap());
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let run = Command::new(repo.join("../../tools/.bin/lune"))

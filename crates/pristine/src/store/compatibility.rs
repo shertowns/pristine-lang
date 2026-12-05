@@ -513,6 +513,7 @@ impl Module {
                 let Applied::Map(Type::String, t) = self.applied[id] else {
                     unreachable!()
                 };
+                #[allow(clippy::mutable_key_type)] // PlayerKey orders by immutable Arc pointer identity.
                 let mut entries = BTreeMap::new();
                 for (key, value) in raw.as_object().ok_or_else(invalid)? {
                     entries.insert(
@@ -520,7 +521,7 @@ impl Module {
                         self.disk_value(schema, t, value)?,
                     );
                 }
-                Value::Map(Arc::new(maps::MapValue {
+                Value::Map(std::rc::Rc::new(maps::MapValue {
                     ty,
                     module: self.identity.clone(),
                     entries,

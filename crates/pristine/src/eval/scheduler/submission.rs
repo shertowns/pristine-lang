@@ -27,7 +27,7 @@ pub struct SourceTaskValue {
 
 enum SourceTask {
     Spawner(std::rc::Weak<RefCell<Children>>, u16),
-    Work(RefCell<Option<(Block, Env)>>),
+    Work(Box<RefCell<Option<(Block, Env)>>>),
     Completion(Type, Completion),
     Panic(Diagnostic),
 }
@@ -51,7 +51,7 @@ impl PartialEq for SourceTaskValue {
 }
 
 impl SourceTaskValue {
-    fn new(module: &Module, inner: SourceTask) -> Value {
+    fn into_value(module: &Module, inner: SourceTask) -> Value {
         Value::SourceTask(Self {
             module: module.identity.clone(),
             inner: Rc::new(inner),
@@ -93,15 +93,15 @@ impl SourceTaskValue {
             module.variant_value(
                 admission,
                 "Ok",
-                Some(Self::new(module, SourceTask::Completion(ty, completion))),
+                Some(Self::into_value(module, SourceTask::Completion(ty, completion))),
             )
         } else {
             module.variant_value(
                 admission,
                 "Err",
-                Some(Self::new(
+                Some(Self::into_value(
                     module,
-                    SourceTask::Work(RefCell::new(Some(work))),
+                    SourceTask::Work(Box::new(RefCell::new(Some(work)))),
                 )),
             )
         }
@@ -148,7 +148,7 @@ pub(super) fn publish(
 ) {
     let outcome = match failure {
         Some(diagnostic) => {
-            Outcome::Panicked(SourceTaskValue::new(module, SourceTask::Panic(diagnostic)))
+            Outcome::Panicked(SourceTaskValue::into_value(module, SourceTask::Panic(diagnostic)))
         }
         None if task.stopping.get() => Outcome::Cancelled,
         None => Outcome::Done(produced.expect("successful task returned a value")),
@@ -178,14 +178,14 @@ impl Scope {
         }
         let cell = Completion::default();
         self.start(body.clone(), Scope::capture(env, moved), Some(cell.clone()));
-        Ok(SourceTaskValue::new(
+        Ok(SourceTaskValue::into_value(
             module,
             SourceTask::Completion(ty, cell),
         ))
     }
 
     pub(in crate::eval) fn spawner(&self, module: &Module, mask: u16) -> Value {
-        SourceTaskValue::new(module, SourceTask::Spawner(Rc::downgrade(&self.0), mask))
+        SourceTaskValue::into_value(module, SourceTask::Spawner(Rc::downgrade(&self.0), mask))
     }
 }
 

@@ -39,8 +39,6 @@ pub native client fn humanoidSubject(h: Humanoid) -> CameraSubject uses reads in
 pub native client fn setCameraSubject(camera: Camera, subject: CameraSubject) uses writes in no_yield;
 pub native client fn followCameraSubject(subject: CameraSubject) -> Connection uses reads,writes in no_yield;
 
-pub native client fn guiVisible(gui: GuiObject) -> bool uses reads in no_yield;
-pub native client fn setGuiVisible(gui: GuiObject, visible: bool) uses writes in no_yield;
 pub native client fn onActivated(gui: GuiButton, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onMouseEnter(gui: GuiObject, handler: Changed) -> Connection uses reads,writes in no_yield;
 pub native client fn onMouseLeave(gui: GuiObject, handler: Changed) -> Connection uses reads,writes in no_yield;

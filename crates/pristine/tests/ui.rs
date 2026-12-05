@@ -89,9 +89,7 @@ fn keyed_client_builds_checks_and_reconciles() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        let code = node.text().unwrap().replacen("--!strict\n",
-            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\nlocal Instance: any, UDim: any, UDim2: any, Enum: any = nil, nil, nil, nil\n", 1);
-        luau_analyze::check(&format!("ui_place_{scripts}"), &code);
+        luau_analyze::check_roblox(&format!("ui_place_{scripts}"), node.text().unwrap());
         scripts += 1;
     }
     assert_eq!(scripts, 3);
@@ -149,12 +147,7 @@ fn native_hud_builds_checks_and_reconciles_statefully() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        let code = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\nlocal Instance: any, UDim: any, UDim2: any, Enum: any = nil, nil, nil, nil\n",
-            1,
-        );
-        luau_analyze::check(&format!("native_hud_place_{scripts}"), &code);
+        luau_analyze::check_roblox(&format!("native_hud_place_{scripts}"), node.text().unwrap());
         scripts += 1;
     }
     assert_eq!(scripts, 3);

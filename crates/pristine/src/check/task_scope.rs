@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) struct ArmCheck<'a> {
+    pub(super) span: Span,
+    pub(super) owners: &'a [Name],
+    pub(super) scopes: &'a [Name],
+    pub(super) hint: Option<Type>,
+    pub(super) structured: bool,
+}
+
 impl Checker {
     pub(super) fn callback_capture(&self, locals: &Locals) -> Locals {
         let mut capture = locals.clone();
@@ -37,7 +45,19 @@ impl Checker {
         let origin = locals.scope_origins.get(&n.text).copied();
         let forbidden = self.self_spawners(locals, origin, mask);
         let outer = std::mem::replace(&mut locals.forbidden_spawners, forbidden);
-        let result = self.arm(n.span, body, locals, owners, &[], moved, hint, false, None);
+        let result = self.arm(
+            body,
+            locals,
+            moved,
+            None,
+            ArmCheck {
+                span: n.span,
+                owners,
+                scopes: &[],
+                hint,
+                structured: false,
+            },
+        );
         locals.forbidden_spawners = outer;
         let item = result?;
         let completion = self.completion_type(item, body.span)?;
@@ -47,16 +67,13 @@ impl Checker {
 
     pub(super) fn arm(
         &mut self,
-        span: Span,
         body: &mut Block,
         locals: &mut Locals,
-        owners: &[Name],
-        scopes: &[Name],
         moved: &mut Vec<Name>,
-        hint: Option<Type>,
-        structured: bool,
         accesses: Option<&mut HashMap<String, Access>>,
+        cfg: ArmCheck<'_>,
     ) -> Result<Type> {
+        let ArmCheck { span, owners, scopes, hint, structured } = cfg;
         let mut capture = self.callback_capture(locals);
         capture.arm_result = structured;
         if accesses.is_some() {

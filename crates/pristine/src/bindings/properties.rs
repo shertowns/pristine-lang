@@ -112,8 +112,8 @@ fn table() -> &'static PropertyTable {
                     };
                     specs.push(PropertySpec {
                         id,
-                        declared_on: *declared_on,
-                        name: *name,
+                        declared_on,
+                        name,
                         ty: parse_type(ty),
                         writable,
                     });

@@ -93,14 +93,7 @@ fn built_server_uses_unseeded_random_and_checks_host_results() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        luau_analyze::check(
-            "entropy",
-            &n.text().unwrap().replacen(
-                "--!strict\n",
-                "--!strict\nlocal game:any,task:any,require:any,warn:any=nil,nil,nil,nil\n",
-                1,
-            ),
-        );
+        luau_analyze::check_roblox("entropy", n.text().unwrap());
     }
     fs::write(
         root.join("seed.luau"),

@@ -65,12 +65,7 @@ fn existing_profile_store_sessions() {
         .filter(|n| n.attribute("name") == Some("Source"))
         .enumerate()
     {
-        let source = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game:any,task:any,require:any,warn:any=nil,nil,nil,nil\n",
-            1,
-        );
-        luau_analyze::check(&format!("profiles_{index}"), &source);
+        luau_analyze::check_roblox(&format!("profiles_{index}"), node.text().unwrap());
     }
     let lune = std::env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)

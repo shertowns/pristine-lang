@@ -49,9 +49,14 @@ impl Parser<'_> {
             let mut base = None;
             while self.peek().s != "}" {
                 if self.take("..") {
+                    if base.is_some() {
+                        return Err(error("E0002", self.peek().span, "duplicate record spread"));
+                    }
                     base = Some(Box::new(self.expr(0)?));
-                    self.take(",");
-                    break;
+                    if !self.take(",") {
+                        break;
+                    }
+                    continue;
                 }
                 let n = self.name()?;
                 let value = if self.take(":") { self.expr(0)? } else { Expr {kind:ExprKind::Name(n.clone()),span:n.span,ty:None} };

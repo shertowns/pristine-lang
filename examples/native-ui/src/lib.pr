@@ -24,46 +24,6 @@ record HudState {
     quests: Array<Quest>,
 }
 
-fn with_open(cur: HudState, open: bool) -> HudState {
-    HudState {
-        open,
-        close_hovered: if open { cur.close_hovered } else { false },
-        close_pressed: if open { cur.close_pressed } else { false },
-        selected_id: cur.selected_id,
-        quests: cur.quests,
-    }
-}
-
-fn with_close_hover(cur: HudState, close_hovered: bool) -> HudState {
-    HudState {
-        open: cur.open,
-        close_hovered,
-        close_pressed: cur.close_pressed,
-        selected_id: cur.selected_id,
-        quests: cur.quests,
-    }
-}
-
-fn with_close_press(cur: HudState, close_pressed: bool) -> HudState {
-    HudState {
-        open: cur.open,
-        close_hovered: cur.close_hovered,
-        close_pressed,
-        selected_id: cur.selected_id,
-        quests: cur.quests,
-    }
-}
-
-fn with_selected(cur: HudState, selected_id: int) -> HudState {
-    HudState {
-        open: cur.open,
-        close_hovered: cur.close_hovered,
-        close_pressed: cur.close_pressed,
-        selected_id,
-        quests: cur.quests,
-    }
-}
-
 fn default_state() -> HudState {
     HudState {
         open: true,
@@ -108,7 +68,7 @@ fn quest_row(state: atom<HudState>, quest: Quest, selected_id: int) -> UiView in
                 .text_align(Enum.TextXAlignment.Right)
                 .text_transparency(if quest.done { 0.25 } else { 0.0 })
         )
-        .on_click(|| { state.update(|cur| with_selected(cur, id)) })
+        .on_click(|| { state.update(|cur| HudState { ..cur, selected_id: id }) })
     if active {
         rim(base, "ActiveRim", rgb(140, 196, 255), 1.5, 0.15)
     } else {
@@ -118,8 +78,8 @@ fn quest_row(state: atom<HudState>, quest: Quest, selected_id: int) -> UiView in
 
 fn close_button(state: atom<HudState>, hovered: bool, pressed: bool) -> UiView in no_yield authority(reads, writes) {
     let thickness = if pressed { 1.5 } else { 2.0 }
-    let rim_transparency = if pressed { 0.52 } else { if hovered { 0.0 } else { 0.35 } }
-    let bg_transparency = if pressed { 0.0 } else { if hovered { 0.05 } else { 0.15 } }
+    let rim_transparency = if pressed { 0.52 } else if hovered { 0.0 } else { 0.35 }
+    let bg_transparency = if pressed { 0.0 } else if hovered { 0.05 } else { 0.15 }
     rim(
         button("X")
             .name("CloseButton")
@@ -129,9 +89,9 @@ fn close_button(state: atom<HudState>, hovered: bool, pressed: bool) -> UiView i
             .text_color(rgb(255, 255, 255))
             .text_size(16)
             .font(font("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal))
-            .on_hover(|over| { state.update(|cur| with_close_hover(cur, over)) })
-            .on_press(|down| { state.update(|cur| with_close_press(cur, down)) })
-            .on_click(|| { state.update(|cur| with_open(cur, false)) }),
+            .on_hover(|over| { state.update(|cur| HudState { ..cur, close_hovered: over }) })
+            .on_press(|down| { state.update(|cur| HudState { ..cur, close_pressed: down }) })
+            .on_click(|| { state.update(|cur| HudState { ..cur, open: false, close_hovered: false, close_pressed: false }) }),
         "RimStroke",
         rgb(255, 255, 255),
         thickness,
@@ -208,7 +168,7 @@ pub fn selected_id(state: atom<HudState>) -> int uses reads {
 }
 
 pub fn reopen(state: atom<HudState>) uses reads, writes {
-    state.update(|cur| with_open(cur, true))
+    state.update(|cur| HudState { ..cur, open: true })
 }
 
 pub fn scoped_demo() uses reads, writes {
@@ -220,7 +180,7 @@ pub fn scoped_demo() uses reads, writes {
     scope.own(mounted)
     assert surface.is_mounted()
     assert is_open(state) && selected_id(state) == 1
-    state.update(|cur| with_selected(cur, 2))
+    state.update(|cur| HudState { ..cur, selected_id: 2 })
     assert selected_id(state) == 2
     dispose(scope)
     assert !surface.is_mounted()
@@ -238,14 +198,13 @@ fn init(app: AppScope) uses reads, writes, yields {
     app.own(mounted)
     if !surface.update(render_hud(state, state.get())) {
         match detach(app) {
-            if retry_present(surface, state, 0.1)
+            let _ = retry_present(surface, state, 0.1)
                 || retry_present(surface, state, 0.5)
                 || retry_present(surface, state, 2.0)
                 || retry_present(surface, state, 5.0)
-            {} else {}
         } {
             Ok(_) => (),
             Err(work) => dispose(work),
         };
-    } else {}
+    }
 }

@@ -65,12 +65,7 @@ fn build_run(root: &Path, driver: &str, place: &str) {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        let code = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game:any, task:any, warn:any, require:any = nil,nil,nil,nil\n",
-            1,
-        );
-        luau_analyze::check("stage4_adapter", &code);
+        luau_analyze::check_roblox("stage4_adapter", node.text().unwrap());
     }
     fs::write(root.join("driver.luau"), driver).unwrap();
     success(

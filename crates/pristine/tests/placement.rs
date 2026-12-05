@@ -368,12 +368,7 @@ fn source_initializers_and_shutdown_run_on_the_linked_realm() {
         .filter(|n| n.attribute("name") == Some("Source"))
         .enumerate()
     {
-        let code = node.text().unwrap();
-        let host = "local game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n";
-        luau_analyze::check(
-            &format!("realm_{index}"),
-            &code.replacen("--!strict\n", &format!("--!strict\n{host}"), 1),
-        );
+        luau_analyze::check_roblox(&format!("realm_{index}"), node.text().unwrap());
     }
     fs::write(
         f.path("source.luau"),
@@ -595,8 +590,7 @@ fn blocked_shutdown_wait_uses_development_clock() {
             .find(|s| s.contains("local realm_runtime"))
             .unwrap();
         assert_eq!(source.contains("blockedWaitDiagnostic("), dev);
-        luau_analyze::check("blocked_wait", &source.replacen("--!strict\n",
-            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n", 1));
+        luau_analyze::check_roblox("blocked_wait", source);
         fs::write(
             f.path("blocked.luau"),
             include_str!("fixtures/realm/blocked.luau"),

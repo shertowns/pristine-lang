@@ -197,12 +197,7 @@ fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
         .filter(|n| n.attribute("name") == Some("Source"))
         .enumerate()
     {
-        let code = node.text().unwrap().replacen(
-            "--!strict\n",
-            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n",
-            1,
-        );
-        luau_analyze::check(&format!("players_{i}"), &code);
+        luau_analyze::check_roblox(&format!("players_{i}"), node.text().unwrap());
     }
     fs::write(
         root.join("run.luau"),

@@ -84,8 +84,6 @@ fn signature(name: &str) -> Option<(&'static str, &'static [Effect])> {
         "humanoidSubject" => ("HumanoidHandle->CameraSubjectHandle", &[Reads]),
         "setCameraSubject" => ("CameraHandle,CameraSubjectHandle->()", &[Writes]),
         "followCameraSubject" => ("CameraSubjectHandle->Connection", &[Reads, Writes]),
-        "guiVisible" => ("GuiObjectHandle->bool", &[Reads]),
-        "setGuiVisible" => ("GuiObjectHandle,bool->()", &[Writes]),
         "onActivated" => ("GuiButtonHandle,fn()->Connection", &[Reads, Writes]),
         "onMouseEnter" => ("GuiObjectHandle,fn()->Connection", &[Reads, Writes]),
         "onMouseLeave" => ("GuiObjectHandle,fn()->Connection", &[Reads, Writes]),

@@ -29,9 +29,8 @@ local function cameraOverrides(
         if not baseline then
             baseline = {camera=camera, kind=camera.CameraType, pose=camera.CFrame}
         end
-        local env: any = getfenv()
         local active, saved = sessions[#sessions], baseline
-        camera.CameraType = env.Enum.CameraType.Scriptable
+        camera.CameraType = geometryTypes().Enum.CameraType.Scriptable
         -- Setting a property can synchronously run game listeners.
         if sessions[#sessions] == active and baseline == saved then
             if workspace.CurrentCamera == camera then camera.CFrame = pose else restore() end

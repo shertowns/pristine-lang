@@ -113,14 +113,7 @@ fn linked_camera_override_restores_prior_state_on_each_instance() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        luau_analyze::check(
-            "camera",
-            &script.text().unwrap().replacen(
-                "--!strict\n",
-                "--!strict\nlocal game, task, require, warn: any = nil :: any, nil :: any, nil :: any, nil :: any\n",
-                1,
-            ),
-        );
+        luau_analyze::check_roblox("camera", script.text().unwrap());
     }
     fs::write(
         dir.path().join("driver.luau"),

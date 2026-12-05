@@ -48,8 +48,7 @@ fn linked_receipts_confirm_only_the_durable_product() {
         .descendants()
         .filter(|n| n.attribute("name") == Some("Source"))
     {
-        let code = script.text().unwrap().replacen("--!strict\n","--!strict\nlocal game, Enum, task, warn, require: any = nil :: any, nil :: any, nil :: any, nil :: any, nil :: any\n",1);
-        luau_analyze::check("receipts", &code);
+        luau_analyze::check_roblox("receipts", script.text().unwrap());
     }
     fixture(
         dir.path(),

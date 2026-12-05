@@ -1,19 +1,20 @@
 -- GUI lookup is non-yielding and only happens when presenting a view.
+-- Uses Roblox globals directly and shares engine.spatial converters.
 local ui_host = (function()
     local meta: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
 
-    local function env(): any return getfenv() end
-    local function toColor3(c: {number}): any return env().Color3.fromRGB(c[1], c[2], c[3]) end
-    local function toVector2(v: {number}): any return env().Vector2.new(v[1], v[2]) end
-    local function toUDim(u: {number}): any return env().UDim.new(u[1], u[2]) end
-    local function toUDim2(u: {number}): any return env().UDim2.new(u[1], u[2], u[3], u[4]) end
-    local function toEnum(family: string, item: {number}): any
-        return assert(env().Enum[family]:FromValue(item[1]), "unknown Roblox enum value")
+    local function spatial(): any
+        local s: any = state
+        return assert(s.engine and s.engine.spatial, "UI datatype conversion requires engine.spatial")
     end
-    local function toFont(f: any): any
-        local e = env()
-        return e.Font.new(f.family, e.Enum.FontWeight:FromValue(f.weight), e.Enum.FontStyle:FromValue(f.style))
+    local function toColor3(c: any): any return spatial().toColor3(c) end
+    local function toVector2(v: any): any return spatial().toVector2(v) end
+    local function toUDim(u: any): any return spatial().toUDim(u) end
+    local function toUDim2(u: any): any return spatial().toUDim2(u) end
+    local function toEnum(family: string, item: any): any
+        return assert(spatial().toEnum(family, item), "unknown Roblox enum value")
     end
+    local function toFont(f: any): any return assert(spatial().toFont(f), "invalid Font value") end
 
     local function applyScreen(screen: any, cfg: any)
         if not cfg then return end
@@ -24,11 +25,10 @@ local ui_host = (function()
 
     return {
         screen = function(cfg: any): any
-            local e = env()
-            local player = e.game:GetService("Players").LocalPlayer
+            local player = game:GetService("Players").LocalPlayer
             local parent = if player then player:FindFirstChildOfClass("PlayerGui") else nil
             if not parent then return nil end
-            local screen = e.Instance.new("ScreenGui")
+            local screen = Instance.new("ScreenGui")
             screen.Name = if cfg then cfg.name else "PristineUI"
             screen.DisplayOrder = if cfg then cfg.displayOrder else 0
             screen.ResetOnSpawn = if cfg then cfg.resetOnSpawn else false
@@ -37,27 +37,26 @@ local ui_host = (function()
         end,
         updateScreen = applyScreen,
         create = function(kind: string, parent: any): any
-            local e = env()
             local class = if kind == "text" then "TextLabel"
                 elseif kind == "button" then "TextButton"
                 elseif kind == "scroll" then "ScrollingFrame"
                 else "Frame"
-            local raw: any = e.Instance.new(class)
+            local raw: any = Instance.new(class)
             raw.Name = kind
             raw.BackgroundTransparency = 1
             raw.BorderSizePixel = 0
-            raw.Size = e.UDim2.fromOffset(0, 0)
-            raw.AutomaticSize = e.Enum.AutomaticSize.XY
+            raw.Size = UDim2.fromOffset(0, 0)
+            raw.AutomaticSize = Enum.AutomaticSize.XY
             local entry: any = {}
             if kind == "row" or kind == "column" or kind == "scroll" then
-                local layout = e.Instance.new("UIListLayout")
-                layout.FillDirection = if kind == "row" then e.Enum.FillDirection.Horizontal else e.Enum.FillDirection.Vertical
-                layout.SortOrder = e.Enum.SortOrder.LayoutOrder
+                local layout = Instance.new("UIListLayout")
+                layout.FillDirection = if kind == "row" then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
+                layout.SortOrder = Enum.SortOrder.LayoutOrder
                 layout.Parent = raw
                 entry.layout = layout
                 if kind == "scroll" then
-                    raw.CanvasSize = e.UDim2.fromOffset(0, 0)
-                    raw.AutomaticCanvasSize = e.Enum.AutomaticSize.Y
+                    raw.CanvasSize = UDim2.fromOffset(0, 0)
+                    raw.AutomaticCanvasSize = Enum.AutomaticSize.Y
                 end
             end
             meta[raw] = entry
@@ -65,36 +64,37 @@ local ui_host = (function()
             return raw
         end,
         update = function(raw: any, spec: any, order: number)
-            local e = env()
             local m = meta[raw]
             raw.LayoutOrder = order
             raw.Name = if spec.name ~= nil then spec.name else spec.kind
             raw.Visible = spec.visible
 
             if spec.spacerSize then
-                raw.AutomaticSize = e.Enum.AutomaticSize.None
-                raw.Size = e.UDim2.fromOffset(spec.spacerSize[1], spec.spacerSize[2])
+                raw.AutomaticSize = Enum.AutomaticSize.None
+                raw.Size = UDim2.fromOffset(spec.spacerSize[1], spec.spacerSize[2])
             elseif spec.size then
-                raw.AutomaticSize = e.Enum.AutomaticSize.None
+                raw.AutomaticSize = Enum.AutomaticSize.None
                 raw.Size = toUDim2(spec.size)
             else
-                raw.AutomaticSize = e.Enum.AutomaticSize.XY
-                raw.Size = e.UDim2.fromOffset(0, 0)
+                raw.AutomaticSize = Enum.AutomaticSize.XY
+                raw.Size = UDim2.fromOffset(0, 0)
             end
 
             if spec.position then
                 raw.Position = toUDim2(spec.position)
                 m.hadPos = true
             elseif m.hadPos then
-                raw.Position = e.UDim2.fromOffset(0, 0)
+                raw.Position = UDim2.fromOffset(0, 0)
                 m.hadPos = nil
             end
 
             if spec.anchor then
+                if not m.hadAnchor then m.defaultAnchor = raw.AnchorPoint end
                 raw.AnchorPoint = toVector2(spec.anchor)
                 m.hadAnchor = true
             elseif m.hadAnchor then
-                raw.AnchorPoint = e.Vector2.new(0, 0)
+                raw.AnchorPoint = m.defaultAnchor
+                m.defaultAnchor = nil
                 m.hadAnchor = nil
             end
 
@@ -124,21 +124,21 @@ local ui_host = (function()
             end
 
             if m.layout then
-                m.layout.Padding = e.UDim.new(0, spec.gap)
+                m.layout.Padding = UDim.new(0, spec.gap)
             end
 
             local pad = spec.padding
             if pad.top > 0 or pad.right > 0 or pad.bottom > 0 or pad.left > 0 then
                 local inst: any = m.pad
                 if not inst then
-                    inst = e.Instance.new("UIPadding")
+                    inst = Instance.new("UIPadding")
                     inst.Parent = raw
                     m.pad = inst
                 end
-                inst.PaddingTop = e.UDim.new(0, pad.top)
-                inst.PaddingRight = e.UDim.new(0, pad.right)
-                inst.PaddingBottom = e.UDim.new(0, pad.bottom)
-                inst.PaddingLeft = e.UDim.new(0, pad.left)
+                inst.PaddingTop = UDim.new(0, pad.top)
+                inst.PaddingRight = UDim.new(0, pad.right)
+                inst.PaddingBottom = UDim.new(0, pad.bottom)
+                inst.PaddingLeft = UDim.new(0, pad.left)
             elseif m.pad then
                 m.pad:Destroy()
                 m.pad = nil
@@ -147,7 +147,7 @@ local ui_host = (function()
             if spec.corner then
                 local inst: any = m.corner
                 if not inst then
-                    inst = e.Instance.new("UICorner")
+                    inst = Instance.new("UICorner")
                     inst.Parent = raw
                     m.corner = inst
                 end
@@ -160,7 +160,7 @@ local ui_host = (function()
             if spec.stroke then
                 local inst: any = m.stroke
                 if not inst then
-                    inst = e.Instance.new("UIStroke")
+                    inst = Instance.new("UIStroke")
                     inst.Parent = raw
                     m.stroke = inst
                     m.strokeProps = {}
@@ -190,10 +190,12 @@ local ui_host = (function()
             if raw:IsA("TextLabel") or raw:IsA("TextButton") then
                 raw.Text = spec.text
                 if spec.textColor then
+                    if not m.hadTextColor then m.defaultTextColor = raw.TextColor3 end
                     raw.TextColor3 = toColor3(spec.textColor)
                     m.hadTextColor = true
                 elseif m.hadTextColor then
-                    raw.TextColor3 = e.Color3.fromRGB(0, 0, 0)
+                    raw.TextColor3 = m.defaultTextColor
+                    m.defaultTextColor = nil
                     m.hadTextColor = nil
                 end
                 if spec.textSize ~= nil then
@@ -218,7 +220,7 @@ local ui_host = (function()
                     raw.TextXAlignment = toEnum("TextXAlignment", spec.textAlign)
                     m.hadTextAlign = true
                 elseif m.hadTextAlign then
-                    raw.TextXAlignment = e.Enum.TextXAlignment.Center
+                    raw.TextXAlignment = Enum.TextXAlignment.Center
                     m.hadTextAlign = nil
                 end
                 if spec.textWrapped ~= nil then

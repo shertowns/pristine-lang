@@ -119,7 +119,7 @@ impl InstanceFacts {
             .or_default() += 1;
     }
 
-    fn proves_audio(&self, expr: &Expr) -> bool {
+    pub(in crate::check) fn proves_audio(&self, expr: &Expr) -> bool {
         matches!(&expr.kind, ExprKind::Name(n) if self.guards.get(&n.text) == Some(&self.version(n)))
     }
 }

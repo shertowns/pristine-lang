@@ -136,6 +136,12 @@ impl Applied {
 pub enum UiType { Builder, View, Surface }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PropertyTarget {
+    Client(usize, &'static str),
+    Engine(HandleClass),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
     AppScope,
     Spawner(u16),
@@ -265,8 +271,8 @@ enum ExprKind {
         Option<Box<Expr>>,
     ),
     Field(Box<Expr>, Name),
-    ClientPropertyRead(Box<Expr>, usize, &'static str, bindings::properties::PropertyId),
-    ClientPropertyWrite(Box<Expr>, usize, &'static str, bindings::properties::PropertyId, Box<Expr>),
+    RobloxPropertyRead(Box<Expr>, PropertyTarget, bindings::properties::PropertyId),
+    RobloxPropertyWrite(Box<Expr>, PropertyTarget, bindings::properties::PropertyId, Box<Expr>),
     Match(Box<Expr>, Vec<Arm>),
     Int(i64),
     Number(f64),
@@ -483,6 +489,7 @@ pub struct Module {
     has_engine: bool,
     signal_handlers: std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
     has_scopes: bool,
+    has_scheduler: bool,
     map_keys: Vec<(Type, Span)>,
     shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
@@ -500,7 +507,8 @@ pub fn compile(source: &str) -> Result<Module> {
 }
 
 fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module> {
-    let (mut module, imports) = parse::module_at(source, 0, 0, Vec::new(), &Default::default(), path)?;
+    let (mut module, imports) =
+        parse::module_at(source, 0, 0, Vec::new(), &Default::default(), path, None)?;
     if let Some((alias, _)) = imports.first() {
         return Err(error(
             "E0401",

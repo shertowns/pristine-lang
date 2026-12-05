@@ -1,0 +1,549 @@
+use super::*;
+
+impl Module {
+    pub(crate) fn eval_clause(&self, e: &Expr, bindings: HashMap<String, Value>) -> Result<Value> {
+        let env: Env = bindings.into_iter().collect();
+        env.task
+            .run(self, self.eval(e, &env))
+            .map_err(Exit::diagnostic)
+    }
+
+    pub(super) async fn select(&self, binding: Option<&Name>, c: &Expr, env: &Env) -> Eval<(bool, Env)> {
+        let mut scope = env.clone();
+        let yes = if let Some(n) = binding {
+            if let Some(v) = self.attempt(c, env).await? {
+                scope.insert(n.text.clone(), v);
+                true
+            } else {
+                false
+            }
+        } else {
+            self.eval(c, env).await? == Value::Bool(true)
+        };
+        Ok((yes, scope))
+    }
+
+    pub(super) async fn attempt(&self, e: &Expr, env: &Env) -> Eval<Option<Value>> {
+        match self.eval(e, env).await {
+            Ok(v) => Ok(Some(v)),
+            Err(Exit::Failure(_)) => Ok(None),
+            Err(d) => Err(d),
+        }
+    }
+
+    pub(super) fn eval<'a>(&'a self, e: &'a Expr, env: &'a Env) -> Evaluation<'a, Value> {
+        Box::pin(self.eval_expr(e, env))
+    }
+
+    pub(super) async fn eval_args(&self, args: &[Expr], env: &Env) -> Eval<Vec<Value>> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, env).await?);
+        }
+        Ok(values)
+    }
+
+    pub(super) async fn eval_expr(&self, e: &Expr, env: &Env) -> Eval<Value> {
+        use Value::{Bool, Int};
+        Ok(match &e.kind {
+            ExprKind::ReleaseRecord(n) => {
+                let Value::ChannelToken(t) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                t.0.drain(self, &env.task, true).await?;
+                Value::Unit
+            }
+            ExprKind::MoveRecord(n) => {
+                let Value::ChannelToken(record) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                Value::ChannelToken(channel::Token(record.0.move_handle()))
+            }
+            ExprKind::MoveField(n) => match e.ty.unwrap() {
+                Type::Owner(_) => {
+                    Value::ChannelToken(channel::Token(env.scopes[&n.text].move_handle()))
+                }
+                ty => Value::Sender(channel::Sender {
+                    channel: env.endpoint(n).move_owner(),
+                    module: self.identity.clone(),
+                    ty,
+                }),
+            },
+            ExprKind::PackRecord(ty, fields) => {
+                // Evaluate expressions that can fail while all source cleanup tickets are live.
+                let mut values = Vec::new();
+                for (n, arg) in fields {
+                    if !matches!(arg.kind, ExprKind::MoveField(_)) {
+                        values.push((n.text.clone(), self.eval(arg, env).await?));
+                    }
+                }
+                for (n, arg) in fields {
+                    if matches!(arg.kind, ExprKind::MoveField(_)) {
+                        values.push((n.text.clone(), self.eval(arg, env).await?));
+                    }
+                }
+                Value::ChannelToken(channel::Token(Scope::record(
+                    *ty,
+                    self.identity.clone(),
+                    values,
+                )))
+            }
+            ExprKind::OwnerMapContains(n, key, paths) => {
+                let key = self.map_key(key, paths, env).await?;
+                let Value::ChannelToken(map) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                Value::Bool(map.0.contains_key(&key))
+            }
+            ExprKind::OwnerMapNew => Value::ChannelToken(channel::Token(Scope::default())),
+            ExprKind::OwnerMapOp(n, op, key, paths, value, limit) => {
+                let raw = self.eval(key, env).await?;
+                let key = Self::key_components(&raw, paths);
+                let limit = if let Some(limit) = limit {
+                    let Value::Int(n) = self.eval(limit, env).await? else {
+                        unreachable!()
+                    };
+                    Some(n)
+                } else {
+                    None
+                };
+                let value = if let Some(input) = value {
+                    Some(self.eval(input, env).await?)
+                } else {
+                    None
+                };
+                let Value::ChannelToken(map) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                let result = map.0.map_edit(key, raw, value, limit);
+                let ty = e.ty.unwrap();
+                if *op == maps::OwnerOp::TryInsert {
+                    if result.is_some() {
+                        self.variant_value(ty, "Err", result)
+                    } else {
+                        self.variant_value(ty, "Ok", Some(Value::Unit))
+                    }
+                } else {
+                    self.option_value(ty, result)
+                }
+            }
+            ExprKind::CheckedPayload(inner) => self.eval(inner, env).await?,
+            ExprKind::TransferredToken(tx,n) => {
+                let owner=if let Some(source)=env.scopes.get(&n.text){source.clone()} else{
+                    let Value::ChannelToken(token)=env.slots[&n.text].read() else{unreachable!()};
+                    token.0
+                };
+                env.endpoint(tx).transfer(&owner)
+            }
+            ExprKind::ClosePayload(n) => {
+                let Value::ChannelToken(token) = env.slots[&n.text].read() else {
+                    unreachable!()
+                };
+                token.0.drain(self, &env.task, true).await?;
+                Value::Unit
+            }
+            ExprKind::ChannelArg(n) => Value::Sender(channel::Sender {
+                channel: env.endpoint(n),
+                module: self.identity.clone(),
+                ty: e.ty.unwrap(),
+            }),
+            ExprKind::ChannelOp(n, op, args) => {
+                let channel = env.endpoint(n);
+                let ty = e.ty.unwrap();
+                match op {
+                    channels::Op::Dispose => {
+                        channel.dispose();
+                        Value::Unit
+                    }
+                    channels::Op::Finish => self.option_value(ty, channel.finish().pop()),
+                    channels::Op::Receive => {
+                        self.option_value(ty, channel.receive(&env.task).await?)
+                    }
+                    channels::Op::Send => match channel.send(self.eval(&args[0], env).await?) {
+                        Ok(()) => self.variant_value(ty, "Ok", Some(Value::Unit)),
+                        Err(value) => self.variant_value(ty, "Err", Some(value)),
+                    },
+                }
+            }
+            ExprKind::RemoteEvent(name, _, remote::Op::SendTo, args) => {
+                let Value::Engine(player) = self.eval(&args[0], env).await? else { unreachable!() };
+                let value = self.eval(&args[1], env).await?;
+                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
+                self.remote_targets.borrow_mut().push((name.text.clone(), player, data));
+                Value::Unit
+            }
+            ExprKind::RemoteEvent(name, _, _, args) => {
+                let key = Name {text: format!("$remote.{}",name.text), span: name.span};
+                self.signal(&key, SignalOp::Connect, args, env).await?
+            }
+            ExprKind::RemoteSend(name, _, payload) => {
+                let value = self.eval(payload, env).await?;
+                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
+                self.remote_outbox.borrow_mut().push((name.text.clone(), data));
+                Value::Unit
+            }
+            ExprKind::ProfileScope(label, body) => {
+                let Value::String(label) = self.eval(label, env).await? else { unreachable!() };
+                self.profile_events.borrow_mut().push(("begin".into(), label.clone()));
+                let result = self.eval(body, env).await;
+                self.profile_events.borrow_mut().push(("end".into(), label));
+                result?
+            }
+            ExprKind::Sleep(seconds) => {
+                let duration = match self.eval(seconds, env).await? {
+                    Int(n) => n as f64,
+                    Value::Number(n) => n,
+                    _ => unreachable!(),
+                };
+                if duration < 0.0 { return Err(error("R0002", e.span, "negative sleep").into()); }
+                env.task.sleep(duration).await?;
+                if self.has_spatial { self.model_frame_event(env).await?; }
+                Value::Unit
+            }
+            ExprKind::LoopExit(stop) => return Err(Exit::Loop(*stop)),
+            ExprKind::UiBuilder => return Err(error("E0301", e.span, "UI requires the Luau client runtime").into()),
+            ExprKind::Unit => Value::Unit,
+            ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
+                module: self.identity.clone(),
+                symbol: n.text.clone(),
+                ty: e.ty.unwrap(),
+            })),
+            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+                let Value::Callable(mut target) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                Arc::make_mut(&mut target).ty = e.ty.unwrap();
+                Value::Callable(target)
+            }
+            ExprKind::InoutTransform(_) => unreachable!(),
+            ExprKind::Atom(_, value) => self.atom(e.ty.unwrap(), self.eval(value, env).await?),
+            ExprKind::EmptyDeque => Value::Deque(shared::Deque::new(e.ty.unwrap(), self.identity.clone())),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Deque(_))) =>
+                self.deque_method(base, op, args, e.ty.unwrap(), env).await?,
+            ExprKind::EmptySet => self.empty_set(e.ty.unwrap()),
+            ExprKind::Transform(..) => unreachable!(),
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
+                self.shared_method(base, op, args, env).await?,
+            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+                let target = self.eval(base, env).await?;
+                let values = self.eval_args(args, env).await?;
+                self.call_value(target, &values, env).await?
+            }
+            ExprKind::Signal(name, op, _, args) => {
+                self.signal(name, *op, args, env).await?
+            }
+            ExprKind::ExtractOption(base) => {
+                let Value::Aggregate(v) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                v.fields
+                    .first()
+                    .map(|(_, x)| x.clone())
+                    .ok_or_else(|| Exit::Failure(error(failure::FAILED, e.span, "absent option")))?
+            }
+            ExprKind::EmptyMap => Value::Map(Rc::new(maps::MapValue {
+                ty: e.ty.unwrap(),
+                module: self.identity.clone(),
+                entries: Default::default(),
+            })),
+            ExprKind::MapGet(base, key, paths) => {
+                let Value::Map(m) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                let k = self.map_key(key, paths, env).await?;
+                m.entries.get(&k).cloned().ok_or_else(|| {
+                    Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
+                })?
+            }
+            ExprKind::Tuple(items) => self.tuple_value(e.ty.unwrap(), self.eval_args(items, env).await?),
+            ExprKind::Variant(n, args) => {
+                let payload = match args.first() {
+                    Some(arg) => Some(self.eval(arg, env).await?),
+                    None => None,
+                };
+                if matches!(n.text.as_str(), "None" | "Some") {
+                    self.option_value(e.ty.unwrap(), payload)
+                } else {
+                    self.variant_value(e.ty.unwrap(), &n.text, payload)
+                }
+            }
+            ExprKind::Try(arg) => {
+                let Value::Aggregate(v) = self.eval(arg, env).await? else {
+                    unreachable!()
+                };
+                let payload = v.fields[0].1.clone();
+                if v.tag.as_deref() == Some("Err") {
+                    return Err(Exit::Propagate(payload));
+                }
+                payload
+            }
+            ExprKind::Int(n) => match e.ty.unwrap() {
+                Type::Int => Int(*n),
+                Type::Number | Type::Measured(_) | Type::Refined(_) => Value::Number(*n as f64),
+                Type::U32 => Value::U32(*n as u32),
+                Type::I32 => Value::I32(*n as i32),
+                Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
+                | Type::Unit
+                | Type::String | Type::Bytes | Type::Asset(_)
+                | Type::Param
+                | Type::Bool
+                | Type::Nominal(_)
+                | Type::Applied(_) => {
+                    unreachable!()
+                }
+            },
+            ExprKind::ConstructionBound(bounds, field, arg) => {
+                let v = self.eval(arg, env).await?.into_number();
+                if !bounds.contains(v) {
+                    return Err(error("R0002", e.span, format!("constructor field {field} outside refinement interval")).into());
+                }
+                Value::Number(v)
+            }
+            ExprKind::Construct(t, v, args, base) => Value::Aggregate(Rc::new(Aggregate {
+                module: self.identity.clone(),
+                name: if let Type::Nominal(id) = t {
+                    self.declarations[*id].name.text.clone()
+                } else {
+                    unreachable!()
+                },
+                ty: *t,
+                tag: v.as_ref().map(|n| n.text.clone()),
+                fields: {
+                    let mut fields = Vec::with_capacity(args.len());
+                    for (i, (name, expr)) in args.iter().enumerate() {
+                        fields.push((
+                            name.as_ref()
+                                .map(|n| n.text.clone())
+                                .unwrap_or_else(|| i.to_string()),
+                            self.eval(expr, env).await?,
+                        ));
+                    }
+                    if let Some(b) = base {
+                        let Value::Aggregate(prior) = self.eval(b, env).await? else {
+                            unreachable!()
+                        };
+                        for f in &prior.fields {
+                            if !fields.iter().any(|(name, _)| name == &f.0) {
+                                fields.push(f.clone());
+                            }
+                        }
+                    }
+                    if v.is_none() {
+                        fields.sort_by(|a, b| a.0.cmp(&b.0));
+                    }
+                    fields
+                },
+            })),
+            ExprKind::Field(base, n) => {
+                let Value::Aggregate(v) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                v.fields.iter().find(|f| f.0 == n.text).unwrap().1.clone()
+            }
+            ExprKind::RobloxPropertyRead(base, target, prop) => match target {
+                PropertyTarget::Client(..) => {
+                    return Err(Exit::Diagnostic(error(
+                        "E0301",
+                        e.span,
+                        "Roblox client properties require the Luau client runtime",
+                    )));
+                }
+                PropertyTarget::Engine(class) => {
+                    let receiver = self.eval(base, env).await?;
+                    self.model_property_read(*class, *prop, &receiver, e.span)
+                        .map_err(Exit::Diagnostic)?
+                }
+            },
+            ExprKind::RobloxPropertyWrite(base, target, prop, value) => match target {
+                PropertyTarget::Client(..) => {
+                    return Err(Exit::Diagnostic(error(
+                        "E0301",
+                        e.span,
+                        "Roblox client properties require the Luau client runtime",
+                    )));
+                }
+                PropertyTarget::Engine(class) => {
+                    let receiver = self.eval(base, env).await?;
+                    let val = self.eval(value, env).await?;
+                    self.model_property_write(*class, *prop, &receiver, &val, e.span)
+                        .map_err(Exit::Diagnostic)?
+                }
+            },
+            ExprKind::Match(value, arms) => {
+                let Value::Aggregate(v) = self.eval(value, env).await? else {
+                    unreachable!()
+                };
+                let arm = arms
+                    .iter()
+                    .find(|a| Some(&a.variant.text) == v.tag.as_ref())
+                    .unwrap();
+                let mut scope = env.clone();
+                for (n, (_, val)) in arm.bindings.iter().zip(&v.fields) {
+                    scope.insert(n.text.clone(), val.clone());
+                }
+                self.eval_block(&arm.body, scope).await?.unwrap()
+            }
+            ExprKind::StringOp(op, args) => op.apply(&self.eval_args(args, env).await?),
+            ExprKind::NumericUnary(op, x) => match (op, self.eval(x, env).await?) {
+                (numeric::Unary::Sin, Value::Number(n)) => Value::Number(n.sin()),
+                (numeric::Unary::LowU32, Value::Int(n)) => Value::U32(n as u32),
+                (numeric::Unary::U32ToInt, Value::U32(n)) => Value::Int(n.into()),
+                _ => unreachable!("checked numeric argument"),
+            },
+            ExprKind::Number(n) => Value::Number(*n),
+            ExprKind::Instantiate(..) => unreachable!(),
+            ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
+            ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
+                .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
+            ExprKind::RobloxEnum(kind, code) => Value::Spatial(spatial::SpatialValue::Enum(*kind, *code)),
+            ExprKind::Asset(_, _, uri) => Value::String(uri.clone()),
+            ExprKind::String(s) => Value::String(s.clone()),
+            ExprKind::Bool(b) => Bool(*b),
+            ExprKind::Name(n) => env.slots[&n.text].read(),
+            ExprKind::Inout(_) => unreachable!("checked only as call arguments"),
+            ExprKind::Block(b) => self.eval_block(b, env.clone()).await?.unwrap(),
+            ExprKind::OptionBlock(body) => {
+                self.option_value(e.ty.unwrap(), self.attempt(body, env).await?)
+            }
+            ExprKind::Default(a, b) => match self.attempt(a, env).await? {
+                Some(v) => v,
+                None => self.eval(b, env).await?,
+            },
+            ExprKind::IfLet(n, init, a, b) => {
+                let (yes, scope) = self.select(Some(n), init, env).await?;
+                self.eval_block(if yes { a } else { b }, scope)
+                    .await?
+                    .unwrap()
+            }
+            ExprKind::Realm(RealmExpr::Spawner(n)) => {
+                let Some(Type::Realm(RealmType::Spawner(mask))) = e.ty else { unreachable!() };
+                env.scopes[&n.text].spawner(self, mask)
+            }
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Realm(RealmType::Spawner(_)))) => {
+                let Value::SourceTask(handle) = self.eval(owner, env).await? else { unreachable!() };
+                handle.submit(self, e.ty.unwrap(), body, env, moved)
+            }
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Owner(_))) => {
+                let ExprKind::Name(n) = &owner.kind else { unreachable!() };
+                env.scopes[&n.text].spawn_completion(self, e.ty.unwrap(), body, env, moved)?
+            }
+            ExprKind::Realm(RealmExpr::Dispose(work)) => {
+                let Value::SourceTask(work) = self.eval(work, env).await? else { unreachable!() };
+                work.dispose(self, &env.task).await?
+            }
+            ExprKind::Realm(RealmExpr::Await(completion)) => {
+                let Value::SourceTask(completion) = self.eval(completion, env).await? else { unreachable!() };
+                completion.observe(self, e.ty.unwrap(), &env.task).await
+            }
+            ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
+            ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
+            ExprKind::Engine(op, args) if op.is_subscription() =>
+                self.register_player_handler(*op, args, env, e.span).await?,
+            ExprKind::Engine(op, args) => {
+                let args = self.eval_args(args, env).await?;
+                if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}
+                if *op == engine::Operation::WaitForChild {
+                    env.task.engine_return(self, async {
+                        let result = self.model_operation(*op, &args, e.ty.unwrap(), e.span)?;
+                        if matches!(&result, Value::Aggregate(a) if a.tag.as_deref() == Some("None")) {
+                            env.task.engine_timeout().await;
+                        }
+                        Ok(result)
+                    }).await?
+                } else { self.model_operation(*op, &args, e.ty.unwrap(), e.span)? }
+            }
+            ExprKind::Primitive(op, args) => {
+                let args = self.eval_args(args, env).await?;
+                op.apply(&args).ok_or_else(|| {
+                    Exit::Failure(error(failure::FAILED, e.span, "operation failed"))
+                })?
+            }
+            ExprKind::Call(n, args) | ExprKind::Bracket(n, args) => {
+                let f = self
+                    .functions
+                    .iter()
+                    .find(|f| f.name.text == n.text)
+                    .unwrap();
+                let mut frame = env.callee();
+                for ((param, _), arg) in f.params.iter().zip(args) {
+                    if let ExprKind::ChannelArg(n)=&arg.kind {
+                        frame.channels.insert(param.text.clone(),env.endpoint(n));
+                        continue;
+                    }
+                    let slot = if let ExprKind::Inout(place) = &arg.kind {
+                        env.slot(place)
+                    } else {
+                        Slot::new(self.eval(arg, env).await?)
+                    };
+                    frame.slots.insert(param.text.clone(), slot);
+                }
+                self.call_env(f, frame).await.map_err(|exit| {
+                    if !(env.replaying && env.checked_caller && f.checked_return) {
+                        return exit;
+                    }
+                    // This proof uses only the callee's normal, release-checked return.
+                    // A fault while evaluating the arguments above still belongs to the caller.
+                    let cause = exit.diagnostic();
+                    let origin = cause.source.as_ref().map(|s| s.path.display().to_string());
+                    let message = format!(
+                        "dependency returned no checked result ({} at {} bytes {}..{}): {}",
+                        cause.code, origin.as_deref().unwrap_or(&n.text), cause.span.start,
+                        cause.span.end, cause.message
+                    );
+                    Exit::Diagnostic(error("V0002", e.span, message).at(&env.source))
+                })?
+            }
+            ExprKind::If(c, a, b) => self
+                .eval_block(
+                    if self.eval(c, env).await? == Bool(true) {
+                        a
+                    } else {
+                        b
+                    },
+                    env.clone(),
+                )
+                .await?
+                .unwrap(),
+            ExprKind::Neg(a) => match self.eval(a, env).await? {
+                Int(n) => Int(-n),
+                Value::Number(n) => Value::Number(-n),
+                Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
+                Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
+                Value::SourceTask(_) | Value::Callable(_)
+                | Value::String(_) | Value::Bytes(_)
+                | Value::Deque(_) | Value::Atom(_) | Value::Set(_) | Value::Map(_)
+                | Value::Array(_)
+                | Bool(_)
+                | Value::Sender(_) | Value::ChannelToken(_) | Value::Spatial(_) | Value::Engine(_)
+                | Value::Unit
+                | Value::Aggregate(_) => unreachable!(),
+            },
+            ExprKind::BitNot(a) => match self.eval(a, env).await? {
+                Value::I32(x) => Value::I32(!x),
+                Value::U32(x) => Value::U32(!x),
+                _ => unreachable!(),
+            },
+            ExprKind::Not(a) => Bool(self.eval(a, env).await? == Bool(false)),
+            ExprKind::Bin(op, a, b) => {
+                let x = self.eval(a, env).await?;
+                if matches!(op, Op::And) && x == Bool(false)
+                    || matches!(op, Op::Or) && x == Bool(true)
+                {
+                    return Ok(x);
+                }
+                let y = self.eval(b, env).await?;
+                match op {
+                    Op::Word(op) => x.word(*op, y),
+                    Op::And | Op::Or => y,
+                    Op::Eq => Bool(x == y),
+                    Op::Ne => Bool(x != y),
+                    Op::Lt | Op::Le | Op::Gt | Op::Ge => Bool(match (x, y) {
+                        (Value::Bytes(a), Value::Bytes(b)) => compare(*op, a, b),
+                        (a, b) => compare(*op, a.into_number(), b.into_number()),
+                    }),
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => x.arithmetic(*op, y, e.span)?,
+                }
+            }
+        })
+    }
+}

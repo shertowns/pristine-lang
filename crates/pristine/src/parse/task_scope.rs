@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) type OwnerConstructor = (OwnerKind, Option<(Name, Vec<Expr>)>);
+
 impl Parser<'_> {
     pub(super) fn activation_block(&mut self) -> Result<Block> {
         let outer = std::mem::take(&mut self.branches);
@@ -24,6 +26,7 @@ impl Parser<'_> {
             self.expect("sync")?;
         }
         self.has_scopes = true;
+        self.has_scheduler = true;
         let mut arms = Vec::new();
         let wrapped =
             self.peek().s == "{" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") && {
@@ -107,6 +110,7 @@ impl Parser<'_> {
 
     pub(super) fn owner_type(&mut self) -> Result<OwnerKind> {
         self.has_scopes = true;
+        self.has_scheduler = true;
         if self.take("Scope") {
             return Ok(OwnerKind::Scope);
         }
@@ -131,7 +135,7 @@ impl Parser<'_> {
         Ok(OwnerKind::mask(&bound))
     }
 
-    pub(super) fn owner_constructor(&mut self) -> Result<Option<(OwnerKind, Option<(Name, Vec<Expr>)>)>> {
+    pub(super) fn owner_constructor(&mut self) -> Result<Option<OwnerConstructor>> {
         let start = self.at;
         let (kind, cleanup) = if matches!(self.peek().s, "Scope" | "TaskScope") {
             (self.owner_type()?, None)

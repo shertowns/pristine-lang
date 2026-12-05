@@ -1,0 +1,1011 @@
+use super::*;
+
+impl Checker {
+    pub(super) fn roblox_enum_path<'a>(&self, e: &'a Expr, locals: &Locals) -> Option<(&'a Name, &'a Name)> {
+        let ExprKind::Field(base, item) = &e.kind else { return None };
+        let ExprKind::Field(root, family) = &base.kind else { return None };
+        let ExprKind::Name(n) = &root.kind else { return None };
+        (n.text == "Enum" && !locals.types.contains_key(&n.text) && !self.constants.contains_key(&n.text))
+            .then_some((family, item))
+    }
+
+    pub(super) fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
+        if let Some((family, _)) = self.roblox_enum_path(e, locals) {
+            return spatial::Kind::enum_family(&family.text).map(Type::Spatial);
+        }
+        match &e.kind {
+            ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => e.ty,
+            ExprKind::RemoteEvent(_, _, remote::Op::SendTo, _) => Some(Type::Unit),
+            ExprKind::RemoteEvent(..) => Some(Type::Owner(OwnerKind::Connection)),
+            ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
+            ExprKind::ProfileScope(_, body) => self.anchor(body, locals),
+            ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
+            | ExprKind::Invoke(..)
+            | ExprKind::Signal(..)
+            | ExprKind::FunctionValue(..)
+            | ExprKind::Rebind(..)
+            | ExprKind::Implement(..)
+            | ExprKind::Method(..)
+            | ExprKind::Instantiate(..)
+            | ExprKind::Array(_)
+            | ExprKind::Inout(_) => None,
+            ExprKind::Try(v) => match Applied::of(self.anchor(v, locals)?, &self.applied)? {
+                Applied::Result(ok, _) => Some(ok),
+                _ => None,
+            },
+            ExprKind::ConstructionBound(b, ..) => Some(Type::Refined(*b)),
+            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptyDeque | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
+            ExprKind::ExtractOption(base) => {
+                match Applied::of(self.anchor(base, locals)?, &self.applied)? {
+                    Applied::Option(v) => Some(v),
+                    _ => None,
+                }
+            }
+            ExprKind::MapGet(base, ..) => {
+                match Applied::of(self.anchor(base, locals)?, &self.applied)? {
+                    Applied::Map(_, v) => Some(v),
+                    _ => None,
+                }
+            }
+            ExprKind::Int(_) => None,
+            ExprKind::Number(_) => Some(Type::Number),
+            ExprKind::NumericUnary(op, _) => Some(op.types().1),
+            ExprKind::StringOp(op, _) => Some(op.signature().1),
+            ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
+            ExprKind::Primitive(op, _) => Some(op.result()),
+            ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
+                match Applied::of(locals.types[&n.text], &self.applied)? {
+                    Applied::Map(_, v) | Applied::Option(v) => Some(v),
+                    _ => None,
+                }
+            }
+            ExprKind::Bracket(n, _) => self
+                .functions
+                .get(&n.text)
+                .map(|s| s.result)
+                .or_else(|| failure::Primitive::named(&n.text).map(|op| op.result())),
+            ExprKind::Block(b) => b.value.as_ref().and_then(|v| self.anchor(v, locals)),
+            ExprKind::OptionBlock(_) => None,
+            ExprKind::Default(a, b) => self.anchor(a, locals).or_else(|| self.anchor(b, locals)),
+            ExprKind::Call(n, _) => self
+                .functions
+                .get(&n.text)
+                .filter(|s| !s.generic)
+                .map(|s| s.result)
+                .or_else(|| {
+                    if self.functions.contains_key(&n.text) || locals.types.contains_key(&n.text) {
+                        return None;
+                    }
+                    numeric::Unary::named(&n.text).map(|op| op.types().1)
+                        .or_else(|| strings::Op::named(&n.text).map(|op| op.signature().1))
+                }),
+            ExprKind::BitNot(a) | ExprKind::Bin(Op::Word(WordOp::Shl | WordOp::Shr), a, _) => self.anchor(a, locals),
+            ExprKind::Neg(a) => self.anchor(a, locals).map(Type::unrefined),
+            ExprKind::Bin(Op::Add | Op::Sub | Op::Word(_), a, b) => {
+                self.operand_anchor(a, b, locals).map(Type::unrefined)
+            }
+            ExprKind::Bin(op @ (Op::Mul | Op::Div), a, b) => {
+                let left = self.anchor(a, locals);
+                let right = self.anchor(b, locals);
+                if matches!(left, Some(Type::Measured(_))) || matches!(right, Some(Type::Measured(_))) {
+                    let dimension = |ty: Option<Type>, operand: &Expr| {
+                        ty.and_then(Type::dimension).or_else(|| literal_number(operand).map(|_| [0; 5]))
+                    };
+                    quantity::combine(dimension(left, a)?, dimension(right, b)?, matches!(op, Op::Div), e.span)
+                        .ok().map(Type::from_dimension)
+                } else if matches!(op, Op::Div) {
+                    Some(Type::Number)
+                } else {
+                    left.or(right).map(Type::unrefined)
+                }
+            }
+            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => [a, b]
+                .iter()
+                .filter_map(|block| block.value.as_ref())
+                .find_map(|value| self.anchor(value, locals)),
+            ExprKind::Construct(t, ..) => Some(*t),
+            ExprKind::Match(value, arms) => {
+                let variants = self.variants(self.anchor(value, locals)?, value.span)?;
+                self.arm_anchor(arms, &variants, locals)
+            }
+            ExprKind::Field(base, n) => {
+                let base_ty = self.anchor(base, locals)?;
+                if let Some((_, class)) = self.roblox_property_target(base_ty, Some(base), Some(locals)) {
+                    return bindings::properties::lookup(class, &n.text)
+                        .map(|spec| spec.ty.to_type());
+                }
+                self.field_type(base_ty, n, base.span).ok()
+            }
+            ExprKind::RobloxPropertyRead(_, _, prop) => {
+                Some(bindings::properties::get(*prop).ty.to_type())
+            }
+            ExprKind::RobloxPropertyWrite(..) => Some(Type::Unit),
+            ExprKind::Scene(scene) => Some(scene.result),
+            ExprKind::RobloxEnum(kind, _) => Some(Type::Spatial(*kind)),
+            ExprKind::Asset(kind, ..) => Some(Type::Asset(*kind)),
+            ExprKind::String(_) => Some(Type::String),
+            ExprKind::Bool(_) | ExprKind::Not(_) | ExprKind::Bin(..) => Some(Type::Bool),
+        }
+    }
+    pub(super) fn arm_anchor(
+        &self,
+        arms: &[Arm],
+        variants: &[(Name, Fields)],
+        locals: &Locals,
+    ) -> Option<Type> {
+        arms.iter().find_map(|arm| {
+            let (_, fields) = variants.iter().find(|(n, _)| n.text == arm.variant.text)?;
+            let mut scope = locals.clone();
+            for (name, (_, ty)) in arm.bindings.iter().zip(fields) {
+                scope.types.insert(name.text.clone(), *ty);
+            }
+            self.anchor(arm.body.value.as_ref()?, &scope)
+        })
+    }
+    pub(super) fn expr(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>) -> Result<Type> {
+        self.expr_result(e, locals, hint, false)
+    }
+
+    pub(super) fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        let ty = self.expr_in_scope(e, locals, hint, accept_connection)?;
+        self.check_grant_scope(ty, e.span)?;
+        Ok(ty)
+    }
+
+    pub(super) fn expr_in_scope(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        if let Some((family, item)) = self.roblox_enum_path(e, locals) {
+            let kind = spatial::Kind::enum_family(&family.text).ok_or_else(||
+                error("E0204", family.span, format!("unknown Roblox enum family {}", family.text)))?;
+            let code = kind.enum_code(&item.text).ok_or_else(||
+                error("E0204", item.span, format!("unknown Roblox enum item Enum.{}.{}", family.text, item.text)))?;
+            e.kind = ExprKind::RobloxEnum(kind, code);
+            self.uses_roblox_enum = true;
+        }
+        if let ExprKind::Call(n, args) = &mut e.kind {
+            if n.text == "old"
+                && (locals.post_snapshots.is_some() || !self.functions.contains_key("old"))
+            {
+                let invalid = || {
+                    error(
+                        "E0241",
+                        e.span,
+                        "old requires a direct scalar, map or set field of an inout parameter in ensures",
+                    )
+                };
+                let snapshots = locals.post_snapshots.as_ref().ok_or_else(invalid)?;
+                let [arg] = args.as_mut_slice() else {
+                    return Err(invalid());
+                };
+                let place = Place::from_expr(arg).ok_or_else(invalid)?;
+                if place.fields.len() != 1 || !snapshots.roots.contains(&place.root.text) {
+                    return Err(invalid());
+                }
+                let ty = self.expr(arg, locals, None)?;
+                if !matches!(
+                    ty,
+                    Type::Int | Type::Bool | Type::Number | Type::String | Type::I32 | Type::U32
+                ) && !matches!(Applied::of(ty, &self.applied), Some(Applied::Map(..) | Applied::Set(_))) {
+                    return Err(invalid());
+                }
+                let mut captures = snapshots.places.borrow_mut();
+                let index = captures
+                    .iter()
+                    .position(|p| {
+                        p.root.text == place.root.text && p.fields[0].text == place.fields[0].text
+                    })
+                    .unwrap_or_else(|| {
+                        captures.push(place);
+                        captures.len() - 1
+                    });
+                e.kind = ExprKind::Name(Name {
+                    text: format!("$old{index}"),
+                    span: e.span,
+                });
+                e.ty = Some(ty);
+                return Ok(ty);
+            }
+        }
+        if let ExprKind::Name(n) | ExprKind::Bracket(n, _) | ExprKind::Call(n, _) = &e.kind {
+            if locals.forbidden_spawners.contains(&n.text) {
+                return Err(error("E0230", n.span, "task cannot capture its own spawner"));
+            }
+        }
+        match &e.kind {
+            ExprKind::Name(n) | ExprKind::Call(n, _) | ExprKind::Bracket(n, _)
+                if locals.captured_places.contains(&n.text) =>
+            {
+                return Err(error(
+                    "E0230",
+                    n.span,
+                    "task cannot capture a mutable place",
+                ));
+            }
+            _ => {}
+        }
+        if matches!(e.kind,ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)) { return Ok(e.ty.unwrap()); }
+        if self.owner_map_contains(e,locals)? {return Ok(Type::Bool);}
+        if let Some(ty) = self.channel_expr(e, locals)? { e.ty = Some(ty); return Ok(ty); }
+        if let ExprKind::Call(op, args) = &e.kind {
+            if matches!(op.text.as_str(), "close" | "join")
+                && matches!(args.as_slice(), [arg] if self.anchor(arg, locals) == Some(Type::Realm(RealmType::AppScope)))
+            {
+                return Err(error("E0232", op.span, "only the bootstrap can drain AppScope"));
+            }
+        }
+        if let ExprKind::Name(n) = &e.kind {
+            if let Some(access) = locals.arm_places.get(&n.text) { access.set(access.get().max(Some(Access::Read))); }
+            if locals.endpoints.contains_key(&n.text) {
+                return Err(error("E0230", n.span, "channel endpoint cannot be copied into a value"));
+            }
+            if locals.scopes.contains_key(&n.text) {
+                locals.require_open(n)?;
+                return Err(error("E0230", n.span, "resource owner cannot be copied"));
+            }
+        }
+        if let ExprKind::Name(name) = &e.kind {
+            if !locals.types.contains_key(&name.text) {
+                if let Some(constant) = self.constants.get(&name.text) {
+                    e.kind = constant.value.kind.clone();
+                    e.ty = Some(constant.ty);
+                    return Ok(constant.ty);
+                }
+            }
+        }
+        if hint.is_some_and(|t| t.dimension().is_some()) && matches!(e.kind, ExprKind::Neg(_)) {
+            if let Some(value) = literal_number(e) {
+                e.kind = ExprKind::Number(value);
+            }
+        }
+        if let ExprKind::Neg(a) = &e.kind {
+            if let ExprKind::Int(n) = a.kind {
+                if hint != Some(Type::Number) {
+                    e.kind = ExprKind::Int(-n);
+                }
+            }
+        }
+        let explicit = if let ExprKind::Instantiate(n, t, span, args) = &mut e.kind {
+            let argument = (*t, *span);
+            e.kind = ExprKind::Call(n.clone(), std::mem::take(args));
+            Some(argument)
+        } else {
+            None
+        };
+        if let ExprKind::Call(name, args) = &mut e.kind {
+            if explicit.is_none()
+                && !self.functions.contains_key(&name.text)
+                && !locals.types.contains_key(&name.text)
+            {
+                if let Some(op) = numeric::Unary::named(&name.text) {
+                    if args.len() != 1 {
+                        return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
+                    }
+                    e.kind = ExprKind::NumericUnary(op, Box::new(args.pop().unwrap()));
+                } else if let Some(op) = strings::Op::named(&name.text) {
+                    e.kind = ExprKind::StringOp(op, std::mem::take(args));
+                }
+            }
+        }
+        let bracket = matches!(e.kind, ExprKind::Bracket(..));
+        if let ExprKind::Bracket(n, args) = &mut e.kind {
+            if locals.failure_depth == 0 {
+                return Err(error(
+                    "E0209",
+                    e.span,
+                    "failable operation requires a failure context",
+                ));
+            }
+            if matches!(
+                locals
+                    .types
+                    .get(&n.text)
+                    .and_then(|t| Applied::of(*t, &self.applied)),
+                Some(Applied::Option(_))
+            ) {
+                if !args.is_empty() {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        "option extraction takes no arguments",
+                    ));
+                }
+                e.kind = ExprKind::ExtractOption(Box::new(Expr {
+                    kind: ExprKind::Name(n.clone()),
+                    span: n.span,
+                    ty: None,
+                }));
+            } else if let Some(Applied::Map(..)) = locals
+                .types
+                .get(&n.text)
+                .and_then(|t| Applied::of(*t, &self.applied))
+            {
+                if args.len() != 1 {
+                    return Err(error("E0205", e.span, "map lookup takes one key"));
+                }
+                e.kind = ExprKind::MapGet(
+                    Box::new(Expr {
+                        kind: ExprKind::Name(n.clone()),
+                        span: n.span,
+                        ty: None,
+                    }),
+                    Box::new(args.pop().unwrap()),
+                    Default::default(),
+                );
+            } else if !self.functions.contains_key(&n.text) && !locals.types.contains_key(&n.text) {
+                if let Some(op) = failure::Primitive::named(&n.text) {
+                    e.kind = ExprKind::Primitive(op, std::mem::take(args));
+                }
+            }
+        }
+        // A projection reads only that path. Its base forms the address.
+        let mut unrestricted;
+        let locals = if let Some(place) = (!locals.loans.is_empty())
+            .then(|| Place::from_expr(e))
+            .flatten()
+        {
+            locals.available(&place, e.span)?;
+            unrestricted = locals.clone();
+            unrestricted.loans.clear();
+            &unrestricted
+        } else {
+            locals
+        };
+        match &mut e.kind {
+            ExprKind::Name(n)
+                if !locals.types.contains_key(&n.text) && self.functions.contains_key(&n.text) =>
+            {
+                e.kind = ExprKind::FunctionValue(n.clone());
+            }
+            ExprKind::Call(n, args) if locals.types.contains_key(&n.text) && explicit.is_none() => {
+                let base = Expr {
+                    kind: ExprKind::Name(n.clone()),
+                    span: n.span,
+                    ty: None,
+                };
+                e.kind = ExprKind::Invoke(Box::new(base), std::mem::take(args));
+            }
+            _ => {}
+        }
+        if let ExprKind::Method(base, method, args) = &e.kind {
+            if method.text == "await" && args.is_empty() && self.anchor(base, locals).is_some_and(|ty| matches!(Applied::of(ty, &self.applied), Some(Applied::Completion(_)))) {
+                e.kind = ExprKind::Realm(RealmExpr::Await(base.clone()));
+            }
+        }
+        if let Some(statement) = self.map_write(e, locals)? {
+            // A map update is a unit expression whose write-back uses the ordinary place machinery.
+            let value = Expr {
+                kind: ExprKind::Unit,
+                ty: Some(Type::Unit),
+                span: e.span,
+            };
+            e.kind = ExprKind::Block(Block {
+                statements: vec![statement],
+                value: Some(Box::new(value)),
+                span: e.span,
+            });
+            e.ty = Some(Type::Unit);
+            return Ok(Type::Unit);
+        }
+        let mut rewrite = None;
+        let mut ty = match &mut e.kind {
+            ExprKind::ConstructionBound(b, _, arg) => {
+                let actual = self.expr(arg, locals, Some(Type::Number))?;
+                matches_type(actual, Type::Number, arg.span)?;
+                Type::Refined(*b)
+            }
+            ExprKind::MoveField(..)|ExprKind::PackRecord(..)|ExprKind::MoveRecord(..)|ExprKind::ReleaseRecord(..)|ExprKind::OwnerMapNew|ExprKind::OwnerMapContains(..)|ExprKind::OwnerMapOp(..)|ExprKind::TransferredToken(..) | ExprKind::ClosePayload(..) | ExprKind::CheckedPayload(..) | ExprKind::ChannelArg(..) | ExprKind::ChannelOp(..) => unreachable!(),
+            ExprKind::LoopExit(_) => {
+                let outer = locals.receiver_outer.as_ref().ok_or_else(|| error("E0230",e.span,"loop exit requires an array, range or receiver loop"))?;
+                if locals.endpoints.iter().any(|(n,ep)| !outer.contains(n) && (ep.obligation() || ep.kind == channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations)))
+                    || locals.scopes.iter().any(|(n,s)| !outer.contains(n) && *s == tasks::ScopeState::Open) {
+                    return Err(error("E0230",e.span,"consume iteration owners before leaving the iteration"));
+                }
+                Type::Unit
+            }
+            ExprKind::UiBuilder => Type::Ui(UiType::Builder),
+            ExprKind::Unit => Type::Unit,
+            ExprKind::ProfileScope(label, body) => {
+                matches_type(self.expr(label, locals, Some(Type::String))?, Type::String, label.span)?;
+                let capture = self.callback_capture(locals);
+                let outer = self.context.clone();
+                self.context.context = outer.context.max(Context::NoYield);
+                self.context.invocation.remove(&Effect::Yields);
+                self.context.invocation.remove(&Effect::Awaits);
+                let result = self.enclosing_result.take();
+                let checked = self.expr(body, &capture, hint);
+                self.enclosing_result = result;
+                self.context = outer;
+                checked?
+            }
+            ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
+            ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
+            ExprKind::RemoteEvent(name, request, op, args) => {
+                self.remote_uses.insert(name.text.clone());
+                self.remote_event(*request,*op,args,locals,e.span)?
+            }
+            ExprKind::RemoteSend(name, request, payload) => {
+                self.remote_uses.insert(name.text.clone());
+                if self.realm != packages::Realm::Client {
+                    return Err(error("E0252", e.span, "sending a remote requires a client crate"));
+                }
+                let io = Effects::from([Effect::Io("remotes")]);
+                let contract = EffectContract {
+                    invocation: io.clone(), authority: io, context: Context::NoYield,
+                };
+                self.charge(&contract, locals, e.span)?;
+                let actual = self.expr(payload, locals, Some(*request))?;
+                matches_type(actual, *request, payload.span)?;
+                Type::Unit
+            }
+            ExprKind::Sleep(seconds) => {
+                self.charge(&tasks::scope_contract(), locals, e.span)?;
+                if !matches!(self.expr(seconds, locals, None)?, Type::Number | Type::Int) {
+                    return Err(error("E0201", seconds.span, "sleep requires numeric seconds"));
+                }
+                Type::Unit
+            }
+            ExprKind::Engine(op, args) => self.engine(*op, args, locals, e.span, false)?,
+            ExprKind::FunctionValue(n) => self.function_value(n, hint)?,
+            ExprKind::Invoke(base, args) => self.indirect(base, None, args, locals)?,
+            ExprKind::Atom(item, value) => self.new_atom(*item, value, locals, hint)?,
+            ExprKind::InoutTransform(_) | ExprKind::Transform(..) => return Err(error("E0201", e.span, "unexpected transformation")),
+            ExprKind::EmptyDeque => self.new_deque(hint, locals, e.span)?,
+            ExprKind::EmptySet => hint.filter(|t| matches!(Applied::of(*t,&self.applied), Some(Applied::Set(_))))
+                .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
+            ExprKind::Method(base, method, args) => {
+                let ty = self.expr(base, locals, None)?;
+                if let Type::Ui(kind) = ty {
+                    self.ui_method(kind, method, args, locals)?
+                } else if let Some(result) = self.shared_method(ty, method, args, locals)? {
+                    result
+                } else if let Some((target, class)) = self.roblox_property_target(ty, Some(base), Some(locals)) {
+                    let Some(prop_name) =
+                        method.text.strip_prefix("set").filter(|s| !s.is_empty())
+                    else {
+                        return Err(error(
+                            "E0205",
+                            method.span,
+                            format!("unknown method '{}' on Roblox {} handle", method.text, class),
+                        ));
+                    };
+                    let spec = bindings::properties::lookup(class, prop_name).ok_or_else(|| {
+                        error(
+                            "E0204",
+                            method.span,
+                            format!("unknown Roblox property '{}' on {}", prop_name, class),
+                        )
+                    })?;
+                    if !spec.writable {
+                        return Err(error(
+                            "E0231",
+                            method.span,
+                            format!("Roblox property '{}.{}' is read-only", class, prop_name),
+                        ));
+                    }
+                    let value_ty = spec.ty.to_type();
+                    self.arguments(args, &[value_ty], locals, method.span)?;
+                    self.charge(
+                        &EffectContract {
+                            invocation: Effects::from([Effect::Writes]),
+                            authority: Effects::from([Effect::Writes]),
+                            context: Context::NoYield,
+                        },
+                        locals,
+                        method.span,
+                    )?;
+                    if spec.ty.needs_spatial() {
+                        self.uses_roblox_enum = true;
+                    }
+                    let receiver = std::mem::replace(
+                        base,
+                        Box::new(Expr {
+                            kind: ExprKind::Unit,
+                            span: base.span,
+                            ty: None,
+                        }),
+                    );
+                    let value = Box::new(args.pop().unwrap());
+                    rewrite = Some(ExprKind::RobloxPropertyWrite(
+                        receiver,
+                        target,
+                        spec.id,
+                        value,
+                    ));
+                    Type::Unit
+                } else {
+                    self.indirect_typed(base, ty, Some(method), args, locals)?
+                }
+            }
+            ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
+            ExprKind::Implement(ty, base) => {
+                let mut slot = Callable::of(*ty, &self.applied).unwrap();
+                slot.slot = None;
+                let expected = Applied::intern(&mut self.applied, Applied::Callable(slot));
+                matches_type(
+                    self.expr(base, locals, Some(expected))?,
+                    expected,
+                    base.span,
+                )?;
+                *ty
+            }
+            ExprKind::Rebind(_) => unreachable!(),
+            ExprKind::Instantiate(..) => unreachable!(),
+            ExprKind::Array(items) => {
+                let mut element = match hint.and_then(|t| Applied::of(t, &self.applied)) {
+                    Some(Applied::Array(t)) => Some(t),
+                    _ => None,
+                };
+                for item in items {
+                    let actual = self.expr(item, locals, element)?;
+                    generic::element(actual, &self.applied, item.span)?;
+                    if let Some(t) = element {
+                        matches_type(actual, t, item.span)?;
+                    }
+                    element = Some(actual);
+                }
+                let t = element
+                    .ok_or_else(|| error("E0201", e.span, "empty array needs an element type"))?;
+                self.dense |= t == Type::Param;
+                Applied::intern(&mut self.applied, Applied::Array(t))
+            }
+            ExprKind::ExtractOption(base) => {
+                if locals.failure_depth == 0 {
+                    return Err(error(
+                        "E0209",
+                        e.span,
+                        "option extraction requires a failure context",
+                    ));
+                }
+                let ty = self.expr(base, locals, None)?;
+                let Some(Applied::Option(t)) = Applied::of(ty, &self.applied) else {
+                    return Err(error("E0201", base.span, "expected Option"));
+                };
+                t
+            }
+            ExprKind::EmptyMap => hint
+                .filter(|t| matches!(Applied::of(*t, &self.applied), Some(Applied::Map(..))))
+                .ok_or_else(|| error("E0201", e.span, "Map() requires an expected Map type"))?,
+            ExprKind::MapGet(base, key, paths) => {
+                if locals.failure_depth == 0 {
+                    return Err(error(
+                        "E0209",
+                        e.span,
+                        "map lookup requires a failure context",
+                    ));
+                }
+                let ty = self.expr(base, locals, None)?;
+                let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
+                    return Err(error("E0201", base.span, "lookup requires a map"));
+                };
+                *paths = self.key_paths(k, key.span)?;
+                matches_type(self.expr(key, locals, Some(k))?, k, key.span)?;
+                v
+            }
+            ExprKind::Tuple(fields) => {
+                let hints = match hint.and_then(|t| Applied::of(t, &self.applied)) {
+                    Some(Applied::Tuple(ts)) => ts,
+                    _ => Vec::new(),
+                };
+                let ts = fields
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(i, f)| self.expr(f, locals, hints.get(i).copied()))
+                    .collect::<Result<Vec<_>>>()?;
+                Applied::intern(&mut self.applied, Applied::Tuple(ts))
+            }
+            ExprKind::Inout(_) => {
+                return Err(error("E0213", e.span, "inout requires an inout parameter"))
+            }
+            ExprKind::Try(v) => {
+                let operand = self.expr(v, locals, None)?;
+                let Some(Applied::Result(ok, err)) = Applied::of(operand, &self.applied) else {
+                    return Err(error("E0201", v.span, "try expects a Result"));
+                };
+                let Some(Applied::Result(_, target)) = self
+                    .enclosing_result
+                    .and_then(|t| Applied::of(t, &self.applied))
+                else {
+                    return Err(error(
+                        "E0201",
+                        e.span,
+                        "try requires a Result-returning function",
+                    ));
+                };
+                matches_type(err, target, v.span)?;
+                self.propagates = true;
+                ok
+            }
+            ExprKind::Variant(name, args) => {
+                let tag = name.text.as_str();
+                if args.len() != usize::from(tag != "None") {
+                    return Err(error("E0205", e.span, "wrong constructor arity"));
+                }
+                let shape = hint.and_then(|t| Applied::of(t, &self.applied));
+                let payload = match (tag, shape) {
+                    ("Some" | "None", Some(Applied::Option(t))) => Some(t),
+                    ("Ok", Some(Applied::Result(t, _))) | ("Err", Some(Applied::Result(_, t))) => {
+                        Some(t)
+                    }
+                    ("Some", None) if hint.is_none() => None,
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            e.span,
+                            "constructor requires a matching Option or Result type",
+                        ))
+                    }
+                };
+                if let Some(arg) = args.first_mut() {
+                    let actual = self.expr(arg, locals, payload)?;
+                    if let Some(expected) = payload {
+                        matches_type(actual, expected, arg.span)?;
+                    }
+                    hint.unwrap_or_else(|| {
+                        Applied::intern(&mut self.applied, Applied::Option(actual))
+                    })
+                } else {
+                    hint.unwrap()
+                }
+            }
+            ExprKind::Primitive(op, args) => {
+                if locals.failure_depth == 0 {
+                    return Err(error("E0209", e.span, "failable operation requires a failure context"));
+                }
+                let params = op.params();
+                let count = params.len();
+                if args.len() != count {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        format!("expected {count} arguments"),
+                    ));
+                }
+                for (arg, &ty) in args.iter_mut().zip(params) {
+                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                }
+                op.result()
+            }
+            ExprKind::OptionBlock(body) => {
+                let payload = match hint.and_then(|t| Applied::of(t, &self.applied)) {
+                    Some(Applied::Option(inner)) => Some(inner),
+                    _ => None,
+                };
+                let inner = self.expr(body, &locals.speculative(), payload)?;
+                Applied::intern(&mut self.applied, Applied::Option(inner))
+            }
+            ExprKind::Block(b) => self.value_block(b, locals.clone(), hint)?,
+            ExprKind::Default(a, b) => {
+                let ty = self.expr(
+                    a,
+                    &locals.speculative(),
+                    hint.or_else(|| self.anchor(b, locals)),
+                )?;
+                matches_type(self.expr(b, locals, Some(ty))?, ty, b.span)?;
+                ty
+            }
+            ExprKind::IfLet(n, init, a, b) => {
+                let (yes, no) = self.branch_scopes(Some(n), init, locals)?;
+                let ty = self.value_block(
+                    a,
+                    yes,
+                    hint.or_else(|| b.value.as_ref().and_then(|e| self.anchor(e, locals))),
+                )?;
+                matches_type(self.value_block(b, no, Some(ty))?, ty, b.span)?;
+                ty
+            }
+            ExprKind::Int(n) => {
+                let ty = hint
+                    .filter(|t| t.dimension().is_some() || matches!(t, Type::Int | Type::I32 | Type::U32))
+                    .unwrap_or(Type::Int);
+                if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n as f64)) {
+                    return Err(error("E0101", e.span, "literal outside refinement interval"));
+                }
+                if (ty == Type::I32 && i32::try_from(*n).is_err())
+                    || (ty == Type::U32 && u32::try_from(*n).is_err())
+                {
+                    return Err(error(
+                        "E0101",
+                        e.span,
+                        format!("integer literal outside {ty:?} range"),
+                    ));
+                }
+                ty
+            }
+            ExprKind::Construct(t, variant, args, base) => {
+                let Type::Nominal(id) = t else { unreachable!() };
+                if self.declarations[id].opaque { return Err(error("E0240",e.span,"opaque value requires native acquisition")); }
+                let shape = &self.declarations[id].shape;
+                let fields = match (shape, variant) {
+                    (Shape::Record(fs), None) => fs,
+                    (Shape::Enum(vs), Some(n)) => {
+                        &vs.iter()
+                            .find(|v| v.0.text == n.text)
+                            .ok_or_else(|| error("E0204", n.span, "unknown variant"))?
+                            .1
+                    }
+                    _ => return Err(error("E0201", e.span, "invalid constructor")),
+                }
+                .clone();
+                let mut seen = HashSet::new();
+                for (i, (field, arg)) in args.iter_mut().enumerate() {
+                    let (declared, ty) = if let Some(n) = field {
+                        if !seen.insert(n.text.clone()) {
+                            return Err(error("E0202", n.span, "duplicate field"));
+                        }
+                        fields
+                            .iter()
+                            .find(|f| f.0.text == n.text)
+                            .ok_or_else(|| error("E0204", n.span, "unknown field"))?
+                    } else {
+                        fields
+                            .get(i)
+                            .ok_or_else(|| error("E0205", arg.span, "extra payload"))?
+                    };
+                    let ty = *ty;
+                    let actual = self.expr(arg, locals, Some(ty))?;
+                    if let Type::Refined(bounds) = ty {
+                        if actual != ty && actual.unrefined() == Type::Number {
+                            let inner = std::mem::replace(&mut arg.kind, ExprKind::Unit);
+                            let operand = Expr { kind: inner, ty: Some(actual), span: arg.span };
+                            arg.kind = ExprKind::ConstructionBound(bounds, declared.text.clone(), Box::new(operand));
+                            arg.span = e.span;
+                            arg.ty = Some(ty);
+                            continue;
+                        }
+                    }
+                    matches_type(actual, ty, arg.span)?;
+                }
+                if let Some(b) = base {
+                    matches_type(self.expr(b, locals, Some(*t))?, *t, b.span)?;
+                } else if args.len() != fields.len() {
+                    return Err(error("E0205", e.span, "missing constructor fields"));
+                }
+                *t
+            }
+            ExprKind::Field(base, n) => {
+                let t = self.expr(base, locals, None)?;
+                if let Some((target, class)) = self.roblox_property_target(t, Some(base), Some(locals)) {
+                    let spec = bindings::properties::lookup(class, &n.text).ok_or_else(|| {
+                        error(
+                            "E0204",
+                            n.span,
+                            format!("unknown Roblox property '{}' on {}", n.text, class),
+                        )
+                    })?;
+                    self.charge(
+                        &EffectContract {
+                            invocation: Effects::from([Effect::Reads]),
+                            authority: Effects::from([Effect::Reads]),
+                            context: Context::NoYield,
+                        },
+                        locals,
+                        n.span,
+                    )?;
+                    if spec.ty.needs_spatial() {
+                        self.uses_roblox_enum = true;
+                    }
+                    let receiver = std::mem::replace(
+                        base,
+                        Box::new(Expr {
+                            kind: ExprKind::Unit,
+                            span: base.span,
+                            ty: None,
+                        }),
+                    );
+                    rewrite = Some(ExprKind::RobloxPropertyRead(
+                        receiver,
+                        target,
+                        spec.id,
+                    ));
+                    spec.ty.to_type()
+                } else {
+                    self.field_type(t, n, base.span)?
+                }
+            }
+            ExprKind::RobloxPropertyRead(..) | ExprKind::RobloxPropertyWrite(..) => unreachable!(),
+            ExprKind::Match(value, arms) => {
+                let t = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut value.kind {
+                    let t = match value.ty { Some(t) => t, None => self.submission(owner, body, arms, locals, &[], moved)? };
+                    value.ty = Some(t);
+                    t
+                } else if let ExprKind::Engine(engine::Operation::Clone, args) = &mut value.kind {
+                    handles::check_clone_arms(arms, value.span)?;
+                    let t =
+                        self.engine(engine::Operation::Clone, args, locals, value.span, true)?;
+                    value.ty = Some(t);
+                    t
+                } else {
+                    self.expr(value, locals, None)?
+                };
+                let vs = self
+                    .variants(t, value.span)
+                    .ok_or_else(|| error("E0201", value.span, "expected enum, Option or Result"))?;
+                let mut seen = HashSet::new();
+                let hint = hint.or_else(|| self.arm_anchor(arms, &vs, locals));
+                let mut result = None;
+                for arm in arms {
+                    let n = &arm.variant;
+                    if let Some(owner) = arm.owner {
+                        matches_type(owner, t, n.span)?;
+                    }
+                    let fs = &vs
+                        .iter()
+                        .find(|v| v.0.text == n.text)
+                        .ok_or_else(|| error("E0204", n.span, "unknown variant"))?
+                        .1;
+                    if !seen.insert(n.text.clone()) {
+                        return Err(error("E0202", n.span, "duplicate arm"));
+                    }
+                    if fs.len() != arm.bindings.len() {
+                        return Err(error("E0205", n.span, "wrong pattern arity"));
+                    }
+                    let mut scope = locals.clone();
+                    for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
+                        bind(&mut scope, b, *ty)?;
+                    }
+                    if scope.receiver_outer.is_some() && arm.body.value.is_none() && result.or(hint)==Some(Type::Unit) {
+                        arm.body.value=Some(Box::new(Expr {kind:ExprKind::Unit,span:arm.body.span,ty:None}));
+                    }
+                    let ty = self.value_block(&mut arm.body, scope, result.or(hint))?;
+                    if let Some(r) = result {
+                        matches_type(ty, r, arm.body.span)?;
+                    }
+                    result = Some(ty);
+                }
+                if seen.len() != vs.len() {
+                    return Err(error("E0208", e.span, "missing match arm"));
+                }
+                result.ok_or_else(|| error("E0208", e.span, "empty match"))?
+            }
+            ExprKind::NumericUnary(op, arg) => {
+                let (input, result) = op.types();
+                matches_type(self.expr(arg, locals, Some(input))?, input, arg.span)?;
+                result
+            }
+            ExprKind::StringOp(op, args) => {
+                let (params, result) = op.signature();
+                if args.len() != params.len() {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        format!("expected {} arguments, found {}", params.len(), args.len()),
+                    ));
+                }
+                for (arg, &ty) in args.iter_mut().zip(params) {
+                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
+                }
+                result
+            }
+            ExprKind::Number(n) => {
+                let ty = hint.filter(|t| t.dimension().is_some()).unwrap_or(Type::Number);
+                if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n)) {
+                    return Err(error("E0101", e.span, "literal outside refinement interval"));
+                }
+                ty
+            }
+            ExprKind::Scene(scene) => { scene.check(self.realm, e.span)?; scene.result },
+            ExprKind::RobloxEnum(kind, _) => Type::Spatial(*kind),
+            ExprKind::Asset(kind, ..) => Type::Asset(*kind),
+            ExprKind::String(_) => Type::String,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Name(n) => *locals
+                .types
+                .get(&n.text)
+                .ok_or_else(|| error("E0204", n.span, format!("unknown binding '{}'", n.text)))?,
+            ExprKind::Call(n, args) | ExprKind::Bracket(n, args) => {
+                if locals.types.contains_key(&n.text) {
+                    return Err(error("E0205", n.span, "scalar binding is not callable"));
+                }
+                let sig = self.functions.get(&n.text).ok_or_else(|| {
+                    error("E0204", n.span, format!("unknown function '{}'", n.text))
+                })?;
+                if bracket != sig.effects.invocation.contains(&Effect::Fails) {
+                    return Err(error(
+                        "E0209",
+                        e.span,
+                        if sig.effects.invocation.contains(&Effect::Fails) {
+                            "failable function requires a bracket call"
+                        } else {
+                            "ordinary function requires a parenthesized call"
+                        },
+                    ));
+                }
+                if sig.params.len() != args.len() {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        format!(
+                            "expected {} arguments, found {}",
+                            sig.params.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+                let mut sig = self.ready_signature(n)?;
+                self.acquires |= sig.acquires;
+                n.text.clone_from(&sig.symbol);
+
+                let mut scope = locals.clone();
+                for (arg, required) in args.iter_mut().zip(&sig.inout) {
+                    if let ExprKind::Inout(place) = &arg.kind {
+                        if !required {
+                            return Err(error("E0213", arg.span, "unexpected inout argument"));
+                        }
+                        scope.available(place, arg.span)?;
+                        arg.ty = Some(self.writable_place(place, locals)?);
+                        scope.loans.push(place.clone());
+                    } else if *required {
+                        return Err(error("E0213", arg.span, "expected explicit inout argument"));
+                    }
+                }
+                self.instantiate(&mut sig, explicit, args, hint, &scope, e.span)?;
+                for (arg, t) in args.iter_mut().zip(sig.params) {
+                    let actual = match arg.ty {
+                        Some(t) => t,
+                        None => self.expr(arg, &scope, Some(t))?,
+                    };
+                    matches_type(actual, t, arg.span)?;
+                }
+                self.charge(&sig.effects, locals, n.span)?;
+                sig.result
+            }
+            ExprKind::Neg(a) => {
+                let ty = self.expr(a, locals, hint)?;
+                if ty.dimension().is_none() && !matches!(ty, Type::Int | Type::I32 | Type::U32) {
+                    return Err(error("E0201", a.span, "expected numeric operand"));
+                }
+                ty.unrefined()
+            }
+            ExprKind::BitNot(a) => self.word_operand(a, locals, hint)?,
+            ExprKind::Not(a) => {
+                matches_type(self.expr(a, locals, None)?, Type::Bool, a.span)?;
+                Type::Bool
+            }
+            ExprKind::Bin(op, a, b) => self.binary(*op, a, b, locals, hint, e.span)?,
+            ExprKind::If(c, a, b) => {
+                let (yes_scope, no_scope) = self.branch_scopes(None, c, locals)?;
+                let branch_hint =
+                    hint.or_else(|| b.value.as_ref().and_then(|v| self.anchor(v, locals)));
+                let yes = self.value_block(a, yes_scope, branch_hint)?;
+                matches_type(self.value_block(b, no_scope, Some(yes))?, yes, b.span)?;
+                yes
+            }
+        };
+        if let Some(kind) = rewrite {
+            e.kind = kind;
+        }
+        if resource::is_affine(ty, &self.applied, &self.declarations) {
+            let transfers_connection = accept_connection
+                && ty == Type::Owner(OwnerKind::Connection)
+                && locals.failure_depth == 0
+                && matches!(e.kind, ExprKind::RemoteEvent(..) | ExprKind::Signal(_, SignalOp::Connect, ..)
+                    | ExprKind::Call(..) | ExprKind::Invoke(..) | ExprKind::Method(..));
+            if !transfers_connection && ty != Type::Engine(HandleClass::OwnedInstance) {
+                return Err(error("E0232", e.span, "resource value requires a consuming operation"));
+            }
+        }
+        if !generic::supported(ty, &self.applied) {
+            return Err(error(
+                "E0201",
+                e.span,
+                "unsupported open generic representation",
+            ));
+        }
+        if let Some(want) = hint.filter(|want| *want != ty) {
+            if let (Some((actual_ty, actual)), Some(target)) =
+                (self.callable_type(ty), Callable::of(want, &self.applied))
+            {
+                actual.fits(&target, e.span)?;
+                let value = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
+                e.kind = ExprKind::Rebind(Box::new(Expr {
+                    kind: value,
+                    span: e.span,
+                    ty: Some(actual_ty),
+                }));
+                ty = want;
+            }
+        }
+        e.ty = Some(ty);
+        // Widen a by-value read. Inout places and callable signatures stay invariant.
+        Ok(if hint == Some(Type::Number) { ty.unrefined() } else { ty })
+    }
+}

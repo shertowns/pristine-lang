@@ -192,10 +192,17 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
         "local playersService: (() -> any)? = nil\n"
     });
     code.push_str(include_str!("players.luau"));
+    code.push_str(if linked {
+        "local function randomHost(): any return Random end\n"
+    } else {
+        "local function randomHost(): any return getfenv().Random end\n"
+    });
     if spatial {
-        // Standalone modules use their host environment. Executable Lune targets
-        // load the Roblox datatypes only when a native constructor is needed.
-        code.push_str(if matches!(target, EmitTarget::Module) {
+        // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.
+        // Standalone Lune/Module targets load datatypes from @lune/roblox or the host environment.
+        code.push_str(if linked {
+            "local function geometryTypes(): any return { Color3 = Color3, Vector2 = Vector2, Vector3 = Vector3, CFrame = CFrame, UDim = UDim, UDim2 = UDim2, Font = Font, Enum = Enum, NumberSequenceKeypoint = NumberSequenceKeypoint, NumberSequence = NumberSequence, RaycastParams = RaycastParams } end\n"
+        } else if matches!(target, EmitTarget::Module) {
             "local function geometryTypes(): any return getfenv() end\n"
         } else {
             "local function geometryTypes(): any return (require :: any)('@lune/roblox') end\n"

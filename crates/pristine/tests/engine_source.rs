@@ -391,3 +391,84 @@ fn reference_native_point_to_local_uses_explicit_host() {
         assert_eq!(error.message, why);
     }
 }
+
+#[test]
+fn engine_handle_dump_driven_properties() {
+    for (source, expected) in [
+        ("fn f(h: AudioPlayer) uses writes { h.setIsPlaying(true) }", "read-only"),
+        ("fn f(h: Folder) uses writes { h.setClassName(\"X\") }", "read-only"),
+        ("fn f(h: Folder) -> string uses reads { h.NotARealProp }", "unknown Roblox property"),
+        ("fn f(h: Folder) uses writes { var x = h; x.Name = \"X\" }", "setName"),
+        ("fn f(h: Folder) -> string { h.Name }", "reads"),
+        ("fn f(h: Folder) uses reads { h.setName(\"X\") }", "writes"),
+        ("fn f(h: Instance) -> bool uses reads { h.IsPlaying }", "unknown Roblox property"),
+    ] {
+        let err = compile(source).err().expect(source);
+        assert!(err.message.contains(expected), "{source}: {}", err.message);
+    }
+
+    let source = r#"
+pub fn folderName(f: Folder) -> string uses reads { f.Name }
+pub fn folderClass(f: Folder) -> string uses reads { f.ClassName }
+pub fn renameFolder(f: Folder, name: string) uses writes { f.setName(name) }
+pub fn audioPlaying(a: AudioPlayer) -> bool uses reads { a.IsPlaying }
+pub fn audioVolume(a: AudioPlayer) -> number uses reads { a.Volume }
+pub fn setAudioVolume(a: AudioPlayer, vol: number) uses writes { a.setVolume(vol) }
+pub fn modelName(m: Model) -> string uses reads { m.Name }
+pub fn narrowedPlaying(i: Instance) -> bool uses reads {
+    if Engine.isAudioPlayer(i) { i.IsPlaying } else { false }
+}
+"#;
+    let m = compile(source).unwrap();
+    let luau = m.emit(EmitTarget::Module, None).unwrap();
+    luau_analyze::check("engine_dump_props", &luau);
+
+    let folder = Value::Engine(ModelInstance::new("Folder", "Lobby", vec![], false, true));
+    let audio = Value::Engine(ModelInstance::new("AudioPlayer", "Theme", vec![], true, true));
+    let model = Value::Engine(ModelInstance::new("Model", "Rig", vec![], false, true));
+
+    assert_eq!(m.run("folderName", std::slice::from_ref(&folder)).unwrap(), Value::String("Lobby".into()));
+    assert_eq!(m.run("folderClass", std::slice::from_ref(&folder)).unwrap(), Value::String("Folder".into()));
+    m.run("renameFolder", &[folder.clone(), Value::String("Arena".into())]).unwrap();
+    assert_eq!(m.run("folderName", std::slice::from_ref(&folder)).unwrap(), Value::String("Arena".into()));
+    assert_eq!(m.run("audioPlaying", std::slice::from_ref(&audio)).unwrap(), Value::Bool(true));
+    assert_eq!(m.run("modelName", std::slice::from_ref(&model)).unwrap(), Value::String("Rig".into()));
+    assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&audio)).unwrap(), Value::Bool(true));
+    assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&folder)).unwrap(), Value::Bool(false));
+    // Unmodeled property returns clear reference diagnostic (Luau host handles it at runtime).
+    assert!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap_err().message.contains("Volume"));
+
+    // Run emitted Luau under Lune with real @lune/roblox instances!
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("props.luau"), &luau).unwrap();
+    let harness = r#"
+local roblox = require("@lune/roblox")
+local mod = require("./props")
+local wrap = mod["$engineHandle"]
+local folder = roblox.Instance.new("Folder")
+folder.Name = "Lobby"
+local fh = assert(wrap(folder))
+assert(mod.folderName(fh) == "Lobby")
+assert(mod.folderClass(fh) == "Folder")
+mod.renameFolder(fh, "Arena")
+assert(folder.Name == "Arena" and mod.folderName(fh) == "Arena")
+
+local model = roblox.Instance.new("Model")
+model.Name = "Rig"
+local mh = assert(wrap(model))
+assert(mod.modelName(mh) == "Rig")
+"#;
+    std::fs::write(dir.path().join("run.luau"), harness).unwrap();
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let out = Command::new(&lune)
+        .arg("run")
+        .arg(dir.path().join("run.luau"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "lune failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

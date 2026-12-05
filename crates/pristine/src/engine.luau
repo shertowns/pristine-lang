@@ -68,8 +68,7 @@ end
 return table.freeze({
     gameplaySeed = function(): number
         -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.
-        local globals: any = getfenv()
-        local rng = assert(globals.Random, "gameplaySeed requires the Roblox Random host").new()
+        local rng = assert(randomHost(), "gameplaySeed requires the Roblox Random host").new()
         local seed = rng:NextInteger(1,2147483646)
         assert(type(seed) == "number" and seed >= 1 and seed <= 2147483646 and seed % 1 == 0, "invalid gameplay seed from host")
         return seed
@@ -92,6 +91,10 @@ return table.freeze({
         return true
     end,
     wrap = wrap, valid = valid,
+    propRaw = function(h: EngineHandle, class: string): any
+        assert(valid(h, class), "invalid or protected engine receiver")
+        return rawByHandle[h]
+    end,
     fireClient = function(event: any, player: EngineHandle, frame: buffer)
         event:FireClient(adapterRaw(player, "Player"), frame)
     end,

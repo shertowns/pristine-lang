@@ -403,4 +403,67 @@ impl Module {
             _ => unreachable!(),
         })
     }
+
+    pub(crate) fn model_property_read(
+        &self,
+        class: HandleClass,
+        prop: bindings::properties::PropertyId,
+        receiver: &Value,
+        span: Span,
+    ) -> Result<Value> {
+        let Value::Engine(handle) = receiver else {
+            return Err(error("E0301", span, "expected an engine handle"));
+        };
+        if !handle.valid(class) {
+            return Err(error("E0301", span, "invalid or protected engine receiver"));
+        }
+        let spec = bindings::properties::get(prop);
+        match spec.name {
+            "Name" => Ok(Value::String(handle.0.name.read().unwrap().clone())),
+            "ClassName" => Ok(Value::String(handle.0.class.clone())),
+            "IsPlaying" => Ok(Value::Bool(handle.0.playing)),
+            "Archivable" => Ok(Value::Bool(handle.0.archivable)),
+            other => Err(error(
+                "E0301",
+                span,
+                format!(
+                    "reference model does not emulate Roblox property {}.{}",
+                    class.name(),
+                    other
+                ),
+            )),
+        }
+    }
+
+    pub(crate) fn model_property_write(
+        &self,
+        class: HandleClass,
+        prop: bindings::properties::PropertyId,
+        receiver: &Value,
+        value: &Value,
+        span: Span,
+    ) -> Result<Value> {
+        let Value::Engine(handle) = receiver else {
+            return Err(error("E0301", span, "expected an engine handle"));
+        };
+        if !handle.valid(class) {
+            return Err(error("E0301", span, "invalid or protected engine receiver"));
+        }
+        let spec = bindings::properties::get(prop);
+        match (spec.name, value) {
+            ("Name", Value::String(name)) => {
+                handle.0.name.write().unwrap().clone_from(name);
+                Ok(Value::Unit)
+            }
+            (other, _) => Err(error(
+                "E0301",
+                span,
+                format!(
+                    "reference model does not emulate writing Roblox property {}.{}",
+                    class.name(),
+                    other
+                ),
+            )),
+        }
+    }
 }

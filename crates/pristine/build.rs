@@ -4,16 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn python_command() -> Option<&'static str> {
-    for candidate in ["python3", "python"] {
-        if Command::new(candidate)
+    ["python3", "python"].into_iter().find(|&candidate| {
+        Command::new(candidate)
             .arg("--version")
             .output()
             .is_ok_and(|out| out.status.success())
-        {
-            return Some(candidate);
-        }
-    }
-    None
+    })
 }
 
 fn cache_dir(out_dir: &Path) -> PathBuf {

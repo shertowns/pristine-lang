@@ -1,3 +1,5 @@
+mod stmt;
+mod expr;
 mod contracts;
 mod effects;
 mod remote_decl;
@@ -110,6 +112,47 @@ pub(crate) fn contract_tokens<'a>(src: &'a str, base: usize, right_shifts: &[usi
     Ok(words)
 }
 
+/// Collect top-level `mod <name>;` declarations from a source file without
+/// touching `mod[a, b]` modulo expressions inside blocks.
+pub(crate) fn top_level_mods(src: &str) -> Result<Vec<(String, Span, Span)>> {
+    let tokens = lex(src)?;
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match tokens[i].s {
+            "{" => depth += 1,
+            "}" => depth = depth.saturating_sub(1),
+            "mod" if depth == 0 => {
+                let start = tokens[i].span.start;
+                let Some(name_tok) = tokens.get(i + 1) else {
+                    return Err(error("E0002", tokens[i].span, "expected module name"));
+                };
+                if name_tok.s.is_empty()
+                    || !name_tok
+                        .s
+                        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                {
+                    return Err(error("E0002", name_tok.span, "expected module name"));
+                }
+                let Some(semi) = tokens.get(i + 2).filter(|t| t.s == ";") else {
+                    let span = tokens.get(i + 2).map_or(name_tok.span, |t| t.span);
+                    return Err(error("E0002", span, "expected ';' after module declaration"));
+                };
+                out.push((
+                    name_tok.s.to_owned(),
+                    Span { start, end: semi.span.end },
+                    name_tok.span,
+                ));
+                i += 2;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
 const PREFIX_PRECEDENCE: u8 = 11;
 
 struct Parser<'a> {
@@ -123,6 +166,7 @@ struct Parser<'a> {
     has_engine: bool,
     has_realm: bool,
     has_scopes: bool,
+    has_scheduler: bool,
     branches: bool,
     activation: usize,
     scope_names: Vec<String>,
@@ -218,10 +262,12 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             let kind=if constructor.ends_with("Sender"){channels::Kind::Sender}else{channels::Kind::Receiver};
             self.has_scopes=true;
+            self.has_scheduler=true;
             return Ok(Applied::intern(&mut self.applied,Applied::Endpoint(kind,payload,constructor.starts_with("Oneshot"))));
         }
         if self.take("Spawner") {
             self.has_scopes = true;
+            self.has_scheduler = true;
             return Ok(Type::Realm(RealmType::Spawner(self.task_bound()?)));
         }
         if self.take("Panic") { self.has_realm = true; return Ok(Type::Realm(RealmType::Panic)); }
@@ -271,6 +317,7 @@ impl<'a> Parser<'a> {
             let shape = match constructor {
                 "Completion" => {
                     self.has_scopes = true;
+                    self.has_scheduler = true;
                     self.has_realm = true;
                     Applied::Completion(first)
                 }
@@ -301,6 +348,7 @@ impl<'a> Parser<'a> {
             self.at += 1;
             self.has_ui = true;
             self.has_scopes = true;
+            self.has_scheduler = true;
             Ok(Type::Ui(kind))
         } else if self.take("AppScope") {
             self.has_realm = true;
@@ -368,651 +416,6 @@ impl<'a> Parser<'a> {
                 .ok_or_else(|| error("E0204", n.span, "unknown type"))
         }
     }
-    fn statement_branches(a: &Block, b: &Block, followed: bool) -> bool {
-        let may_be_write = |block: &Block| {
-            block
-                .value
-                .as_ref()
-                .is_none_or(|e| matches!(e.kind, ExprKind::LoopExit(_)) || matches!(&e.kind, ExprKind::Method(_, n, _) if n.text == "set"))
-        };
-        may_be_write(a) && may_be_write(b) && (followed || a.value.is_none() || b.value.is_none())
-    }
-    fn discard_tail(block: &mut Block) {
-        if let Some(value) = block.value.take() {
-            block.statements.push(Statement::Discard(*value));
-        }
-    }
-    fn block(&mut self) -> Result<Block> {
-        let start = self.peek().span.start;
-        self.expect("{")?;
-        let inherited_scopes = self.scope_names.len();
-        let mut statements = Vec::new();
-        let mut value = None;
-        while self.peek().s != "}" {
-            if matches!(self.peek().s, "let" | "var") {
-                let mutable = self.peek().s == "var";
-                self.at += 1;
-                if self.tokens.get(self.at+1).is_some_and(|t| t.s=="{") {
-                    let record = self.name()?;
-                    let ty = *self.types.get(&record.text).ok_or_else(|| error("E0204",record.span,"unknown record pattern"))?;
-                    self.expect("{")?;
-                    let fields = self.list("}", |p| {
-                        let field=p.name()?;
-                        let binding=if p.take(":") {p.name()?} else {field.clone()};
-                        Ok((field,binding))
-                    })?;
-                    self.expect("=")?;
-                    let owner=self.name()?;
-                    statements.push(Statement::UnpackRecord(ty, fields, owner));
-                    self.take(";"); continue;
-                }
-                if self.take("(") {
-                    let sender = self.name()?;
-                    self.expect(",")?;
-                    let receiver = self.name()?;
-                    let mut names = vec![sender.clone(), receiver.clone()];
-                    while self.take(",") { names.push(self.name()?); }
-                    self.expect(")")?;
-                    self.expect("=")?;
-                    if self.peek().s == "sync" && !mutable {
-                        statements.push(self.group(names, None)?);
-                        self.take(";"); continue;
-                    }
-                    if names.len() != 2 { return Err(self.expected("sync")); }
-                    let one = self.take("oneshot");
-                    if !one { self.expect("channel")?; }
-                    self.expect("<")?;
-                    let item = self.ty()?;
-                    self.close_angle()?;
-                    self.expect("(")?;
-                    self.expect(")")?;
-                    self.has_scopes = true;
-                    statements.push(Statement::Channel(sender, receiver, item, one));
-                    self.take(";");
-                    continue;
-                }
-                let name = self.name()?;
-                let ty = if self.take(":") {
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
-                self.expect("=")?;
-                if self.peek().s == "race" && !mutable {
-                    let span = self.peek().span;
-                    let mut group = self.group(vec![], None)?;
-                    if self.expression_continues() {
-                        let e = Self::group_expression(group, span);
-                        statements.push(Statement::Let(name, ty, self.expr_postfix(e, 0)?));
-                    } else {
-                        let Statement::Group { bindings, hint, .. } = &mut group else { unreachable!() };
-                        bindings.push(name);
-                        *hint = ty;
-                        statements.push(group);
-                    }
-                    self.take(";"); continue;
-                }
-                if self.take("move") {
-                    if ty.is_some() {return Err(self.expected("inferred owner move"));}
-                    let old = self.name()?;
-                    if self.scope_names.contains(&old.text) {self.scope_names.push(name.text.clone());}
-                    statements.push(Statement::MoveOwner(name, old));
-                    self.take(";"); continue;
-                }
-                if let Some((mut kind, cleanup)) = self.owner_constructor()? {
-                    if let (OwnerKind::Task(0), Some(Type::Owner(wanted @ OwnerKind::Task(_)))) = (kind, ty) { kind = wanted; }
-                    if ty.is_some_and(|ty| ty != Type::Owner(kind)) {
-                        return Err(self.expected("inferred TaskScope binding"));
-                    }
-                    self.has_scopes = true;
-                    self.scope_names.push(name.text.clone());
-                    statements.push(Statement::OpenScope(name, kind, cleanup));
-                    self.take(";");
-                    continue;
-                }
-                let e = self.expr(0)?;
-                statements.push(if mutable {
-                    Statement::Var(name, ty, e)
-                } else {
-                    Statement::Let(name, ty, e)
-                });
-            } else if self.peek().s == "branch" {
-                let span = self.peek().span;
-                self.at += 1;
-                self.branches = true;
-                self.has_scopes = true;
-                statements.push(Statement::Branch(Name {text:format!("0branches_{}", self.activation), span}, self.activation_block()?, vec![]));
-            } else if matches!(self.peek().s, "race" | "sync") {
-                let span = self.peek().span;
-                let mut stmt = self.group(vec![], None)?;
-                if self.expression_continues() {
-                    let expr = Self::group_expression(stmt, span);
-                    value = Some(Box::new(self.expr_postfix(expr, 0)?));
-                    break;
-                }
-                if self.peek().s == "}" { value = Some(Box::new(Self::group_value(&mut stmt, span))); }
-                statements.push(stmt);
-            } else if let Some(stmt) = self.owner_operation()? { statements.push(stmt);
-            } else if self.take("for") {
-                let (key,item)=if self.take("(") {
-                    let key=self.name()?;self.expect(",")?;let item=self.name()?;self.expect(")")?;(Some(key),item)
-                } else {(None,self.name()?)};
-                self.expect("in")?;
-                let next = self.tokens.get(self.at + 1).map(|t| t.s);
-                if key.is_none() && self.peek().s == "range" && next == Some("(") {
-                    self.at += 2;
-                    let first = self.expr(0)?;
-                    self.expect(",")?;
-                    let end = self.expr(0)?;
-                    self.expect(")")?;
-                    statements.push(Statement::ForRange(item, first, end, self.block()?));
-                } else if next == Some(".") && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain") {
-                    let map = self.name()?;
-                    self.expect(".")?; self.expect("drain")?; self.expect("(")?; self.expect(")")?;
-                    statements.push(Statement::ForOwnerMap(key, item, map, self.block()?));
-                } else if let Some(key) = key {
-                    let source = self.expr(0)?;
-                    statements.push(Statement::ForMap(key, item, source, self.block()?));
-                } else {
-                    let source = self.expr(0)?;
-                    let body = self.block()?;
-                    statements.push(match source.kind {
-                        ExprKind::Name(n) => Statement::ForDrained(item, n, body),
-                        _ => Statement::ForArray(item, source, body),
-                    });
-                }
-            } else if self.task_operation() {
-                statements.push(self.task_submission_or_drain()?);
-            } else if self.peek().s == "resource" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") {
-                let span = self.peek().span;
-                self.at += 2;
-                self.expect("deinit")?;
-                statements.push(Statement::LexicalDeinit(span, self.block()?));
-                self.expect("}")?;
-                self.has_scopes = true;
-            } else if self.peek().s == "defer"
-                && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{")
-            {
-                let span = self.peek().span;
-                self.at += 1;
-                statements.push(Statement::Defer(span, self.block()?));
-            } else if self.take("assert") {
-                statements.push(Statement::Assert(self.expr(0)?));
-            } else {
-                let e = self.expr(0)?;
-                if self.take("=") {
-                    let place = Place::from_expr(&e)
-                        .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
-                    statements.push(Statement::Assign(place, self.expr(0)?));
-                } else if matches!(e.kind,ExprKind::Match(..)) && self.peek().s == ";" || matches!(
-                    e.kind,
-                    ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
-                        | ExprKind::Call(..)
-                        | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..) | ExprKind::RemoteEvent(..)
-                        | ExprKind::Signal(..)
-                        | ExprKind::Invoke(..)
-                        | ExprKind::Method(..)
-                        | ExprKind::Instantiate(..)
-                        | ExprKind::Primitive(..) | ExprKind::Bracket(..)
-                ) && self.peek().s != "}"
-                {
-                    statements.push(Statement::Discard(e));
-                } else {
-                    let statement_position = self.peek().s != "}";
-                    match e.kind {
-                        ExprKind::If(c, mut a, mut b)
-                            if Self::statement_branches(&a, &b, statement_position) =>
-                        {
-                            Self::discard_tail(&mut a);
-                            Self::discard_tail(&mut b);
-                            statements.push(Statement::If(None, *c, a, b))
-                        }
-                        ExprKind::IfLet(n, c, mut a, mut b)
-                            if Self::statement_branches(&a, &b, statement_position) =>
-                        {
-                            Self::discard_tail(&mut a);
-                            Self::discard_tail(&mut b);
-                            statements.push(Statement::If(Some(n), *c, a, b))
-                        }
-                        _ => {
-                            value = Some(Box::new(e));
-                            break;
-                        }
-                    }
-                }
-            }
-            self.take(";");
-        }
-        let end = self.peek().span.end;
-        self.expect("}")?;
-        self.scope_names.truncate(inherited_scopes);
-        Ok(Block {
-            statements,
-            value,
-            span: Span { start, end },
-        })
-    }
-    fn expr(&mut self, min: u8) -> Result<Expr> {
-        let t = self.peek();
-        let kind = if matches!(t.s, "sync" | "race") {
-            let group = self.group(vec![], None)?;
-            Self::group_expression(group, t.span).kind
-        } else if matches!(t.s,"break" | "continue") {
-            self.at += 1;
-            ExprKind::LoopExit(t.s=="break")
-        } else if self.take("[") {
-            ExprKind::Array(self.list("]", |p| p.expr(0))?)
-        } else if self.take("inout") {
-            let root = self.name()?;
-            let mut fields = Vec::new();
-            while self.take(".") {
-                fields.push(self.name()?);
-            }
-            ExprKind::Inout(Place { root, fields })
-        } else if self.take("try") {
-            ExprKind::Try(Box::new(self.expr(PREFIX_PRECEDENCE)?))
-        } else if matches!(t.s, "Some" | "None" | "Ok" | "Err") {
-            self.at += 1;
-            let name = Name {
-                text: t.s.into(),
-                span: t.span,
-            };
-            let args = if t.s == "None" {
-                vec![]
-            } else {
-                self.expect("(")?;
-                self.list(")", |p| p.expr(0))?
-            };
-            ExprKind::Variant(name, args)
-        } else if self.take("match") {
-            self.match_expr()?
-        } else if self.take("if") {
-            let binding = if self.take("let") {
-                let n = self.name()?;
-                self.expect("=")?;
-                Some(n)
-            } else {
-                None
-            };
-            let cond = self.expr(0)?;
-            let yes = self.block()?;
-            let no = if self.take("else") { self.block()? } else if yes.value.as_ref().is_some_and(|e| matches!(e.kind,ExprKind::LoopExit(_))) {
-                Block { statements: vec![], value: None, span: yes.span }
-            } else { return Err(self.expected("else")); };
-            if let Some(n) = binding {
-                ExprKind::IfLet(n, Box::new(cond), yes, no)
-            } else {
-                ExprKind::If(Box::new(cond), yes, no)
-            }
-        } else if self.take("option") {
-            let b = self.block()?;
-            ExprKind::OptionBlock(Box::new(Expr {
-                span: b.span,
-                ty: None,
-                kind: ExprKind::Block(b),
-            }))
-        } else if self.peek().s == "{" {
-            ExprKind::Block(self.block()?)
-        } else if self.take("~") {
-            ExprKind::BitNot(Box::new(self.expr(PREFIX_PRECEDENCE)?))
-        } else if self.take("!") {
-            ExprKind::Not(Box::new(self.expr(PREFIX_PRECEDENCE)?))
-        } else if self.take("-") {
-            ExprKind::Neg(Box::new(self.expr(PREFIX_PRECEDENCE)?))
-        } else if self.peek().s == "(" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == ")") {
-            self.at += 2;
-            ExprKind::Unit
-        } else if self.take("(") {
-            let e = self.expr(0)?;
-            if self.take(",") {
-                let mut fields = vec![e];
-                fields.extend(self.list(")", |p| p.expr(0))?);
-                if fields.len() < 2 {
-                    return Err(self.expected("at least two tuple components"));
-                }
-                ExprKind::Tuple(fields)
-            } else {
-                self.expect(")")?;
-                e.kind
-            }
-        } else if t.s.starts_with('"') {
-            self.at += 1;
-            ExprKind::String(strings::literal(t.s, 0)?.0)
-        } else if self.take("true") {
-            ExprKind::Bool(true)
-        } else if self.take("false") {
-            ExprKind::Bool(false)
-        } else if t.s.starts_with(|c: char| c.is_ascii_digit()) {
-            self.at += 1;
-            if !t.s.starts_with("0x") && t.s.contains(['.', 'e', 'E']) {
-                let value =
-                    t.s.parse::<f64>()
-                        .map_err(|_| error("E0002", t.span, "invalid number literal"))?;
-                ExprKind::Number(
-                    numeric::finite(value)
-                        .ok_or_else(|| error("E0101", t.span, "number literal is not finite"))?,
-                )
-            } else {
-                let n = if let Some(hex) = t.s.strip_prefix("0x") {
-                    if hex.is_empty() {
-                        return Err(error("E0002", t.span, "expected hexadecimal digits"));
-                    }
-                    i64::from_str_radix(hex, 16)
-                } else {
-                    t.s.parse()
-                };
-                ExprKind::Int(n.ok().filter(|n| *n <= MAX_INT).ok_or_else(|| {
-                    error(
-                        "E0101",
-                        t.span,
-                        "integer literal exceeds the exact int range",
-                    )
-                })?)
-            }
-        } else if self.take("impl") {
-            self.implementation()?
-        } else {
-            let name = self.qualified_name()?;
-            if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "send")
-                && self.types.contains_key(&format!("{}.Request", name.text)) {
-                let request = self.types[&format!("{}.Request", name.text)];
-                self.at += 2;
-                self.expect("(")?;
-                let payload = self.expr(0)?;
-                self.expect(")")?;
-                ExprKind::RemoteSend(name, request, Box::new(payload))
-            } else if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| matches!(t.s, "sendTo" | "onClient" | "onServer"))
-                && self.types.contains_key(&format!("{}.Request", name.text)) {
-                let request = self.types[&format!("{}.Request", name.text)];
-                self.at += 1;
-                let op = match self.name()?.text.as_str() {
-                    "sendTo" => remote::Op::SendTo, "onServer" => remote::Op::OnServer, _ => remote::Op::OnClient,
-                };
-                self.has_engine |= op != remote::Op::OnClient;
-                self.has_scopes |= op != remote::Op::SendTo;
-                self.expect("(")?;
-                let args = self.list(")", |p| {
-                    if op == remote::Op::OnClient && p.take("|") {
-                        let param = p.name()?;
-                        p.expect("|")?;
-                        let body = p.block()?;
-                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(Some(param), body), ty: None })
-                    } else {p.expr(0)}
-                })?;
-                ExprKind::RemoteEvent(name, request, op, args)
-            } else if name.text == "UiCore" {
-                self.has_ui = true;
-                self.has_scopes = true;
-                ExprKind::UiBuilder
-            } else if let Some(realm) = self.realm_expression(&name)? {
-                ExprKind::Realm(realm)
-            } else if name.text == "parent_to" && self.take("(") {
-                self.has_engine = true;
-                ExprKind::Engine(engine::Operation::ParentTo, self.list(")", |p| p.expr(0))?)
-            } else if name.text == "Engine" && self.take(".") {
-                let member = self.name()?;
-                let op = engine::Operation::named(&member)?;
-                self.has_spatial |= matches!(op, engine::Operation::Spatial(_));
-                self.has_analytics |= op == engine::Operation::LogCustomEvent;
-                self.has_engine = true;
-                self.expect("(")?;
-                ExprKind::Engine(op, self.list(")", |p| {
-                    if op.is_subscription() && p.take("|") {
-                        let param = p.name()?;
-                        p.expect("|")?;
-                        let body = p.block()?;
-                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(Some(param), body), ty: None })
-                    } else {p.expr(0)}
-                })?)
-            } else if name.text == "profile" && self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "scope") {
-                self.at += 2;
-                self.expect("(")?;
-                let label = self.expr(0)?;
-                self.expect(",")?;
-                self.expect("||")?;
-                let mut body = self.expr(0)?;
-                if let ExprKind::Block(block) = &mut body.kind {
-                    block.value.get_or_insert_with(|| Box::new(Expr {
-                        kind: ExprKind::Unit, span: block.span, ty: None,
-                    }));
-                }
-                self.expect(")")?;
-                ExprKind::ProfileScope(Box::new(label), Box::new(body))
-            } else if name.text == "sleep" && self.take("(") {
-                self.has_scopes = true;
-                let seconds = self.expr(0)?;
-                self.expect(")")?;
-                ExprKind::Sleep(Box::new(seconds))
-            } else if name.text == "atom" && matches!(self.peek().s, "(" | "<") {
-                let item = if self.take("<") {
-                    let ty = self.ty()?;
-                    self.close_angle()?;
-                    Some(ty)
-                } else { None };
-                self.expect("(")?;
-                let value = self.expr(0)?;
-                self.expect(")")?;
-                ExprKind::Atom(item, Box::new(value))
-            } else if name.text == "Deque" && self.take(".") {
-                self.expect("new")?;
-                self.expect("(")?;
-                self.expect(")")?;
-                ExprKind::EmptyDeque
-            } else if name.text == "Set" && self.take(".") {
-                self.expect("new")?;
-                self.expect("(")?;
-                self.expect(")")?;
-                ExprKind::EmptySet
-            } else if name.text == "Map" && (self.take("(") || self.take(".") && {self.expect("new")?; self.expect("(")?; true}) {
-                self.expect(")")?;
-                ExprKind::EmptyMap
-            } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {
-                self.construct(ty)?
-            } else if self.explicit_call() {
-                self.expect("<")?;
-                let start = self.peek().span.start;
-                let arg = self.ty()?;
-                let span = Span {
-                    start,
-                    end: self.tokens[self.at - 1].span.end,
-                };
-                self.expect(">")?;
-                self.expect("(")?;
-                ExprKind::Instantiate(name, arg, span, self.list(")", |p| p.expr(0))?)
-            } else if self.take("(") {
-                ExprKind::Call(name, self.list(")", |p| p.expr(0))?)
-            } else if self.take("[") {
-                let args = self.list("]", |p| p.expr(0))?;
-                match self.aliases.get(&name.text) {
-                    Some(generic::Alias { generic: false, body: Type::Refined(bounds), .. }) =>
-                        ExprKind::Primitive(failure::Primitive::Refine(*bounds), args),
-                    _ => ExprKind::Bracket(name, args),
-                }
-            } else {
-                ExprKind::Name(name)
-            }
-        };
-        let left = Expr {
-            kind,
-            span: Span {
-                start: t.span.start,
-                end: self.tokens[self.at - 1].span.end,
-            },
-            ty: None,
-        };
-        self.expr_postfix(left, min)
-    }
-
-    fn expression_continues(&self) -> bool {
-        matches!(self.peek().s, "." | "[" | "(" | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
-    }
-
-    fn transform_argument(&mut self) -> Result<Expr> {
-        if !self.take("|") {
-            return self.expr(0);
-        }
-        let param = self.name()?;
-        self.expect("|")?;
-        let body = self.expr(0)?;
-        Ok(Expr { span: body.span, kind: ExprKind::Transform(param, Box::new(body)), ty: None })
-    }
-
-    fn expr_postfix(&mut self, mut left: Expr, min: u8) -> Result<Expr> {
-        while matches!(self.peek().s, "." | "[" | "(") {
-            let start = left.span.start;
-            let kind = if self.take("(") {
-                ExprKind::Invoke(Box::new(left), self.list(")", |p| p.expr(0))?)
-            } else if self.take("[") {
-                if self.take("]") {
-                    ExprKind::ExtractOption(Box::new(left))
-                } else {
-                    let key = self.expr(0)?;
-                    self.expect("]")?;
-                    ExprKind::MapGet(Box::new(left), Box::new(key), Default::default())
-                }
-            } else {
-                self.expect(".")?;
-                let t = self.peek();
-                let field = if t.s.bytes().all(|b| b.is_ascii_digit()) && !t.s.is_empty() {
-                    self.at += 1;
-                    Name {
-                        text: t.s.into(),
-                        span: t.span,
-                    }
-                } else {
-                    self.name()?
-                };
-                if self.take("(") {
-                    let args = if field.text == "connect" && (self.peek().s == "|" || self.peek().s == "||") {
-                        let param = if self.take("||") {
-                            None
-                        } else {
-                            self.expect("|")?;
-                            let param = self.name()?;
-                            self.expect("|")?;
-                            Some(param)
-                        };
-                        let body = self.block()?;
-                        let mut args = vec![Expr {span: body.span, kind: ExprKind::EventHandler(param, body), ty: None}];
-                        if self.take(",") { args.push(self.expr(0)?); }
-                        self.expect(")")?;
-                        args
-                    } else if matches!(field.text.as_str(), "on_input" | "on_click" | "on_hover" | "on_press")
-                        && (self.peek().s == "|" || self.peek().s == "||")
-                    {
-                        let param = if self.take("||") {
-                            None
-                        } else {
-                            self.expect("|")?;
-                            let param = self.name()?;
-                            self.expect("|")?;
-                            Some(param)
-                        };
-                        let body = self.block()?;
-                        self.expect(")")?;
-                        vec![Expr {span: body.span, kind: ExprKind::EventHandler(param, body), ty: None}]
-                    } else if matches!(field.text.as_str(), "keyed_rows" | "mount_state") {
-                        self.list(")", |p| p.transform_argument())?
-                    } else if matches!(field.text.as_str(), "update" | "filter") && self.peek().s == "|" {
-                        let transform = self.transform_argument()?;
-                        self.expect(")")?;
-                        vec![transform]
-                    } else { self.list(")", |p| p.expr(0))? };
-                    if let ExprKind::Name(n) = &left.kind {
-                        if let Some(ty) = self.signals.get(&n.text) {
-                            let op = match field.text.as_str() {
-                                "connect" => { self.has_scopes = true; SignalOp::Connect },
-                                "emit" => SignalOp::Emit,
-                                _ => {
-                                    return Err(error(
-                                        "E0225",
-                                        field.span,
-                                        "unknown signal operation",
-                                    ))
-                                }
-                            };
-                            ExprKind::Signal(n.clone(), op, *ty, args)
-                        } else {
-                            ExprKind::Method(Box::new(left), field, args)
-                        }
-                    } else {
-                        ExprKind::Method(Box::new(left), field, args)
-                    }
-                } else {
-                    ExprKind::Field(Box::new(left), field)
-                }
-            };
-            left = Expr {
-                span: Span {
-                    start,
-                    end: self.tokens[self.at - 1].span.end,
-                },
-                ty: None,
-                kind,
-            };
-        }
-        loop {
-            // Keep each '>' as a type delimiter with its own span. Only a
-            // pair of adjacent tokens in infix position forms a right shift.
-            let token = self.peek();
-            let right_shift = token.s == ">" && self.tokens.get(self.at + 1).is_some_and(|next| {
-                next.s == ">" && token.span.end == next.span.start
-            });
-            let (prec, op) = match if right_shift { ">>" } else { token.s } {
-                "||" => (1, Op::Or),
-                "&&" => (2, Op::And),
-                "==" => (3, Op::Eq),
-                "!=" => (3, Op::Ne),
-                "<" => (4, Op::Lt),
-                "<=" => (4, Op::Le),
-                ">" => (4, Op::Gt),
-                ">=" => (4, Op::Ge),
-                // From loose to tight: comparisons, OR, XOR, AND, shifts, sums,
-                // products, then prefix operators. Infix operators associate left.
-                "|" => (5, Op::Word(WordOp::Or)),
-                "^" => (6, Op::Word(WordOp::Xor)),
-                "&" => (7, Op::Word(WordOp::And)),
-                "<<" => (8, Op::Word(WordOp::Shl)),
-                ">>" => (8, Op::Word(WordOp::Shr)),
-                "+" => (9, Op::Add),
-                "-" => (9, Op::Sub),
-                "*" => (10, Op::Mul),
-                "/" => (10, Op::Div),
-                _ => break,
-            };
-            if prec < min {
-                break;
-            }
-            if right_shift {
-                self.right_shifts.push(token.span.start);
-                self.at += 1;
-            }
-            self.at += 1;
-            let right = self.expr(prec + 1)?;
-            let span = Span {
-                start: left.span.start,
-                end: right.span.end,
-            };
-            left = Expr {
-                kind: ExprKind::Bin(op, Box::new(left), Box::new(right)),
-                span,
-                ty: None,
-            };
-        }
-        if min == 0 && self.take("??") {
-            let right = self.expr(0)?;
-            let span = Span {
-                start: left.span.start,
-                end: right.span.end,
-            };
-            left = Expr {
-                kind: ExprKind::Default(Box::new(left), Box::new(right)),
-                span,
-                ty: None,
-            };
-        }
-        Ok(left)
-    }
 }
 
 pub(super) fn module_at(
@@ -1022,6 +425,7 @@ pub(super) fn module_at(
     applied: Vec<Applied>,
     available: &std::collections::HashMap<(String, String), generic::Alias>,
     source_path: Option<&std::path::Path>,
+    source_file: Option<&project::SourceFile>,
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
@@ -1049,6 +453,7 @@ pub(super) fn module_at(
         has_engine: false,
         has_realm: false,
         has_scopes: false,
+        has_scheduler: false,
         branches: false,
         activation: 0,
         scope_names: Vec::new(),
@@ -1071,10 +476,20 @@ pub(super) fn module_at(
     let mut serves = Vec::new();
     let mut remotes = Vec::new();
     let mut imports = Vec::new();
+    let mut alias_origins: std::collections::HashMap<String, (String, String, usize)> =
+        Default::default();
+    let mut remote_origins: std::collections::HashMap<String, (String, String, usize)> =
+        Default::default();
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     while !p.peek().s.is_empty() {
-        if p.take("serve") {
+        if p.peek().s == "mod" {
+            return Err(error(
+                "E0401",
+                p.peek().span,
+                "module declarations require compiling from a file or package directory",
+            ));
+        } else if p.take("serve") {
             serves.push(p.serve_binding()?);
         } else if p.take("use") {
             let alias = if p.peek().s.starts_with('"') {
@@ -1088,18 +503,38 @@ pub(super) fn module_at(
             p.expect("::")?;
             let function = p.name()?;
             p.expect(";")?;
+            let file_id = source_file.map_or(0, |s| s.file_id_at(function.span.start));
             if let Some(alias_ty) = available.get(&(alias.text.clone(), format!("{}.Request", function.text))) {
-                if p.types.insert(format!("{}.Request", function.text), alias_ty.body).is_some() {
-                    return Err(error("E0202", function.span, "duplicate remote import"));
+                let key = format!("{}.Request", function.text);
+                if p.types.contains_key(&key) {
+                    let same_from_other_file = remote_origins.get(&key).is_some_and(|(a, n, f)| {
+                        a == &alias.text && n == &function.text && *f != file_id
+                    });
+                    if !same_from_other_file {
+                        return Err(error("E0202", function.span, "duplicate remote import"));
+                    }
+                } else {
+                    p.types.insert(key.clone(), alias_ty.body);
+                    remote_origins.insert(key, (alias.text, function.text, file_id));
                 }
             } else if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
                 if !ty.public {
                     return Err(error("E0402", function.span, "private type alias"));
                 }
-                if p.types.contains_key(&function.text)
-                    || p.aliases.insert(function.text.clone(), ty).is_some()
-                {
+                if p.types.contains_key(&function.text) {
                     return Err(error("E0202", function.span, "duplicate imported type"));
+                }
+                if p.aliases.contains_key(&function.text) {
+                    let same_from_other_file =
+                        alias_origins.get(&function.text).is_some_and(|(a, n, f)| {
+                            a == &alias.text && n == &function.text && *f != file_id
+                        });
+                    if !same_from_other_file {
+                        return Err(error("E0202", function.span, "duplicate imported type"));
+                    }
+                } else {
+                    p.aliases.insert(function.text.clone(), ty);
+                    alias_origins.insert(function.text.clone(), (alias.text, function.text, file_id));
                 }
             } else {
                 imports.push((alias, function));
@@ -1205,6 +640,7 @@ pub(super) fn module_at(
             if p.take("resource") {
                 if p.peek().s == "record" && p.tokens.get(p.at+1).is_some_and(|n| p.types.contains_key(n.s)) {
                     p.has_scopes = true;
+                    p.has_scheduler = true;
                     let mut declaration = p.declaration()?;
                     if public { p.declaration_types.push((declaration.id, declaration.name.span)); }
                     declaration.resource = true;
@@ -1358,6 +794,7 @@ pub(super) fn module_at(
             has_realm: p.has_realm,
             initializers: Default::default(),
             has_scopes: p.has_scopes,
+            has_scheduler: p.has_scheduler,
             applied: p.applied,
             map_keys: p.map_keys,
             shared_types: p.shared_types,
