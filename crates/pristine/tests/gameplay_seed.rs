@@ -4,11 +4,11 @@ use pristine::{project::compile_input, Value};
 use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = r#"
-use random::seed_v1;
-use random::next_v1;
+use random::seed;
+use random::next;
 pub fn draw() -> int uses io(entropy) {
-    var stream = seed_v1(Engine.gameplaySeed())
-    next_v1(inout stream)
+    var stream = seed(Engine.gameplaySeed())
+    next(inout stream)
 }
 "#;
 fn fixture() -> tempfile::TempDir {

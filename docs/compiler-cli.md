@@ -81,17 +81,17 @@ Use `for sample in report.samples { ... }` to visit an `Array<T>` in order. The 
 
 In a plain array or range loop, a statement such as `if weight <= 0 { continue }` emits a native Luau jump. A weighted scan can skip zero weights and break at a threshold without creating a callback per item. Loops with exits inside a value-producing expression or across a resource cleanup callback retain guarded control flow.
 
-The shared [random package](../std/random/src/lib.pr) exposes a versioned MINSTD stream. Create a stream with `seed_v1(seed)`, inspect its persisted word with `state_v1`, save a copy before speculative work, and pass the active stream by `inout` to `next_v1`, `unit_v1`, `index_v1`, `bool_v1`, `chance_v1`, `range_int_v1`, `range_number_v1`, `weighted_index_v1`, or `fork_v1` (or derive a keyed sub-stream purely with `derive_v1`). A persisted seed and version replay the same draws in the reference interpreter and Luau.
+The shared [random package](../std/random/src/lib.pr) exposes a deterministic MINSTD stream. Create a stream with `seed(value)`, inspect its persisted word with `state`, save a copy before speculative work, and pass the active stream by `inout` to `next`, `unit`, `index`, `next_bool`, `chance`, `range_int`, `range_number`, `weighted_index`, or `fork` (or derive a keyed sub-stream purely with `derive`). A persisted seed replays the same draws in the reference interpreter and Luau.
 
-For a fresh gameplay seed, a package with the `entropy` capability can call `Engine.gameplaySeed() -> int uses io(entropy)`. A linked realm samples `Random.new():NextInteger(1, 2147483646)` on demand. This source is intended for non-cryptographic gameplay. Passing the chosen seed to `seed_v1` makes subsequent draws deterministic. In a reference-host test, `Module::queue_model_gameplay_seed` injects observations in FIFO order. An empty queue reports a missing host seed. [Roblox Random API](https://create.roblox.com/docs/reference/engine/datatypes/Random) · [Tested source and host setup](../crates/pristine/tests/gameplay_seed.rs)
+For a fresh gameplay seed, a package with the `entropy` capability can call `Engine.gameplaySeed() -> int uses io(entropy)`. A linked realm samples `Random.new():NextInteger(1, 2147483646)` on demand. This source is intended for non-cryptographic gameplay. Passing the chosen seed to `seed` makes subsequent draws deterministic. In a reference-host test, `Module::queue_model_gameplay_seed` injects observations in FIFO order. An empty queue reports a missing host seed. [Roblox Random API](https://create.roblox.com/docs/reference/engine/datatypes/Random) · [Tested source and host setup](../crates/pristine/tests/gameplay_seed.rs)
 
 ```pristine
-use random::seed_v1;
-use random::next_v1;
+use random::seed;
+use random::next;
 
 pub fn draw() -> int uses io(entropy) {
-    var stream = seed_v1(Engine.gameplaySeed())
-    next_v1(inout stream)
+    var stream = seed(Engine.gameplaySeed())
+    next(inout stream)
 }
 ```
 
