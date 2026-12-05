@@ -34,7 +34,7 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
-Build the current checkout for features added after the `0.1.0` binary, including the client adapter, native geometry conversion, public constants, host decoders, binary64 formatting, and fixed-width bitwise operators. [Client integration](docs/compiler-cli.md#native-camera-subjects-and-authored-client-objects) · [Native geometry](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host) · [Typed constants](docs/language-design.md#typed-constants) · [Host decoders](docs/compiler-cli.md#decoding-ordinary-luau-data) · [Numeric operations](docs/compiler-cli.md#numeric-expressions)
+Build the current checkout for features added after the `0.1.0` binary, including the client adapter, native client UI, native geometry and UI/enum defaults, public constants, writable module configs and factories, host decoders, public Luau ABI checks, binary byte search/ordering, binary64 formatting, and fixed-width bitwise operators. [Client integration](docs/compiler-cli.md#native-camera-subjects-and-authored-client-objects) · [Native UI](docs/compiler-cli.md#native-client-ui) · [Native geometry](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host) · [Typed constants](docs/language-design.md#typed-constants) · [Writable configs and factories](docs/compiler-cli.md#exporting-mutable-luau-config-tables) · [Public Luau ABI](docs/compiler-cli.md#checking-the-public-luau-abi) · [Host decoders](docs/compiler-cli.md#decoding-ordinary-luau-data) · [Numeric operations](docs/compiler-cli.md#numeric-expressions)
 
 ## Language and tools
 
@@ -42,6 +42,7 @@ Build the current checkout for features added after the `0.1.0` binary, includin
 - [Language design](docs/language-design.md) — why snapshots preserve earlier values, how task cancellation interacts with engine calls, and which contracts the verifier can prove.
 - [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
 - [Live sync with Rojo](docs/compiler-cli.md#live-sync-into-an-existing-studio-place) — build the current source checkout and use `pristine emit-tree` to update linked scripts in an existing Studio place.
+- [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `std/ui`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.
 - [Use an existing Luau library](docs/compiler-cli.md#using-an-initialized-luau-library) — bind a server or client library during game startup. The [ProfileStore example](examples/profile-store-interop/README.md) keeps the existing key, profile object and save layout.
 - [Acceptance tests](docs/acceptance-tests.md) — commands to reproduce the release checks or run a single case. The [formal model](formal/README.md) lists the Lean theorems and their assumptions.
 

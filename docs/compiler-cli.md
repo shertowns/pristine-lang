@@ -33,6 +33,10 @@ pristine verify "$fixtures/contracts/debit.pr"
 | Run a property with a reproducible seed | `pristine test "$fixtures/properties/pass.pr" --seed 42` runs an inline test and a property over generated values. [Property fixture](../crates/pristine/tests/fixtures/properties/pass.pr) |
 | Inspect exported guarantees | `pristine guarantees "$fixtures/contracts/debit.pr"` lists the ordinary export's clauses as advisory. Use `guarantee-diff` to compare snapshots or projects. [Report fields and comparison commands](#public-guarantee-summaries-and-version-comparisons) |
 | Check a Luau or roblox-ts binding for drift | `pristine host-abi "$fixtures/host_abi/hold.pr"` lists the module exports, field keys and runtime brands. [Snapshot workflow](#checking-the-public-luau-abi) |
+| Export writable UI and particle defaults | Emit [defaults.pr](../examples/native-ui-defaults/defaults.pr) and run its Lune property check. [Mutable configs and native defaults](#exporting-mutable-luau-config-tables) |
+| Migrate legacy binary-key inventories | Emit [migration.pr](../examples/legacy-inventory/migration.pr) or run `cargo test --locked --test legacy_inventory`. [Legacy inventory example](../examples/legacy-inventory/README.md) |
+| Bind per-session ability callbacks | Run `cargo test --locked --test ability_context` to build and test session-scoped host closures. [AbilityContext example](../examples/ability-context/README.md) |
+| Build a reactive native client HUD | Run `cargo test --locked --test ui` or build [examples/native-ui](../examples/native-ui/README.md) with `std/ui`, inline handlers, in-place `UIStroke` updates, and `mount_state`. [Native client UI](#native-client-ui) |
 | Mount keyed UI or profile a function | Build the [keyed UI project](../examples/keyed-ui/src/lib.pr) with `pristine build examples/keyed-ui --rojo examples/keyed-ui/scores.project.json -o scores.rbxlx`. Run the [profiling example](../examples/profile/scoreboard.pr) with `pristine test examples/profile/scoreboard.pr`. |
 
 ## Module commands and runtimes
@@ -77,7 +81,7 @@ Use `for sample in report.samples { ... }` to visit an `Array<T>` in order. The 
 
 In a plain array or range loop, a statement such as `if weight <= 0 { continue }` emits a native Luau jump. A weighted scan can skip zero weights and break at a threshold without creating a callback per item. Loops with exits inside a value-producing expression or across a resource cleanup callback retain guarded control flow.
 
-The shared [random package](../std/random/src/lib.pr) exposes a versioned MINSTD stream. Create a stream with `seed_v1(seed)`, save a copy before speculative work, and pass the active stream by `inout` to `next_v1`, `unit_v1`, or `index_v1`. A persisted seed and version replay the same draws in the reference interpreter and Luau.
+The shared [random package](../std/random/src/lib.pr) exposes a versioned MINSTD stream. Create a stream with `seed_v1(seed)`, inspect its persisted word with `state_v1`, save a copy before speculative work, and pass the active stream by `inout` to `next_v1`, `unit_v1`, `index_v1`, `bool_v1`, `chance_v1`, `range_int_v1`, `range_number_v1`, `weighted_index_v1`, or `fork_v1` (or derive a keyed sub-stream purely with `derive_v1`). A persisted seed and version replay the same draws in the reference interpreter and Luau.
 
 For a fresh gameplay seed, a package with the `entropy` capability can call `Engine.gameplaySeed() -> int uses io(entropy)`. A linked realm samples `Random.new():NextInteger(1, 2147483646)` on demand. This source is intended for non-cryptographic gameplay. Passing the chosen seed to `seed_v1` makes subsequent draws deterministic. In a reference-host test, `Module::queue_model_gameplay_seed` injects observations in FIFO order. An empty queue reports a missing host seed. [Roblox Random API](https://create.roblox.com/docs/reference/engine/datatypes/Random) · [Tested source and host setup](../crates/pristine/tests/gameplay_seed.rs)
 
@@ -399,7 +403,7 @@ Sending requires `io(remotes)`. Registering also requires `writes` and the handl
 
 Wire schemas also support `Option<T>`, `Result<T,E>`, declared enums, and maps keyed by `bool`, `string`, `int`, `i32` or `u32`. Options and results use a one-byte discriminant. Enums use a little-endian u32 variant index followed by the declared payload fields. Unit is a zero byte. Every selected payload field consumes one element. Maps carry a u32 count and charge two elements per entry. Keys must be in strictly ascending order (false before true, numeric order, or UTF-8 byte order). Both decoders reject unknown tags, duplicate or out-of-order keys, truncation, and exceeded budgets during preflight. Reordering an enum's variants changes its wire format.
 
-The shared replication library tracks a generation and revision per owner stream. Register the client listener, start a generation with `restart(inout cursor)`, and send that generation in the refresh request. The server echoes it in the snapshot and every patch targeted to that requester. `snapshot` and `patch` return a decision. Apply data only when `should_apply` holds. Request another snapshot when `needs_snapshot` holds. A packet from an earlier generation or a duplicate patch leaves the current state intact. The linked steering example uses the transport directly. [Cursor package](../std/replication/src/lib.pr) · [Client and restart schedule](../crates/pristine/tests/fixtures/remotes/replication-client.pr) · [Two-realm example](../examples/dive-steering)
+The shared replication library tracks a generation and revision per owner stream. Register the client listener, start a generation with `restart(inout cursor)`, and send that generation in the refresh request. Inspect cursor state with `generation`, `revision`, and `is_waiting`, or request a same-generation refresh with `mark_stale(inout cursor)`. The server echoes the generation in the snapshot and every patch targeted to that requester. `snapshot` and `patch` return a decision. Apply data only when `should_apply` holds, request another snapshot when `needs_snapshot` holds, and ignore stale or duplicate packets when `is_ignored` holds. A packet from an earlier generation or a duplicate patch leaves the current state intact. The linked steering example uses the transport directly. [Cursor package](../std/replication/src/lib.pr) · [Client and restart schedule](../crates/pristine/tests/fixtures/remotes/replication-client.pr) · [Two-realm example](../examples/dive-steering)
 
 ### Serving a remote in a checked place
 
@@ -817,9 +821,54 @@ local following = dive.follow(hull)
 dive.stop(following)
 ```
 
-Each standalone module owns its handle registry. Import the raw instance through the module receiving it. In a linked client realm, packages share the registry. `child(node,name)` returns an optional unique, reviewed child. Use `asPart`, `asHumanoid`, `asGui` or `asButton` for class checks. Authored GUI operations check that the target still belongs to the local PlayerGui. `onChildrenChanged`, `onCameraChanged`, `onActivated` and `onInputBegan` return disposable connections. An input callback receives the input type name, key code name and processed flag.
+Each standalone module owns its handle registry. Import the raw instance through the module receiving it. In a linked client realm, packages share the registry. `child(node,name)` returns an optional unique, reviewed child, and `childPath`, `findGui`, `findButton`, `findTextLabel`, `findTextButton`, and `findPart` traverse multi-segment paths. Use `asPart`, `asHumanoid`, `asGui`, `asButton`, `asTextLabel`, or `asTextButton` for class checks.
 
-The compiler checks every `native client fn` against its built-in catalog and executes the embedded implementation in Roblox client Luau. Project authors can add ordinary Pristine wrappers. Extending the set of native members requires a compiler change. [Client catalog](../std/client/src/lib.pr) · [Cross-package example](../crates/pristine/tests/fixtures/client_adapter/consumer.pr) · [Roblox camera reference](https://create.roblox.com/docs/reference/engine/classes/Camera#CameraSubject)
+Safe public Roblox properties on sealed client handles (`ClientNode`, `BasePart`, `Humanoid`, `Camera`, `GuiObject`, `GuiButton`, `TextLabel`, `TextButton`) are driven directly from the official Studio API dump catalog ([properties.txt](../crates/pristine/bindings/properties.txt)): read with `h.<Prop>` (`uses reads in no_yield`, e.g., `h.Health`, `h.MaxHealth`, `cam.FieldOfView`, `part.Material`, `label.Text`) and write writable properties with `h.set<Prop>(value)` (`uses writes in no_yield`, e.g., `h.setWalkSpeed(24.0)`, `cam.setFieldOfView(90.0)`, `part.setAnchored(true)`, `label.setText("Ready")`). The compiler rejects read-only, deprecated, hidden, and capability-restricted properties at compile time, and the runtime verifies handle brand, `Workspace` / local `PlayerGui` ancestry, finite numbers, valid UTF-8, and datatype/enum conversions. Authored GUI operations check that the target still belongs to the local PlayerGui. `onChildrenChanged`, `onCameraChanged`, `onActivated`, `onMouseEnter`, `onMouseLeave`, `onMouseButton1Down`, `onMouseButton1Up`, `onInputBegan`, and `onInputEnded` return disposable connections. Input callbacks receive the input type name, key code name and processed flag.
+
+The compiler checks every `native client fn` against its built-in catalog and executes the embedded implementation in Roblox client Luau. Project authors can add ordinary Pristine wrappers. Extending the set of native events or lifecycle functions requires a compiler change, while online compiler builds automatically refresh the enum and property catalogs from the newest official Studio API dump ([build.rs](../crates/pristine/build.rs)). [Client catalog](../std/client/src/lib.pr) · [Cross-package example](../crates/pristine/tests/fixtures/client_adapter/consumer.pr) · [Roblox camera reference](https://create.roblox.com/docs/reference/engine/classes/Camera#CameraSubject)
+
+### Native client UI
+
+Client packages can build styled, reactive Roblox interfaces directly with `std/ui`, without a third-party UI framework or raw `Instance` access. `std/ui` is pure (`capabilities = []`) and provides widget constructors (`box`, `row`, `column`, `scroll`, `text`, `button`, `spacer`), pure layout/color/font helpers (`rgb`, `udim`, `udim2`, `px`, `fill`, `radius`, `anchor`, `center`, `font`), and `rim` for named inner `UIStroke` borders.
+
+```pristine
+use ui::builder;
+use ui::button;
+use ui::px;
+use ui::radius;
+use ui::rgb;
+use ui::rim;
+
+record BtnState { hovered: bool, pressed: bool, clicks: int }
+
+fn render(state: atom<BtnState>, s: BtnState) -> UiView in no_yield authority(reads, writes) {
+    let transparency = if s.pressed { 0.52 } else { if s.hovered { 0.0 } else { 0.35 } }
+    rim(
+        button("Tap")
+            .name("ActionButton")
+            .size(px(120, 36))
+            .background(rgb(52, 92, 180), 0.1)
+            .corner(radius(8))
+            .text_color(rgb(255, 255, 255))
+            .on_hover(|over| { state.update(|c| BtnState { hovered: over, pressed: c.pressed, clicks: c.clicks }) })
+            .on_press(|down| { state.update(|c| BtnState { hovered: c.hovered, pressed: down, clicks: c.clicks }) })
+            .on_click(|| { state.update(|c| BtnState { hovered: c.hovered, pressed: c.pressed, clicks: c.clicks + 1 }) }),
+        "RimStroke",
+        rgb(255, 255, 255),
+        if s.pressed { 1.5 } else { 2.0 },
+        transparency
+    )
+}
+
+pub fn mount_button(state: atom<BtnState>) -> Connection uses reads, writes {
+    let surface = builder().surface_named("Controls").display_order(10).reset_on_spawn(false)
+    surface.mount_state(state, |s| render(state, s))
+}
+```
+
+Views support layout and appearance chaining (`name`, `child`, `keyed_rows`, `padding`, `padding_xy`, `padding_edges`, `gap`, `size`, `position`, `anchor`, `visible`, `z_index`, `clips`, `background`, `corner`, `stroke`, `stroke_name`, `text_color`, `text_size`, `font`, `text_align`, `text_wrapped`, `text_transparency`) and non-yielding event handlers (`on_input`, `on_click`, `on_hover`, `on_press`) using either named functions or inline closures (`|| { ... }` and `|flag| { ... }`) that capture immutable bindings such as `atom<T>` handles.
+
+A `UiSurface` owns the live `ScreenGui` mount and supports manual updates (`surface.mount()` + `surface.update(view)`) or synchronous atom-driven reconciliation (`surface.mount_state(atom, |snapshot| view)`), plus `display_order`, `reset_on_spawn`, and `is_mounted`. Reconciliation preserves node identity across updates, updates `UIStroke` properties in place without recreating instances, disconnects removed handlers automatically, and releases every instance, signal connection, and atom watcher when the returned affine `Connection` is disposed. [Standard UI library](../std/ui/src/lib.pr) · [Interactive native HUD example](../examples/native-ui/README.md) · [Keyed scoreboard example](../examples/keyed-ui/README.md) · [UI integration tests](../crates/pristine/tests/ui.rs)
 
 ### Checking the public Luau ABI
 
@@ -838,8 +887,8 @@ Look up a name in `exports`, then follow each `ref` into `definitions`. For `hel
 | Boundary | What the host sees |
 | --- | --- |
 | Ordinary function | A checked `Find` row has frozen fields such as `f_asset` and a runtime brand. An ordinary array result is dense and one-based. Its producer may return a frozen snapshot or an unfrozen table. A read-only array type works for consumers of either. |
-| Mutable factory | Each call creates fresh, writable tables with keys such as `asset`. An absent optional field is omitted. Supported Roblox datatypes materialize as native values. |
-| Module config | The host reads a writable value directly by name. Its layout follows factory rules. The manifest records `kind: "config"` and `initialization: "module"`. |
+| Mutable factory | Each call creates fresh, writable tables with keys such as `asset`. An absent optional field is omitted. Supported Roblox datatypes materialize as native values, preserving shared leaf identity within a single call. |
+| Module config | The host reads a writable value directly by name. Its layout and per-materialization native leaf identity follow factory rules. The manifest records `kind: "config"` and `initialization: "module"`. |
 | Decoder | The parameter describes the accepted raw shape, with source field names. Invalid input returns `nil`. Successful record and collection results are checked snapshots. |
 | Record constant | The exported value is a frozen table with source field names. The manifest tracks its type and layout. |
 
@@ -874,7 +923,7 @@ config.assets.TestEngine = nil
 
 Records use their source field names. Arrays use one-based indices. Maps support string, byte-string, integer and boolean keys. These shapes may nest and must be nonrecursive. Numeric, string and boolean leaves retain their values. `Vector3`, `CFrame` and `Color3` leaves become native datatypes. For example, a producer can set `fallbackSize: Engine.vector(4, 1, 1)` and `fallbackColor: Engine.rgb(112, 128, 121)`. Standalone Lune hosts supply the corresponding constructors in the module environment. [Geometry and color conversions](../crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host)
 
-Both declarations take a pure nongeneric local source function with no parameters. Pristine callers read authored defaults through that function. Only host callers can access the shared writable export. Each call to the optional factory creates fresh tables throughout the result. Public record constants export frozen defaults. [Two-consumer example](../crates/pristine/tests/fixtures/host_config/driver.luau)
+Both declarations take a pure nongeneric local source function with no parameters. Pristine callers read authored defaults through that function. Only host callers can access the shared writable export. Each call to the optional factory creates fresh tables throughout the result. Public record constants export frozen defaults. Within a single materialization of a factory or module config, reusing the same constructed native value (such as `let c = Engine.rgb(1, 2, 3)` across multiple fields, nested records, optional fields, arrays or maps) converts it once so host `rawequal` and raw table keys match. Separately constructed equal values and separate factory calls produce independent native values, while every record, array and map table stays fresh. [Two-consumer example](../crates/pristine/tests/fixtures/host_config/driver.luau) · [Native leaf identity tests](../crates/pristine/tests/factory_identity.rs)
 
 Factories can also supply native Roblox property values for UI and particles.
 
@@ -886,10 +935,11 @@ Factories can also supply native Roblox property values for UI and particles.
 | `Enum.Material.ForceField`, `Enum.Material.Neon`, `Enum.Material.SmoothPlastic` | Native `Material` items for `BasePart.Material` |
 | `Enum.HighlightDepthMode.Occluded` | A `HighlightDepthMode` item for `Highlight.DepthMode` |
 | `Enum.TextXAlignment.Center`, `Enum.TextXAlignment.Left` | Native `TextXAlignment` items for `TextLabel.TextXAlignment` |
+| `Enum.ApplyStrokeMode.Border`, `Enum.BorderStrokePosition.Inner` | Native `ApplyStrokeMode` and `BorderStrokePosition` items for `UIStroke` properties |
 | `Engine.font(family, Enum.FontWeight.Bold, Enum.FontStyle.Italic)` | A `Font` for `TextLabel.FontFace`, with the supplied family URI, weight, and style |
 | `Engine.numberKeypoint(time, value, envelope)`, `Engine.numberSequence(points)` | A `NumberSequenceKeypoint` or a `NumberSequence` suitable for `ParticleEmitter.Size` |
 
-Dimension offsets are signed 32-bit integers. Vector2 components and dimension scales must fit the finite binary32 range. Each of the eight enum families in the table has its own checked type. The [pinned item catalog](../crates/pristine/bindings/enum_items.txt) lists all accepted spellings. Particle curves accept 2–20 keypoints with nondecreasing times, finite values, and nonnegative envelopes. After binary32 rounding the endpoint times must be exactly zero and one.
+Dimension offsets are signed 32-bit integers. Vector2 components and dimension scales must fit the finite binary32 range. Each of the ten enum families in the table has its own checked type. The [pinned item catalog](../crates/pristine/bindings/enum_items.txt) lists all accepted spellings. Particle curves accept 2–20 keypoints with nondecreasing times, finite values, and nonnegative envelopes. After binary32 rounding the endpoint times must be exactly zero and one.
 
 Run the [factory fixture](../examples/native-ui-defaults/defaults.pr) and its [property-assignment smoke test](../examples/native-ui-defaults/smoke.luau) from the repository root.
 
