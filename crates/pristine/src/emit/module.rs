@@ -780,6 +780,15 @@ impl Module {
         let (valid_array_luau, array_snapshot_luau) = include_str!("../array.luau")
             .split_once("-- Snapshot")
             .unwrap();
+        let (array_ops_luau, array_at_luau) = include_str!("../array_ops.luau")
+            .split_once("-- ArrayAt\n")
+            .unwrap();
+        if emitter.need_array_at {
+            out.insert_str(mutation_offset, array_at_luau);
+        }
+        if emitter.need_array_ops {
+            out.insert_str(mutation_offset, array_ops_luau);
+        }
         if emitter.need_array_snapshot {
             out.insert_str(mutation_offset, &format!("-- Snapshot{array_snapshot_luau}"));
         }

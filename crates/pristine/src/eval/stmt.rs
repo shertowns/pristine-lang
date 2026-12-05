@@ -11,11 +11,33 @@ impl Module {
         env: &'a Env,
     ) -> Evaluation<'a, ()> {
         Box::pin(async move {
+            let key_ty = match Applied::of(source.ty.unwrap(), &self.applied) {
+                Some(Applied::Map(k, _)) => k,
+                _ => unreachable!(),
+            };
             let Value::Map(map) = self.eval(source, env).await? else { unreachable!() };
             for (path, value) in &map.entries {
                 let key_value = match path.as_slice() {
                     [maps::Component::Text(text)] => Value::String(text.clone()),
                     [maps::Component::Bytes(bytes)] => Value::Bytes(bytes.clone()),
+                    [maps::Component::Integer(n)] => match key_ty {
+                        Type::Int => Value::Int(*n),
+                        Type::I32 => Value::I32(*n as i32),
+                        Type::U32 => Value::U32(*n as u32),
+                        _ => unreachable!("checked integer map key"),
+                    },
+                    [maps::Component::Bool(b)] => Value::Bool(*b),
+                    [maps::Component::Player(p)] => Value::Engine(p.0.clone()),
+                    [maps::Component::Tag(t)] => {
+                        let Type::Nominal(id) = key_ty else { unreachable!() };
+                        Value::Aggregate(Rc::new(Aggregate {
+                            module: self.identity.clone(),
+                            name: self.declarations[id].name.text.clone(),
+                            ty: key_ty,
+                            tag: Some(t.clone()),
+                            fields: Vec::new(),
+                        }))
+                    }
                     _ => unreachable!("checked flat map key"),
                 };
                 let bindings = [(key, key_value), (item, value.clone())];
@@ -335,6 +357,13 @@ impl Module {
                     env.slot(place).update(|slot| {
                         let Value::Map(map) = slot else { unreachable!() };
                         Rc::make_mut(map).entries.insert(k, v);
+                    });
+                }
+                Statement::MapRemove(place, key, paths) => {
+                    let k = self.map_key(key, paths, env).await?;
+                    env.slot(place).update(|slot| {
+                        let Value::Map(map) = slot else { unreachable!() };
+                        Rc::make_mut(map).entries.remove(&k);
                     });
                 }
                 Statement::If(binding, c, a, b) => {

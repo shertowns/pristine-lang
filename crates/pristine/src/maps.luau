@@ -36,7 +36,7 @@ local function map_snapshot(root: any): any
     return root
 end
 
-local function map_set_local(root: any, key: string, value: any): any
+local function map_set_local(root: any, key: any, value: any): any
     local size = map_sizes[root]
     if table.isfrozen(root) then
         local copy = table.clone(root)
@@ -45,5 +45,52 @@ local function map_set_local(root: any, key: string, value: any): any
     end
     map_sizes[root] = size + (if root[key] == nil then 1 else 0)
     root[key] = if value == nil then present_none else value
+    return root
+end
+
+local function map_contains(root: any, path: {any}): boolean
+    local node = root
+    for _, key in path do
+        node = node[key]
+        if node == nil then return false end
+    end
+    return true
+end
+
+local function map_remove(root: any, path: {any}): any
+    if not map_contains(root, path) then return root end
+    local result = table.clone(root)
+    local stack: {any} = {result}
+    local node = result
+    for i = 1, #path - 1 do
+        local key = path[i]
+        local child = table.clone(node[key])
+        node[key] = child
+        stack[i + 1] = child
+        node = child
+    end
+    node[path[#path]] = nil
+    for i = #path, 2, -1 do
+        local child = stack[i]
+        if next(child) == nil then
+            stack[i - 1][path[i - 1]] = nil
+        else
+            table.freeze(child)
+        end
+    end
+    map_sizes[result] = map_sizes[root] - 1
+    return seal(nominal_types[root], result)
+end
+
+local function map_remove_local(root: any, key: any): any
+    if root[key] == nil then return root end
+    local size = map_sizes[root]
+    if table.isfrozen(root) then
+        local copy = table.clone(root)
+        nominal_types[copy] = nominal_types[root]
+        root = copy
+    end
+    root[key] = nil
+    map_sizes[root] = size - 1
     return root
 end

@@ -82,8 +82,22 @@ impl Checker {
                     let Some(Applied::Map(key_ty, value_ty)) = Applied::of(ty, &self.applied) else {
                         return Err(error("E0201", source.span, "pair iteration requires a map"));
                     };
-                    if !matches!(key_ty, Type::String | Type::Bytes) {
-                        return Err(error("E0201", source.span, "pair iteration requires string or bytes keys"));
+                    let flat_key = matches!(
+                        key_ty,
+                        Type::String
+                            | Type::Bytes
+                            | Type::Int
+                            | Type::I32
+                            | Type::U32
+                            | Type::Bool
+                            | Type::Engine(engine::HandleClass::Player)
+                    ) || matches!(key_ty, Type::Nominal(id) if self.declarations.get(&id).is_some_and(|d| !d.resource && !d.opaque && matches!(&d.shape, Shape::Enum(vs) if vs.iter().all(|v| v.1.is_empty()))));
+                    if !flat_key {
+                        return Err(error(
+                            "E0201",
+                            source.span,
+                            "pair iteration requires a scalar, Player, or payload-free enum key",
+                        ));
                     }
                     let mut inner = locals.clone();
                     bind(&mut inner, key, key_ty)?;
@@ -291,7 +305,9 @@ impl Checker {
                             .insert(name.text.clone(), locals.failure_depth);
                     }
                 }
-                Statement::MapSet(..) => unreachable!("map writes are lowered during checking"),
+                Statement::MapSet(..) | Statement::MapRemove(..) => {
+                    unreachable!("map writes are lowered during checking")
+                }
                 Statement::If(binding, c, a, b) => {
                     let (yes, no) = self.branch_scopes(binding.as_ref(), c, &locals)?;
                     let available = Self::branch_endpoints(&locals, &channel_owners);

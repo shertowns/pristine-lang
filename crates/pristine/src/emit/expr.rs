@@ -165,6 +165,32 @@ impl Emitter<'_> {
                 } else { unreachable!() };
                 format!("{runtime}.{}({values})", op.text)
             }
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Array(_))) => {
+                match op.text.as_str() {
+                    "len" => format!("(#({}))", self.expr(base)),
+                    "get" => {
+                        self.need_array_ops = true;
+                        let mut values = vec![self.expr(base), self.expr(&args[0])];
+                        if self.applied[applied_id(e) - 1].boxed(self.applied) {
+                            values.push(format!("-{}", applied_id(e)));
+                        }
+                        format!("(array_ops.get({}) :: {})", values.join(", "), e.ty.unwrap().annotation(self.applied))
+                    }
+                    "push" | "concat" | "slice" => {
+                        self.need_array_ops = true;
+                        let values = std::iter::once(base.as_ref())
+                            .chain(args.iter())
+                            .map(|x| self.expr(x))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("(array_ops.{}({values}) :: {})", op.text, e.ty.unwrap().annotation(self.applied))
+                    }
+                    _ => unreachable!("checked Array method"),
+                }
+            }
+            ExprKind::Method(base, op, _) if op.text == "len" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Map(..))) => {
+                format!("map_sizes[{}]", self.expr(base))
+            }
             ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
                 let mut values = vec![self.expr(base)];
                 for arg in args {
@@ -255,6 +281,23 @@ impl Emitter<'_> {
                     "(map_get({}, {}) :: {})",
                     base,
                     paths.luau(&self.expr(key), key.ty.unwrap()),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::MapContains(base, key, paths) => {
+                format!(
+                    "map_contains({}, {})",
+                    self.expr(base),
+                    paths.luau(&self.expr(key), key.ty.unwrap())
+                )
+            }
+            ExprKind::ArrayGet(base, index) => {
+                self.need_array_at = true;
+                self.need_failure_token = true;
+                format!(
+                    "(array_at({}, {}) :: {})",
+                    self.expr(base),
+                    self.expr(index),
                     e.ty.unwrap().annotation(self.applied)
                 )
             }

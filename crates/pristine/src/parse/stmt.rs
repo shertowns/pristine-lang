@@ -4,7 +4,7 @@ impl<'a> Parser<'a> {
     pub(super) fn is_statement_branch(block: &Block) -> bool {
         let may_be_write = |e: &Expr| {
             matches!(e.kind, ExprKind::LoopExit(_))
-                || matches!(&e.kind, ExprKind::Method(_, n, _) if n.text == "set")
+                || matches!(&e.kind, ExprKind::Method(_, n, _) if matches!(n.text.as_str(), "set" | "remove"))
         };
         if let Some(e) = &block.value {
             if block.statements.is_empty() {
@@ -315,9 +315,41 @@ impl<'a> Parser<'a> {
             } else {
                 let e = self.expr(0)?;
                 if self.take("=") {
-                    let place = Place::from_expr(&e)
-                        .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
-                    statements.push(Statement::Assign(place, self.expr(0)?));
+                    let rhs = self.expr(0)?;
+                    let span = Span { start: e.span.start, end: rhs.span.end };
+                    if let ExprKind::MapGet(base, key, _) = e.kind {
+                        statements.push(Statement::Discard(Expr {
+                            kind: ExprKind::Method(
+                                base,
+                                Name { text: "set".into(), span: e.span },
+                                vec![*key, rhs],
+                            ),
+                            span,
+                            ty: None,
+                        }));
+                    } else if let ExprKind::Bracket(name, mut args) = e.kind {
+                        if args.len() != 1 {
+                            return Err(error("E0211", e.span, "assignment requires a place"));
+                        }
+                        let base = Box::new(Expr {
+                            kind: ExprKind::Name(name.clone()),
+                            span: name.span,
+                            ty: None,
+                        });
+                        statements.push(Statement::Discard(Expr {
+                            kind: ExprKind::Method(
+                                base,
+                                Name { text: "set".into(), span: e.span },
+                                vec![args.pop().unwrap(), rhs],
+                            ),
+                            span,
+                            ty: None,
+                        }));
+                    } else {
+                        let place = Place::from_expr(&e)
+                            .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
+                        statements.push(Statement::Assign(place, rhs));
+                    }
                 } else if matches!(e.kind,ExprKind::Match(..)) && self.peek().s == ";" || matches!(
                     e.kind,
                     ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)

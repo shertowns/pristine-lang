@@ -12,7 +12,7 @@ fn composite_map_operations() {
 #[test]
 fn map_key_and_failure_checks() {
     for (code, src) in [
-        ("E0201","fn f(m:Map<int,int>) { for (k,v) in m {} }"),
+        ("E0201","fn f(m:Map<(int,int),int>) { for (k,v) in m {} }"),
         ("E0201","fn f(a:Array<string>) { for (k,v) in a {} }"),
         ("E0202","fn f(m:Map<string,int>) { for (x,x) in m {} }"),
         ("E0220","enum E { A(x:int) } fn f(m: Map<E,int>)->int {0}"),

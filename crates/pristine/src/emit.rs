@@ -43,6 +43,8 @@ struct Emitter<'a> {
     need_signal: bool,
     need_valid_array: bool,
     need_array_snapshot: bool,
+    need_array_ops: bool,
+    need_array_at: bool,
     need_same_value: bool,
     need_realm_host: bool,
     profile_runtime: bool,

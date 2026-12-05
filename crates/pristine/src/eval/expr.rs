@@ -224,6 +224,39 @@ impl Module {
             ExprKind::Transform(..) => unreachable!(),
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
                 self.shared_method(base, op, args, env).await?,
+            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Array(_))) => {
+                let Value::Array(items) = self.eval(base, env).await? else { unreachable!() };
+                let values = self.eval_args(args, env).await?;
+                match (op.text.as_str(), values.as_slice()) {
+                    ("len", []) => Value::Int(items.len() as i64),
+                    ("get", [Value::Int(i)]) => {
+                        let found = usize::try_from(*i).ok().and_then(|idx| items.get(idx).cloned());
+                        self.option_value(e.ty.unwrap(), found)
+                    }
+                    ("push", [item]) => {
+                        let mut out = items;
+                        out.push(item.clone());
+                        Value::Array(out)
+                    }
+                    ("concat", [Value::Array(other)]) => {
+                        let mut out = items;
+                        out.extend(other.iter().cloned());
+                        Value::Array(out)
+                    }
+                    ("slice", [Value::Int(start), Value::Int(end)]) => {
+                        let len = items.len() as i64;
+                        let lo = (*start).clamp(0, len) as usize;
+                        let hi = (*end).clamp(0, len) as usize;
+                        let out = if lo < hi { items[lo..hi].to_vec() } else { Vec::new() };
+                        Value::Array(out)
+                    }
+                    _ => unreachable!("checked Array method"),
+                }
+            }
+            ExprKind::Method(base, op, _) if op.text == "len" && matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Map(..))) => {
+                let Value::Map(m) = self.eval(base, env).await? else { unreachable!() };
+                Value::Int(m.entries.len() as i64)
+            }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.eval(base, env).await?;
                 let values = self.eval_args(args, env).await?;
@@ -254,6 +287,27 @@ impl Module {
                 m.entries.get(&k).cloned().ok_or_else(|| {
                     Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
                 })?
+            }
+            ExprKind::MapContains(base, key, paths) => {
+                let Value::Map(m) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                let k = self.map_key(key, paths, env).await?;
+                Value::Bool(m.entries.contains_key(&k))
+            }
+            ExprKind::ArrayGet(base, index) => {
+                let Value::Array(items) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                let Value::Int(i) = self.eval(index, env).await? else {
+                    unreachable!()
+                };
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|idx| items.get(idx).cloned())
+                    .ok_or_else(|| {
+                        Exit::Failure(error(failure::FAILED, e.span, "array index out of bounds"))
+                    })?
             }
             ExprKind::Tuple(items) => self.tuple_value(e.ty.unwrap(), self.eval_args(items, env).await?),
             ExprKind::Variant(n, args) => {

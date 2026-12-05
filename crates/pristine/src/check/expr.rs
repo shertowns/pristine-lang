@@ -41,12 +41,13 @@ impl Checker {
                     _ => None,
                 }
             }
-            ExprKind::MapGet(base, ..) => {
+            ExprKind::MapGet(base, ..) | ExprKind::ArrayGet(base, ..) => {
                 match Applied::of(self.anchor(base, locals)?, &self.applied)? {
-                    Applied::Map(_, v) => Some(v),
+                    Applied::Map(_, v) | Applied::Array(v) => Some(v),
                     _ => None,
                 }
             }
+            ExprKind::MapContains(..) => Some(Type::Bool),
             ExprKind::Int(_) => None,
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
@@ -55,7 +56,7 @@ impl Checker {
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
                 match Applied::of(locals.types[&n.text], &self.applied)? {
-                    Applied::Map(_, v) | Applied::Option(v) => Some(v),
+                    Applied::Map(_, v) | Applied::Option(v) | Applied::Array(v) => Some(v),
                     _ => None,
                 }
             }
@@ -330,6 +331,22 @@ impl Checker {
                     Box::new(args.pop().unwrap()),
                     Default::default(),
                 );
+            } else if let Some(Applied::Array(_)) = locals
+                .types
+                .get(&n.text)
+                .and_then(|t| Applied::of(*t, &self.applied))
+            {
+                if args.len() != 1 {
+                    return Err(error("E0205", e.span, "array lookup takes one index"));
+                }
+                e.kind = ExprKind::ArrayGet(
+                    Box::new(Expr {
+                        kind: ExprKind::Name(n.clone()),
+                        span: n.span,
+                        ty: None,
+                    }),
+                    Box::new(args.pop().unwrap()),
+                );
             } else if !self.functions.contains_key(&n.text) && !locals.types.contains_key(&n.text) {
                 if let Some(op) = failure::Primitive::named(&n.text) {
                     e.kind = ExprKind::Primitive(op, std::mem::take(args));
@@ -457,6 +474,65 @@ impl Checker {
                     self.ui_method(kind, method, args, locals)?
                 } else if let Some(result) = self.shared_method(ty, method, args, locals)? {
                     result
+                } else if let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) {
+                    match method.text.as_str() {
+                        "len" => {
+                            self.arguments(args, &[], locals, method.span)?;
+                            Type::Int
+                        }
+                        "get" => {
+                            self.arguments(args, &[Type::Int], locals, method.span)?;
+                            Applied::intern(&mut self.applied, Applied::Option(item))
+                        }
+                        "push" => {
+                            self.arguments(args, &[item], locals, method.span)?;
+                            ty
+                        }
+                        "concat" => {
+                            self.arguments(args, &[ty], locals, method.span)?;
+                            ty
+                        }
+                        "slice" => {
+                            self.arguments(args, &[Type::Int, Type::Int], locals, method.span)?;
+                            ty
+                        }
+                        _ => {
+                            return Err(error(
+                                "E0205",
+                                method.span,
+                                format!("unknown Array method '{}'", method.text),
+                            ));
+                        }
+                    }
+                } else if let Some(Applied::Map(k, _)) = Applied::of(ty, &self.applied) {
+                    match method.text.as_str() {
+                        "len" => {
+                            self.arguments(args, &[], locals, method.span)?;
+                            Type::Int
+                        }
+                        "contains" => {
+                            self.arguments(args, &[k], locals, method.span)?;
+                            let paths = self.key_paths(k, method.span)?;
+                            let receiver = std::mem::replace(
+                                base,
+                                Box::new(Expr {
+                                    kind: ExprKind::Unit,
+                                    span: base.span,
+                                    ty: None,
+                                }),
+                            );
+                            let key = Box::new(args.pop().unwrap());
+                            rewrite = Some(ExprKind::MapContains(receiver, key, paths));
+                            Type::Bool
+                        }
+                        _ => {
+                            return Err(error(
+                                "E0205",
+                                method.span,
+                                format!("unknown Map method '{}'", method.text),
+                            ));
+                        }
+                    }
                 } else if let Some((target, class)) = self.roblox_property_target(ty, Some(base), Some(locals)) {
                     let Some(prop_name) =
                         method.text.strip_prefix("set").filter(|s| !s.is_empty())
@@ -569,17 +645,56 @@ impl Checker {
                     return Err(error(
                         "E0209",
                         e.span,
-                        "map lookup requires a failure context",
+                        "indexed lookup requires a failure context",
                     ));
                 }
                 let ty = self.expr(base, locals, None)?;
-                let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
-                    return Err(error("E0201", base.span, "lookup requires a map"));
-                };
-                *paths = self.key_paths(k, key.span)?;
-                matches_type(self.expr(key, locals, Some(k))?, k, key.span)?;
-                v
+                match Applied::of(ty, &self.applied) {
+                    Some(Applied::Map(k, v)) => {
+                        *paths = self.key_paths(k, key.span)?;
+                        matches_type(self.expr(key, locals, Some(k))?, k, key.span)?;
+                        v
+                    }
+                    Some(Applied::Array(item)) => {
+                        matches_type(self.expr(key, locals, Some(Type::Int))?, Type::Int, key.span)?;
+                        let receiver = std::mem::replace(
+                            base,
+                            Box::new(Expr {
+                                kind: ExprKind::Unit,
+                                span: base.span,
+                                ty: None,
+                            }),
+                        );
+                        let index = std::mem::replace(
+                            key,
+                            Box::new(Expr {
+                                kind: ExprKind::Unit,
+                                span: key.span,
+                                ty: None,
+                            }),
+                        );
+                        rewrite = Some(ExprKind::ArrayGet(receiver, index));
+                        item
+                    }
+                    _ => return Err(error("E0201", base.span, "lookup requires a map or array")),
+                }
             }
+            ExprKind::ArrayGet(base, index) => {
+                if locals.failure_depth == 0 {
+                    return Err(error(
+                        "E0209",
+                        e.span,
+                        "array lookup requires a failure context",
+                    ));
+                }
+                let ty = self.expr(base, locals, None)?;
+                let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) else {
+                    return Err(error("E0201", base.span, "lookup requires an array"));
+                };
+                matches_type(self.expr(index, locals, Some(Type::Int))?, Type::Int, index.span)?;
+                item
+            }
+            ExprKind::MapContains(..) => unreachable!(),
             ExprKind::Tuple(fields) => {
                 let hints = match hint.and_then(|t| Applied::of(t, &self.applied)) {
                     Some(Applied::Tuple(ts)) => ts,

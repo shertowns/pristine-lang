@@ -570,22 +570,31 @@ impl Checker {
         let ExprKind::Method(base, method, args) = &mut expr.kind else {
             return Ok(None);
         };
-        if method.text != "set"
+        if !matches!(method.text.as_str(), "set" | "remove")
             || !self
                 .anchor(base, locals)
                 .is_some_and(|ty| matches!(Applied::of(ty, &self.applied), Some(Applied::Map(..))))
         {
             return Ok(None);
         }
-        let place = Place::from_expr(base)
-            .ok_or_else(|| error("E0211", base.span, "set requires a mutable place"))?;
-        let [mut key, mut value] = std::mem::take(args)
-            .try_into()
-            .map_err(|_| error("E0205", method.span, "set requires a key and value"))?;
+        let place = Place::from_expr(base).ok_or_else(|| {
+            error("E0211", base.span, format!("{} requires a mutable place", method.text))
+        })?;
         let ty = self.writable_place(&place, locals)?;
         let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
             unreachable!()
         };
+        if method.text == "remove" {
+            let [mut key] = std::mem::take(args)
+                .try_into()
+                .map_err(|_| error("E0205", method.span, "remove requires a key"))?;
+            let paths = self.key_paths(k, key.span)?;
+            matches_type(self.expr(&mut key, locals, Some(k))?, k, key.span)?;
+            return Ok(Some(Statement::MapRemove(place, key, paths)));
+        }
+        let [mut key, mut value] = std::mem::take(args)
+            .try_into()
+            .map_err(|_| error("E0205", method.span, "set requires a key and value"))?;
         let paths = self.key_paths(k, key.span)?;
         matches_type(self.expr(&mut key, locals, Some(k))?, k, key.span)?;
         matches_type(self.expr(&mut value, locals, Some(v))?, v, value.span)?;

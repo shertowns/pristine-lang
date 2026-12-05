@@ -122,8 +122,17 @@ impl Emitter<'_> {
                     }
                 }
                 Statement::ForMap(key, item, source, body) => {
+                    let key_ty = match Applied::of(source.ty.unwrap(), self.applied) {
+                        Some(Applied::Map(k, _)) => k,
+                        _ => unreachable!(),
+                    };
                     let source = self.expr(source);
-                    writeln!(out, "{indent}for v_{}, stored in {source} do", key.text).unwrap();
+                    if let Type::Nominal(id) = key_ty {
+                        writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
+                        writeln!(out, "{indent}    local v_{}: {} = seal({id}, {{tag = raw_k}})", key.text, key_ty.annotation(self.applied)).unwrap();
+                    } else {
+                        writeln!(out, "{indent}for v_{}, stored in {source} do", key.text).unwrap();
+                    }
                     writeln!(out, "{indent}    local v_{} = if stored == present_none then nil else stored", item.text).unwrap();
                     out.push_str(&self.iteration(body, indent));
                 }
@@ -267,6 +276,23 @@ impl Emitter<'_> {
                         "{indent}do local path = {path}; local assigned = {value}; {store} end"
                     )
                     .unwrap();
+                }
+                Statement::MapRemove(place, key, paths) => {
+                    let root = self.raw(place);
+                    if place.fields.is_empty() && !self.inout.contains(&place.root.text)
+                        && matches!(
+                            key.ty,
+                            Some(Type::String | Type::Bytes | Type::Int | Type::I32 | Type::U32 | Type::Bool)
+                        )
+                    {
+                        let key = self.expr(key);
+                        let store = self.store(place, &format!("map_remove_local({root}, key)"));
+                        writeln!(out, "{indent}do local key = {key}; {store} end").unwrap();
+                        continue;
+                    }
+                    let path = paths.luau(&self.expr(key), key.ty.unwrap());
+                    let store = self.store(place, &format!("map_remove({root}, path)"));
+                    writeln!(out, "{indent}do local path = {path}; {store} end").unwrap();
                 }
                 Statement::If(binding, c, a, b) => {
                     self.write_if(
