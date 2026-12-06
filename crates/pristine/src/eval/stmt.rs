@@ -68,7 +68,6 @@ impl Module {
 
     pub(super) async fn call_env(&self, f: &Function, mut env: Env) -> Eval<Value> {
         env.source.clone_from(&f.source);
-        if f.native_client { return Err(error("E0240", f.name.span, "native client call requires linked Luau").at(&f.source).into()); }
         for (name, ty) in &f.params {
             if *ty == Type::Owner(OwnerKind::Connection) && !env.scopes.contains_key(&name.text) {
                 let Value::ChannelToken(token) = env.slots[&name.text].read() else { unreachable!() };

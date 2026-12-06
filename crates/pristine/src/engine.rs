@@ -20,6 +20,19 @@ pub enum HandleClass {
     SpotLight,
     SurfaceLight,
     ParticleEmitter,
+    Camera,
+    CameraSubject,
+    GuiObject,
+    GuiButton,
+    Frame,
+    ScreenGui,
+    TextLabel,
+    TextButton,
+    ImageLabel,
+    ImageButton,
+    TextBox,
+    CanvasGroup,
+    ScrollingFrame,
 }
 
 impl HandleClass {
@@ -42,28 +55,69 @@ impl HandleClass {
             "SpotLight" => Self::SpotLight,
             "SurfaceLight" => Self::SurfaceLight,
             "ParticleEmitter" => Self::ParticleEmitter,
+            "Camera" => Self::Camera,
+            "CameraSubject" => Self::CameraSubject,
+            "GuiObject" => Self::GuiObject,
+            "GuiButton" => Self::GuiButton,
+            "Frame" => Self::Frame,
+            "ScreenGui" => Self::ScreenGui,
+            "TextLabel" => Self::TextLabel,
+            "TextButton" => Self::TextButton,
+            "ImageLabel" => Self::ImageLabel,
+            "ImageButton" => Self::ImageButton,
+            "TextBox" => Self::TextBox,
+            "CanvasGroup" => Self::CanvasGroup,
+            "ScrollingFrame" => Self::ScrollingFrame,
             _ => return None,
         })
     }
 
-    pub(crate) fn is_core(self) -> bool {
+    pub(crate) fn is_gui(self) -> bool {
         matches!(
             self,
-            Self::Instance
-                | Self::Player
-                | Self::Model
-                | Self::Folder
-                | Self::AudioPlayer
-                | Self::OwnedInstance
+            Self::GuiObject
+                | Self::GuiButton
+                | Self::Frame
+                | Self::ScreenGui
+                | Self::TextLabel
+                | Self::TextButton
+                | Self::ImageLabel
+                | Self::ImageButton
+                | Self::TextBox
+                | Self::CanvasGroup
+                | Self::ScrollingFrame
         )
     }
 
+    pub(crate) fn is_gui_object(self) -> bool {
+        self.is_gui() && self != Self::ScreenGui
+    }
+
+    pub(crate) fn is_gui_button(self) -> bool {
+        matches!(self, Self::GuiButton | Self::TextButton | Self::ImageButton)
+    }
+
+    pub(crate) fn is_base_part(self) -> bool {
+        matches!(self, Self::BasePart | Self::Part | Self::MeshPart)
+    }
+
+    pub(crate) fn is_client_only(self) -> bool {
+        self.is_gui() || matches!(self, Self::Camera | Self::CameraSubject)
+    }
+
     pub(crate) fn is_ordinary(self) -> bool {
-        !matches!(self, Self::Player | Self::Model | Self::OwnedInstance)
+        !matches!(
+            self,
+            Self::Player | Self::Model | Self::OwnedInstance | Self::CameraSubject
+        )
     }
 
     pub(crate) fn is_concrete_ordinary(self) -> bool {
-        self.is_ordinary() && !matches!(self, Self::Instance | Self::BasePart)
+        self.is_ordinary()
+            && !matches!(
+                self,
+                Self::Instance | Self::BasePart | Self::GuiObject | Self::GuiButton
+            )
     }
 
     pub(crate) fn is_instance_like(self) -> bool {
@@ -87,6 +141,18 @@ impl HandleClass {
             "asSpotLight" => Self::SpotLight,
             "asSurfaceLight" => Self::SurfaceLight,
             "asParticleEmitter" => Self::ParticleEmitter,
+            "asCamera" => Self::Camera,
+            "asGuiObject" => Self::GuiObject,
+            "asGuiButton" => Self::GuiButton,
+            "asFrame" => Self::Frame,
+            "asScreenGui" => Self::ScreenGui,
+            "asTextLabel" => Self::TextLabel,
+            "asTextButton" => Self::TextButton,
+            "asImageLabel" => Self::ImageLabel,
+            "asImageButton" => Self::ImageButton,
+            "asTextBox" => Self::TextBox,
+            "asCanvasGroup" => Self::CanvasGroup,
+            "asScrollingFrame" => Self::ScrollingFrame,
             _ => return None,
         })
     }
@@ -111,6 +177,19 @@ impl HandleClass {
             Self::SpotLight => "SpotLight",
             Self::SurfaceLight => "SurfaceLight",
             Self::ParticleEmitter => "ParticleEmitter",
+            Self::Camera => "Camera",
+            Self::CameraSubject => "CameraSubject",
+            Self::GuiObject => "GuiObject",
+            Self::GuiButton => "GuiButton",
+            Self::Frame => "Frame",
+            Self::ScreenGui => "ScreenGui",
+            Self::TextLabel => "TextLabel",
+            Self::TextButton => "TextButton",
+            Self::ImageLabel => "ImageLabel",
+            Self::ImageButton => "ImageButton",
+            Self::TextBox => "TextBox",
+            Self::CanvasGroup => "CanvasGroup",
+            Self::ScrollingFrame => "ScrollingFrame",
         }
     }
 }
@@ -131,7 +210,29 @@ pub(crate) enum Operation {
     PlayerRemoving,
     WaitForChild,
     FindChild,
+    FindChildPath,
     Narrow(HandleClass),
+    Workspace,
+    LocalGui,
+    LocalCharacter,
+    LocalHumanoid,
+    CurrentCamera,
+    CameraSubject,
+    PartSubject,
+    HumanoidSubject,
+    SetCameraSubject,
+    FollowCameraSubject,
+    OnActivated,
+    OnMouseEnter,
+    OnMouseLeave,
+    OnMouseButton1Down,
+    OnMouseButton1Up,
+    OnTextChanged,
+    OnFocusLost,
+    OnCameraChanged,
+    OnChildrenChanged,
+    OnInputBegan,
+    OnInputEnded,
     Clone,
     Dispose,
     ParentTo,
@@ -177,7 +278,44 @@ impl Operation {
                 | Self::OnTouched
                 | Self::OnPromptTriggered
                 | Self::MessagingSubscribe
+                | Self::OnActivated
+                | Self::OnMouseEnter
+                | Self::OnMouseLeave
+                | Self::OnMouseButton1Down
+                | Self::OnMouseButton1Up
+                | Self::OnTextChanged
+                | Self::OnFocusLost
+                | Self::OnCameraChanged
+                | Self::OnChildrenChanged
+                | Self::OnInputBegan
+                | Self::OnInputEnded
         ) || matches!(self, Self::Spatial(op) if op.frame())
+    }
+    pub(crate) fn is_client(self) -> bool {
+        matches!(
+            self,
+            Self::Workspace
+                | Self::LocalGui
+                | Self::LocalCharacter
+                | Self::LocalHumanoid
+                | Self::CurrentCamera
+                | Self::CameraSubject
+                | Self::PartSubject
+                | Self::HumanoidSubject
+                | Self::SetCameraSubject
+                | Self::FollowCameraSubject
+                | Self::OnActivated
+                | Self::OnMouseEnter
+                | Self::OnMouseLeave
+                | Self::OnMouseButton1Down
+                | Self::OnMouseButton1Up
+                | Self::OnTextChanged
+                | Self::OnFocusLost
+                | Self::OnCameraChanged
+                | Self::OnChildrenChanged
+                | Self::OnInputBegan
+                | Self::OnInputEnded
+        )
     }
     pub(crate) fn returns_result(self) -> bool {
         matches!(
@@ -209,7 +347,29 @@ impl Operation {
             PlayerRemoving => "playerRemoving",
             WaitForChild => "waitForChild",
             FindChild => "findChild",
+            FindChildPath => "findChildPath",
             Narrow(_) => "narrow",
+            Workspace => "workspace",
+            LocalGui => "localGui",
+            LocalCharacter => "localCharacter",
+            LocalHumanoid => "localHumanoid",
+            CurrentCamera => "currentCamera",
+            CameraSubject => "cameraSubject",
+            PartSubject => "partSubject",
+            HumanoidSubject => "humanoidSubject",
+            SetCameraSubject => "setCameraSubject",
+            FollowCameraSubject => "followCameraSubject",
+            OnActivated => "onActivated",
+            OnMouseEnter => "onMouseEnter",
+            OnMouseLeave => "onMouseLeave",
+            OnMouseButton1Down => "onMouseButton1Down",
+            OnMouseButton1Up => "onMouseButton1Up",
+            OnTextChanged => "onTextChanged",
+            OnFocusLost => "onFocusLost",
+            OnCameraChanged => "onCameraChanged",
+            OnChildrenChanged => "onChildrenChanged",
+            OnInputBegan => "onInputBegan",
+            OnInputEnded => "onInputEnded",
             Clone => "clone",
             ParentTo => "parent_to",
             Dispose => "dispose",
@@ -283,6 +443,28 @@ impl Operation {
             PlayerRemoving,
             WaitForChild,
             FindChild,
+            FindChildPath,
+            Workspace,
+            LocalGui,
+            LocalCharacter,
+            LocalHumanoid,
+            CurrentCamera,
+            CameraSubject,
+            PartSubject,
+            HumanoidSubject,
+            SetCameraSubject,
+            FollowCameraSubject,
+            OnActivated,
+            OnMouseEnter,
+            OnMouseLeave,
+            OnMouseButton1Down,
+            OnMouseButton1Up,
+            OnTextChanged,
+            OnFocusLost,
+            OnCameraChanged,
+            OnChildrenChanged,
+            OnInputBegan,
+            OnInputEnded,
             Clone,
             Dispose,
             ParentTo,
@@ -323,7 +505,11 @@ impl Operation {
                 "asBasePart", "asPart", "asMeshPart", "asFolder", "asAudioPlayer", "asModel",
                 "asHumanoid", "asSound", "asProximityPrompt", "asHighlight", "asAttachment",
                 "asPointLight", "asSpotLight", "asSurfaceLight", "asParticleEmitter",
-                "rgb", "vector", "vector2", "udim", "udim2", "font", "pose", "add", "delta",
+                "asCamera", "asGuiObject", "asGuiButton", "asFrame", "asScreenGui",
+                "asTextLabel", "asTextButton", "asImageLabel", "asImageButton",
+                "asTextBox", "asCanvasGroup", "asScrollingFrame",
+                "rgb", "vector", "vector2", "udim", "udim2", "px", "fill", "radius", "center",
+                "font", "pose", "add", "delta",
                 "scale", "dot", "cross", "magnitude", "distance", "unit", "lerpVector", "lookAt",
                 "lerpPose", "rightVector", "upVector", "lookVector", "toWorld", "toLocal",
                 "position", "pointToWorld", "directionToWorld", "pointToLocal",
@@ -356,7 +542,7 @@ pub(crate) const ORDINARY_CLASSES: &[&str] = &[
     "ParticleEmitter",
 ];
 
-pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, target: &EmitTarget<'_>) {
+pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, client: bool, target: &EmitTarget<'_>) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
@@ -405,6 +591,14 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
     } else {
         include_str!("engine_test_services.luau")
     });
+    if client {
+        code.push_str(if linked {
+            "local function clientService(name: string): any assert(game:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return game:GetService(name) end\nlocal function clientEnumCameraCustom(): any return Enum.CameraType.Custom end\n"
+        } else {
+            "local function clientService(name: string): any local g = getfenv().game; assert(g and g:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return g:GetService(name) end\nlocal function clientEnumCameraCustom(): any return getfenv().Enum.CameraType.Custom end\n"
+        });
+        code.push_str(include_str!("client_engine.luau"));
+    }
     if spatial {
         // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.
         // Standalone Lune/Module targets load datatypes from @lune/roblox or the host environment.
@@ -419,7 +613,7 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }
-    analytics::emit_engine(code, linked, analytics, spatial);
+    analytics::emit_engine(code, linked, analytics, spatial, client);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

@@ -37,8 +37,8 @@ fn client_factory_links_by_alias_across_portable_packages() {
     fs::write(root.join("pristine.toml"), "[crate]\nname='app'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n[dependencies]\nscore_widgets={path='vendor/widgets'}\n").unwrap();
     fs::write(root.join("src/lib.pr"), "use score_widgets::builder; pub fn label()->UiView { builder().text(\"score\") }").unwrap();
 
-    fs::copy(repo().join("std/ui/pristine.toml"), library.join("pristine.toml")).unwrap();
-    let factory = fs::read_to_string(repo().join("std/ui/src/lib.pr")).unwrap();
+    fs::write(library.join("pristine.toml"), "[crate]\nname='ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n").unwrap();
+    let factory = "pub fn builder() -> UiBuilder { UiCore }\n";
     fs::write(library.join("src/lib.pr"), format!("// Portable UI factory\n\n{factory}")).unwrap();
     success(cli(root, "check", &[]));
     luau_analyze::check("relocated_ui", &success(cli(root, "emit", &[])));
@@ -92,7 +92,7 @@ fn keyed_client_builds_checks_and_reconciles() {
         luau_analyze::check_roblox(&format!("ui_place_{scripts}"), node.text().unwrap());
         scripts += 1;
     }
-    assert_eq!(scripts, 3);
+    assert_eq!(scripts, 2);
 
     fs::write(
         dir.path().join("startup.luau"),
@@ -150,7 +150,7 @@ fn native_hud_builds_checks_and_reconciles_statefully() {
         luau_analyze::check_roblox(&format!("native_hud_place_{scripts}"), node.text().unwrap());
         scripts += 1;
     }
-    assert_eq!(scripts, 3);
+    assert_eq!(scripts, 2);
 
     fs::write(
         dir.path().join("native_roblox.luau"),
@@ -190,25 +190,12 @@ fn ui_dynamic_surface_config_property_removal_and_transact() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(
         root.join("pristine.toml"),
-        format!(
-            "[crate]\nname='dynamic_ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes']\n[dependencies]\nui={{path='{}'}}\n",
-            repo().join("std/ui").display()
-        ),
+        "[crate]\nname='dynamic_ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes']\n",
     )
     .unwrap();
     fs::write(
         root.join("src/lib.pr"),
         r#"
-use ui::anchor;
-use ui::builder;
-use ui::button;
-use ui::font;
-use ui::px;
-use ui::radius;
-use ui::rgb;
-use ui::rim;
-use ui::udim2;
-
 record State { styled: bool, count: int }
 
 fn bump(s: inout State, delta: int) -> Result<int, string> {
@@ -221,38 +208,33 @@ fn bump(s: inout State, delta: int) -> Result<int, string> {
 }
 
 fn render(state: atom<State>, s: State) -> UiView in no_yield authority(reads, writes) {
-    let base = button(if s.styled { "Styled" } else { "Plain" }).name("Action")
+    let base = UiCore.button(if s.styled { "Styled" } else { "Plain" }).name("Action")
     if s.styled {
-        rim(
-            base
-                .size(px(120, 40))
-                .position(udim2(0.5, 0, 0.5, 0))
-                .anchor(anchor(0.5, 0.5))
-                .z_index(7)
-                .clips(true)
-                .padding_edges(2, 4, 6, 8)
-                .background(rgb(10, 20, 30), 0.2)
-                .corner(radius(6))
-                .text_color(rgb(255, 255, 255))
-                .text_size(18)
-                .font(font("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal))
-                .text_align(Enum.TextXAlignment.Left)
-                .text_wrapped(true)
-                .text_transparency(0.1)
-                .on_click(|| { state.set(State { styled: false, count: 99 }) })
-                .on_hover(|_over| { () }),
-            "Border",
-            rgb(255, 255, 255),
-            2.0,
-            0.0
-        )
+        base
+            .size(Engine.px(120, 40))
+            .position(Engine.udim2(0.5, 0, 0.5, 0))
+            .anchor(Engine.vector2(0.5, 0.5))
+            .z_index(7)
+            .clips(true)
+            .padding_edges(2, 4, 6, 8)
+            .background(Engine.rgb(10, 20, 30), 0.2)
+            .corner(Engine.radius(6))
+            .text_color(Engine.rgb(255, 255, 255))
+            .text_size(18)
+            .font(Engine.font("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal))
+            .text_align(Enum.TextXAlignment.Left)
+            .text_wrapped(true)
+            .text_transparency(0.1)
+            .on_click(|| { state.set(State { styled: false, count: 99 }) })
+            .on_hover(|_over| { () })
+            .rim("Border", Engine.rgb(255, 255, 255), 2.0, 0.0)
     } else {
         base
     }
 }
 
 pub fn make_surface() -> UiSurface uses writes {
-    builder().surface_named("Dynamic").display_order(5).reset_on_spawn(true)
+    UiCore.surface_named("Dynamic").display_order(5).reset_on_spawn(true)
 }
 pub fn retarget(s: UiSurface) -> UiSurface uses writes {
     s.display_order(42).reset_on_spawn(false)
@@ -334,7 +316,6 @@ assert(not next(host.live) and stats.created == stats.destroyed and stats.connec
     "$className": "DataModel",
     "ReplicatedFirst": {
       "DynamicUI": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module dynamic_ui"}},
-      "UI": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module ui"}},
       "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap"}}
     }
   }
@@ -459,31 +440,23 @@ fn ui_rejects_bad_callbacks_raw_gui_realm_effect_and_affine_misuse() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join("src")).unwrap();
-    let package = |realm, deps: bool| {
-        let dep = if deps {
-            format!(
-                "[dependencies]\nui={{path='{}'}}\n",
-                repo().join("std/ui").display()
-            )
-        } else {
-            String::new()
-        };
-        fs::write(root.join("pristine.toml"), format!("[crate]\nname='app'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n{dep}")).unwrap();
+    let package = |realm| {
+        fs::write(root.join("pristine.toml"), format!("[crate]\nname='app'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n")).unwrap();
     };
-    package("client", true);
+    package("client");
     for (body, reason) in [
-        ("fn k(x:int)->bool in no_yield {true} fn v(x:int)->UiView in no_yield {builder().row()} fn f()->UiView in no_yield {builder().column().keyed_rows([1], k, v)}", "key must"),
-        ("fn k(x:string)->int in no_yield {1} fn v(x:int)->UiView in no_yield {builder().row()} fn f()->UiView in no_yield {builder().column().keyed_rows([1], k, v)}", "array element"),
-        ("fn k(x:int)->int in no_yield {x} fn f()->UiView in no_yield {builder().column().keyed_rows([1], k, k)}", "expected"),
-        ("fn k(x:int)->int uses reads in no_yield {x} fn f()->UiView in no_yield {builder().column().keyed_rows([1], k, k)}", "invocation effect"),
-        ("fn bad()->UiView { builder().button(\"x\").on_click(|extra| { () }) }", "parameter count"),
-        ("fn bad()->UiView { builder().button(\"x\").on_hover(|| { () }) }", "event parameter"),
-        ("fn bad()->UiView { builder().button(\"x\").on_press(|| { () }) }", "event parameter"),
-        ("fn bad()->UiView { builder().button(\"x\").on_click(|| { sleep(0.1) }) }", "yield"),
-        ("fn bad()->UiView { var n = 0\n builder().button(\"x\").on_click(|| { n = 1 }) }", "mutable place"),
-        ("fn bad(s:UiSurface)->Connection uses reads, writes { s.mount_state(123, |x| builder().text(\"a\")) }", "atom"),
-        ("fn bad(s:UiSurface, a:atom<int>) uses reads, writes { let c = s.mount_state(a, |x| builder().text(\"a\")) }", "consume"),
-        ("fn bad(s:UiSurface, a:atom<int>)->Connection uses reads, writes { s.mount_state(a, |x| { a.set(x); builder().text(\"a\") }) }", "effect"),
+        ("fn k(x:int)->bool in no_yield {true} fn v(x:int)->UiView in no_yield {UiCore.row()} fn f()->UiView in no_yield {UiCore.column().keyed_rows([1], k, v)}", "key must"),
+        ("fn k(x:string)->int in no_yield {1} fn v(x:int)->UiView in no_yield {UiCore.row()} fn f()->UiView in no_yield {UiCore.column().keyed_rows([1], k, v)}", "array element"),
+        ("fn k(x:int)->int in no_yield {x} fn f()->UiView in no_yield {UiCore.column().keyed_rows([1], k, k)}", "expected"),
+        ("fn k(x:int)->int uses reads in no_yield {x} fn f()->UiView in no_yield {UiCore.column().keyed_rows([1], k, k)}", "invocation effect"),
+        ("fn bad()->UiView { UiCore.button(\"x\").on_click(|extra| { () }) }", "parameter count"),
+        ("fn bad()->UiView { UiCore.button(\"x\").on_hover(|| { () }) }", "event parameter"),
+        ("fn bad()->UiView { UiCore.button(\"x\").on_press(|| { () }) }", "event parameter"),
+        ("fn bad()->UiView { UiCore.button(\"x\").on_click(|| { sleep(0.1) }) }", "yield"),
+        ("fn bad()->UiView { var n = 0\n UiCore.button(\"x\").on_click(|| { n = 1 }) }", "mutable place"),
+        ("fn bad(s:UiSurface)->Connection uses reads, writes { s.mount_state(123, |x| UiCore.text(\"a\")) }", "atom"),
+        ("fn bad(s:UiSurface, a:atom<int>) uses reads, writes { let c = s.mount_state(a, |x| UiCore.text(\"a\")) }", "consume"),
+        ("fn bad(s:UiSurface, a:atom<int>)->Connection uses reads, writes { s.mount_state(a, |x| { a.set(x); UiCore.text(\"a\") }) }", "effect"),
         ("fn bad(s:UiSurface)->bool { s.is_mounted() }", "reads"),
         ("fn bad(s:UiSurface)->UiSurface { s.display_order(5) }", "writes"),
         ("fn bad(s:UiSurface)->UiSurface { s.reset_on_spawn(true) }", "writes"),
@@ -491,20 +464,17 @@ fn ui_rejects_bad_callbacks_raw_gui_realm_effect_and_affine_misuse() {
         ("fn bad(s:UiSurface) uses writes {let c=s.mount() dispose(c) dispose(c)}", "consumed"),
         ("fn bad(s:UiSurface) uses writes {let c=s.mount()}", "consume"),
         ("fn bad(v:UiView)->Instance {Engine.asInstance(v)}", "nominal engine handle"),
-        ("fn bad()->ScreenGui {ScreenGui.new()}", "type"),
+        ("fn bad()->FakeGui {FakeGui.new()}", "type"),
         ("fn bad()->UiView {Instance.new(\"Frame\")}", "Instance"),
         ("fn bad()->UiView {game.GetService(\"Players\")}", "game"),
         ("fn bad(v:UiView) {v.InputBegan()}", "unknown UI"),
     ] {
-        fs::write(root.join("src/lib.pr"), format!("use ui::builder;\n{body}")).unwrap();
+        fs::write(root.join("src/lib.pr"), body).unwrap();
         let out = cli(root, "check", &[]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.to_lowercase().contains(&reason.to_lowercase()), "{body}: {err}");
     }
-    package("server", true);
-    assert!(String::from_utf8_lossy(&cli(root, "check", &[]).stderr)
-        .contains("invalid realm dependency"));
-    package("server", false);
+    package("server");
     fs::write(
         root.join("src/lib.pr"),
         "fn bad(s:UiSurface) -> Connection uses writes {s.mount()}",
@@ -540,10 +510,7 @@ fn image_textbox_canvas_and_layout_alignment_widgets_work_end_to_end() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("pristine.toml"),
-        format!(
-            "[crate]\nname = \"widgets\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n\n[dependencies]\nui = {{ path = {:?} }}\n",
-            repo().join("std/ui")
-        ),
+        "[crate]\nname = \"widgets\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n",
     )
     .unwrap();
     fs::write(
@@ -554,54 +521,43 @@ fn image_textbox_canvas_and_layout_alignment_widgets_work_end_to_end() {
     fs::write(
         root.join("src/lib.pr"),
         r#"
-use ui::builder;
-use ui::canvas;
-use ui::column;
-use ui::image;
-use ui::image_button;
-use ui::image_url;
-use ui::px;
-use ui::rgb;
-use ui::text;
-use ui::text_input;
-
 asset icon: ImageAsset = "icon";
 
 record Form { draft: string, submitted: bool, taps: int }
 
 pub fn render_form(state: atom<Form>, s: Form) -> UiView in no_yield authority(reads, writes) {
-    canvas()
+    UiCore.canvas()
         .name("FormCanvas")
-        .size(px(320, 240))
+        .size(Engine.px(320, 240))
         .group_transparency(0.1)
         .child(
-            column()
+            UiCore.column()
                 .name("Stack")
                 .align_h(Enum.HorizontalAlignment.Center)
                 .align_v(Enum.VerticalAlignment.Center)
                 .gap(8)
                 .child(
-                    text("Enter name")
+                    UiCore.text("Enter name")
                         .text_y_align(Enum.TextYAlignment.Center)
                         .text_scaled(true)
                 )
                 .child(
-                    image(icon())
+                    UiCore.image(icon())
                         .name("Badge")
-                        .size(px(48, 48))
-                        .image_color(rgb(255, 220, 180))
+                        .size(Engine.px(48, 48))
+                        .image_color(Engine.rgb(255, 220, 180))
                         .image_transparency(0.2)
                         .scale_type(Enum.ScaleType.Fit)
                 )
-                .child(image_url("rbxassetid://999").size(px(24, 24)))
+                .child(UiCore.image_url("rbxassetid://999").size(Engine.px(24, 24)))
                 .child(
-                    image_button(icon())
+                    UiCore.image_button(icon())
                         .name("TapBtn")
-                        .size(px(32, 32))
+                        .size(Engine.px(32, 32))
                         .on_click(|| { state.update(|cur| Form { ..cur, taps: cur.taps + 1 }) })
                 )
                 .child(
-                    text_input("Type here...")
+                    UiCore.text_input("Type here...")
                         .name("DraftBox")
                         .value(s.draft)
                         .clear_on_focus(false)
@@ -616,7 +572,7 @@ pub fn make_state() -> atom<Form> uses writes {
 }
 
 pub fn mount_form(state: atom<Form>) -> Connection uses reads, writes {
-    let surface = builder().surface_named("FormHud")
+    let surface = UiCore.surface_named("FormHud")
     surface.mount_state(state, |s| render_form(state, s))
 }
 
@@ -697,7 +653,6 @@ assert(host.stats.connected == 3 and host.stats.disconnected == 3)
     "$className": "DataModel",
     "ReplicatedFirst": {
       "$className": "ReplicatedFirst",
-      "Ui": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module ui" } },
       "Widgets": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module widgets" } },
       "Boot": { "$className": "LocalScript", "$properties": { "Source": "-- pristine:bootstrap" } }
     }

@@ -1,9 +1,0 @@
-format = 2
-
-[git]
-
-[packages."."]
-name = "client"
-version = "0.1.0"
-
-[packages.".".dependencies]

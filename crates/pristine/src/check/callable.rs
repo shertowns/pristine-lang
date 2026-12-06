@@ -187,30 +187,25 @@ impl Checker {
         target: &Callable,
         locals: &Locals,
     ) -> Result<Effects> {
-        if let ExprKind::EventHandler(param, body) = &mut handler.kind {
+        if let ExprKind::EventHandler(params, body) = &mut handler.kind {
+            if params.len() != target.params.len() {
+                return Err(error(
+                    "E0224",
+                    handler.span,
+                    if params.is_empty() {
+                        "inline handler requires event parameter(s)"
+                    } else {
+                        "inline handler parameter count does not match event"
+                    },
+                ));
+            }
             let mut capture = self.callback_capture(locals);
             capture.nonzero.clear();
-            let param_ty = match (param, target.params.as_slice()) {
-                (None, []) => Type::Unit,
-                (Some(param), [parameter]) => {
+            for (param, parameter) in params.iter().zip(&target.params) {
+                if param.text != "_" {
                     bind(&mut capture, param, *parameter)?;
-                    *parameter
                 }
-                (None, _) => {
-                    return Err(error(
-                        "E0224",
-                        handler.span,
-                        "inline handler requires an event parameter",
-                    ));
-                }
-                (Some(_), _) => {
-                    return Err(error(
-                        "E0224",
-                        handler.span,
-                        "inline handler parameter count does not match event",
-                    ));
-                }
-            };
+            }
             let saved = std::mem::replace(&mut self.context, target.effects.clone());
             let result = self.enclosing_result.take();
             let outer = std::mem::take(&mut self.authority);
@@ -227,7 +222,10 @@ impl Checker {
             self.authority = outer;
             self.enclosing_result = result;
             self.context = saved;
-            handler.ty = Some(param_ty);
+            handler.ty = Some(Applied::intern(
+                &mut self.applied,
+                Applied::Callable(target.clone()),
+            ));
             Ok(authority)
         } else {
             let actual = self.expr(handler, locals, None)?;

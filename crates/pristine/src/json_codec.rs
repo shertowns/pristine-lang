@@ -50,11 +50,11 @@ pub(crate) fn validate_type(
             },
             Type::Nominal(id) => {
                 let decl = &declarations[&id];
-                if decl.resource || decl.opaque {
+                if decl.resource {
                     Err(error(
                         "E0201",
                         span,
-                        "JSON codec cannot encode or decode opaque or resource types",
+                        "JSON codec cannot encode or decode resource types",
                     ))
                 } else {
                     match &decl.shape {

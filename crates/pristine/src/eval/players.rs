@@ -19,7 +19,7 @@ pub(super) enum Handler {
     Function(Value),
     #[cfg(test)]
     Host(HostCallback),
-    Inline(Option<Name>, Block, Box<Env>),
+    Inline(Vec<Name>, Block, Box<Env>),
 }
 
 impl Handlers {
@@ -205,10 +205,12 @@ impl Module {
                 Ok(Value::Unit)
             }
             Handler::Function(f) => self.call_value(f, values, caller).await,
-            Handler::Inline(param, body, mut env) => {
+            Handler::Inline(params, body, mut env) => {
                 env.task = caller.task.clone();
-                if let Some(param) = param {
-                    env.insert(param.text, values[0].clone());
+                for (param, value) in params.iter().zip(values) {
+                    if param.text != "_" {
+                        env.insert(param.text.clone(), value.clone());
+                    }
                 }
                 Ok(self.eval_block(&body, *env).await?.unwrap_or(Value::Unit))
             }

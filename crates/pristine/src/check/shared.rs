@@ -32,12 +32,7 @@ impl Checker {
                 | Type::Param
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,
-                Type::Nominal(id)
-                    if c.declarations[&id].resource
-                        || ((kind != Payload::Atom) && c.declarations[&id].opaque) =>
-                {
-                    false
-                }
+                Type::Nominal(id) if c.declarations[&id].resource => false,
                 Type::Nominal(id) => match &c.declarations[&id].shape {
                     Shape::Record(fields) => fields.iter().all(|(_, t)| safe(c, *t, seen, kind)),
                     Shape::Enum(variants) => variants
@@ -219,7 +214,6 @@ impl Checker {
                     })
                     .map_err(|why| error("E0222", name.span, why))?;
                 if sig.generic
-                    || sig.native
                     || sig.acquires
                     || sig.params.first() != Some(&item)
                     || !matches!(sig.inout.as_slice(), [true] | [true, false])

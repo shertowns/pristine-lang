@@ -465,35 +465,17 @@ impl Module {
                 };
                 v.fields.iter().find(|f| f.0 == n.text).unwrap().1.clone()
             }
-            ExprKind::RobloxPropertyRead(base, target, prop) => match target {
-                PropertyTarget::Client(..) => {
-                    return Err(Exit::Diagnostic(error(
-                        "E0301",
-                        e.span,
-                        "Roblox client properties require the Luau client runtime",
-                    )));
-                }
-                PropertyTarget::Engine(class) => {
-                    let receiver = self.eval(base, env).await?;
-                    self.model_property_read(*class, *prop, &receiver, e.span)
-                        .map_err(Exit::Diagnostic)?
-                }
-            },
-            ExprKind::RobloxPropertyWrite(base, target, prop, value) => match target {
-                PropertyTarget::Client(..) => {
-                    return Err(Exit::Diagnostic(error(
-                        "E0301",
-                        e.span,
-                        "Roblox client properties require the Luau client runtime",
-                    )));
-                }
-                PropertyTarget::Engine(class) => {
-                    let receiver = self.eval(base, env).await?;
-                    let val = self.eval(value, env).await?;
-                    self.model_property_write(*class, *prop, &receiver, &val, e.span)
-                        .map_err(Exit::Diagnostic)?
-                }
-            },
+            ExprKind::RobloxPropertyRead(base, class, prop) => {
+                let receiver = self.eval(base, env).await?;
+                self.model_property_read(*class, *prop, &receiver, e.span)
+                    .map_err(Exit::Diagnostic)?
+            }
+            ExprKind::RobloxPropertyWrite(base, class, prop, value) => {
+                let receiver = self.eval(base, env).await?;
+                let val = self.eval(value, env).await?;
+                self.model_property_write(*class, *prop, &receiver, &val, e.span)
+                    .map_err(Exit::Diagnostic)?
+            }
             ExprKind::Match(value, arms) => {
                 let Value::Aggregate(v) = self.eval(value, env).await? else {
                     unreachable!()

@@ -40,7 +40,7 @@ impl Parser<'_> {
                 Ok((n, fields))
             })?)
         };
-        Ok(Declaration { id, name, shape, resource: false, opaque: false, wire_fields: false, client_class: None })
+        Ok(Declaration { id, name, shape, resource: false, wire_fields: false })
     }
     pub(super) fn construct(&mut self, ty: Type) -> Result<ExprKind> {
         if self.take("{") {

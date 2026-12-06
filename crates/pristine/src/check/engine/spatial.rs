@@ -102,8 +102,12 @@ impl Checker {
         let (params, result) = match op {
             Font => (vec![Type::String, Type::Spatial(Kind::FontWeight), Type::Spatial(Kind::FontStyle)], Type::Spatial(Kind::Font)),
             Vector2 => (vec![number; 2], Type::Spatial(Kind::Vector2)),
+            Center => (vec![], Type::Spatial(Kind::Vector2)),
             UDim => (vec![number, Type::Int], Type::Spatial(Kind::UDim)),
+            Radius => (vec![Type::Int], Type::Spatial(Kind::UDim)),
             UDim2 => (vec![number, Type::Int, number, Type::Int], Type::Spatial(Kind::UDim2)),
+            Px => (vec![Type::Int, Type::Int], Type::Spatial(Kind::UDim2)),
+            Fill => (vec![], Type::Spatial(Kind::UDim2)),
             NumberKeypoint => (vec![number; 3], Type::Spatial(Kind::NumberSequenceKeypoint)),
             NumberSequence => {
                 let points = Applied::Array(Type::Spatial(Kind::NumberSequenceKeypoint));

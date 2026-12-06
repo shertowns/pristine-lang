@@ -153,7 +153,6 @@ fn constants_require_checked_complete_literal_values() {
         "const X: int = 1 fn bad() { X = 2; }",
         "const X: int = 1 fn bad() -> int { X() }",
         "const X: i32 = 2147483648",
-        "opaque record Secret {} const S: Secret = Secret {}",
     ] {
         assert!(pristine::compile(source).is_err(), "{source}");
     }

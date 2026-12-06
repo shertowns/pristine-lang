@@ -30,7 +30,7 @@ pub(super) fn validate(
             Type::Nominal(id) => {
                 let decl = &declarations[&id];
                 if let Shape::Record(fields) = &decl.shape {
-                    if !decl.resource && !decl.opaque && !ancestors.contains(&id) {
+                    if !decl.resource && !ancestors.contains(&id) {
                         ancestors.push(id);
                         let reason = fields.iter().find_map(|(n, t)| {
                             unsupported(*t, declarations, applied, ancestors)

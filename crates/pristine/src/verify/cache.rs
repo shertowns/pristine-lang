@@ -58,9 +58,6 @@ impl Cache {
             Some(path) => PathBuf::from(path),
             None => user_cache_dir()?,
         };
-        if module.has_client_catalog {
-            return None;
-        }
         let mut inputs = module.proof_inputs.clone();
         inputs.add(b"pristine-declared-proof-v1");
         // The executing image covers the compiler, verifier, embedded runtime

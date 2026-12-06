@@ -308,9 +308,6 @@ impl Encoding {
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
-        if f.native_client {
-            return Err(unknown("native implementation requires trusted semantics"));
-        }
         if f.effects.invocation.contains(&Effect::Fails) {
             return Err(unknown("unsupported failable function"));
         }

@@ -158,7 +158,6 @@ impl Module {
             writeln!(out, "--!optimize {level}").unwrap();
         }
         out.push_str("--!strict\n");
-        let client_catalog = self.has_client_catalog;
         if let Some(part) = part {
             part.write_prelude(&mut out, self.has_analytics);
             if self.has_ui && part.root {
@@ -166,21 +165,6 @@ impl Module {
                 out.push_str(include_str!("../ui.luau"));
                 out.push_str("state.ui = ui_runtime\n");
             }
-        }
-        if client_catalog {
-            if part.is_none_or(|p| p.root) {
-                out.push_str(if part.is_some() {
-                    "local function clientHostEnv(): any return { game = game, Enum = Enum } end\n"
-                } else {
-                    "local function clientHostEnv(): any return getfenv() end\n"
-                });
-                out.push_str(include_str!("../native/client.luau"));
-                if part.is_some() { out.push_str("state.client_api = client_api\n"); }
-            } else {
-                out.push_str("local client_api = state.client_api\n");
-            }
-        }
-        if let Some(part) = part {
             if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
         }
         if self.has_ui {
@@ -198,7 +182,7 @@ impl Module {
         if self.has_scopes || self.has_engine {
             if part.is_some() {
                 out.push_str("local task_state = state.task_state\n");
-            } else if client_catalog && matches!(target, Target::Module) {
+            } else if self.has_client_engine && matches!(target, Target::Module) {
                 if self.has_scheduler || self.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
                 } else {
@@ -212,7 +196,14 @@ impl Module {
             }
         }
         if self.has_engine {
-            engine::emit_runtime(&mut out, part.is_some(), self.has_analytics, self.has_spatial, &target);
+            engine::emit_runtime(
+                &mut out,
+                part.is_some(),
+                self.has_analytics,
+                self.has_spatial,
+                self.has_client_engine,
+                &target,
+            );
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });
@@ -462,12 +453,10 @@ impl Module {
             }
             emitter.proofs = release_checks::Proofs::for_body(f);
             emitter.stmt_marks = collect_map.then(Vec::new);
-            let mut body = if f.native_client {
-                native::body(f, &self.applied)
-            } else { emitter.block(&f.body, "    ") };
+            let mut body = emitter.block(&f.body, "    ");
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             let mut body_prefix_len = 0usize;
-            if !f.native_client && f.result == Type::Unit && f.body.value.is_none() {
+            if f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
             }
             for (name, ty) in f.params.iter().rev() {
@@ -483,7 +472,7 @@ impl Module {
                     body = format!("{pre}{body}    end)\n");
                 }
             }
-            if let Some((n,Type::Owner(_))) = f.params.first().filter(|_|!f.native_client) {
+            if let Some((n, Type::Owner(_))) = f.params.first() {
                 let pre = format!("    return v_{}.withOwner(function()\n", n.text);
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
@@ -635,9 +624,6 @@ impl Module {
                 if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
                 if self.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
-                }
-                if client_catalog {
-                    native::client::emit_host_import(self, &mut out);
                 }
                 if self.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");

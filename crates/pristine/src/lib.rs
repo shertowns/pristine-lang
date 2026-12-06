@@ -28,7 +28,6 @@ mod failure;
 mod generic;
 mod json_codec;
 mod maps;
-mod native;
 mod analytics;
 mod remote;
 mod nominal;
@@ -191,12 +190,6 @@ impl Applied {
 pub enum UiType { Builder, View, Surface }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PropertyTarget {
-    Client(usize, &'static str),
-    Engine(HandleClass),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
     AppScope,
     Spawner(u16),
@@ -282,7 +275,7 @@ enum ExprKind {
     Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
-    EventHandler(Option<Name>, Block),
+    EventHandler(Vec<Name>, Block),
     TransferredToken(Name, Name),
     ClosePayload(Name),
     CheckedPayload(Box<Expr>),
@@ -329,8 +322,8 @@ enum ExprKind {
         Option<Box<Expr>>,
     ),
     Field(Box<Expr>, Name),
-    RobloxPropertyRead(Box<Expr>, PropertyTarget, bindings::properties::PropertyId),
-    RobloxPropertyWrite(Box<Expr>, PropertyTarget, bindings::properties::PropertyId, Box<Expr>),
+    RobloxPropertyRead(Box<Expr>, HandleClass, bindings::properties::PropertyId),
+    RobloxPropertyWrite(Box<Expr>, HandleClass, bindings::properties::PropertyId, Box<Expr>),
     Match(Box<Expr>, Vec<Arm>),
     Int(i64),
     Number(f64),
@@ -429,7 +422,6 @@ struct Block {
 #[derive(Debug, Clone)]
 struct Function {
     references: Vec<(Span, String)>,
-    native_client: bool,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
@@ -474,7 +466,7 @@ pub struct Module {
     transport_realm: Option<packages::Realm>,
     proof_inputs: verify::cache::Inputs,
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
-    has_client_catalog: bool,
+    has_client_engine: bool,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
     has_ui: bool,
@@ -518,9 +510,6 @@ fn compile_source(source: &str) -> Result<Module> {
             alias.span,
             "imports require a project directory",
         ));
-    }
-    if let Some(f) = module.functions.iter().find(|f| f.native_client) {
-        return Err(error("E0240", f.name.span, "native client declaration requires a client project"));
     }
     module.assets = contracts::Assets::resolve(&mut module, None)?;
     check::module(

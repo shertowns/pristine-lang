@@ -908,7 +908,6 @@ impl Checker {
             }
             ExprKind::Construct(t, variant, args, base) => {
                 let Type::Nominal(id) = t else { unreachable!() };
-                if self.declarations[id].opaque { return Err(error("E0240",e.span,"opaque value requires native acquisition")); }
                 let shape = &self.declarations[id].shape;
                 let fields = match (shape, variant) {
                     (Shape::Record(fs), None) => fs,
@@ -1312,7 +1311,7 @@ impl Checker {
                 && ty == Type::Owner(OwnerKind::Connection)
                 && locals.failure_depth == 0
                 && matches!(e.kind, ExprKind::RemoteEvent(..) | ExprKind::Signal(_, SignalOp::Connect, ..)
-                    | ExprKind::Call(..) | ExprKind::Invoke(..) | ExprKind::Method(..));
+                    | ExprKind::Call(..) | ExprKind::Invoke(..) | ExprKind::Method(..) | ExprKind::Engine(..));
             if !transfers_connection && ty != Type::Engine(HandleClass::OwnedInstance) {
                 return Err(error("E0232", e.span, "resource value requires a consuming operation"));
             }

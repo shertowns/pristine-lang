@@ -212,7 +212,6 @@ impl Locals {
 
 #[derive(Clone)]
 pub(super) struct Signature {
-    native: bool,
     acquires: bool,
     bound: Option<Type>,
     generic: bool,
@@ -290,21 +289,6 @@ impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
         self.references.clear();
         realm::check_init(f)?;
-        if f.native_client {
-            self.acquires = f.result == Type::Owner(OwnerKind::Connection);
-            let bound = native::client::check(
-                f,
-                &self.applied,
-                &self.declarations,
-                self.first_local_declaration,
-            )?;
-            for (id, class) in bound {
-                if let Some(decl) = self.declarations.get_mut(&id) {
-                    decl.client_class = Some(class);
-                }
-            }
-            return Ok(());
-        }
         self.bound = f.bound;
         if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
             return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));
@@ -470,21 +454,9 @@ impl Checker {
     fn key_paths(&self, ty: Type, span: Span) -> Result<maps::KeyPaths> {
         maps::KeyPaths::build(ty, &self.applied, &self.declarations, span)
     }
-    fn roblox_property_target(&self, t: Type) -> Option<(PropertyTarget, &'static str)> {
+    fn roblox_property_target(&self, t: Type) -> Option<(HandleClass, &'static str)> {
         match t {
-            Type::Nominal(id) => self
-                .declarations
-                .get(&id)
-                .and_then(|d| d.client_class)
-                .map(|class| {
-                    (
-                        PropertyTarget::Client(id, native::client::scope_for_class(class)),
-                        class,
-                    )
-                }),
-            Type::Engine(class) if class.is_instance_like() => {
-                Some((PropertyTarget::Engine(class), class.name()))
-            }
+            Type::Engine(class) if class.is_instance_like() => Some((class, class.name())),
             _ => None,
         }
     }
@@ -600,7 +572,6 @@ impl Signature {
     pub(super) fn imported(f: &Function) -> Self {
         Self {
             acquires: f.acquires,
-            native: f.native_client,
             bound: f.bound,
             generic: f.generic,
             dense: f.dense,
@@ -754,22 +725,6 @@ pub(super) fn module(
             sig.symbol = format!("{prefix}{}", f.name.text);
             if c.functions.insert(f.name.text.clone(), sig).is_some() {
                 return Err(error("E0202", f.name.span, "duplicate function"));
-            }
-        }
-    }
-    for f in &m.functions {
-        if f.native_client {
-            if let Ok(bound) = native::client::check(
-                f,
-                &c.applied,
-                &c.declarations,
-                c.first_local_declaration,
-            ) {
-                for (id, class) in bound {
-                    if let Some(decl) = c.declarations.get_mut(&id) {
-                        decl.client_class = Some(class);
-                    }
-                }
             }
         }
     }
@@ -946,13 +901,6 @@ pub(super) fn module(
     }
     for f in &mut m.functions {
         f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);
-    }
-    for d in &mut m.declarations {
-        if let Type::Nominal(id) = d.id {
-            if let Some(checked) = c.declarations.get(&id) {
-                d.client_class = checked.client_class;
-            }
-        }
     }
     m.has_engine |= c.uses_roblox_enum;
     m.has_spatial |= c.uses_roblox_enum;

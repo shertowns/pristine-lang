@@ -70,6 +70,22 @@ impl Checker {
                 )?;
                 Applied::intern(&mut self.applied, Applied::Option(inst))
             }
+            FindChildPath => {
+                let [parent, path] = args else {
+                    return Err(error("E0205", span, "findChildPath requires parent and path"));
+                };
+                self.check_any_instance(parent, locals)?;
+                let str_arr = Applied::intern(&mut self.applied, Applied::Array(Type::String));
+                matches_type(self.expr(path, locals, Some(str_arr))?, str_arr, path.span)?;
+                let row = bindings::lookup("Instance", "FindFirstChild", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Option(inst))
+            }
             Narrow(target) => {
                 let [handle] = args else {
                     return Err(error("E0205", span, "handle cast requires one instance handle"));

@@ -205,15 +205,24 @@ impl ModelInstance {
     }
 
     pub(crate) fn valid(&self, class: HandleClass) -> bool {
+        if self.0.disposed.load(Ordering::Relaxed) || self.0.owned.load(Ordering::Relaxed) {
+            return false;
+        }
         if class == HandleClass::Model {
             return self.0.class == "Model";
         }
         if class == HandleClass::Player {
             return self.0.class == "Player" && self.0.user_id.is_some();
         }
-        !self.0.disposed.load(Ordering::Relaxed)
-            && !self.0.owned.load(Ordering::Relaxed)
-            && engine::ORDINARY_CLASSES.contains(&self.0.class.as_str())
+        if class == HandleClass::CameraSubject {
+            return self.0.class == "Humanoid"
+                || bindings::properties::is_a(&self.0.class, "BasePart");
+        }
+        if class.is_client_only() {
+            return self.0.class == class.name()
+                || bindings::properties::is_a(&self.0.class, class.name());
+        }
+        engine::ORDINARY_CLASSES.contains(&self.0.class.as_str())
             && (class == HandleClass::Instance
                 || self.0.class == class.name()
                 || bindings::properties::is_a(&self.0.class, class.name()))
@@ -322,6 +331,13 @@ impl Module {
                     .collect(),
             ));
         }
+        if op.is_client() {
+            return Err(error(
+                "E0301",
+                span,
+                format!("Engine.{} requires the Luau client runtime", op.name()),
+            ));
+        }
         if op == FindChild {
             let [Value::Engine(parent), Value::String(name)] = args else {
                 return Err(error("E0301", span, "findChild requires parent and name"));
@@ -337,6 +353,26 @@ impl Module {
                 .cloned()
                 .map(Value::Engine);
             return Ok(self.option_value(ty, found));
+        }
+        if op == FindChildPath {
+            let [Value::Engine(parent), Value::Array(segments)] = args else {
+                return Err(error("E0301", span, "findChildPath requires parent and path"));
+            };
+            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
+                return Err(error("E0301", span, "invalid or protected engine receiver"));
+            }
+            let mut cur = Some(parent.clone());
+            for seg in segments {
+                let Value::String(name) = seg else { unreachable!() };
+                let Some(node) = cur.take() else { break };
+                let children = node.0.children.read().unwrap();
+                cur = children
+                    .iter()
+                    .find(|child| *child.0.name.read().unwrap() == *name)
+                    .filter(|child| child.valid(HandleClass::Instance) || child.valid(HandleClass::Model))
+                    .cloned();
+            }
+            return Ok(self.option_value(ty, cur.map(Value::Engine)));
         }
         if let Narrow(target) = op {
             let [Value::Engine(handle)] = args else {
@@ -633,6 +669,12 @@ impl Module {
                 .or_default()
                 .transferred += 1;
             return Ok(Value::Engine(receiver.clone()));
+        }
+        if op == AsInstance {
+            if !(receiver.valid(HandleClass::Instance) || receiver.valid(HandleClass::Model)) {
+                return Err(error("E0301", span, "invalid or protected engine receiver"));
+            }
+            return Ok(args[0].clone());
         }
         if !receiver.valid(HandleClass::Instance) {
             return Err(error("E0301", span, "invalid or protected engine receiver"));

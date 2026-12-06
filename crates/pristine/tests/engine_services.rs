@@ -5,7 +5,6 @@ use pristine::placement::{link_realms, LinkOutput};
 use pristine::project::compile_input;
 use pristine::{compile, EmitTarget, ModelInstance, Value};
 use std::fs;
-use std::path::Path;
 
 #[test]
 fn create_destroy_attributes_tags_and_tweens_work_in_reference_and_strict_luau() {
@@ -80,10 +79,6 @@ fn server_services_and_expanded_client_handles_link_cleanly_without_getfenv() {
     let root = dir.path();
     let server = root.join("server");
     let client = root.join("client");
-    let std_client = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../std/client")
-        .canonicalize()
-        .unwrap();
 
     fs::create_dir_all(server.join("src")).unwrap();
     fs::create_dir_all(client.join("src")).unwrap();
@@ -139,32 +134,18 @@ pub fn init(app: AppScope) uses reads, writes, yields, io(http), io(messaging), 
 
     fs::write(
         client.join("pristine.toml"),
-        format!(
-            r#"[crate]
+        r#"[crate]
 name = "cli"
 version = "0.1.0"
 realm = "client"
 capabilities = ["reads", "writes"]
-
-[dependencies]
-client = {{ path = {:?} }}
 "#,
-            std_client
-        ),
     )
     .unwrap();
 
     fs::write(
         client.join("src/lib.pr"),
         r#"
-use client::TextBox;
-use client::ImageLabel;
-use client::Highlight;
-use client::ProximityPrompt;
-use client::Sound;
-use client::onTextChanged;
-use client::onFocusLost;
-
 fn handle_text(txt: string) uses reads, writes in no_yield {
     let _ = byte_len(txt)
 }
@@ -188,9 +169,9 @@ pub fn wire_client(
     prompt.setActionText("Open")
     snd.setVolume(0.8)
     let s = Scope.new()
-    let c1 = onTextChanged(box, handle_text)
+    let c1 = Engine.onTextChanged(box, handle_text)
     s.own(c1)
-    let c2 = onFocusLost(box, handle_submit)
+    let c2 = Engine.onFocusLost(box, handle_submit)
     s.own(c2)
     dispose(s)
     (prompt.ActionText, snd.Looped)
@@ -213,7 +194,6 @@ pub fn wire_client(
     },
     "ReplicatedFirst": {
       "$className": "ReplicatedFirst",
-      "ClientLib": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module client/client" } },
       "Cli": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module client/cli" } },
       "Boot": { "$className": "LocalScript", "$properties": { "Source": "-- pristine:bootstrap client" } }
     }
@@ -243,7 +223,7 @@ pub fn wire_client(
             luau_analyze::check_roblox(&format!("linked_{checked}"), src);
         }
     }
-    assert!(checked >= 3, "expected linked strict scripts, found {checked}");
+    assert!(checked >= 2, "expected linked strict scripts, found {checked}");
 
     // Verify client crate cannot call server-only services.
     let bad_client = root.join("bad_client");

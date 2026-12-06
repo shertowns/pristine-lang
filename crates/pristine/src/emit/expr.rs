@@ -205,6 +205,26 @@ impl Emitter<'_> {
                 format!("map_sizes[{}]", self.expr(base))
             }
             ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
+                if op.text == "rim" {
+                    let border = spatial::SpatialValue::Enum(
+                        spatial::Kind::ApplyStrokeMode,
+                        spatial::Kind::ApplyStrokeMode.enum_code("Border").unwrap(),
+                    )
+                    .luau_literal();
+                    let inner = spatial::SpatialValue::Enum(
+                        spatial::Kind::BorderStrokePosition,
+                        spatial::Kind::BorderStrokePosition.enum_code("Inner").unwrap(),
+                    )
+                    .luau_literal();
+                    return format!(
+                        "ui_runtime.stroke_name(ui_runtime.stroke({}, {}, {}, {}, {border}, {inner}), {})",
+                        self.expr(base),
+                        self.expr(&args[1]),
+                        self.expr(&args[2]),
+                        self.expr(&args[3]),
+                        self.expr(&args[0]),
+                    );
+                }
                 let mut values = vec![self.expr(base)];
                 for arg in args {
                     values.push(if matches!(arg.kind, ExprKind::EventHandler(..)) {
@@ -381,7 +401,7 @@ impl Emitter<'_> {
             }
             ExprKind::Construct(..) => unreachable!(),
             ExprKind::Field(base, n) => format!("({}).f_{}", self.expr(base), n.text),
-            ExprKind::RobloxPropertyRead(base, target, prop) => {
+            ExprKind::RobloxPropertyRead(base, class, prop) => {
                 self.property_runtime = true;
                 let spec = bindings::properties::get(*prop);
                 let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
@@ -390,23 +410,14 @@ impl Emitter<'_> {
                 } else {
                     "nil"
                 };
-                let raw = match target {
-                    PropertyTarget::Client(id, scope) => format!(
-                        "client_api.checkedRaw({}, {id}, {:?}, nominal_types)",
-                        self.expr(base),
-                        scope
-                    ),
-                    PropertyTarget::Engine(class) => {
-                        format!("engine.propRaw({}, {:?})", self.expr(base), class.name())
-                    }
-                };
+                let raw = format!("engine.propRaw({}, {:?})", self.expr(base), class.name());
                 format!(
                     "readRobloxProp({raw}, {:?}, {:?}, {is_enum}, {spatial})",
                     spec.name,
                     spec.ty.runtime_tag()
                 )
             }
-            ExprKind::RobloxPropertyWrite(base, target, prop, value) => {
+            ExprKind::RobloxPropertyWrite(base, class, prop, value) => {
                 self.property_runtime = true;
                 let spec = bindings::properties::get(*prop);
                 let is_enum = if spec.ty.is_enum() { "true" } else { "false" };
@@ -415,16 +426,7 @@ impl Emitter<'_> {
                 } else {
                     "nil"
                 };
-                let raw = match target {
-                    PropertyTarget::Client(id, scope) => format!(
-                        "client_api.checkedRaw({}, {id}, {:?}, nominal_types)",
-                        self.expr(base),
-                        scope
-                    ),
-                    PropertyTarget::Engine(class) => {
-                        format!("engine.propRaw({}, {:?})", self.expr(base), class.name())
-                    }
-                };
+                let raw = format!("engine.propRaw({}, {:?})", self.expr(base), class.name());
                 format!(
                     "writeRobloxProp({raw}, {:?}, {:?}, {is_enum}, {}, {spatial})",
                     spec.name,
@@ -637,13 +639,26 @@ impl Emitter<'_> {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(n) => format!("v_{}", n.text),
             ExprKind::Realm(op) => self.realm_expr(op, e.ty.unwrap()),
-            ExprKind::EventHandler(param, body) => {
+            ExprKind::EventHandler(params, body) => {
                 let mut emitted = self.block(body, "    ");
                 if body.value.is_none() { emitted.push_str("    return true\n"); }
-                match param {
-                    Some(param) => format!("function(v_{}: {})\n{emitted}end", param.text, e.ty.unwrap().annotation(self.applied)),
-                    None => format!("function()\n{emitted}end"),
-                }
+                let param_types = Callable::of(e.ty.unwrap(), self.applied)
+                    .map(|c| c.params)
+                    .unwrap_or_default();
+                let sig = params
+                    .iter()
+                    .zip(param_types)
+                    .map(|(p, ty)| {
+                        let name = if p.text == "_" {
+                            "_".to_owned()
+                        } else {
+                            format!("v_{}", p.text)
+                        };
+                        format!("{name}: {}", ty.annotation(self.applied))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("function({sig})\n{emitted}end")
             }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
@@ -653,12 +668,22 @@ impl Emitter<'_> {
                     values.push(format!("-{}", applied_id(e)));
                     values.push("seal".into());
                 }
-                let path = if matches!(op, engine::Operation::Spatial(_)) { "engine.spatial" } else { "engine" };
+                let path = if matches!(op, engine::Operation::Spatial(_)) {
+                    "engine.spatial"
+                } else if op.is_client() {
+                    "engine.client"
+                } else {
+                    "engine"
+                };
                 format!("{path}.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
             ExprKind::Engine(engine::Operation::Narrow(class), args) => {
                 format!("engine.narrow({}, {:?})", self.expr(&args[0]), class.name())
+            }
+            ExprKind::Engine(op, args) if op.is_client() => {
+                let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
+                format!("engine.client.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Engine(op, args) => {
                 let mut values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();

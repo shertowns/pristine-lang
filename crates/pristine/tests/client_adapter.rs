@@ -5,62 +5,27 @@ use pristine::{project::compile_input, EmitTarget};
 use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = include_str!("fixtures/client_adapter/consumer.pr");
-const CATALOG: &str = include_str!("../../../std/client/src/lib.pr");
 
-fn project(realm: &str, consumer: &str, catalog: &str) -> tempfile::TempDir {
+fn project(realm: &str, consumer: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join("src")).unwrap();
-    fs::create_dir_all(root.join("client/src")).unwrap();
+    fs::write(root.join("src/lib.pr"), consumer).unwrap();
     fs::write(
-        root.join("client/pristine.toml"),
-        include_str!("../../../std/client/pristine.toml"),
+        root.join("pristine.toml"),
+        format!("[crate]\nname='consumer'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes']\n"),
     )
     .unwrap();
-    fs::write(root.join("client/src/lib.pr"), catalog).unwrap();
-    fs::write(root.join("src/lib.pr"), consumer).unwrap();
-    fs::write(root.join("pristine.toml"), format!("[crate]\nname='consumer'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes']\n[dependencies]\nclient={{path='client'}}\n")).unwrap();
     dir
 }
 
 #[test]
 fn rejects_unreviewed_operations_and_incompatible_consumers() {
-    for (realm, source, catalog, expected) in [
-        ("server", SOURCE.into(), CATALOG.into(), "realm"),
+    for (realm, source, expected) in [
+        ("server", SOURCE.into(), "client crate"),
         (
             "client",
-            SOURCE.into(),
-            CATALOG.replace("workspaceRoot()", "readService()"),
-            "E0240",
-        ),
-        (
-            "client",
-            SOURCE.into(),
-            CATALOG.replace(
-                "workspaceRoot() -> ClientNode uses reads",
-                "workspaceRoot() -> ClientNode uses writes",
-            ),
-            "E0240",
-        ),
-        (
-            "client",
-            SOURCE.into(),
-            CATALOG.replace(
-                "camera: Camera, subject: CameraSubject",
-                "subject: Camera, subject: CameraSubject",
-            ),
-            "E0240",
-        ),
-        (
-            "client",
-            SOURCE.into(),
-            CATALOG.replace("opaque record BasePartHandle", "record BasePartHandle"),
-            "E0240",
-        ),
-        (
-            "client",
-            SOURCE.replace("partSubject(part)", "partSubject(workspaceRoot())"),
-            CATALOG.into(),
+            SOURCE.replace("Engine.partSubject(part)", "Engine.partSubject(Engine.workspace())"),
             "E0201",
         ),
         (
@@ -69,11 +34,10 @@ fn rejects_unreviewed_operations_and_incompatible_consumers() {
                 "lookup(name: string) -> Option<BasePart> uses reads",
                 "lookup(name: string) -> Option<BasePart>",
             ),
-            CATALOG.into(),
             "reads",
         ),
     ] {
-        let dir = project(realm, &source, &catalog);
+        let dir = project(realm, &source);
         let result = Command::new(env!("CARGO_BIN_EXE_pristine"))
             .args(["check", "."])
             .current_dir(dir.path())
@@ -93,7 +57,7 @@ fn strict(name: &str, source: &str) {
 
 #[test]
 fn exercises_standalone_and_linked_client_bindings() {
-    let dir = project("client", SOURCE, CATALOG);
+    let dir = project("client", SOURCE);
     let root = dir.path();
     let module = compile_input(root).unwrap_or_else(|e| match e {
         pristine::project::InputError::Source(d) => panic!("{}", d.message),
@@ -105,7 +69,6 @@ fn exercises_standalone_and_linked_client_bindings() {
     fs::write(root.join("standalone.luau"), standalone).unwrap();
     fs::write(root.join("client.project.json"), r#"{"name":"Client","tree":{"$className":"DataModel","ReplicatedFirst":{
         "Consumer":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module consumer"}},
-        "Client":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module client"}},
         "Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_pristine"))
         .args([
@@ -151,63 +114,63 @@ fn exercises_standalone_and_linked_client_bindings() {
 fn dump_driven_properties_enforce_readonly_types_effects_and_isolation() {
     for (body, expected) in [
         (
-            "use client::ClientNode; pub fn bad(n: ClientNode) uses writes { n.setClassName(\"X\") }",
+            "pub fn bad(n: Instance) uses writes { n.setClassName(\"X\") }",
             "read-only",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) uses writes { h.setFloorMaterial(Enum.Material.Neon) }",
+            "pub fn bad(h: Humanoid) uses writes { h.setFloorMaterial(Enum.Material.Neon) }",
             "read-only",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) uses writes { h.setMoveDirection(Engine.vector(0.0, 0.0, 0.0)) }",
+            "pub fn bad(h: Humanoid) uses writes { h.setMoveDirection(Engine.vector(0.0, 0.0, 0.0)) }",
             "read-only",
         ),
         (
-            "use client::Camera; pub fn bad(c: Camera) uses writes { c.setViewportSize(Engine.vector2(1.0, 1.0)) }",
+            "pub fn bad(c: Camera) uses writes { c.setViewportSize(Engine.vector2(1.0, 1.0)) }",
             "read-only",
         ),
         (
-            "use client::TextLabel; pub fn bad(l: TextLabel) uses writes { l.setTextBounds(Engine.vector2(1.0, 1.0)) }",
+            "pub fn bad(l: TextLabel) uses writes { l.setTextBounds(Engine.vector2(1.0, 1.0)) }",
             "read-only",
         ),
         (
-            "use client::ClientNode; pub fn bad(n: ClientNode) -> bool uses reads { n.Sandboxed }",
+            "pub fn bad(n: Instance) -> bool uses reads { n.Sandboxed }",
             "unknown Roblox property",
         ),
         (
-            "use client::GuiObject; pub fn bad(g: GuiObject) -> string uses reads { g.Text }",
+            "pub fn bad(g: GuiObject) -> string uses reads { g.Text }",
             "unknown Roblox property",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) -> number uses reads { h.NotARealProp }",
+            "pub fn bad(h: Humanoid) -> number uses reads { h.NotARealProp }",
             "unknown Roblox property",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) uses writes { h.setHealth(\"100\") }",
+            "pub fn bad(h: Humanoid) uses writes { h.setHealth(\"100\") }",
             "E0201",
         ),
         (
-            "use client::BasePart; pub fn bad(p: BasePart) uses writes { p.setMaterial(Enum.TextXAlignment.Left) }",
+            "pub fn bad(p: BasePart) uses writes { p.setMaterial(Enum.TextXAlignment.Left) }",
             "E0201",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) -> number { h.Health }",
+            "pub fn bad(h: Humanoid) -> number { h.Health }",
             "reads",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) uses reads { h.setHealth(50.0) }",
+            "pub fn bad(h: Humanoid) uses reads { h.setHealth(50.0) }",
             "writes",
         ),
         (
-            "use client::Humanoid; pub fn bad(h: Humanoid) uses writes { var m = h\n m.Health = 50.0 }",
+            "pub fn bad(h: Humanoid) uses writes { var m = h\n m.Health = 50.0 }",
             "setHealth",
         ),
         (
-            "opaque record HumanoidHandle {} pub fn bad(h: HumanoidHandle) -> number uses reads { h.Health }",
+            "record FakeHandle {} pub fn bad(h: FakeHandle) -> number uses reads { h.Health }",
             "unknown field",
         ),
     ] {
-        let dir = project("client", body, CATALOG);
+        let dir = project("client", body);
         let result = Command::new(env!("CARGO_BIN_EXE_pristine"))
             .args(["check", "."])
             .current_dir(dir.path())
@@ -224,11 +187,6 @@ fn dump_driven_properties_enforce_readonly_types_effects_and_isolation() {
 #[test]
 fn exercises_real_roblox_instances_for_dump_driven_properties() {
     let consumer = r#"
-use client::BasePart;
-use client::Camera;
-use client::Humanoid;
-use client::TextLabel;
-
 pub fn roundtrip_part(p: BasePart) -> bool uses reads, writes {
     let cf = Engine.pose(Engine.vector(1.0, 2.0, 3.0), 0.0, 0.0, 0.0)
     p.setAnchored(true)
@@ -283,7 +241,7 @@ pub fn roundtrip_label(l: TextLabel) -> bool uses reads, writes {
         && l.ZIndex == 4
 }
 "#;
-    let dir = project("client", consumer, CATALOG);
+    let dir = project("client", consumer);
     let root = dir.path();
     let module = compile_input(root).unwrap_or_else(|e| match e {
         pristine::project::InputError::Source(d) => panic!("{}", d.message),
@@ -335,18 +293,20 @@ world.CurrentCamera = camera
 local api = luau.load(luau.compile(fs.readFile("standalone.luau"), {optimizationLevel = 2}), {
     environment = env, injectGlobals = true, debugName = "real_props",
 })()
-local wrap = api["$clientHandle"]
-assert(api.roundtrip_part(assert(wrap("BasePart", part))))
-assert(api.roundtrip_humanoid(assert(wrap("Humanoid", humanoid))))
-assert(api.roundtrip_camera(assert(wrap("Camera", camera))))
-assert(api.roundtrip_label(assert(wrap("TextLabel", label))))
+local wrap = api["$engineHandle"]
+local ph = assert(wrap(part))
+assert(api.roundtrip_part(ph))
+assert(api.roundtrip_humanoid(assert(wrap(humanoid))))
+assert(api.roundtrip_camera(assert(wrap(camera))))
+assert(api.roundtrip_label(assert(wrap(label))))
 assert(part.Anchored == true and part.Material == rbx.Enum.Material.Metal)
 assert(humanoid.Health == 125 and humanoid.WalkSpeed == 22)
 assert(camera.FieldOfView == 88)
 assert(label.Text == "Score: 99" and label.TextXAlignment == rbx.Enum.TextXAlignment.Right)
 -- Detaching an instance blocks subsequent property reads and writes.
 part.Parent = nil
-assert(not pcall(api.roundtrip_part, wrap("BasePart", part)))
+assert(not wrap(part))
+assert(not pcall(api.roundtrip_part, ph))
 "#,
     )
     .unwrap();

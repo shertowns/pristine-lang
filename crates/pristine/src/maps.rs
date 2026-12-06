@@ -26,7 +26,7 @@ impl KeyPaths {
             if seen.contains(&ty) {
                 return None;
             }
-            if matches!(ty,Type::Nominal(id) if declarations.get(&id).is_some_and(|d|d.resource || d.opaque)) {return None;}
+            if matches!(ty, Type::Nominal(id) if declarations.get(&id).is_some_and(|d| d.resource)) { return None; }
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
                 Type::Engine(HandleClass::Player) | Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bytes | Type::Bool => {

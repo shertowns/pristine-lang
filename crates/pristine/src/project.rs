@@ -356,13 +356,6 @@ impl Build<'_> {
             Some(&source),
         )
         .map_err(located)?;
-        if module.functions.iter().any(|f| f.native_client) {
-            if package.realm != packages::Realm::Client {
-                return Err(InputError::Load("native client bindings require a client package".into()));
-            }
-            self.output.has_client_catalog = true;
-            module.has_scopes = true;
-        }
         let mut imports = HashMap::new();
         let mut constants = HashMap::new();
         let mut import_origins: HashMap<String, (String, usize)> = HashMap::new();
@@ -469,6 +462,7 @@ impl Build<'_> {
         self.output.has_asset_types |= module.has_asset_types;
         self.output.has_spatial |= module.has_spatial;
         self.output.has_engine |= module.has_engine;
+        self.output.has_client_engine |= module.has_client_engine;
         self.output.remote_uses.append(&mut module.remote_uses);
         self.output.has_scopes |= module.has_scopes;
         self.output.has_scheduler |= module.has_scheduler;

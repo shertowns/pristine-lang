@@ -69,7 +69,6 @@ impl Parser<'_> {
         self.expect(";")?;
         Ok(Function {
             references: Vec::new(),
-            native_client: false,
             deinit: false,
             acquires: false,
             explicit_authority: true,

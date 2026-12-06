@@ -19,15 +19,36 @@ fn success(out: Output) {
 }
 
 #[test]
-fn optional_package_records_typed_events_offline() {
+fn server_analytics_records_typed_events_offline() {
     use pristine::{ModelInstance, Value};
-    let root = repo().join("std/analytics");
-    // Run from a temporary package so lockfile generation never touches std.
     let tmp = tempfile::tempdir().unwrap();
     fs::create_dir(tmp.path().join("src")).unwrap();
-    for path in ["pristine.toml", "src/lib.pr"] {
-        fs::copy(root.join(path), tmp.path().join(path)).unwrap();
-    }
+    fs::write(
+        tmp.path().join("pristine.toml"),
+        "[crate]\nname = \"analytics_test\"\nversion = \"0.1.0\"\nrealm = \"server\"\ncapabilities = [\"analytics\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("src/lib.pr"),
+        r#"
+pub fn emit(player: Player, name: string, value: number) uses io(analytics) in no_yield {
+    Engine.logCustomEvent(player, name, value)
+}
+pub fn emit_unit(player: Player, name: string) uses io(analytics) in no_yield {
+    Engine.logCustomEvent(player, name, 1.0)
+}
+pub fn emit_count(player: Player, name: string, count: int) uses io(analytics) in no_yield {
+    Engine.logCustomEvent(player, name, count / 1)
+}
+pub fn emit_flag(player: Player, name: string, flag: bool) uses io(analytics) in no_yield {
+    Engine.logCustomEvent(player, name, if flag { 1.0 } else { 0.0 })
+}
+pub fn emit_if(condition: bool, player: Player, name: string, value: number) uses io(analytics) in no_yield {
+    if condition { Engine.logCustomEvent(player, name, value) } else { () }
+}
+"#,
+    )
+    .unwrap();
     let module = pristine::project::compile_input(tmp.path()).ok().unwrap();
     let player = Value::Engine(ModelInstance::player("Ada", 17));
     module

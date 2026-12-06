@@ -298,10 +298,14 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         fromVector3 = importNative("Vector3", fromVector),
         fromCFrame = importNative("CFrame", fromFrame),
         vector2 = function(x: number, y: number) return seal("Vector2", {x,y}) end,
+        center = function() return seal("Vector2", {0.5,0.5}) end,
         udim = function(s: number, o: number) return seal("UDim", {s,o}) end,
+        radius = function(o: number) return seal("UDim", {0,o}) end,
         udim2 = function(xs: number, xo: number, ys: number, yo: number)
             return seal("UDim2", {xs,xo,ys,yo})
         end,
+        px = function(w: number, h: number) return seal("UDim2", {0,w,0,h}) end,
+        fill = function() return seal("UDim2", {1,0,1,0}) end,
         toVector2 = exportNative("Vector2", function(v: Components)
             return geometryTypes().Vector2.new(v[1], v[2])
         end),

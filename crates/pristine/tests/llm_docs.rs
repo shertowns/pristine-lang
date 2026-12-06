@@ -11,7 +11,6 @@ const LLMS_TXT: &str = include_str!("../../../llms.txt");
 
 #[test]
 fn canonical_examples_in_llm_reference_compile_run_and_pass_strict_luau() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (_, examples) = DOC
         .split_once("## 11. Verified Canonical Examples")
         .expect("missing Verified Canonical Examples section");
@@ -23,15 +22,13 @@ fn canonical_examples_in_llm_reference_compile_run_and_pass_strict_luau() {
             .expect("unterminated pristine code fence");
         rest = tail;
         count += 1;
-        let module = if code.contains("use ui::") || code.contains("use client::") {
+        let module = if code.contains("UiCore") || code.contains("UiView") {
             let dir = tempfile::tempdir().unwrap();
             fs::create_dir_all(dir.path().join("src")).unwrap();
             fs::write(
                 dir.path().join("pristine.toml"),
                 format!(
-                    "[crate]\nname = \"doc_ex_{count}\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n[dependencies]\nui = {{ path = {:?} }}\nclient = {{ path = {:?} }}\n",
-                    root.join("std/ui").canonicalize().unwrap().display().to_string(),
-                    root.join("std/client").canonicalize().unwrap().display().to_string(),
+                    "[crate]\nname = \"doc_ex_{count}\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n",
                 ),
             )
             .unwrap();
@@ -89,7 +86,7 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
 
     // Every pub fn and pub type in std/* must be documented in docs/llm-reference.md.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for pkg in ["ui", "client", "random", "replication", "analytics"] {
+    for pkg in ["random", "replication"] {
         let path = root.join(format!("std/{pkg}/src/lib.pr"));
         let source = fs::read_to_string(&path).unwrap();
         for line in source.lines() {

@@ -121,7 +121,7 @@ impl Checker {
                             | Type::U32
                             | Type::Bool
                             | Type::Engine(engine::HandleClass::Player)
-                    ) || matches!(key_ty, Type::Nominal(id) if self.declarations.get(&id).is_some_and(|d| !d.resource && !d.opaque && matches!(&d.shape, Shape::Enum(vs) if vs.iter().all(|v| v.1.is_empty()))));
+                    ) || matches!(key_ty, Type::Nominal(id) if self.declarations.get(&id).is_some_and(|d| !d.resource && matches!(&d.shape, Shape::Enum(vs) if vs.iter().all(|v| v.1.is_empty()))));
                     if !flat_key {
                         return Err(error(
                             "E0201",

@@ -6,6 +6,8 @@ mod spatial;
 mod players;
 #[path = "engine/world.rs"]
 mod world;
+#[path = "engine/client.rs"]
+mod client;
 
 // Until the language supports general affine locals, an owned clone may only
 // enter an exhaustive match whose successful arm immediately consumes it.
@@ -59,6 +61,9 @@ impl Checker {
             return self.player_operation(op, review, args, locals, span);
         }
         if let Some(ty) = self.world_or_service(op, args, locals, span)? {
+            return Ok(ty);
+        }
+        if let Some(ty) = self.client_op(op, args, locals, span)? {
             return Ok(ty);
         }
         self.acquires |= op == Clone;
@@ -116,6 +121,9 @@ impl Checker {
         if class == HandleClass::OwnedInstance {
             return Err(error("E0231", span, "consume the clone owner"));
         }
+        if class == HandleClass::CameraSubject {
+            return Err(error("E0231", span, "expected a reviewed CameraSubject operation"));
+        }
         if class == HandleClass::Model {
             return Err(error(
                 "E0231",
@@ -125,6 +133,10 @@ impl Checker {
         }
         if class == HandleClass::Player {
             return Err(error("E0231", span, "expected a reviewed Player operation"));
+        }
+        if op == AsInstance {
+            self.arguments(rest, &[], locals, span)?;
+            return Ok(Type::Engine(HandleClass::Instance));
         }
         if op == Under {
             let (ancestor, tail) = rest
@@ -151,10 +163,6 @@ impl Checker {
                 span,
             )?;
             return Ok(Type::Bool);
-        }
-        if op == AsInstance {
-            self.arguments(rest, &[], locals, span)?;
-            return Ok(Type::Engine(HandleClass::Instance));
         }
         let (member, access) = match op {
             WaitForChild => ("WaitForChild", "call"),

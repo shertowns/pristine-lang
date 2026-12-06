@@ -7,7 +7,7 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spatial: bool) {
+pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spatial: bool, client: bool) {
     if analytics {
         code.push_str(if linked {
             "local function deliver(p:any, name:string, value:number) state.analyticsService():LogCustomEvent(p, name, value, nil) end\n"
@@ -15,12 +15,17 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spat
             "local analyticsEvents: {any} = {}\nlocal function deliver(p:any, name:string, value:number) table.insert(analyticsEvents, table.freeze({user=p.UserId,name=name,value=value})) end\n"
         });
     }
-    let spatial_init = if spatial {
-        "local spatialApi: any = spatialBindings(spatialService, adapterRaw, wrap, valid)\n"
+    let mut init = String::new();
+    if client {
+        init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, wrap, isClass)\n");
+    }
+    if spatial {
+        init.push_str("local spatialApi: any = spatialBindings(spatialService, adapterRaw, wrap, valid)\n");
     } else {
-        "local spatialApi: any = nil\n"
-    };
+        init.push_str("local spatialApi: any = nil\n");
+    }
     let mut methods = String::new();
+    if client { methods.push_str("    client = clientApi,\n"); }
     if spatial { methods.push_str("    spatial = spatialApi,\n"); }
     if analytics {
         methods.push_str(include_str!("analytics.luau"));
@@ -30,7 +35,7 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spat
     }
     code.push_str(
         &include_str!("engine.luau")
-            .replace("-- @spatial-init\n", spatial_init)
+            .replace("-- @spatial-init\n", &init)
             .replace("    -- @analytics-methods", &methods),
     );
 }

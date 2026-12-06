@@ -9,8 +9,15 @@ local function ordinary(raw: any): boolean
     return typeof(raw) == nativeType and grants[raw.ClassName] ~= nil
 end
 
+local clientApi: any = nil
+
 local function wrap(raw: any): EngineHandle?
-    if not ordinary(raw) and not (typeof(raw) == nativeType and (raw.ClassName == "Player" or raw.ClassName == "Model")) then return nil end
+    if typeof(raw) ~= nativeType then return nil end
+    local ok = if clientApi ~= nil then
+        (raw.ClassName == "Player" or clientApi.canWrap(raw))
+    else
+        (ordinary(raw) or raw.ClassName == "Player" or raw.ClassName == "Model")
+    if not ok then return nil end
     local handle = handleByRaw[raw]
     if not handle then
         handle = newproxy(false)
@@ -29,8 +36,13 @@ end
 
 local function valid(handle: any, class: string): boolean
     local raw = rawByHandle[handle]
-    if class == "Player" or class == "Model" then return typeof(raw) == nativeType and raw.ClassName == class end
-    return ordinary(raw) and not owners[handle] and (class == "Instance" or isClass(raw, class))
+    if raw == nil or owners[handle] then return false end
+    if class == "Player" then return typeof(raw) == nativeType and raw.ClassName == "Player" end
+    if clientApi ~= nil then
+        return clientApi.validFor(raw, class)
+    end
+    if class == "Model" then return typeof(raw) == nativeType and raw.ClassName == "Model" end
+    return ordinary(raw) and (class == "Instance" or isClass(raw, class))
 end
 
 local function access(handle: any, class: string, grant: string): any
@@ -75,6 +87,10 @@ end
 -- @spatial-init
 local function anyInstanceRaw(h: EngineHandle): any
     local raw = rawByHandle[h]
+    if clientApi ~= nil then
+        assert(raw ~= nil and not owners[h] and clientApi.canWrap(raw), "invalid or protected engine receiver")
+        return raw
+    end
     assert(typeof(raw) == nativeType and not owners[h] and (ordinary(raw) or raw.ClassName == "Model"), "invalid or protected engine receiver")
     return raw
 end
@@ -107,8 +123,25 @@ return table.freeze({
     -- @analytics-methods
     findChild = function(h: EngineHandle, name: string): EngineHandle?
         local raw = anyInstanceRaw(h)
-        local child = if type(raw.FindFirstChild) == "function" then raw:FindFirstChild(text(name)) else nil
+        local want = text(name)
+        local child = if clientApi ~= nil then clientApi.child(raw, want)
+            elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
+            else nil
         return if child ~= nil then wrap(child) else nil
+    end,
+    findChildPath = function(h: EngineHandle, path: {string}): EngineHandle?
+        anyInstanceRaw(h)
+        local cur: EngineHandle? = h
+        for _, segment in ipairs(path) do
+            if cur == nil then return nil end
+            local raw = anyInstanceRaw(cur)
+            local want = text(segment)
+            local child = if clientApi ~= nil then clientApi.child(raw, want)
+                elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
+                else nil
+            cur = if child ~= nil then wrap(child) else nil
+        end
+        return cur
     end,
     narrow = function(h: EngineHandle, class: string): EngineHandle?
         return if valid(h, class) then h else nil
@@ -307,7 +340,7 @@ return table.freeze({
         event:FireClient(adapterRaw(player, "Player"), frame)
     end,
     asInstance = function(h)
-        access(h, "Instance", "readClassName")
+        anyInstanceRaw(h)
         return h
     end,
     waitForChild = function(h, name, timeout)

@@ -11,7 +11,7 @@ struct Leaf {
 fn leaves(module: &Module, name: &Name, ty: Type, inout: bool) -> Check<Vec<Leaf>> {
     if let Type::Nominal(id) = ty {
         let decl = &module.declarations[id];
-        if !inout || decl.resource || decl.opaque {
+        if !inout || decl.resource {
             return Err(unknown("expected a plain inout record"));
         }
         let Shape::Record(fields) = &decl.shape else {
@@ -52,7 +52,6 @@ pub(super) fn boundary(f: &Function) -> bool {
     !f.ensures.is_empty()
         && f.inout.contains(&true)
         && !f.generic
-        && !f.native_client
         && f.effects.invocation.is_empty()
         && matches!(f.result, Type::Int | Type::Bool | Type::Unit)
 }
@@ -154,7 +153,7 @@ fn expression(
 }
 
 pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
-    if f.generic || f.native_client || !f.effects.invocation.is_empty() {
+    if f.generic || !f.effects.invocation.is_empty() {
         return Err(unknown("unsupported inout function"));
     }
     if f.params.len() > 64 || f.requires.len() + f.ensures.len() > 64 {

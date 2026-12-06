@@ -1,48 +1,55 @@
-use client::BasePart;
-use client::Camera;
-use client::CameraSubject;
-use client::ClientNode;
-use client::GuiButton;
-use client::GuiObject;
-use client::Humanoid;
-use client::TextButton;
-use client::TextLabel;
-use client::localGui;
-use client::asGui;
-use client::workspaceRoot;
-use client::child;
-use client::findGui;
-use client::findButton;
-use client::findTextLabel;
-use client::findTextButton;
-use client::findPart;
-use client::asPart;
-use client::partSubject;
-use client::followCameraSubject;
-use client::currentCamera;
-use client::cameraSubject;
-use client::onActivated;
-use client::onMouseEnter;
-use client::onMouseLeave;
-use client::onMouseButton1Down;
-use client::onMouseButton1Up;
-use client::onChildrenChanged;
-use client::onCameraChanged;
-use client::onInputBegan;
-use client::onInputEnded;
-
 pub fn lookup(name: string) -> Option<BasePart> uses reads {
-    match child(workspaceRoot(), name) { Some(node) => asPart(node), None => None }
+    match Engine.findChild(Engine.workspace(), name) {
+        Some(node) => Engine.asBasePart(node),
+        None => None,
+    }
 }
-pub fn lookupPath(path: Array<string>) -> Option<BasePart> uses reads { findPart(path) }
-pub fn lookupGui(path: Array<string>) -> Option<GuiObject> uses reads { findGui(path) }
-pub fn lookupButton(path: Array<string>) -> Option<GuiButton> uses reads { findButton(path) }
-pub fn lookupLabel(path: Array<string>) -> Option<TextLabel> uses reads { findTextLabel(path) }
-pub fn lookupTextButton(path: Array<string>) -> Option<TextButton> uses reads { findTextButton(path) }
+pub fn lookupPath(path: Array<string>) -> Option<BasePart> uses reads {
+    match Engine.findChildPath(Engine.workspace(), path) {
+        Some(node) => Engine.asBasePart(node),
+        None => None,
+    }
+}
+pub fn lookupGui(path: Array<string>) -> Option<GuiObject> uses reads {
+    match Engine.localGui() {
+        Some(root) => match Engine.findChildPath(root, path) {
+            Some(node) => Engine.asGuiObject(node),
+            None => None,
+        },
+        None => None,
+    }
+}
+pub fn lookupButton(path: Array<string>) -> Option<GuiButton> uses reads {
+    match Engine.localGui() {
+        Some(root) => match Engine.findChildPath(root, path) {
+            Some(node) => Engine.asGuiButton(node),
+            None => None,
+        },
+        None => None,
+    }
+}
+pub fn lookupLabel(path: Array<string>) -> Option<TextLabel> uses reads {
+    match Engine.localGui() {
+        Some(root) => match Engine.findChildPath(root, path) {
+            Some(node) => Engine.asTextLabel(node),
+            None => None,
+        },
+        None => None,
+    }
+}
+pub fn lookupTextButton(path: Array<string>) -> Option<TextButton> uses reads {
+    match Engine.localGui() {
+        Some(root) => match Engine.findChildPath(root, path) {
+            Some(node) => Engine.asTextButton(node),
+            None => None,
+        },
+        None => None,
+    }
+}
 
-// Dump-driven Roblox property reads and writes on sealed client handles.
-pub fn labelOf(node: ClientNode) -> string uses reads { node.Name }
-pub fn classOf(node: ClientNode) -> string uses reads { node.ClassName }
+// Dump-driven Roblox property reads and writes on unified Engine handles.
+pub fn labelOf(node: Instance) -> string uses reads { node.Name }
+pub fn classOf(node: Instance) -> string uses reads { node.ClassName }
 pub fn readText(label: TextLabel) -> string uses reads { label.Text }
 pub fn writeText(label: TextLabel, text: string) uses writes { label.setText(text) }
 pub fn buttonText(btn: TextButton) -> string uses reads { btn.Text }
@@ -66,42 +73,47 @@ pub fn isNeonPart(part: BasePart) -> bool uses reads {
 }
 
 pub fn current() -> Option<CameraSubject> uses reads {
-    match currentCamera() { Some(camera) => cameraSubject(camera), None => None }
+    match Engine.currentCamera() { Some(camera) => Engine.cameraSubject(camera), None => None }
 }
 pub fn follow(part: BasePart) -> Connection uses reads,writes {
-    followCameraSubject(partSubject(part))
+    Engine.followCameraSubject(Engine.partSubject(part))
 }
 fn toggle() uses reads,writes in no_yield {
-    match localGui() {
-        Some(root) => match child(root, "Panel") {
-            Some(frame) => match asGui(frame) {
+    match Engine.localGui() {
+        Some(root) => match Engine.findChild(root, "Panel") {
+            Some(frame) => match Engine.asGuiObject(frame) {
                 Some(gui) => gui.setVisible(!gui.Visible), None => ()
             }, None => ()
         }, None => ()
     }
 }
 pub fn button(button: GuiButton) -> Connection uses reads,writes {
-    onActivated(button, toggle)
+    Engine.onActivated(button, toggle)
 }
 pub fn hoverEnter(gui: GuiObject) -> Connection uses reads,writes {
-    onMouseEnter(gui, toggle)
+    Engine.onMouseEnter(gui, toggle)
 }
 pub fn hoverLeave(gui: GuiObject) -> Connection uses reads,writes {
-    onMouseLeave(gui, toggle)
+    Engine.onMouseLeave(gui, toggle)
 }
 pub fn pressDown(button: GuiButton) -> Connection uses reads,writes {
-    onMouseButton1Down(button, toggle)
+    Engine.onMouseButton1Down(button, toggle)
 }
 pub fn pressUp(button: GuiButton) -> Connection uses reads,writes {
-    onMouseButton1Up(button, toggle)
+    Engine.onMouseButton1Up(button, toggle)
 }
-pub fn children(parent: ClientNode) -> Connection uses reads,writes {
-    onChildrenChanged(parent, toggle)
+pub fn children(parent: Instance) -> Connection uses reads,writes {
+    Engine.onChildrenChanged(parent, toggle)
 }
-pub fn camera() -> Connection uses reads,writes { onCameraChanged(toggle) }
+pub fn camera() -> Connection uses reads,writes { Engine.onCameraChanged(toggle) }
 fn keyDown(kind: string, key: string, processed: bool) uses reads,writes in no_yield {
     if kind == "Keyboard" && key == "F" && !processed { toggle() } else { () }
 }
-pub fn input() -> Connection uses reads,writes { onInputBegan(keyDown) }
-pub fn inputEnd() -> Connection uses reads,writes { onInputEnded(keyDown) }
+pub fn input() -> Connection uses reads,writes { Engine.onInputBegan(keyDown) }
+pub fn inputEnd() -> Connection uses reads,writes { Engine.onInputEnded(keyDown) }
+pub fn inlineInput() -> Connection uses reads,writes {
+    Engine.onInputBegan(|kind, key, processed| {
+        if kind == "Keyboard" && key == "G" && !processed { toggle() } else { () }
+    })
+}
 pub fn stop(c: Connection) uses writes { dispose(c) }

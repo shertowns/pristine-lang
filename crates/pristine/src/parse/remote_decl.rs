@@ -93,9 +93,7 @@ impl Parser<'_> {
                 id,
                 name: request,
                 shape: Shape::Record(fields),
-                opaque: false,
                 wire_fields: true,
-                client_class: None,
                 resource: false,
             },
         ))

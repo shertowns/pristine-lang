@@ -50,7 +50,7 @@ fn input<'a>(
         let Shape::Record(fields) = &decl.shape else {
             return Err(unknown("expected a record input"));
         };
-        if decl.resource || decl.opaque {
+        if decl.resource {
             return Err(unknown("expected a plain record"));
         }
         let mut children = Vec::new();
@@ -268,7 +268,7 @@ fn search(
     posts: &[Predicate],
     widen: bool,
 ) -> Check<Outcome> {
-    if f.native_client || !f.effects.invocation.is_empty() {
+    if !f.effects.invocation.is_empty() {
         return Err(unknown("expected pure aggregate body"));
     }
     let mut enc = Encoding {

@@ -156,6 +156,7 @@ struct Parser<'a> {
     has_asset_types: bool,
     has_spatial: bool,
     has_engine: bool,
+    has_client_engine: bool,
     has_realm: bool,
     has_scopes: bool,
     has_scheduler: bool,
@@ -350,12 +351,10 @@ impl<'a> Parser<'a> {
             self.has_engine = true;
             self.has_spatial = true;
             Ok(Type::Spatial(kind))
-        } else if let Some(class) = HandleClass::named(self.peek().s).filter(|class| {
-            class.is_core()
-                || !(self.types.contains_key(self.peek().s) || self.aliases.contains_key(self.peek().s))
-        }) {
+        } else if let Some(class) = HandleClass::named(self.peek().s) {
             self.at += 1;
             self.has_engine = true;
+            self.has_client_engine |= class.is_client_only();
             Ok(Type::Engine(class))
         } else if self.take("int") {
             Ok(Type::Int)
@@ -405,6 +404,9 @@ impl<'a> Parser<'a> {
                     "Instance", "Folder", "Model", "Player", "AudioPlayer", "BasePart",
                     "Part", "MeshPart", "Humanoid", "Sound", "ProximityPrompt", "Highlight",
                     "Attachment", "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
+                    "Camera", "CameraSubject", "GuiObject", "GuiButton", "Frame", "ScreenGui",
+                    "TextLabel", "TextButton", "ImageLabel", "ImageButton", "TextBox",
+                    "CanvasGroup", "ScrollingFrame",
                     "Vector2", "Vector3", "CFrame", "Color3", "UDim", "UDim2", "Font",
                     "SpatialHit", "Connection", "Scope", "TaskScope", "AppScope",
                     "UiBuilder", "UiView", "UiSurface", "ImageAsset", "SoundAsset", "MeshAsset",
@@ -454,6 +456,7 @@ pub(super) fn module_at(
         has_asset_types: false,
         has_spatial: false,
         has_engine: false,
+        has_client_engine: false,
         has_realm: false,
         has_scopes: false,
         has_scheduler: false,
@@ -587,15 +590,6 @@ pub(super) fn module_at(
                 remotes.push(remote);
                 continue;
             }
-            if p.take("opaque") {
-                let mut decl = p.declaration()?;
-                if !matches!(&decl.shape, Shape::Record(fields) if fields.is_empty()) {
-                    return Err(error("E0240", decl.name.span, "opaque record cannot expose fields"));
-                }
-                decl.opaque = true;
-                declarations.push(decl);
-                continue;
-            }
             if p.take("resource") {
                 if p.peek().s == "record" && p.tokens.get(p.at+1).is_some_and(|n| p.types.contains_key(n.s)) {
                     p.has_scopes = true;
@@ -619,12 +613,6 @@ pub(super) fn module_at(
                 declarations.push(d);
                 continue;
             }
-            let native_client = if p.take("native") {
-                p.expect("client")?;
-                true
-            } else {
-                false
-            };
             p.expect("fn")?;
             let name = p.name()?;
             let (param, bound) = p.function_parameter()?;
@@ -656,17 +644,13 @@ pub(super) fn module_at(
                 ensures.push(p.expr(0)?);
             }
             for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
-            let body = if native_client {
-                p.expect(";")?;
-                Block { statements: vec![], value: None, span: name.span }
-            } else { p.activation_block()? };
+            let body = p.activation_block()?;
             p.scope_names.clear();
             if let Some(param) = &param {
                 p.types.remove(&param.text);
             }
             functions.push(Function {
                 references: Vec::new(),
-                native_client,
                 deinit: false, acquires: false,
                 explicit_authority,
                 bound,
@@ -701,7 +685,7 @@ pub(super) fn module_at(
             remotes, remote_uses: Default::default(), transport_realm: None, remote_targets: Default::default(), remote_outbox: Default::default(),
             proof_inputs: Default::default(),
             proof_assumptions: Default::default(),
-            has_client_catalog: false,
+            has_client_engine: p.has_client_engine,
             player_handlers: Default::default(),
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,

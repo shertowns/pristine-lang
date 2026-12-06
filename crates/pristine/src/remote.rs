@@ -66,7 +66,7 @@ impl Remote {
                         "unsupported remote field type or map key",
                     )),
                 },
-                Type::Nominal(id) if !decls[&id].resource && !decls[&id].opaque => {
+                Type::Nominal(id) if !decls[&id].resource => {
                     if done.contains(&id) {
                         return Ok(());
                     }

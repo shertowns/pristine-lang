@@ -473,17 +473,8 @@ test "sync channels" {
 }
 ```
 
-### Client Crate: `std/ui`, `std/client` & Dump-Driven Properties (`realm = "client"`)
+### Client Crate: `UiCore`, Client `Engine.*` & Dump-Driven Properties (`realm = "client"`)
 ```pristine
-use ui::builder;
-use ui::button;
-use ui::column;
-use ui::px;
-use ui::radius;
-use ui::rgb;
-use client::BasePart;
-use client::Humanoid;
-
 record Hud { open: bool, clicks: int }
 
 pub fn audio_active(inst: Instance) -> bool uses reads {
@@ -501,21 +492,21 @@ pub fn boost_humanoid(h: Humanoid, part: BasePart) -> bool uses reads, writes {
 }
 
 fn render_hud(state: atom<Hud>, s: Hud) -> UiView in no_yield authority(reads, writes) {
-    let bg = if s.open { rgb(30, 36, 48) } else { rgb(20, 22, 28) }
-    column()
+    let bg = if s.open { Engine.rgb(30, 36, 48) } else { Engine.rgb(20, 22, 28) }
+    UiCore.column()
         .name("Panel")
-        .size(px(240, 120))
+        .size(Engine.px(240, 120))
         .background(bg, 0.1)
-        .corner(radius(8))
+        .corner(Engine.radius(8))
         .child(
-            button(concat("Clicks: ", int_text(s.clicks)))
-                .size(px(240, 40))
+            UiCore.button(concat("Clicks: ", int_text(s.clicks)))
+                .size(Engine.px(240, 40))
                 .on_click(|| { state.update(|cur| Hud { ..cur, clicks: cur.clicks + 1 }) })
         )
 }
 
 pub fn mount_panel(state: atom<Hud>) -> Connection uses reads, writes {
-    let surface = builder().surface_named("DemoHud").reset_on_spawn(false)
+    let surface = UiCore.surface_named("DemoHud").reset_on_spawn(false)
     surface.mount_state(state, |s| render_hud(state, s))
 }
 ```

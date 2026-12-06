@@ -432,8 +432,12 @@ macro_rules! operations {
 operations! {
     Font => "font",
     Vector2 => "vector2",
+    Center => "center",
     UDim => "udim",
+    Radius => "radius",
     UDim2 => "udim2",
+    Px => "px",
+    Fill => "fill",
     NumberKeypoint => "numberKeypoint",
     NumberSequence => "numberSequence",
     Rgb => "rgb",
@@ -520,13 +524,22 @@ impl Op {
             (Self::Vector2, [N(x), N(y)]) => {
                 layout(SpatialValue::Vector2([*x, *y]), Kind::Vector2)?
             }
+            (Self::Center, []) => layout(SpatialValue::Vector2([0.5, 0.5]), Kind::Vector2)?,
             (Self::UDim, [N(s), Value::Int(o)]) => {
                 layout(SpatialValue::UDim(*s, offset(*o)?), Kind::UDim)?
+            }
+            (Self::Radius, [Value::Int(o)]) => {
+                layout(SpatialValue::UDim(0.0, offset(*o)?), Kind::UDim)?
             }
             (Self::UDim2, [N(xs), Value::Int(xo), N(ys), Value::Int(yo)]) => {
                 let dims = [(*xs, offset(*xo)?), (*ys, offset(*yo)?)];
                 layout(SpatialValue::UDim2(dims), Kind::UDim2)?
             }
+            (Self::Px, [Value::Int(w), Value::Int(h)]) => {
+                let dims = [(0.0, offset(*w)?), (0.0, offset(*h)?)];
+                layout(SpatialValue::UDim2(dims), Kind::UDim2)?
+            }
+            (Self::Fill, []) => layout(SpatialValue::UDim2([(1.0, 0), (1.0, 0)]), Kind::UDim2)?,
             (Self::NumberKeypoint, [N(t), N(v), N(e)]) => {
                 let point = [*t as f32, *v as f32, *e as f32];
                 if !valid_keypoint(point) {

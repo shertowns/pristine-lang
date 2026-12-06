@@ -7,10 +7,3 @@ name = "native_hud"
 version = "0.1.0"
 
 [packages.".".dependencies]
-ui = "../../std/ui"
-
-[packages."../../std/ui"]
-name = "ui"
-version = "0.1.0"
-
-[packages."../../std/ui".dependencies]

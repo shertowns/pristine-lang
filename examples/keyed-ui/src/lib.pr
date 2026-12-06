@@ -1,5 +1,3 @@
-use ui::builder;
-
 record Score { id: int, name: string, points: string }
 
 signal selected: fn() uses writes in no_yield;
@@ -7,13 +5,11 @@ signal selected: fn() uses writes in no_yield;
 fn select_row() uses writes in no_yield { selected.emit() }
 
 fn score_row(score: Score) -> UiView in no_yield authority(writes) {
-    let ui = builder()
-    ui.row().child(ui.text(score.name)).child(ui.text(score.points)).on_input(select_row)
+    UiCore.row().child(UiCore.text(score.name)).child(UiCore.text(score.points)).on_input(select_row)
 }
 
 fn board(scores: Array<Score>) -> UiView in no_yield authority(writes) {
-    let ui = builder()
-    ui.column().padding(8).child(ui.text("Scores")).keyed_rows(scores, |score| score.id, |score| score_row(score))
+    UiCore.column().padding(8).child(UiCore.text("Scores")).keyed_rows(scores, |score| score.id, |score| score_row(score))
 }
 
 pub fn initial(surface: UiSurface) -> bool uses writes {
@@ -35,7 +31,7 @@ pub fn removed(surface: UiSurface) -> bool uses writes {
     surface.update(board([Score { id: 8, name: "Ada", points: "5" }]))
 }
 
-pub fn surface() -> UiSurface uses writes { builder().surface() }
+pub fn surface() -> UiSurface uses writes { UiCore.surface() }
 
 pub fn mount(s: UiSurface) -> Connection uses writes { s.mount() }
 

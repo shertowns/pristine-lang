@@ -123,12 +123,11 @@ impl<'a> Parser<'a> {
                 self.has_scopes |= op != remote::Op::SendTo;
                 self.expect("(")?;
                 let args = self.list(")", |p| {
-                    if op == remote::Op::OnClient && p.take("|") {
-                        let param = p.name()?;
-                        p.expect("|")?;
-                        let body = p.block()?;
-                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(Some(param), body), ty: None })
-                    } else {p.expr(0)}
+                    if op == remote::Op::OnClient && (p.peek().s == "|" || p.peek().s == "||") {
+                        p.event_handler()
+                    } else {
+                        p.expr(0)
+                    }
                 })?;
                 ExprKind::RemoteEvent(name, request, op, args)
             } else if name.text == "UiCore" {
@@ -146,15 +145,17 @@ impl<'a> Parser<'a> {
                 let op = engine::Operation::named(&member)?;
                 self.has_spatial |= matches!(op, engine::Operation::Spatial(_));
                 self.has_analytics |= op == engine::Operation::LogCustomEvent;
+                self.has_client_engine |= op.is_client()
+                    || matches!(op, engine::Operation::Narrow(c) if c.is_client_only());
+                self.has_scopes |= op.is_subscription() || op == engine::Operation::FollowCameraSubject;
                 self.has_engine = true;
                 self.expect("(")?;
                 ExprKind::Engine(op, self.list(")", |p| {
-                    if op.is_subscription() && p.take("|") {
-                        let param = p.name()?;
-                        p.expect("|")?;
-                        let body = p.block()?;
-                        Ok(Expr { span: body.span, kind: ExprKind::EventHandler(Some(param), body), ty: None })
-                    } else {p.expr(0)}
+                    if op.is_subscription() && (p.peek().s == "|" || p.peek().s == "||") {
+                        p.event_handler()
+                    } else {
+                        p.expr(0)
+                    }
                 })?)
             } else if name.text == "profile" && self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "scope") {
                 self.at += 2;
@@ -280,16 +281,7 @@ impl<'a> Parser<'a> {
                 };
                 if self.take("(") {
                     let args = if field.text == "connect" && (self.peek().s == "|" || self.peek().s == "||") {
-                        let param = if self.take("||") {
-                            None
-                        } else {
-                            self.expect("|")?;
-                            let param = self.name()?;
-                            self.expect("|")?;
-                            Some(param)
-                        };
-                        let body = self.block()?;
-                        let mut args = vec![Expr {span: body.span, kind: ExprKind::EventHandler(param, body), ty: None}];
+                        let mut args = vec![self.event_handler()?];
                         if self.take(",") { args.push(self.expr(0)?); }
                         self.expect(")")?;
                         args
@@ -299,17 +291,9 @@ impl<'a> Parser<'a> {
                     )
                         && (self.peek().s == "|" || self.peek().s == "||")
                     {
-                        let param = if self.take("||") {
-                            None
-                        } else {
-                            self.expect("|")?;
-                            let param = self.name()?;
-                            self.expect("|")?;
-                            Some(param)
-                        };
-                        let body = self.block()?;
+                        let handler = self.event_handler()?;
                         self.expect(")")?;
-                        vec![Expr {span: body.span, kind: ExprKind::EventHandler(param, body), ty: None}]
+                        vec![handler]
                     } else if matches!(field.text.as_str(), "keyed_rows" | "mount_state") {
                         self.list(")", |p| p.transform_argument())?
                     } else if matches!(field.text.as_str(), "update" | "filter") && self.peek().s == "|" {
@@ -410,5 +394,28 @@ impl<'a> Parser<'a> {
             };
         }
         Ok(left)
+    }
+
+    fn event_handler(&mut self) -> Result<Expr> {
+        let params = if self.take("||") {
+            Vec::new()
+        } else {
+            self.expect("|")?;
+            let mut params = Vec::new();
+            while !self.take("|") {
+                params.push(self.name()?);
+                if !self.take(",") {
+                    self.expect("|")?;
+                    break;
+                }
+            }
+            params
+        };
+        let body = self.block()?;
+        Ok(Expr {
+            span: body.span,
+            kind: ExprKind::EventHandler(params, body),
+            ty: None,
+        })
     }
 }

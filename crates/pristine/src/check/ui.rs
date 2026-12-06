@@ -41,6 +41,18 @@ impl Checker {
                 ],
                 view,
             ),
+            (View, "rim") => {
+                self.uses_roblox_enum = true;
+                (
+                    &[
+                        Type::String,
+                        Type::Spatial(Kind::Color),
+                        Type::Number,
+                        Type::Number,
+                    ],
+                    view,
+                )
+            }
             (View, "text_color" | "image_color") => (&[Type::Spatial(Kind::Color)], view),
             (View, "font") => (&[Type::Spatial(Kind::Font)], view),
             (View, "text_align") => (&[Type::Spatial(Kind::TextXAlignment)], view),
