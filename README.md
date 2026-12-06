@@ -4,7 +4,7 @@ Pristine is an experimental, statically typed language that compiles to `--!stri
 
 ## Try it
 
-Build the source for tag `0.1.0` with Rust and a C toolchain. Run the following in the repository root.
+Build the source for tag `0.2.0` with Rust and a C toolchain. Run the following in the repository root.
 
 ```sh
 cargo build --locked --release -p pristine
@@ -34,7 +34,7 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
-Build the current checkout for features added after the `0.1.0` binary, including unified built-in client/UI/analytics `Engine.*` and `UiCore` APIs, dump-driven Roblox properties, multi-file `mod` crates and grouped `use` imports, multi-parameter generics, tuple destructuring, container symmetries (`Map.get`, `Set.len`, deterministic `for x in set`), native geometry and UI/enum defaults, public constants, binary byte search/ordering, binary64 formatting, and fixed-width bitwise operators. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
+Pristine `0.2.0` includes unified built-in client/UI/analytics `Engine.*` and `UiCore` APIs, dump-driven Roblox properties, native Roblox/enum/`bytes`/tuple remote wire types, multi-file `mod` crates and grouped `use` imports, multi-parameter generics, tuple destructuring, container symmetries (`Map.get`, `Set.len`, deterministic `for x in set`), schema-driven JSON, source maps, and fixed-width bitwise operators. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
 
 ## Language and tools
 
