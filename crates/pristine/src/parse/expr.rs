@@ -123,7 +123,9 @@ impl<'a> Parser<'a> {
                 self.has_scopes |= op != remote::Op::SendTo;
                 self.expect("(")?;
                 let args = self.list(")", |p| {
-                    if op == remote::Op::OnClient && (p.peek().s == "|" || p.peek().s == "||") {
+                    if matches!(op, remote::Op::OnClient | remote::Op::OnServer)
+                        && (p.peek().s == "|" || p.peek().s == "||")
+                    {
                         p.event_handler()
                     } else {
                         p.expr(0)
@@ -143,7 +145,12 @@ impl<'a> Parser<'a> {
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
-                self.has_spatial |= matches!(op, engine::Operation::Spatial(_));
+                self.has_spatial |= matches!(
+                    op,
+                    engine::Operation::Spatial(_)
+                        | engine::Operation::MoveTo
+                        | engine::Operation::ApplyImpulse
+                );
                 self.has_analytics |= op == engine::Operation::LogCustomEvent;
                 self.has_client_engine |= op.is_client()
                     || matches!(op, engine::Operation::Narrow(c) if c.is_client_only());
@@ -153,6 +160,8 @@ impl<'a> Parser<'a> {
                 ExprKind::Engine(op, self.list(")", |p| {
                     if op.is_subscription() && (p.peek().s == "|" || p.peek().s == "||") {
                         p.event_handler()
+                    } else if op == engine::Operation::DatastoreUpdate && p.peek().s == "|" {
+                        p.transform_argument()
                     } else {
                         p.expr(0)
                     }

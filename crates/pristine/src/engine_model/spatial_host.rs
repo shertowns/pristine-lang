@@ -28,6 +28,15 @@ impl Module {
             return Ok(v);
         }
         match (op, args) {
+            (Op::HitInstance, [Spatial(Hit(hit))]) => {
+                let found = hit
+                    .instance
+                    .as_ref()
+                    .filter(|h| h.valid(HandleClass::Instance) || h.valid(HandleClass::Model))
+                    .cloned()
+                    .map(Engine);
+                Ok(self.option_value(ty, found))
+            }
             (Op::Unit, [Spatial(Vector(v))]) => {
                 Ok(self.option_value(ty, spatial::unit_vector(*v).map(|u| Spatial(Vector(u)))))
             }

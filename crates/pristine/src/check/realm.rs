@@ -105,7 +105,12 @@ impl Checker {
             );
         }
         let uses = capture.capture_uses.clone();
-        let task_ty = self.task_body(body.span, body, capture)?;
+        let saved_ctx = self.context.clone();
+        self.context.context = Context::Serial;
+        self.context.invocation.insert(Effect::Yields);
+        let task_ty = self.task_body(body.span, body, capture);
+        self.context = saved_ctx;
+        let task_ty = task_ty?;
         let item = task_ty.unwrap_or(Type::Unit);
         let completion = self.completion_type(item, body.span)?;
         for name in owners {

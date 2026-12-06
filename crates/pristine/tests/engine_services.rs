@@ -124,8 +124,14 @@ pub fn init(app: AppScope) uses reads, writes, yields, io(http), io(messaging), 
         Engine.promptGamePassPurchase(p, 200)
     }
     for inst in Engine.getTagged("Button") {
-        Engine.onTouched(app, inst, on_hit)
-        Engine.onPromptTriggered(app, inst, on_prompt)
+        match Engine.asBasePart(inst) {
+            Some(part) => Engine.onTouched(app, part, on_hit),
+            None => (),
+        }
+        match Engine.asProximityPrompt(inst) {
+            Some(prompt) => Engine.onPromptTriggered(app, prompt, on_prompt),
+            None => (),
+        }
     }
 }
 "#,

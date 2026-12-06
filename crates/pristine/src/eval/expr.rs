@@ -631,13 +631,63 @@ impl Module {
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
-            ExprKind::Engine(op, args) if op.is_subscription() => match op {
-                engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => Value::Unit,
-                engine::Operation::MessagingSubscribe => {
-                    self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
+            ExprKind::Engine(op, args) if op.is_subscription() => {
+                if op.is_client() {
+                    return Err(error(
+                        "E0301",
+                        e.span,
+                        format!("Engine.{} requires the Luau client runtime", op.name()),
+                    )
+                    .into());
                 }
-                _ => self.register_player_handler(*op, args, env, e.span).await?,
-            },
+                match op {
+                    engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => {
+                        Value::Unit
+                    }
+                    engine::Operation::MessagingSubscribe => {
+                        self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
+                    }
+                    _ => self.register_player_handler(*op, args, env, e.span).await?,
+                }
+            }
+            ExprKind::Engine(engine::Operation::DatastoreUpdate, args) => {
+                let Value::String(store) = self.eval(&args[0], env).await? else {
+                    unreachable!()
+                };
+                let Value::String(key) = self.eval(&args[1], env).await? else {
+                    unreachable!()
+                };
+                let ty = e.ty.unwrap();
+                let Some(Applied::Result(opt_ty, _)) = Applied::of(ty, &self.applied) else {
+                    unreachable!()
+                };
+                let current = self
+                    .model_services
+                    .borrow()
+                    .datastores
+                    .get(&(store.clone(), key.clone()))
+                    .cloned()
+                    .map(Value::String);
+                let cur_opt = self.option_value(opt_ty, current);
+                let next_val = if let ExprKind::Transform(param, body) = &args[2].kind {
+                    let mut frame = env.clone();
+                    frame.insert(param.text.clone(), cur_opt);
+                    self.eval(body, &frame).await?
+                } else {
+                    let f = self.eval(&args[2], env).await?;
+                    self.call_value(f, &[cur_opt], env).await?
+                };
+                let Value::Aggregate(agg) = &next_val else {
+                    unreachable!()
+                };
+                if let Some((_, Value::String(s))) = agg.fields.first() {
+                    self.model_services
+                        .borrow_mut()
+                        .datastores
+                        .insert((store, key), s.clone());
+                }
+                self.variant_value(ty, "Ok", Some(next_val))
+            }
             ExprKind::Engine(op, args) => {
                 let args = self.eval_args(args, env).await?;
                 if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}

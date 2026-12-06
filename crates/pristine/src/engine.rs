@@ -211,6 +211,8 @@ pub(crate) enum Operation {
     WaitForChild,
     FindChild,
     FindChildPath,
+    Parent,
+    GetChildren,
     Narrow(HandleClass),
     Workspace,
     LocalGui,
@@ -263,6 +265,13 @@ pub(crate) enum Operation {
     DatastoreGet,
     DatastoreSet,
     DatastoreRemove,
+    DatastoreUpdate,
+    PlaySound,
+    StopSound,
+    EmitParticles,
+    TakeDamage,
+    MoveTo,
+    ApplyImpulse,
     UserOwnsGamePass,
     PromptProductPurchase,
     PromptGamePassPurchase,
@@ -294,8 +303,7 @@ impl Operation {
     pub(crate) fn is_client(self) -> bool {
         matches!(
             self,
-            Self::Workspace
-                | Self::LocalGui
+            Self::LocalGui
                 | Self::LocalCharacter
                 | Self::LocalHumanoid
                 | Self::CurrentCamera
@@ -327,6 +335,7 @@ impl Operation {
                 | Self::DatastoreGet
                 | Self::DatastoreSet
                 | Self::DatastoreRemove
+                | Self::DatastoreUpdate
                 | Self::UserOwnsGamePass
         )
     }
@@ -348,6 +357,8 @@ impl Operation {
             WaitForChild => "waitForChild",
             FindChild => "findChild",
             FindChildPath => "findChildPath",
+            Parent => "parent",
+            GetChildren => "getChildren",
             Narrow(_) => "narrow",
             Workspace => "workspace",
             LocalGui => "localGui",
@@ -400,6 +411,13 @@ impl Operation {
             DatastoreGet => "datastoreGet",
             DatastoreSet => "datastoreSet",
             DatastoreRemove => "datastoreRemove",
+            DatastoreUpdate => "datastoreUpdate",
+            PlaySound => "playSound",
+            StopSound => "stopSound",
+            EmitParticles => "emitParticles",
+            TakeDamage => "takeDamage",
+            MoveTo => "moveTo",
+            ApplyImpulse => "applyImpulse",
             UserOwnsGamePass => "userOwnsGamePass",
             PromptProductPurchase => "promptProductPurchase",
             PromptGamePassPurchase => "promptGamePassPurchase",
@@ -444,6 +462,8 @@ impl Operation {
             WaitForChild,
             FindChild,
             FindChildPath,
+            Parent,
+            GetChildren,
             Workspace,
             LocalGui,
             LocalCharacter,
@@ -495,6 +515,13 @@ impl Operation {
             DatastoreGet,
             DatastoreSet,
             DatastoreRemove,
+            DatastoreUpdate,
+            PlaySound,
+            StopSound,
+            EmitParticles,
+            TakeDamage,
+            MoveTo,
+            ApplyImpulse,
             UserOwnsGamePass,
             PromptProductPurchase,
             PromptGamePassPurchase,
@@ -514,7 +541,7 @@ impl Operation {
                 "lerpPose", "rightVector", "upVector", "lookVector", "toWorld", "toLocal",
                 "position", "pointToWorld", "directionToWorld", "pointToLocal",
                 "directionToLocal", "pivot", "pivotTo", "raycast", "raycastAll", "blockcast",
-                "partsInBox", "partsInRadius", "hitDistance", "hitPosition", "hitNormal",
+                "partsInBox", "partsInRadius", "hitDistance", "hitPosition", "hitNormal", "hitInstance",
                 "heartbeat", "renderStep", "cameraOverride",
             ];
             let hint = suggest(
@@ -540,6 +567,18 @@ pub(crate) const ORDINARY_CLASSES: &[&str] = &[
     "SpotLight",
     "SurfaceLight",
     "ParticleEmitter",
+];
+
+pub(crate) const CLIENT_GUI_CLASSES: &[&str] = &[
+    "Frame",
+    "ScreenGui",
+    "TextLabel",
+    "TextButton",
+    "ImageLabel",
+    "ImageButton",
+    "TextBox",
+    "CanvasGroup",
+    "ScrollingFrame",
 ];
 
 pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, client: bool, target: &EmitTarget<'_>) {
@@ -574,6 +613,15 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
         }
         code.push_str(" },\n");
     }
+    code.push_str("    Workspace = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
+    if client {
+        code.push_str("    PlayerGui = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
+        for class in CLIENT_GUI_CLASSES {
+            code.push_str(&format!(
+                "    {class} = {{ readName = true, writeName = true, writeParent = true, readClassName = true, callWaitForChild = true, callClone = true, callDestroy = true, callIsDescendantOf = true }},\n"
+            ));
+        }
+    }
     code.push_str("}\n");
     code.push_str(if linked {
         "local playersService: (() -> any)? = rawget(state, 'playersService')\n"
@@ -587,10 +635,17 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
         "local function randomHost(): any return getfenv().Random end\n"
     });
     code.push_str(if linked {
-        "local function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
+        "local linkedRuntime: boolean = true\nlocal function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
     } else {
-        include_str!("engine_test_services.luau")
+        if matches!(target, EmitTarget::Module) {
+            "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return nil end\n"
+        } else {
+            "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return (require :: any)('@lune/roblox') end\n"
+        }
     });
+    if !linked {
+        code.push_str(include_str!("engine_test_services.luau"));
+    }
     if client {
         code.push_str(if linked {
             "local function clientService(name: string): any assert(game:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return game:GetService(name) end\nlocal function clientEnumCameraCustom(): any return Enum.CameraType.Custom end\n"

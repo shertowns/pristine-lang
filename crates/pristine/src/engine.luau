@@ -48,7 +48,8 @@ end
 local function access(handle: any, class: string, grant: string): any
     assert(valid(handle, class), "invalid or protected engine receiver")
     local raw = rawByHandle[handle]
-    assert(grants[raw.ClassName][grant], "unreviewed dynamic access")
+    local row = grants[raw.ClassName]
+    assert(row ~= nil and row[grant], "unreviewed dynamic access")
     return raw
 end
 
@@ -121,6 +122,10 @@ return table.freeze({
         return seed
     end,
     -- @analytics-methods
+    workspace = function(): EngineHandle
+        if clientApi ~= nil then return clientApi.workspace() end
+        return assert(wrap(engineService("Workspace")))
+    end,
     findChild = function(h: EngineHandle, name: string): EngineHandle?
         local raw = anyInstanceRaw(h)
         local want = text(name)
@@ -143,16 +148,36 @@ return table.freeze({
         end
         return cur
     end,
+    parent = function(h: EngineHandle): EngineHandle?
+        local p = anyInstanceRaw(h).Parent
+        if p == nil then return nil end
+        return wrap(p)
+    end,
+    getChildren = function(h: EngineHandle): {EngineHandle}
+        local raw = anyInstanceRaw(h)
+        local out: {EngineHandle} = {}
+        for _, child in raw:GetChildren() do
+            local wrapped = wrap(child)
+            if wrapped ~= nil then table.insert(out, wrapped) end
+        end
+        return table.freeze(out)
+    end,
     narrow = function(h: EngineHandle, class: string): EngineHandle?
         return if valid(h, class) then h else nil
     end,
     create = function(className: string, parent: EngineHandle): EngineHandle?
         local cls = text(className)
-        if not (grants[cls] ~= nil or cls == "Model") then return nil end
+        local row = grants[cls]
+        if not ((row ~= nil and row.writeParent) or cls == "Model") then return nil end
         local parentRaw = anyInstanceRaw(parent)
         local created = engineInstanceNew(cls)
         created.Parent = parentRaw
-        return wrap(created)
+        local wrapped = wrap(created)
+        if wrapped == nil then
+            created:Destroy()
+            return nil
+        end
+        return wrapped
     end,
     destroy = function(h: EngineHandle): true
         local raw = access(h, "Instance", "callDestroy")
@@ -271,13 +296,16 @@ return table.freeze({
     end,
     messagingSubscribe = function(owner: any, topic: string, handler: (string) -> any, resId: number, sealValue: any): any
         local ok, err = pcall(function()
-            local conn = engineService("MessagingService"):SubscribeAsync(text(topic), function(packet: any)
-                local data = if type(packet) == "table" then packet.Data else packet
-                if type(data) == "string" and utf8.len(data) ~= nil then
-                    handler(data)
-                end
-            end)
-            owner.own(function() conn:Disconnect() end)
+            local disconnect = task_state.subscribe(function(invoke: any)
+                local conn = engineService("MessagingService"):SubscribeAsync(text(topic), function(packet: any)
+                    local data = if type(packet) == "table" then packet.Data else packet
+                    if type(data) == "string" and utf8.len(data) ~= nil then
+                        invoke(data)
+                    end
+                end)
+                return function() conn:Disconnect() end
+            end, handler, nil)
+            owner.own(disconnect)
             return true
         end)
         return wrapResult(ok, err, resId, sealValue)
@@ -306,6 +334,84 @@ return table.freeze({
             return true
         end)
         return wrapResult(ok, err, resId, sealValue)
+    end,
+    datastoreUpdate = function(storeName: string, key: string, transform: (string?) -> string?, resId: number, sealValue: any): any
+        local ok, value = pcall(function(): string?
+            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
+            local got = store:UpdateAsync(text(key), function(old: any): string?
+                local current: string? = if old == nil then nil else text(old)
+                local nextVal = transform(current)
+                if nextVal == nil then return nil end
+                return text(nextVal)
+            end)
+            if got == nil then return nil end
+            return text(got)
+        end)
+        return wrapResult(ok, value, resId, sealValue)
+    end,
+    playSound = function(h: EngineHandle): true
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "Sound") or isClass(raw, "AudioPlayer"), "playSound requires a Sound or AudioPlayer")
+        if linkedRuntime then
+            raw:Play()
+        elseif not pcall(function() raw:Play() end) then
+            if isClass(raw, "Sound") then raw.Playing = true end
+        end
+        return true
+    end,
+    stopSound = function(h: EngineHandle): true
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "Sound") or isClass(raw, "AudioPlayer"), "stopSound requires a Sound or AudioPlayer")
+        if linkedRuntime then
+            raw:Stop()
+        elseif not pcall(function() raw:Stop() end) then
+            if isClass(raw, "Sound") then raw.Playing = false end
+        end
+        return true
+    end,
+    emitParticles = function(h: EngineHandle, count: number): true
+        assert(type(count) == "number" and count >= 0 and count == math.floor(count), "emitParticles count must be a non-negative integer")
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "ParticleEmitter"), "emitParticles requires a ParticleEmitter")
+        if linkedRuntime then
+            raw:Emit(count)
+        else
+            pcall(function() raw:Emit(count) end)
+        end
+        return true
+    end,
+    takeDamage = function(h: EngineHandle, amount: number): true
+        assert(type(amount) == "number" and amount >= 0 and amount < math.huge, "takeDamage amount must be finite and non-negative")
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "Humanoid"), "takeDamage requires a Humanoid")
+        if linkedRuntime then
+            raw:TakeDamage(amount)
+        elseif not pcall(function() raw:TakeDamage(amount) end) then
+            raw.Health = math.max(0, raw.Health - amount)
+        end
+        return true
+    end,
+    moveTo = function(h: EngineHandle, target: any): true
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "Humanoid"), "moveTo requires a Humanoid")
+        local nativeVec = assert(spatialApi and spatialApi.toVector3(target), "invalid Vector3")
+        if linkedRuntime then
+            raw:MoveTo(nativeVec)
+        else
+            pcall(function() raw:MoveTo(nativeVec) end)
+        end
+        return true
+    end,
+    applyImpulse = function(h: EngineHandle, impulse: any): true
+        local raw = anyInstanceRaw(h)
+        assert(isClass(raw, "BasePart"), "applyImpulse requires a BasePart")
+        local nativeVec = assert(spatialApi and spatialApi.toVector3(impulse), "invalid Vector3")
+        if linkedRuntime then
+            raw:ApplyImpulse(nativeVec)
+        else
+            pcall(function() raw:ApplyImpulse(nativeVec) end)
+        end
+        return true
     end,
     userOwnsGamePass = function(userId: number, passId: number, resId: number, sealValue: any): any
         local ok, owns = pcall(function()
@@ -375,11 +481,11 @@ return table.freeze({
     parent_to = function(owner: EngineHandle, parent: EngineHandle): EngineHandle
         local raw = takeOwner(owner)
         local ok, handle = pcall(function(): EngineHandle
-            assert(ordinary(raw) and grants[raw.ClassName].writeParent, "unreviewed Parent write")
+            local row = grants[raw.ClassName]
+            assert(ordinary(raw) and row ~= nil and row.writeParent, "unreviewed Parent write")
             assert(valid(parent, "Instance"), "invalid or protected engine parent")
-            local borrowed = assert(wrap(raw))
             raw.Parent = rawByHandle[parent]
-            return borrowed
+            return assert(wrap(raw))
         end)
         if not ok then
             destroy(raw)

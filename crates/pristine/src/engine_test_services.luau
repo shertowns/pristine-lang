@@ -21,6 +21,13 @@ local testServiceHost = (function()
                     RemoveAsync = function(_s: any, key: string)
                         bucket[key] = nil
                     end,
+                    UpdateAsync = function(_s: any, key: string, transform: (any) -> any): string?
+                        local nextVal = transform(bucket[key])
+                        if nextVal ~= nil then
+                            bucket[key] = nextVal
+                        end
+                        return nextVal
+                    end,
                 }
             end,
         },
@@ -99,13 +106,25 @@ local testServiceHost = (function()
             end,
         },
     }
+    local mockWorkspace: any = nil
     return function(name: string): any
+        if name == "Workspace" then
+            if mockWorkspace == nil then
+                local rbx = luneRobloxHost()
+                if rbx ~= nil then mockWorkspace = rbx.Instance.new("Workspace") end
+            end
+            if mockWorkspace ~= nil then return mockWorkspace end
+        end
         local svc = mockServices[name]
         if svc == nil then error("requires linked Roblox service: " .. name, 0) end
         return svc
     end
 end)()
 local function engineService(name: string): any return testServiceHost(name) end
-local function engineInstanceNew(_className: string): any error('requires linked Roblox runtime', 0) end
+local function engineInstanceNew(className: string): any
+    local rbx = luneRobloxHost()
+    if rbx ~= nil then return rbx.Instance.new(className) end
+    error('requires linked Roblox runtime', 0)
+end
 local function engineTweenInfo(_d: number, _s: any, _dir: any): any return {} end
 local function httpContentType(mime: string): any return mime end

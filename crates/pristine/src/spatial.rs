@@ -289,11 +289,12 @@ impl Pose {
         pose.rigid().then_some(pose)
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub distance: f64,
     pub position: Vector,
     pub normal: Vector,
+    pub instance: Option<ModelInstance>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontValue {
@@ -351,7 +352,7 @@ impl SpatialValue {
             })),
             Kind::NumberSequenceKeypoint => Self::NumberSequenceKeypoint([0.0, 0.0, 0.0]),
             Kind::NumberSequence => Self::NumberSequence(Arc::from([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
-            Kind::Hit => Self::Hit(Arc::new(Hit { distance: 0.0, position: [0.0; 3], normal: [0.0, 1.0, 0.0] })),
+            Kind::Hit => Self::Hit(Arc::new(Hit { distance: 0.0, position: [0.0; 3], normal: [0.0, 1.0, 0.0], instance: None })),
             enum_kind => Self::Enum(enum_kind, enum_kind.default_enum_code()),
         }
     }
@@ -477,6 +478,7 @@ operations! {
     HitDistance => "hitDistance",
     HitPosition => "hitPosition",
     HitNormal => "hitNormal",
+    HitInstance => "hitInstance",
     Heartbeat => "heartbeat",
     RenderStep => "renderStep",
     CameraOverride => "cameraOverride",

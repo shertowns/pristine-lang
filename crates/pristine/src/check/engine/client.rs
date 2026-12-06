@@ -40,11 +40,6 @@ impl Checker {
         let conn = Type::Owner(OwnerKind::Connection);
 
         let result = match op {
-            Workspace => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                inst
-            }
             LocalGui => {
                 self.arguments(args, &[], locals, span)?;
                 self.charge(&reads, locals, span)?;
@@ -223,7 +218,7 @@ impl Checker {
         let target = Callable {
             params,
             result: Type::Unit,
-            effects: rw.clone(),
+            effects: Self::event_callback_contract(Context::NoYield),
         };
         let mut contract = rw;
         contract.authority.extend(self.handler(handler, &target, locals)?);

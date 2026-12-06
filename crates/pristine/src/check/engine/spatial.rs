@@ -63,6 +63,13 @@ impl Checker {
             }
             let row = row.unwrap();
             let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+            let ctx = row
+                .callback
+                .as_ref()
+                .unwrap()
+                .contract()
+                .map_err(|why| error("E0231", span, why))?
+                .context;
             let target = Callable {
                 params: vec![number],
                 result: if op == CameraOverride {
@@ -70,12 +77,7 @@ impl Checker {
                 } else {
                     Type::Unit
                 },
-                effects: row
-                    .callback
-                    .as_ref()
-                    .unwrap()
-                    .contract()
-                    .map_err(|why| error("E0231", span, why))?,
+                effects: Self::event_callback_contract(ctx),
             };
             contract.authority = contract.invocation.clone();
             contract
@@ -154,6 +156,10 @@ impl Checker {
             ),
             HitDistance => (vec![hit], number),
             HitPosition | HitNormal => (vec![hit], vector),
+            HitInstance => (
+                vec![hit],
+                Applied::intern(&mut self.applied, Applied::Option(Type::Engine(HandleClass::Instance))),
+            ),
             Heartbeat | RenderStep | CameraOverride => unreachable!(),
         };
         self.arguments(args, &params, locals, span)?;

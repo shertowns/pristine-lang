@@ -80,15 +80,10 @@ impl Checker {
                     "on_text_change" => vec![Type::String],
                     _ => vec![],
                 };
-                let effects = Effects::from([Effect::Reads, Effect::Writes]);
                 let target = Callable {
                     params,
                     result: Type::Unit,
-                    effects: EffectContract {
-                        context: Context::NoYield,
-                        invocation: effects.clone(),
-                        authority: effects,
-                    },
+                    effects: Self::event_callback_contract(Context::NoYield),
                 };
                 let authority = self.handler(handler, &target, locals)?;
                 self.authority.extend(authority);
@@ -180,7 +175,7 @@ impl Checker {
         expected: Option<Type>,
         locals: &Locals,
     ) -> Result<Type> {
-        let authority = Effects::from([Effect::Reads, Effect::Writes]);
+        let authority: Effects = Effect::ALL.into_iter().collect();
         if let ExprKind::Transform(param, body) = &mut expr.kind {
             let contract = EffectContract {
                 context: Context::NoYield.max(self.context.context),

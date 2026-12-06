@@ -185,6 +185,20 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn event_callback_contract(context: Context) -> EffectContract {
+        let authority: Effects = Effect::ALL.into_iter().collect();
+        let invocation = authority
+            .iter()
+            .copied()
+            .filter(|e| !matches!(e, Effect::Yields | Effect::Awaits | Effect::Fails))
+            .collect();
+        EffectContract {
+            invocation,
+            authority,
+            context,
+        }
+    }
+
     pub(super) fn handler(
         &mut self,
         handler: &mut Expr,

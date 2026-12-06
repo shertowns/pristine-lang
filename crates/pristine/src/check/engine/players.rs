@@ -78,12 +78,14 @@ impl Checker {
                     )?;
                 }
                 let callback = row.callback.as_ref().unwrap();
+                let ctx = callback
+                    .contract()
+                    .map_err(|why| error("E0231", span, why))?
+                    .context;
                 let target = Callable {
                     params: vec![player],
                     result: Type::Unit,
-                    effects: callback
-                        .contract()
-                        .map_err(|why| error("E0231", span, why))?,
+                    effects: Self::event_callback_contract(ctx),
                 };
                 contract.authority = contract.invocation.clone();
                 contract.authority.extend(self.handler(handler, &target, locals)?);

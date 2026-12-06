@@ -73,6 +73,7 @@ fn reference_query_streaming_frames_and_transforms() {
             distance: 0.75,
             position: [1.75, 0., 0.],
             normal: [-1., 0., 0.],
+            instance: None,
         }))
     });
     assert_eq!(

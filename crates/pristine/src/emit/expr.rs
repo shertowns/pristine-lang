@@ -712,6 +712,19 @@ impl Emitter<'_> {
             ExprKind::Engine(engine::Operation::Narrow(class), args) => {
                 format!("engine.narrow({}, {:?})", self.expr(&args[0]), class.name())
             }
+            ExprKind::Engine(engine::Operation::DatastoreUpdate, args) => {
+                let store = self.expr(&args[0]);
+                let key = self.expr(&args[1]);
+                let transform = if matches!(args[2].kind, ExprKind::Transform(..)) {
+                    self.expr(&args[2])
+                } else {
+                    self.checked_callable(&args[2])
+                };
+                format!(
+                    "engine.datastoreUpdate({store}, {key}, {transform}, -{}, seal)",
+                    applied_id(e)
+                )
+            }
             ExprKind::Engine(op, args) if op.is_client() => {
                 let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
                 format!("engine.client.{}({})", op.name(), values.join(", "))

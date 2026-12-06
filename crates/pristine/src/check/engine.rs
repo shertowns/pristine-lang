@@ -476,7 +476,8 @@ impl Checker {
                 ));
             }
             self.arguments(tail, &[], locals, span)?;
-            let row = bindings::lookup(class.name(), "IsDescendantOf", "call")
+            let lookup_class = if class.is_gui() { "Instance" } else { class.name() };
+            let row = bindings::lookup(lookup_class, "IsDescendantOf", "call")
                 .map_err(|why| error("E0231", span, why))?;
             row.check_ordinary(self.realm)
                 .map_err(|why| error("E0231", span, why))?;
@@ -492,7 +493,8 @@ impl Checker {
             Clone => ("Clone", "call"),
             _ => unreachable!(),
         };
-        let row = bindings::lookup(class.name(), member, access)
+        let lookup_class = if class.is_gui() { "Instance" } else { class.name() };
+        let row = bindings::lookup(lookup_class, member, access)
             .map_err(|why| error("E0231", span, why))?;
         row.check_ordinary(self.realm)
             .map_err(|why| error("E0231", span, why))?;

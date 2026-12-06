@@ -5,6 +5,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local kinds: {[any]: string} = setmetatable({}, {__mode="k"}) :: any
     -- Native datatypes are immutable. Retain the original while its sealed import is live.
     local nativeValues: {[Components]: any} = setmetatable({}, {__mode="k"}) :: any
+    local hitInstances: {[Components]: EngineHandle} = setmetatable({}, {__mode="k"}) :: any
     local function finite(x: number): number
         assert(type(x) == "number" and math.abs(x) < math.huge, "R0001: nonfinite spatial component")
         return x
@@ -148,7 +149,12 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local hit = service("Workspace"):Blockcast(nativeFrame(p),nativeSize,nativeDirection,params)
         if hit == nil then return nil end
         assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid blockcast distance")
-        return seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
+        local out = seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
+        if hit.Instance ~= nil then
+            local wrapped = wrap(hit.Instance)
+            if wrapped ~= nil then hitInstances[out] = wrapped end
+        end
+        return out
     end
     local function raycast(origin: Components, d: Components, exclude: EngineHandle?): Components?
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
@@ -167,7 +173,12 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         if hit == nil then return nil end
         assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid raycast distance")
-        return seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
+        local out = seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
+        if hit.Instance ~= nil then
+            local wrapped = wrap(hit.Instance)
+            if wrapped ~= nil then hitInstances[out] = wrapped end
+        end
+        return out
     end
     local function wrapList(rawList: {any}): {EngineHandle}
         local out: {EngineHandle} = {}
@@ -395,6 +406,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         hitDistance = function(h: Components) return h[1] end,
         hitPosition = function(h: Components) return vector(h[2],h[3],h[4]) end,
         hitNormal = function(h: Components) return vector(h[5],h[6],h[7]) end,
+        hitInstance = function(h: Components): EngineHandle? return hitInstances[h] end,
         heartbeat = function(owner: any,handler: (number) -> any) return register(owner,nil,handler) end,
         renderStep = function(owner: any,priority: number,handler: (number) -> any) return register(owner,priority,handler) end,
     })

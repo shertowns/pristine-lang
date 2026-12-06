@@ -44,20 +44,10 @@ impl Checker {
             } else {
                 vec![Type::Engine(HandleClass::Player), request]
             };
-            let authority: Effects = Effect::ALL.into_iter().collect();
-            let invocation = authority
-                .iter()
-                .copied()
-                .filter(|e| !matches!(e, Effect::Yields | Effect::Awaits | Effect::Fails))
-                .collect();
             let target = Callable {
                 params,
                 result: Type::Unit,
-                effects: EffectContract {
-                    invocation,
-                    authority,
-                    context: Context::NoYield,
-                },
+                effects: Self::event_callback_contract(Context::NoYield),
             };
             contract.invocation.insert(Effect::Writes);
             contract.authority.insert(Effect::Writes);

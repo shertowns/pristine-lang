@@ -51,6 +51,16 @@ impl Checker {
         };
 
         let result = match op {
+            Workspace => {
+                self.arguments(args, &[], locals, span)?;
+                let reads = EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&reads, locals, span)?;
+                inst
+            }
             FindChild => {
                 let [parent, name] = args else {
                     return Err(error("E0205", span, "findChild requires parent and name"));
@@ -85,6 +95,32 @@ impl Checker {
                     span,
                 )?;
                 Applied::intern(&mut self.applied, Applied::Option(inst))
+            }
+            Parent => {
+                let [target] = args else {
+                    return Err(error("E0205", span, "parent requires one handle"));
+                };
+                self.check_any_instance(target, locals)?;
+                let reads = EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&reads, locals, span)?;
+                Applied::intern(&mut self.applied, Applied::Option(inst))
+            }
+            GetChildren => {
+                let [target] = args else {
+                    return Err(error("E0205", span, "getChildren requires one handle"));
+                };
+                self.check_any_instance(target, locals)?;
+                let reads = EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&reads, locals, span)?;
+                Applied::intern(&mut self.applied, Applied::Array(inst))
             }
             Narrow(target) => {
                 let [handle] = args else {
@@ -338,19 +374,30 @@ impl Checker {
                 };
                 self.acquires = true;
                 self.check_scope_owner(owner, locals)?;
-                self.check_any_instance(part, locals)?;
+                match self.expr(part, locals, None)? {
+                    Type::Engine(c) if c.is_base_part() => {}
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            part.span,
+                            "expected a BasePart, Part, or MeshPart handle",
+                        ));
+                    }
+                }
                 let row = bindings::lookup("BasePart", "Touched", "connect")
                     .map_err(|why| error("E0231", span, why))?;
                 let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let ctx = row
+                    .callback
+                    .as_ref()
+                    .unwrap()
+                    .contract()
+                    .map_err(|why| error("E0231", span, why))?
+                    .context;
                 let target = Callable {
                     params: vec![inst],
                     result: Type::Unit,
-                    effects: row
-                        .callback
-                        .as_ref()
-                        .unwrap()
-                        .contract()
-                        .map_err(|why| error("E0231", span, why))?,
+                    effects: Self::event_callback_contract(ctx),
                 };
                 contract.authority = contract.invocation.clone();
                 contract.authority.extend(self.handler(handler, &target, locals)?);
@@ -374,19 +421,22 @@ impl Checker {
                 };
                 self.acquires = true;
                 self.check_scope_owner(owner, locals)?;
-                self.check_any_instance(prompt, locals)?;
+                let prompt_ty = Type::Engine(HandleClass::ProximityPrompt);
+                matches_type(self.expr(prompt, locals, Some(prompt_ty))?, prompt_ty, prompt.span)?;
                 let row = bindings::lookup("ProximityPrompt", "Triggered", "connect")
                     .map_err(|why| error("E0231", span, why))?;
                 let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let ctx = row
+                    .callback
+                    .as_ref()
+                    .unwrap()
+                    .contract()
+                    .map_err(|why| error("E0231", span, why))?
+                    .context;
                 let target = Callable {
                     params: vec![player],
                     result: Type::Unit,
-                    effects: row
-                        .callback
-                        .as_ref()
-                        .unwrap()
-                        .contract()
-                        .map_err(|why| error("E0231", span, why))?,
+                    effects: Self::event_callback_contract(ctx),
                 };
                 contract.authority = contract.invocation.clone();
                 contract.authority.extend(self.handler(handler, &target, locals)?);
@@ -455,15 +505,17 @@ impl Checker {
                 let row = bindings::lookup("MessagingService", "SubscribeAsync", "call")
                     .map_err(|why| error("E0231", span, why))?;
                 let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+                let ctx = row
+                    .callback
+                    .as_ref()
+                    .unwrap()
+                    .contract()
+                    .map_err(|why| error("E0231", span, why))?
+                    .context;
                 let target = Callable {
                     params: vec![Type::String],
                     result: Type::Unit,
-                    effects: row
-                        .callback
-                        .as_ref()
-                        .unwrap()
-                        .contract()
-                        .map_err(|why| error("E0231", span, why))?,
+                    effects: Self::event_callback_contract(ctx),
                 };
                 contract.authority = contract.invocation.clone();
                 contract.authority.extend(self.handler(handler, &target, locals)?);
@@ -501,6 +553,205 @@ impl Checker {
                     span,
                 )?;
                 result_of(&mut self.applied, ok_ty)
+            }
+            DatastoreUpdate => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "DataStore operations require a server crate",
+                    ));
+                }
+                let [store, key, transform] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "datastoreUpdate requires store, key, and transform",
+                    ));
+                };
+                matches_type(
+                    self.expr(store, locals, Some(Type::String))?,
+                    Type::String,
+                    store.span,
+                )?;
+                matches_type(
+                    self.expr(key, locals, Some(Type::String))?,
+                    Type::String,
+                    key.span,
+                )?;
+                let opt_str = Applied::intern(&mut self.applied, Applied::Option(Type::String));
+                let pure_contract = EffectContract {
+                    invocation: Effects::new(),
+                    authority: Effects::new(),
+                    context: Context::NoYield,
+                };
+                if let ExprKind::Transform(param, body) = &mut transform.kind {
+                    let ret = self.transform_body(
+                        param,
+                        body,
+                        opt_str,
+                        Some(opt_str),
+                        locals,
+                        pure_contract,
+                    )?;
+                    matches_type(ret, opt_str, body.span)?;
+                } else {
+                    let target = Callable {
+                        params: vec![opt_str],
+                        result: opt_str,
+                        effects: pure_contract,
+                    };
+                    let actual = self.expr(transform, locals, None)?;
+                    let (bound, callable) = self.callable_type(actual).ok_or_else(|| {
+                        error(
+                            "E0224",
+                            transform.span,
+                            "datastoreUpdate requires a pure fn(Option<string>) -> Option<string> transform",
+                        )
+                    })?;
+                    callable.fits(&target, transform.span)?;
+                    transform.ty = Some(bound);
+                }
+                let row = bindings::lookup("GlobalDataStore", "UpdateAsync", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                result_of(&mut self.applied, opt_str)
+            }
+            PlaySound | StopSound => {
+                let [sound] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        format!("{} requires a Sound or AudioPlayer handle", op.name()),
+                    ));
+                };
+                match self.expr(sound, locals, None)? {
+                    Type::Engine(HandleClass::Sound | HandleClass::AudioPlayer) => {}
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            sound.span,
+                            "expected a Sound or AudioPlayer handle",
+                        ));
+                    }
+                }
+                let writes = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&writes, locals, span)?;
+                Type::Unit
+            }
+            EmitParticles => {
+                let [emitter, count] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "emitParticles requires a ParticleEmitter and count",
+                    ));
+                };
+                let emitter_ty = Type::Engine(HandleClass::ParticleEmitter);
+                matches_type(
+                    self.expr(emitter, locals, Some(emitter_ty))?,
+                    emitter_ty,
+                    emitter.span,
+                )?;
+                matches_type(
+                    self.expr(count, locals, Some(Type::Int))?,
+                    Type::Int,
+                    count.span,
+                )?;
+                let writes = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&writes, locals, span)?;
+                Type::Unit
+            }
+            TakeDamage => {
+                let [hum, amount] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "takeDamage requires a Humanoid and amount",
+                    ));
+                };
+                let hum_ty = Type::Engine(HandleClass::Humanoid);
+                matches_type(self.expr(hum, locals, Some(hum_ty))?, hum_ty, hum.span)?;
+                matches_type(
+                    self.expr(amount, locals, Some(Type::Number))?,
+                    Type::Number,
+                    amount.span,
+                )?;
+                let writes = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&writes, locals, span)?;
+                Type::Unit
+            }
+            MoveTo => {
+                let [hum, target] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "moveTo requires a Humanoid and Vector3 target",
+                    ));
+                };
+                let hum_ty = Type::Engine(HandleClass::Humanoid);
+                let vec_ty = Type::Spatial(Kind::Vector);
+                matches_type(self.expr(hum, locals, Some(hum_ty))?, hum_ty, hum.span)?;
+                matches_type(
+                    self.expr(target, locals, Some(vec_ty))?,
+                    vec_ty,
+                    target.span,
+                )?;
+                let writes = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&writes, locals, span)?;
+                Type::Unit
+            }
+            ApplyImpulse => {
+                let [part, impulse] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "applyImpulse requires a BasePart and Vector3 impulse",
+                    ));
+                };
+                match self.expr(part, locals, None)? {
+                    Type::Engine(c) if c.is_base_part() => {}
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            part.span,
+                            "expected a BasePart, Part, or MeshPart handle",
+                        ));
+                    }
+                }
+                let vec_ty = Type::Spatial(Kind::Vector);
+                matches_type(
+                    self.expr(impulse, locals, Some(vec_ty))?,
+                    vec_ty,
+                    impulse.span,
+                )?;
+                let writes = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&writes, locals, span)?;
+                Type::Unit
             }
             UserOwnsGamePass => {
                 if self.realm != packages::Realm::Server {
