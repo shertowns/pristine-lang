@@ -529,6 +529,18 @@ pub fn ray_hit_name() -> string uses reads {
         None => "miss",
     }
 }
+
+pub fn read_local_uid() -> Option<int> uses reads {
+    Engine.localUserId()
+}
+
+pub fn read_times() -> (number, number) uses reads in frame {
+    (Engine.clock(), Engine.serverTime())
+}
+
+pub fn bad_prop_vec(part: Part) uses writes {
+    part.setSize(Engine.vector(1e300, 1.0, 1.0))
+}
 "#,
     )
     .unwrap();
@@ -659,6 +671,9 @@ local nextHit: any = {
 function world:Raycast(_origin, _dir)
     return nextHit
 end
+function world:GetServerTimeNow()
+    return 1234.5
+end
 
 local playerGui = makeObj("PlayerGui", "PlayerGui")
 local screen = makeObj("ScreenGui", "Hud")
@@ -666,10 +681,11 @@ screen.Parent = playerGui
 local card = makeObj("Frame", "Card")
 card.Parent = screen
 
-local localPlayer = { FindFirstChildOfClass = function(_, cls) return if cls == "PlayerGui" then playerGui else nil end }
+local localPlayer: any = { UserId = 4242, FindFirstChildOfClass = function(_, cls) return if cls == "PlayerGui" then playerGui else nil end }
+local playersSvc: any = { LocalPlayer = localPlayer }
 local services: {[string]: any} = {
     Workspace = world,
-    Players = { LocalPlayer = localPlayer },
+    Players = playersSvc,
     RunService = { IsClient = function() return true end },
 }
 local gameMock = { GetService = function(_, name) return assert(services[name], "missing service " .. name) end }
@@ -719,6 +735,20 @@ assert(not pcall(api.destroy_ws), "destroying Workspace must fail")
 assert(api.ray_hit_name() == "TargetWall", "expected TargetWall hitInstance")
 nextHit.Instance = secretInst
 assert(api.ray_hit_name() == "protected", "expected protected instance to filter to None")
+
+-- 7. Engine.localUserId (present vs LocalPlayer == nil)
+assert(api.read_local_uid() == 4242, "expected LocalPlayer.UserId 4242")
+playersSvc.LocalPlayer = nil
+assert(api.read_local_uid() == nil, "expected nil when LocalPlayer absent")
+playersSvc.LocalPlayer = localPlayer
+
+-- 8. Engine.clock and Engine.serverTime
+local times = api.read_times()
+assert(type(times.f_0) == "number" and times.f_0 >= 0, "expected finite clock")
+assert(times.f_1 == 1234.5, "expected Workspace:GetServerTimeNow()")
+
+-- 9. writeRobloxProp rejects out-of-f32-range Vector3 instead of writing nil
+assert(not pcall(api.bad_prop_vec, assert(wrap(targetPart))), "out-of-range Vector3 property write must trap")
 "#,
     )
     .unwrap();
@@ -735,4 +765,221 @@ assert(api.ray_hit_name() == "protected", "expected protected instance to filter
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn clock_server_time_player_from_character_and_character_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("pristine.toml"),
+        "[crate]\nname = \"life\"\nversion = \"0.1.0\"\nrealm = \"server\"\ncapabilities = [\"reads\", \"writes\", \"yields\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.pr"),
+        r#"
+pub fn measure_sleep() -> (number, number) uses reads, yields {
+    let t0 = Engine.clock()
+    sleep(0.25)
+    (Engine.clock() - t0, Engine.serverTime())
+}
+
+pub fn owner_id(char: Model) -> Option<int> uses reads {
+    match Engine.playerFromCharacter(char) {
+        Some(p) => Some(Engine.userId(p)),
+        None => None,
+    }
+}
+
+pub fn make_counter() -> atom<int> uses writes { atom(0) }
+pub fn read_counter(c: atom<int>) -> int uses reads { c.get() }
+
+pub fn watch_respawns(p: Player, counter: atom<int>) uses reads, writes {
+    let s = Scope.new()
+    Engine.characterAdded(s, p, |_char| {
+        counter.update(|n| n + 1)
+    })
+    dispose(s)
+}
+
+pub fn attach_respawn(app: AppScope, p: Player, counter: atom<int>) uses writes {
+    Engine.characterAdded(app, p, |_char| {
+        counter.update(|n| n + 1)
+    })
+}
+"#,
+    )
+    .unwrap();
+
+    let module = compile_input(root).unwrap_or_else(|e| match e {
+        pristine::project::InputError::Source(d) => panic!("{}: {}", d.code, d.message),
+        pristine::project::InputError::Verification(r) => panic!("{}", r.diagnostic.message),
+        pristine::project::InputError::Load(m) => panic!("{m}"),
+    });
+    module.set_model_clock(10.0);
+    module.set_model_server_time(500.0);
+    let out = module.run("measure_sleep", &[]).unwrap();
+    assert_eq!(out.to_string(), "(0.25, 500)");
+
+    let alice = ModelInstance::player("Alice", 777);
+    let hero = ModelInstance::new("Model", "Alice", vec![], false, true);
+    let npc = ModelInstance::new("Model", "Npc", vec![], false, true);
+    alice.set_character(Some(hero.clone()));
+    module.set_model_players(vec![alice.clone()]);
+    assert_eq!(
+        module.run("owner_id", &[Value::Engine(hero)]).unwrap().to_string(),
+        "Some(777)"
+    );
+    assert_eq!(
+        module.run("owner_id", &[Value::Engine(npc)]).unwrap().to_string(),
+        "None"
+    );
+
+    // Link server place, verify strict Luau with zero CommentDirective lints, and execute in Lune.
+    let rojo = root.join("srv.project.json");
+    fs::write(
+        &rojo,
+        r#"{
+  "name": "LifePlace",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Life": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module life" } },
+      "Boot": { "$className": "Script", "$properties": { "Source": "-- pristine:bootstrap" } }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    let place = root.join("life.rbxlx");
+    assert!(link_realms(root, None, &rojo, LinkOutput::Place(&place), None).is_ok());
+    let xml = fs::read_to_string(&place).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let mut mod_src = None;
+    for node in doc.descendants().filter(|n| n.attribute("name") == Some("Source")) {
+        let src = node.text().unwrap_or("");
+        if let Some(body) = src.strip_prefix("--!strict\n") {
+            assert!(
+                !body.contains("\n--!strict\n"),
+                "embedded runtime must not emit mid-file --!strict directives"
+            );
+            luau_analyze::check_roblox("life_linked", src);
+            if src.contains("owner_id") {
+                mod_src = Some(src.to_owned());
+            }
+        }
+    }
+    let mod_path = root.join("life_mod.luau");
+    fs::write(&mod_path, mod_src.unwrap()).unwrap();
+    let driver = root.join("life_driver.luau");
+    fs::write(
+        &driver,
+        r#"
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local process = require("@lune/process")
+
+local objects = {}
+local function makeSignal()
+    local listeners = {}
+    return {
+        Connect = function(_, fn)
+            table.insert(listeners, fn)
+            return { Disconnect = function()
+                local idx = table.find(listeners, fn)
+                if idx then table.remove(listeners, idx) end
+            end }
+        end,
+        Fire = function(_, ...)
+            for _, fn in table.clone(listeners) do fn(...) end
+        end,
+    }
+end
+
+local charAdded = makeSignal()
+local player: any = { ClassName = "Player", Name = "Alice", UserId = 777, CharacterAdded = charAdded }
+local hero: any = { ClassName = "Model", Name = "Alice" }
+local npc: any = { ClassName = "Model", Name = "Npc" }
+local playersSvc: any = {
+    ClassName = "Players",
+    GetPlayerFromCharacter = function(_, m) return if m == hero then player else nil end,
+}
+objects[player], objects[hero], objects[npc], objects[playersSvc] = true, true, true, true
+
+local env = {
+    game = {
+        GetService = function(_, name)
+            if name == "Players" then return playersSvc end
+            if name == "Workspace" then return { GetServerTimeNow = function() return 999.25 end } end
+            error("unexpected service " .. name)
+        end,
+        BindToClose = function() end,
+    },
+    task = { defer = function(f, ...) f(...) end, spawn = function(f, ...) f(...) end, wait = function() return 0 end },
+    warn = error,
+    typeof = function(v) return if objects[v] then "Instance" else typeof(v) end,
+}
+local api = luau.load(fs.readFile(process.args[1]), { environment = env, injectGlobals = true })()
+local wrap = api["$engineHandle"]
+assert(api.owner_id(assert(wrap(hero))) == 777)
+assert(api.owner_id(assert(wrap(npc))) == nil)
+-- Verify characterAdded fires live with a Model handle and disconnects on scope dispose
+local origConnect = charAdded.Connect
+charAdded.Connect = function(self, fn)
+    local conn = origConnect(self, fn)
+    fn(hero)
+    return conn
+end
+local counter = api.make_counter()
+api.watch_respawns(assert(wrap(player)), counter)
+assert(api.read_counter(counter) == 1, "expected CharacterAdded callback to run once")
+charAdded:Fire(hero)
+assert(api.read_counter(counter) == 1, "expected CharacterAdded callback disconnected after dispose")
+"#,
+    )
+    .unwrap();
+    let run = Command::new(lune_bin())
+        .arg("run")
+        .arg(&driver)
+        .arg(&mod_path)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "life_driver failed:\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Realm guards: server cannot call localUserId; client cannot call playerFromCharacter/characterAdded.
+    let bad_cli = dir.path().join("bad_cli");
+    fs::create_dir_all(bad_cli.join("src")).unwrap();
+    fs::write(
+        bad_cli.join("pristine.toml"),
+        "[crate]\nname = \"bc\"\nversion = \"0.1.0\"\nrealm = \"client\"\ncapabilities = [\"reads\", \"writes\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_cli.join("src/lib.pr"),
+        "pub fn bad(m: Model) -> Option<Player> uses reads { Engine.playerFromCharacter(m) }\n",
+    )
+    .unwrap();
+    assert!(compile_input(&bad_cli).is_err());
+
+    let bad_srv = dir.path().join("bad_srv");
+    fs::create_dir_all(bad_srv.join("src")).unwrap();
+    fs::write(
+        bad_srv.join("pristine.toml"),
+        "[crate]\nname = \"bs\"\nversion = \"0.1.0\"\nrealm = \"server\"\ncapabilities = [\"reads\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_srv.join("src/lib.pr"),
+        "pub fn bad() -> Option<int> uses reads { Engine.localUserId() }\n",
+    )
+    .unwrap();
+    assert!(compile_input(&bad_srv).is_err());
 }

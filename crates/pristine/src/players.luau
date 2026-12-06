@@ -33,6 +33,26 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
         currentCharacter = function(p: EngineHandle, h: EngineHandle): boolean
             return characterRaw(p) == rawHandle(h, "Model")
         end,
+        playerFromCharacter = function(h: EngineHandle): EngineHandle?
+            local found = service():GetPlayerFromCharacter(rawHandle(h, "Model"))
+            if typeof(found) == nativeType and found.ClassName == "Player" then
+                return wrap(found)
+            end
+            return nil
+        end,
+        characterAdded = function(owner: any, p: EngineHandle, handler: (EngineHandle) -> any): true
+            local rawPlayer = rawHandle(p, "Player")
+            local disconnect = task_state.subscribe(function(invoke: any)
+                local connection = rawPlayer.CharacterAdded:Connect(invoke)
+                return function() connection:Disconnect() end
+            end, function(raw: any)
+                if typeof(raw) == nativeType and raw.ClassName == "Model" then
+                    handler(assert(wrap(raw)))
+                end
+            end, nil)
+            owner.own(disconnect)
+            return true
+        end,
         playerAdded = function(owner, handler): true return subscribe("PlayerAdded", owner, handler) end,
         playerRemoving = function(owner, handler): true return subscribe("PlayerRemoving", owner, handler) end,
         getPlayers = function(): {EngineHandle}

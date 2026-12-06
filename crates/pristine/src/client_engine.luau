@@ -110,6 +110,13 @@ local function clientBindings(
     api.localGui = function(): EngineHandle?
         return wrapRaw(localGuiRaw())
     end
+    api.localUserId = function(): number?
+        local p = service("Players").LocalPlayer
+        if p == nil then return nil end
+        local id = p.UserId
+        assert(type(id) == "number" and math.abs(id) <= 9007199254740991 and id == math.floor(id), "invalid LocalPlayer.UserId")
+        return id
+    end
     api.localCharacter = function(): EngineHandle?
         local c = localCharacterRaw()
         return if c and is(c, "Model") then wrapRaw(c) else nil

@@ -41,7 +41,8 @@ impl<'a> Part<'a> {
             code.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             code.push_str(&crate::tasks::embedded_host(crate::tasks::Platform::Roblox));
             code.push_str("local realm_runtime = (function()\n");
-            code.push_str(include_str!("realm.luau"));
+            let realm_luau = include_str!("realm.luau");
+            code.push_str(realm_luau.strip_prefix("--!strict\n").unwrap_or(realm_luau));
             code.push_str("\nend)()\n");
             let bind = if self.realm == Realm::Server {
                 "function(handler) game:BindToClose(handler) end"

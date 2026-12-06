@@ -197,6 +197,7 @@ impl Module {
                 };
                 if duration < 0.0 { return Err(error("R0002", e.span, "negative sleep").into()); }
                 env.task.sleep(duration).await?;
+                self.model_services.borrow_mut().clock_seconds += duration;
                 if self.has_spatial { self.model_frame_event(env).await?; }
                 Value::Unit
             }
@@ -641,9 +642,9 @@ impl Module {
                     .into());
                 }
                 match op {
-                    engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => {
-                        Value::Unit
-                    }
+                    engine::Operation::OnTouched
+                    | engine::Operation::OnPromptTriggered
+                    | engine::Operation::CharacterAdded => Value::Unit,
                     engine::Operation::MessagingSubscribe => {
                         self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
                     }

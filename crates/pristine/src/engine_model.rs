@@ -16,6 +16,8 @@ pub(crate) struct ModelServices {
     pub(crate) messages: Vec<(String, String)>,
     pub(crate) purchase_prompts: Vec<(i64, i64, bool)>,
     pub(crate) workspace: Option<ModelInstance>,
+    pub(crate) clock_seconds: f64,
+    pub(crate) server_time: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -306,6 +308,16 @@ impl Module {
         std::mem::take(&mut self.model_services.borrow_mut().messages)
     }
 
+    /// Configure the deterministic clock returned by `Engine.clock()` in tests.
+    pub fn set_model_clock(&self, seconds: f64) {
+        self.model_services.borrow_mut().clock_seconds = seconds;
+    }
+
+    /// Configure the deterministic timestamp returned by `Engine.serverTime()` in tests.
+    pub fn set_model_server_time(&self, seconds: f64) {
+        self.model_services.borrow_mut().server_time = Some(seconds);
+    }
+
     pub(crate) fn model_operation(
         &self,
         op: engine::Operation,
@@ -345,6 +357,32 @@ impl Module {
                 span,
                 format!("Engine.{} requires the Luau client runtime", op.name()),
             ));
+        }
+        if op == Clock {
+            return Ok(Value::Number(self.model_services.borrow().clock_seconds));
+        }
+        if op == ServerTime {
+            let svc = self.model_services.borrow();
+            return Ok(Value::Number(svc.server_time.unwrap_or(svc.clock_seconds)));
+        }
+        if op == PlayerFromCharacter {
+            let [Value::Engine(model)] = args else {
+                return Err(error("E0301", span, "playerFromCharacter requires a Model"));
+            };
+            if !model.valid(HandleClass::Model) {
+                return Err(error("E0301", span, "invalid character model"));
+            }
+            let found = self
+                .model_players
+                .borrow()
+                .iter()
+                .find(|p| {
+                    p.valid(HandleClass::Player)
+                        && p.0.character.read().unwrap().as_ref() == Some(model)
+                })
+                .cloned()
+                .map(Value::Engine);
+            return Ok(self.option_value(ty, found));
         }
         if op == Workspace {
             let existing = self.model_scene.borrow().as_ref().and_then(|root| {

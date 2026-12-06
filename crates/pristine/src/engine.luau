@@ -122,6 +122,22 @@ return table.freeze({
         return seed
     end,
     -- @analytics-methods
+    clock = function(): number
+        local t = os.clock()
+        assert(type(t) == "number" and math.abs(t) < math.huge, "R0001: nonfinite clock")
+        return t
+    end,
+    serverTime = function(): number
+        if linkedRuntime then
+            local t = engineService("Workspace"):GetServerTimeNow()
+            assert(type(t) == "number" and math.abs(t) < math.huge, "R0001: nonfinite serverTime")
+            return t
+        end
+        local ws = engineService("Workspace")
+        local ok, t = pcall(function() return ws:GetServerTimeNow() end)
+        if ok and type(t) == "number" and math.abs(t) < math.huge then return t end
+        return os.clock()
+    end,
     workspace = function(): EngineHandle
         if clientApi ~= nil then return clientApi.workspace() end
         return assert(wrap(engineService("Workspace")))
@@ -437,6 +453,8 @@ return table.freeze({
     under = under,
     character = players.character,
     currentCharacter = players.currentCharacter,
+    playerFromCharacter = players.playerFromCharacter,
+    characterAdded = players.characterAdded,
     wrap = wrap, valid = valid,
     propRaw = function(h: EngineHandle, class: string): any
         assert(valid(h, class), "invalid or protected engine receiver")

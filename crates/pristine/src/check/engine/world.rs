@@ -51,6 +51,71 @@ impl Checker {
         };
 
         let result = match op {
+            Clock | ServerTime => {
+                self.arguments(args, &[], locals, span)?;
+                let reads_frame = EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::Frame,
+                };
+                self.charge(&reads_frame, locals, span)?;
+                Type::Number
+            }
+            PlayerFromCharacter => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "playerFromCharacter requires a server crate",
+                    ));
+                }
+                self.arguments(args, &[Type::Engine(HandleClass::Model)], locals, span)?;
+                let reads = EffectContract {
+                    invocation: [Effect::Reads].into(),
+                    authority: [Effect::Reads].into(),
+                    context: Context::NoYield,
+                };
+                self.charge(&reads, locals, span)?;
+                Applied::intern(&mut self.applied, Applied::Option(player))
+            }
+            CharacterAdded => {
+                if self.realm != packages::Realm::Server {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "characterAdded requires a server crate",
+                    ));
+                }
+                let [owner, target_player, handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "characterAdded requires scope, player, and handler",
+                    ));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                matches_type(
+                    self.expr(target_player, locals, Some(player))?,
+                    player,
+                    target_player.span,
+                )?;
+                let target = Callable {
+                    params: vec![Type::Engine(HandleClass::Model)],
+                    result: Type::Unit,
+                    effects: Self::event_callback_contract(Context::NoYield),
+                };
+                let mut contract = EffectContract {
+                    invocation: [Effect::Writes].into(),
+                    authority: [Effect::Writes].into(),
+                    context: Context::NoYield,
+                };
+                contract
+                    .authority
+                    .extend(self.handler(handler, &target, locals)?);
+                self.charge(&contract, locals, span)?;
+                Type::Unit
+            }
             Workspace => {
                 self.arguments(args, &[], locals, span)?;
                 let reads = EffectContract {

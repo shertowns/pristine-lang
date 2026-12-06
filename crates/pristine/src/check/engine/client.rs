@@ -45,6 +45,11 @@ impl Checker {
                 self.charge(&reads, locals, span)?;
                 Applied::intern(&mut self.applied, Applied::Option(inst))
             }
+            LocalUserId => {
+                self.arguments(args, &[], locals, span)?;
+                self.charge(&reads, locals, span)?;
+                Applied::intern(&mut self.applied, Applied::Option(Type::Int))
+            }
             LocalCharacter => {
                 self.arguments(args, &[], locals, span)?;
                 self.charge(&reads, locals, span)?;

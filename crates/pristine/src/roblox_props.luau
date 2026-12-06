@@ -62,17 +62,17 @@ local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boo
     elseif isEnum then
         out = assert(spatial.toEnum(kind, value), "invalid EnumItem for " .. name)
     elseif kind == "Color3" then
-        out = spatial.toColor3(value)
+        out = assert(spatial.toColor3(value), "invalid Color3 for " .. name)
     elseif kind == "Vector2" then
-        out = spatial.toVector2(value)
+        out = assert(spatial.toVector2(value), "invalid Vector2 for " .. name)
     elseif kind == "Vector3" then
-        out = spatial.toVector3(value)
+        out = assert(spatial.toVector3(value), "invalid Vector3 for " .. name)
     elseif kind == "CFrame" then
-        out = spatial.toCFrame(value)
+        out = assert(spatial.toCFrame(value), "invalid CFrame for " .. name)
     elseif kind == "UDim" then
-        out = spatial.toUDim(value)
+        out = assert(spatial.toUDim(value), "invalid UDim for " .. name)
     elseif kind == "UDim2" then
-        out = spatial.toUDim2(value)
+        out = assert(spatial.toUDim2(value), "invalid UDim2 for " .. name)
     elseif kind == "Font" then
         out = assert(spatial.toFont(value), "invalid Font for " .. name)
     end

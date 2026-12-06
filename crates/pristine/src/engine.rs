@@ -205,9 +205,13 @@ pub(crate) enum Operation {
     Under,
     Character,
     CurrentCharacter,
+    PlayerFromCharacter,
+    CharacterAdded,
     Kick,
     PlayerAdded,
     PlayerRemoving,
+    Clock,
+    ServerTime,
     WaitForChild,
     FindChild,
     FindChildPath,
@@ -216,6 +220,7 @@ pub(crate) enum Operation {
     Narrow(HandleClass),
     Workspace,
     LocalGui,
+    LocalUserId,
     LocalCharacter,
     LocalHumanoid,
     CurrentCamera,
@@ -284,6 +289,7 @@ impl Operation {
             self,
             Self::PlayerAdded
                 | Self::PlayerRemoving
+                | Self::CharacterAdded
                 | Self::OnTouched
                 | Self::OnPromptTriggered
                 | Self::MessagingSubscribe
@@ -304,6 +310,7 @@ impl Operation {
         matches!(
             self,
             Self::LocalGui
+                | Self::LocalUserId
                 | Self::LocalCharacter
                 | Self::LocalHumanoid
                 | Self::CurrentCamera
@@ -351,9 +358,13 @@ impl Operation {
             Under => "under",
             Character => "character",
             CurrentCharacter => "currentCharacter",
+            PlayerFromCharacter => "playerFromCharacter",
+            CharacterAdded => "characterAdded",
             Kick => "kick",
             PlayerAdded => "playerAdded",
             PlayerRemoving => "playerRemoving",
+            Clock => "clock",
+            ServerTime => "serverTime",
             WaitForChild => "waitForChild",
             FindChild => "findChild",
             FindChildPath => "findChildPath",
@@ -362,6 +373,7 @@ impl Operation {
             Narrow(_) => "narrow",
             Workspace => "workspace",
             LocalGui => "localGui",
+            LocalUserId => "localUserId",
             LocalCharacter => "localCharacter",
             LocalHumanoid => "localHumanoid",
             CurrentCamera => "currentCamera",
@@ -456,9 +468,13 @@ impl Operation {
             Under,
             Character,
             CurrentCharacter,
+            PlayerFromCharacter,
+            CharacterAdded,
             Kick,
             PlayerAdded,
             PlayerRemoving,
+            Clock,
+            ServerTime,
             WaitForChild,
             FindChild,
             FindChildPath,
@@ -466,6 +482,7 @@ impl Operation {
             GetChildren,
             Workspace,
             LocalGui,
+            LocalUserId,
             LocalCharacter,
             LocalHumanoid,
             CurrentCamera,
