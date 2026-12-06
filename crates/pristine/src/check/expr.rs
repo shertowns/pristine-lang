@@ -84,7 +84,7 @@ impl Checker {
             ExprKind::Call(n, _) => self
                 .functions
                 .get(&n.text)
-                .filter(|s| !s.generic)
+                .filter(|s| s.type_params == 0)
                 .map(|s| s.result)
                 .or_else(|| {
                     if self.has_function(&n.text) || locals.types.contains_key(&n.text) {
@@ -276,10 +276,10 @@ impl Checker {
                 }
             }
         }
-        let explicit = if let ExprKind::Instantiate(n, t, span, args) = &mut e.kind {
-            let argument = (*t, *span);
+        let explicit = if let ExprKind::Instantiate(n, ts, span, args) = &mut e.kind {
+            let arguments = (std::mem::take(ts), *span);
             e.kind = ExprKind::Call(n.clone(), std::mem::take(args));
-            Some(argument)
+            Some(arguments)
         } else {
             None
         };
@@ -287,11 +287,15 @@ impl Checker {
             if !self.has_function(&name.text)
                 && !locals.types.contains_key(&name.text)
             {
-                if let Some((target_ty, ty_span)) = explicit {
+                if let Some((type_args, _)) = &explicit {
                     if name.text == "json_decode" {
+                        if type_args.len() != 1 {
+                            return Err(error("E0201", e.span, "json_decode expects one type argument"));
+                        }
                         if args.len() != 1 {
                             return Err(error("E0205", e.span, "json_decode expects one string argument"));
                         }
+                        let (target_ty, ty_span) = type_args[0];
                         e.kind = ExprKind::JsonDecode(
                             target_ty,
                             ty_span,
@@ -734,7 +738,9 @@ impl Checker {
                 }
                 let t = element
                     .ok_or_else(|| error("E0201", e.span, "empty array needs an element type"))?;
-                self.dense |= t == Type::Param;
+                if let Type::Param(i) = t {
+                    self.dense |= 1u8 << i;
+                }
                 Applied::intern(&mut self.applied, Applied::Array(t))
             }
             ExprKind::ExtractOption(base) => {
@@ -753,7 +759,7 @@ impl Checker {
             }
             ExprKind::EmptyMap => hint
                 .filter(|t| matches!(Applied::of(*t, &self.applied), Some(Applied::Map(..))))
-                .ok_or_else(|| error("E0201", e.span, "Map() requires an expected Map type"))?,
+                .ok_or_else(|| error("E0201", e.span, "Map.new() requires an expected Map type"))?,
             ExprKind::MapGet(base, key, paths) => {
                 if locals.failure_depth == 0 {
                     return Err(error(
@@ -1083,8 +1089,14 @@ impl Checker {
                         }
                         bind(&mut scope, b, *ty)?;
                     }
-                    if scope.receiver_outer.is_some() && arm.body.value.is_none() && result.or(hint)==Some(Type::Unit) {
-                        arm.body.value=Some(Box::new(Expr {kind:ExprKind::Unit,span:arm.body.span,ty:None}));
+                    if arm.body.value.is_none()
+                        && result.or(hint).is_none_or(|t| t == Type::Unit)
+                    {
+                        arm.body.value = Some(Box::new(Expr {
+                            kind: ExprKind::Unit,
+                            span: arm.body.span,
+                            ty: None,
+                        }));
                     }
                     let ty = self.value_block(&mut arm.body, scope, result.or(hint))?;
                     if let Some(r) = result {
@@ -1309,6 +1321,21 @@ impl Checker {
                         Some(t) => t,
                         None => self.expr(arg, &scope, Some(t))?,
                     };
+                    if actual != t {
+                        if let (Some((actual_ty, src)), Some(target)) =
+                            (self.callable_type(actual), Callable::of(t, &self.applied))
+                        {
+                            src.fits(&target, arg.span)?;
+                            let value = std::mem::replace(&mut arg.kind, ExprKind::Bool(false));
+                            arg.kind = ExprKind::Rebind(Box::new(Expr {
+                                kind: value,
+                                span: arg.span,
+                                ty: Some(actual_ty),
+                            }));
+                            arg.ty = Some(t);
+                            continue;
+                        }
+                    }
                     matches_type(actual, t, arg.span)?;
                 }
                 self.charge(&sig.effects, locals, n.span)?;

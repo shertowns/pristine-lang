@@ -9,21 +9,344 @@ mod world;
 #[path = "engine/client.rs"]
 mod client;
 
-// Until the language supports general affine locals, an owned clone may only
-// enter an exhaustive match whose successful arm immediately consumes it.
+fn expr_mentions(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Name(n) => n.text == name,
+        ExprKind::Not(a)
+        | ExprKind::Neg(a)
+        | ExprKind::BitNot(a)
+        | ExprKind::Field(a, _)
+        | ExprKind::NumericUnary(_, a)
+        | ExprKind::ExtractOption(a)
+        | ExprKind::OptionBlock(a)
+        | ExprKind::JsonEncode(a)
+        | ExprKind::JsonDecode(_, _, a)
+        | ExprKind::Sleep(a)
+        | ExprKind::Atom(_, a)
+        | ExprKind::CheckedPayload(a)
+        | ExprKind::Rebind(a)
+        | ExprKind::ConstructionBound(_, _, a)
+        | ExprKind::RobloxPropertyRead(a, _, _)
+        | ExprKind::Try(a)
+        | ExprKind::RemoteSend(_, _, a) => expr_mentions(a, name),
+        ExprKind::Bin(_, a, b)
+        | ExprKind::Default(a, b)
+        | ExprKind::MapGet(a, b, _)
+        | ExprKind::MapOptionGet(a, b, _)
+        | ExprKind::MapContains(a, b, _)
+        | ExprKind::RobloxPropertyWrite(a, _, _, b)
+        | ExprKind::ArrayGet(a, b) => expr_mentions(a, name) || expr_mentions(b, name),
+        ExprKind::Call(callee, args) | ExprKind::Bracket(callee, args) => {
+            callee.text == name || args.iter().any(|a| expr_mentions(a, name))
+        }
+        ExprKind::Instantiate(callee, _, _, args) => {
+            callee.text == name || args.iter().any(|a| expr_mentions(a, name))
+        }
+        ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+            expr_mentions(base, name) || args.iter().any(|a| expr_mentions(a, name))
+        }
+        ExprKind::Array(xs)
+        | ExprKind::Tuple(xs)
+        | ExprKind::Variant(_, xs)
+        | ExprKind::Primitive(_, xs)
+        | ExprKind::MathOp(_, xs)
+        | ExprKind::StringOp(_, xs)
+        | ExprKind::Engine(_, xs)
+        | ExprKind::Signal(_, _, _, xs)
+        | ExprKind::ChannelOp(_, _, xs)
+        | ExprKind::RemoteEvent(_, _, _, xs) => xs.iter().any(|x| expr_mentions(x, name)),
+        ExprKind::OwnerMapOp(n, _, key, _, val, extra) => {
+            n.text == name
+                || expr_mentions(key, name)
+                || val.as_deref().is_some_and(|v| expr_mentions(v, name))
+                || extra.as_deref().is_some_and(|v| expr_mentions(v, name))
+        }
+        ExprKind::Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_mentions(v, name))
+                || base.as_deref().is_some_and(|b| expr_mentions(b, name))
+        }
+        ExprKind::Inout(place) => place.root.text == name,
+        ExprKind::Block(b) => block_mentions(b, name),
+        ExprKind::If(c, yes, no) => {
+            expr_mentions(c, name) || block_mentions(yes, name) || block_mentions(no, name)
+        }
+        ExprKind::IfLet(binding, c, yes, no) => {
+            expr_mentions(c, name)
+                || (binding.text != name && block_mentions(yes, name))
+                || block_mentions(no, name)
+        }
+        ExprKind::Match(v, arms) => {
+            expr_mentions(v, name)
+                || arms.iter().any(|arm| {
+                    !arm.bindings.iter().any(|b| b.text == name)
+                        && block_mentions(&arm.body, name)
+                })
+        }
+        ExprKind::Transform(param, body) => param.text != name && expr_mentions(body, name),
+        ExprKind::EventHandler(params, body) => {
+            !params.iter().any(|p| p.text == name) && block_mentions(body, name)
+        }
+        ExprKind::ProfileScope(label, body) => expr_mentions(label, name) || expr_mentions(body, name),
+        ExprKind::Realm(re) => match re {
+            RealmExpr::Spawner(n) => n.text == name,
+            RealmExpr::Submit(owner, body, _, _) => {
+                expr_mentions(owner, name) || block_mentions(body, name)
+            }
+            RealmExpr::Register(body) => block_mentions(body, name),
+            RealmExpr::Await(a) | RealmExpr::Dispose(a) => expr_mentions(a, name),
+        },
+        ExprKind::OwnerMapContains(n, key, _) => n.text == name || expr_mentions(key, name),
+        ExprKind::MoveField(n)
+        | ExprKind::MoveRecord(n)
+        | ExprKind::ReleaseRecord(n)
+        | ExprKind::ClosePayload(n)
+        | ExprKind::ChannelArg(n) => n.text == name,
+        ExprKind::TransferredToken(a, b) => a.text == name || b.text == name,
+        ExprKind::PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_mentions(v, name)),
+        ExprKind::Int(_)
+        | ExprKind::Number(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::Unit
+        | ExprKind::UiBuilder
+        | ExprKind::EmptyMap
+        | ExprKind::EmptySet
+        | ExprKind::OwnerMapNew
+        | ExprKind::LoopExit(_)
+        | ExprKind::FunctionValue(_)
+        | ExprKind::RobloxEnum(..)
+        | ExprKind::Scene(_)
+        | ExprKind::Asset(..)
+        | ExprKind::InoutTransform(_) => false,
+    }
+}
+
+fn stmt_binds_name(stmt: &Statement, name: &str) -> bool {
+    match stmt {
+        Statement::Let(n, _, _)
+        | Statement::Var(n, _, _)
+        | Statement::OpenScope(n, _, _)
+        | Statement::MoveOwner(n, _)
+        | Statement::PayloadLet(n, _)
+        | Statement::SenderCopy(n, _)
+        | Statement::MoveEndpoint(n, _)
+        | Statement::DrainOwnerMap(n, _)
+        | Statement::FinishQueue(n, _, _) => n.text == name,
+        Statement::LetTuple(ns, _) => ns.iter().any(|n| n.text == name),
+        Statement::Channel(tx, rx, _, _) => tx.text == name || rx.text == name,
+        Statement::UnpackRecord(_, bs, _) => bs.iter().any(|(_, b)| b.text == name),
+        _ => false,
+    }
+}
+
+fn stmt_mentions(stmt: &Statement, name: &str) -> bool {
+    match stmt {
+        Statement::Let(_, _, e)
+        | Statement::Var(_, _, e)
+        | Statement::LetTuple(_, e)
+        | Statement::Discard(e)
+        | Statement::Assert(e)
+        | Statement::PayloadLet(_, e) => expr_mentions(e, name),
+        Statement::Assign(p, e) => p.root.text == name || expr_mentions(e, name),
+        Statement::IndexSet(p, k, v)
+        | Statement::MapSet(p, k, v, _)
+        | Statement::ArraySet(p, k, v) => {
+            p.root.text == name || expr_mentions(k, name) || expr_mentions(v, name)
+        }
+        Statement::MapRemove(p, k, _) => p.root.text == name || expr_mentions(k, name),
+        Statement::If(binding, c, yes, no) => {
+            expr_mentions(c, name)
+                || (binding.as_ref().is_none_or(|b| b.text != name) && block_mentions(yes, name))
+                || block_mentions(no, name)
+        }
+        Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
+            expr_mentions(src, name) || (n.text != name && block_mentions(body, name))
+        }
+        Statement::ForMap(k, v, src, body) => {
+            expr_mentions(src, name)
+                || (k.text != name && v.text != name && block_mentions(body, name))
+        }
+        Statement::ForRange(n, lo, hi, body) => {
+            expr_mentions(lo, name)
+                || expr_mentions(hi, name)
+                || (n.text != name && block_mentions(body, name))
+        }
+        Statement::ForReceiver(n, src, body) | Statement::ForDrained(n, src, body) => {
+            src.text == name || (n.text != name && block_mentions(body, name))
+        }
+        Statement::ForOwnerMap(k, v, src, body) => {
+            src.text == name
+                || (k.as_ref().is_none_or(|k| k.text != name)
+                    && v.text != name
+                    && block_mentions(body, name))
+        }
+        Statement::Defer(_, body, _) => block_mentions(body, name),
+        Statement::OpenScope(_, _, cleanup) => cleanup
+            .as_ref()
+            .is_some_and(|(_, args)| args.iter().any(|a| expr_mentions(a, name))),
+        Statement::MoveOwner(_, old)
+        | Statement::Own(_, old)
+        | Statement::PassOwner(_, old)
+        | Statement::Drain(old, _)
+        | Statement::SenderCopy(_, old)
+        | Statement::MoveEndpoint(_, old)
+        | Statement::DrainOwnerMap(_, old)
+        | Statement::FinishQueue(_, old, _)
+        | Statement::UnpackRecord(_, _, old) => old.text == name,
+        Statement::Spawn(owner, body, _) | Statement::Branch(owner, body, _) => {
+            owner.text == name || block_mentions(body, name)
+        }
+        Statement::Group { arms, .. } => arms.iter().any(|(body, _)| block_mentions(body, name)),
+        Statement::Channel(..) => false,
+    }
+}
+
+fn block_mentions(b: &Block, name: &str) -> bool {
+    for stmt in &b.statements {
+        if stmt_mentions(stmt, name) {
+            return true;
+        }
+        if stmt_binds_name(stmt, name) {
+            return false;
+        }
+    }
+    b.value.as_deref().is_some_and(|v| expr_mentions(v, name))
+}
+
+fn expr_has_loop_exit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::LoopExit(_) => true,
+        ExprKind::Block(b) => block_has_loop_exit(b),
+        ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
+            expr_has_loop_exit(c) || block_has_loop_exit(yes) || block_has_loop_exit(no)
+        }
+        ExprKind::Match(v, arms) => {
+            expr_has_loop_exit(v) || arms.iter().any(|a| block_has_loop_exit(&a.body))
+        }
+        _ => false,
+    }
+}
+
+fn stmt_has_loop_exit(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Discard(e) | Statement::Let(_, _, e) | Statement::Var(_, _, e) => {
+            expr_has_loop_exit(e)
+        }
+        Statement::If(_, c, yes, no) => {
+            expr_has_loop_exit(c) || block_has_loop_exit(yes) || block_has_loop_exit(no)
+        }
+        _ => false,
+    }
+}
+
+fn block_has_loop_exit(b: &Block) -> bool {
+    b.statements.iter().any(stmt_has_loop_exit)
+        || b.value.as_deref().is_some_and(expr_has_loop_exit)
+}
+
+fn is_clone_consume(e: &Expr, owner: &str) -> bool {
+    match &e.kind {
+        ExprKind::Engine(Operation::Dispose, args) => {
+            matches!(args.as_slice(), [Expr { kind: ExprKind::Name(n), .. }] if n.text == owner)
+        }
+        ExprKind::Engine(Operation::ParentTo, args) => {
+            matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Name(n)) if n.text == owner)
+                && args[1..].iter().all(|arg| !expr_mentions(arg, owner))
+        }
+        _ => false,
+    }
+}
+
+// An owned clone enters an exhaustive match whose Some arm consumes it exactly
+// once via parent_to or Engine.dispose; statements may precede or follow consumption.
 pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
     for arm in arms.iter().filter(|arm| arm.variant.text == "Some") {
         let [owner] = arm.bindings.as_slice() else {
             return Err(error("E0231", span, "bind the clone owner"));
         };
-        let consumes = matches!(arm.body.value.as_deref().map(|e| &e.kind),
-            Some(ExprKind::Engine(Operation::Dispose | Operation::ParentTo, args))
-            if matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Name(n)) if n.text == owner.text));
-        if !consumes || !arm.body.statements.is_empty() {
+        if owner.text == "_" {
+            return Err(error("E0231", span, "bind the clone owner"));
+        }
+        let mut consumed = false;
+        let mut shadowed = false;
+        for stmt in &arm.body.statements {
+            if shadowed {
+                break;
+            }
+            let is_consume = matches!(
+                stmt,
+                Statement::Let(_, _, e) | Statement::Var(_, _, e) | Statement::Discard(e)
+                    if is_clone_consume(e, &owner.text)
+            );
+            if is_consume {
+                if consumed {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "clone owner may only be consumed once by disposal or parent_to",
+                    ));
+                }
+                consumed = true;
+            } else {
+                if stmt_mentions(stmt, &owner.text) {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        if consumed {
+                            "clone owner may only be consumed once by disposal or parent_to"
+                        } else {
+                            "clone owner requires disposal or parent_to before other uses"
+                        },
+                    ));
+                }
+                if !consumed && stmt_has_loop_exit(stmt) {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "cannot break or continue before consuming clone owner",
+                    ));
+                }
+            }
+            if stmt_binds_name(stmt, &owner.text) {
+                if !consumed {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        "cannot shadow clone owner before consuming it",
+                    ));
+                }
+                shadowed = true;
+            }
+        }
+        if !shadowed {
+            if let Some(val) = arm.body.value.as_deref() {
+                if is_clone_consume(val, &owner.text) {
+                    if consumed {
+                        return Err(error(
+                            "E0231",
+                            span,
+                            "clone owner may only be consumed once by disposal or parent_to",
+                        ));
+                    }
+                    consumed = true;
+                } else if expr_mentions(val, &owner.text) {
+                    return Err(error(
+                        "E0231",
+                        span,
+                        if consumed {
+                            "clone owner may only be consumed once by disposal or parent_to"
+                        } else {
+                            "clone owner requires disposal or parent_to"
+                        },
+                    ));
+                }
+            }
+        }
+        if !consumed {
             return Err(error(
                 "E0231",
                 span,
-                "clone owner requires immediate disposal or parent_to with a local parent",
+                "clone owner requires disposal or parent_to with a local parent",
             ));
         }
     }

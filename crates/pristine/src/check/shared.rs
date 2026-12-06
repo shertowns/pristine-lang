@@ -29,7 +29,7 @@ impl Checker {
                 Type::Engine(_) if kind == Payload::Transaction => false,
                 Type::Ui(_)
                 | Type::Realm(_)
-                | Type::Param
+                | Type::Param(_)
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,
                 Type::Nominal(id) if c.declarations[&id].resource => false,
@@ -213,7 +213,7 @@ impl Checker {
                         ..Default::default()
                     })
                     .map_err(|why| error("E0222", name.span, why))?;
-                if sig.generic
+                if sig.type_params > 0
                     || sig.acquires
                     || sig.params.first() != Some(&item)
                     || !matches!(sig.inout.as_slice(), [true] | [true, false])
@@ -263,7 +263,7 @@ impl Checker {
                 sig.effects
                     .fits(&bound)
                     .map_err(|why| error("E0222", name.span, why))?;
-                if sig.generic
+                if sig.type_params > 0
                     || sig.params != [item]
                     || sig.inout != [true]
                     || sig.result != Type::Unit

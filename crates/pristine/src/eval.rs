@@ -770,7 +770,7 @@ impl Module {
             )
             .at(&f.source));
         }
-        if f.generic {
+        if f.type_params > 0 {
             return Err(
                 error("E0301", f.name.span, "entry requires a concrete function").at(&f.source),
             );

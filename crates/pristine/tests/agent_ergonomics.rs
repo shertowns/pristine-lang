@@ -314,3 +314,258 @@ test "grouped use" {
     fs::write(root.join("app/src/lib.pr"), "use \"my-shared\"::{};\n").unwrap();
     assert!(compile_input(&root.join("app")).is_err());
 }
+
+#[test]
+fn multi_param_generics_and_higher_order_functions_work_across_backends() {
+    let source = r#"
+type Pair<A, B> = (A, B);
+type Lookup<K, V> = Map<K, Option<V>>;
+type DensePair<A, B> = (Array<A>, Array<B>);
+
+fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> {
+    var out: Array<B> = []
+    for x in xs {
+        out = out.push(f(x))
+    }
+    out
+}
+
+fn fold<A, B>(xs: Array<A>, init: B, step: fn(B, A) -> B) -> B {
+    var acc = init
+    for x in xs {
+        acc = step(acc, x)
+    }
+    acc
+}
+
+fn compose_apply<A, B, C>(x: A, f: fn(A) -> B, g: fn(B) -> C) -> C {
+    g(f(x))
+}
+
+fn apply_bound<A, B, F: fn(A) -> B>(x: A, f: F) -> B {
+    f(x)
+}
+
+fn to_label(n: int) -> string {
+    if n > 0 { "pos" } else { "zero" }
+}
+
+fn str_len(s: string) -> int {
+    byte_len(s)
+}
+
+fn add_len(acc: int, s: string) -> int {
+    acc + byte_len(s)
+}
+
+pub fn run_generics() -> Pair<int, string> {
+    let labels = map([1, 0, 5], to_label)
+    let explicit = map<int, string>([2, 0], to_label)
+    let total = fold(labels, 0, add_len) + fold(explicit, 0, add_len)
+    let composed = compose_apply(7, to_label, str_len)
+    let bounded = apply_bound(0, to_label)
+    var table: Lookup<string, int> = Map.new()
+    table["a"] = Some(total + composed)
+    let pair: DensePair<int, string> = ([1, 2], ["x"])
+    let sum = match table.get("a") {
+        Some(inner) => match inner { Some(v) => v + pair.0.len() + pair.1.len(), None => 0 },
+        None => 0,
+    }
+    (sum, bounded)
+}
+
+test "multi-param generics" {
+    let (n, label) = run_generics()
+    // labels = ["pos", "zero", "pos"] -> 3+4+3 = 10
+    // explicit = ["pos", "zero"] -> 3+4 = 7
+    // composed = 3, pair lens = 2 + 1 = 3 -> 10 + 7 + 3 + 3 = 23
+    assert n == 23
+    assert label == "zero"
+}
+"#;
+    let module = compile(source).expect("compile multi-param generics");
+    module.run_tests().expect("reference multi-param generics");
+    let luau = module.emit(EmitTarget::Module, None).expect("emit multi-param generics");
+    luau_analyze::check("multi-param-generics", &luau);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gen.pr");
+    fs::write(&file, source).unwrap();
+    for opt in ["0", "2"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .args(["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", opt])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // Error cases: wrong alias arity, dense array element Option<T>, wrong explicit call arity.
+    for (bad, code) in [
+        ("type Pair<A, B> = (A, B); fn f(p: Pair<int>) {}", "E0201"),
+        ("type DensePair<A, B> = (Array<A>, Array<B>); fn f(p: DensePair<Option<int>, int>) {}", "E0214"),
+        ("fn id2<A, B>(a: A, b: B) -> A { a } fn f() -> int { id2<int>(1, 2) }", "E0201"),
+        ("fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> { var o: Array<B> = [] for x in xs { o = o.push(f(x)) } o } fn opt(x: int) -> Option<int> { Some(x) } fn f() -> Array<Option<int>> { map([1], opt) }", "E0214"),
+    ] {
+        let err = compile(bad).err().expect(bad);
+        assert_eq!(err.code, code, "{bad}: {}", err.message);
+    }
+}
+
+#[test]
+fn relaxed_engine_clone_arms_allow_statements_and_stay_unwind_safe() {
+    let source = r#"
+pub fn clone_and_configure(tpl: Folder, parent: Folder, title: string) -> Option<Instance> uses reads, writes {
+    match Engine.clone(tpl) {
+        Some(o) => {
+            let target = parent
+            let label = title
+            let inst = parent_to(o, target)
+            inst.setName(label)
+            Some(inst)
+        }
+        None => None
+    }
+}
+
+pub fn clone_dispose_with_statements(tpl: Folder) -> int uses reads, writes {
+    var count = 0
+    match Engine.clone(tpl) {
+        Some(o) => {
+            count = count + 1
+            Engine.dispose(o)
+            count = count + 10
+        }
+        None => {}
+    }
+    count
+}
+
+pub fn clone_unwind_before_consume(tpl: Folder, parent: Folder) -> Instance uses reads, writes {
+    match Engine.clone(tpl) {
+        Some(o) => {
+            assert false
+            parent_to(o, parent)
+        }
+        None => Engine.asInstance(parent)
+    }
+}
+"#;
+    let module = compile(source).expect("compile relaxed clone");
+    let luau = module.emit(EmitTarget::Module, None).expect("emit relaxed clone");
+    luau_analyze::check("relaxed-clone", &luau);
+
+    let tpl = Value::Engine(pristine::ModelInstance::new("Folder", "tpl", vec![], false, true));
+    let root = Value::Engine(pristine::ModelInstance::new("Folder", "root", vec![], false, false));
+
+    let configured = module
+        .run("clone_and_configure", &[tpl.clone(), root.clone(), Value::String("Boss".into())])
+        .unwrap();
+    assert!(configured.to_string().starts_with("Some("), "{configured}");
+    assert_eq!(
+        module.run("clone_dispose_with_statements", std::slice::from_ref(&tpl)).unwrap(),
+        Value::Int(11)
+    );
+    assert!(module.run("clone_unwind_before_consume", &[tpl, root]).is_err());
+
+    let counts = module.resource_counts()["OwnedInstance"];
+    assert_eq!(counts.acquired, 3);
+    assert_eq!(counts.transferred, 1);
+    assert_eq!(counts.released, 2, "unwind before parent_to must still dispose OwnedInstance");
+
+    // Negative cases must still be rejected.
+    for bad in [
+        "fn f(h: Folder) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => { let leak = o parent_to(o, h) }, None => Engine.asInstance(h) } }",
+        "fn f(h: Folder, flag: bool) uses reads, writes { match Engine.clone(h) { Some(o) => { if flag { Engine.dispose(o) } }, None => {} } }",
+        "fn f(h: Folder) uses reads, writes { for i in range(0, 2) { match Engine.clone(h) { Some(o) => { if i == 0 { break } Engine.dispose(o) }, None => {} } } }",
+    ] {
+        assert!(compile(bad).is_err(), "expected rejection: {bad}");
+    }
+}
+
+#[test]
+fn relaxed_channel_matches_and_expressions_work_for_copyable_and_token_channels() {
+    let source = r#"
+resource record Lease { async close() uses yields {} }
+
+pub fn oneshot_match_expr() -> int uses writes in no_yield {
+    let (tx, rx) = oneshot<int>()
+    let sent = match tx.send(42) {
+        Ok(_) => 10,
+        Err(v) => v,
+    }
+    var got = 0
+    got = match rx.finish() {
+        Some(v) => v,
+        None => 0,
+    }
+    sent + got
+}
+
+pub fn channel_receive_match() -> int uses writes, yields {
+    let (tx, rx) = channel<int>()
+    let _ = tx.send(19)
+    let first = match rx.receive() {
+        Some(v) => v,
+        None => 0,
+    }
+    let drained = rx.finish()
+    var rest = 0
+    for item in drained {
+        rest = rest + item
+    }
+    first + rest
+}
+
+pub fn token_oneshot_value_match() -> int uses writes, yields {
+    let (tx, rx) = oneshot<Lease>()
+    let lease = Lease.new()
+    let send_score = match tx.send(lease) {
+        Ok(_) => 100,
+        Err(t) => {
+            close(t)
+            0
+        }
+    }
+    let recv_score = match rx.finish() {
+        Some(t) => {
+            close(t)
+            23
+        }
+        None => 0,
+    }
+    send_score + recv_score
+}
+
+test "relaxed channels" {
+    assert oneshot_match_expr() == 52
+    assert channel_receive_match() == 19
+    assert token_oneshot_value_match() == 123
+}
+"#;
+    let module = compile(source).expect("compile relaxed channels");
+    module.run_tests().expect("reference relaxed channels");
+    let lease = module.resource_counts().values().next().copied().unwrap();
+    assert_eq!((lease.acquired, lease.released), (1, 1));
+
+    let luau = module.emit(EmitTarget::Module, None).expect("emit relaxed channels");
+    luau_analyze::check("relaxed-channels", &luau);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ch.pr");
+    fs::write(&file, source).unwrap();
+    for opt in ["0", "2"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .args(["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", opt])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // Affine safety must still hold: double-consuming or short-circuiting oneshot send is rejected.
+    for bad in [
+        "fn f() uses writes in no_yield { let (tx, rx) = oneshot<int>() match tx.send(1) { Ok(_) => { let _ = tx.send(2) }, Err(_) => {} } let _ = rx.finish() }",
+        "fn f(flag: bool) -> bool uses writes in no_yield { let (tx, rx) = oneshot<int>() let b = flag && match tx.send(1) { Ok(_) => true, Err(_) => false } let _ = rx.finish() b }",
+    ] {
+        assert!(compile(bad).is_err(), "expected rejection: {bad}");
+    }
+}

@@ -201,21 +201,36 @@ impl<'a> Parser<'a> {
                 self.construct(ty)?
             } else if self.explicit_call() {
                 self.expect("<")?;
-                let start = self.peek().span.start;
-                let arg = self.ty()?;
+                let first_start = self.peek().span.start;
+                let mut type_args = Vec::new();
+                loop {
+                    let arg_start = self.peek().span.start;
+                    let arg = self.ty()?;
+                    let arg_span = Span {
+                        start: arg_start,
+                        end: self.tokens[self.at - 1].span.end,
+                    };
+                    type_args.push((arg, arg_span));
+                    if !self.take(",") {
+                        break;
+                    }
+                    if self.peek().s == ">" {
+                        break;
+                    }
+                }
                 let span = Span {
-                    start,
+                    start: first_start,
                     end: self.tokens[self.at - 1].span.end,
                 };
                 self.expect(">")?;
                 self.expect("(")?;
-                ExprKind::Instantiate(name, arg, span, self.list(")", |p| p.expr(0))?)
+                ExprKind::Instantiate(name, type_args, span, self.list(")", |p| p.expr(0))?)
             } else if !self.peek().newline_before && self.take("(") {
                 ExprKind::Call(name, self.list(")", |p| p.expr(0))?)
             } else if !self.peek().newline_before && self.take("[") {
                 let args = self.list("]", |p| p.expr(0))?;
                 match self.aliases.get(&name.text) {
-                    Some(generic::Alias { generic: false, body: Type::Refined(bounds), .. }) =>
+                    Some(generic::Alias { params: 0, body: Type::Refined(bounds), .. }) =>
                         ExprKind::Primitive(failure::Primitive::Refine(*bounds), args),
                     _ => ExprKind::Bracket(name, args),
                 }

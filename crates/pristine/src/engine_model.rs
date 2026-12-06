@@ -147,6 +147,10 @@ impl ModelInstance {
     }
 
     /// Reparent or detach a host fixture. A node has at most one parent.
+    pub(crate) fn is_owned(&self) -> bool {
+        self.0.owned.load(Ordering::Relaxed)
+    }
+
     pub fn set_parent(&self, parent: Option<&Self>) {
         let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = parent {

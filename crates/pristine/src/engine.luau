@@ -364,6 +364,14 @@ return table.freeze({
         destroy(takeOwner(owner))
         return true
     end,
+    guardOwner = function(owner: EngineHandle, body: () -> any): any
+        local ok, res = pcall(body)
+        if not ok then
+            if owners[owner] then destroy(takeOwner(owner)) end
+            error(res, 0)
+        end
+        return res
+    end,
     parent_to = function(owner: EngineHandle, parent: EngineHandle): EngineHandle
         local raw = takeOwner(owner)
         local ok, handle = pcall(function(): EngineHandle

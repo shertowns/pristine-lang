@@ -7,7 +7,7 @@ impl Emitter<'_> {
             if self.mutable.contains(&place.root.text)
                 && matches!(
                     e.ty,
-                    Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
+                    Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_))
                 )
             {
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
@@ -487,7 +487,24 @@ impl Emitter<'_> {
                             writeln!(out, "local v_{} = {payload}", n.text).unwrap();
                         }
                     }
-                    out.push_str(&self.block(&a.body, "    "));
+                    let guard_clone = matches!(
+                        value.kind,
+                        ExprKind::Engine(engine::Operation::Clone, _)
+                    ) && a.variant.text == "Some"
+                        && !a.body.statements.is_empty();
+                    if guard_clone {
+                        let ret_ty = e.ty.unwrap().annotation(self.applied);
+                        let owner_name = &a.bindings[0].text;
+                        writeln!(
+                            out,
+                            "    return (engine.guardOwner(v_{owner_name}, function(): {ret_ty}"
+                        )
+                        .unwrap();
+                        out.push_str(&self.block(&a.body, "        "));
+                        writeln!(out, "    end) :: {ret_ty})").unwrap();
+                    } else {
+                        out.push_str(&self.block(&a.body, "    "));
+                    }
                 }
                 out.push_str("end\nerror('invalid variant')\nend)()");
                 out
@@ -740,7 +757,7 @@ impl Emitter<'_> {
                 if matches!(op, Op::Eq | Op::Ne)
                     && matches!(
                         a.ty,
-                        Some(Type::Spatial(_) | Type::Param | Type::Nominal(_) | Type::Applied(_))
+                        Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_))
                     )
                 {
                     self.need_same_value = true;

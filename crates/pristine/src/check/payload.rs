@@ -156,6 +156,7 @@ impl Checker {
             },
         );
         self.consume_payload(e, locals, &current)?;
+        let result_ty = e.ty.unwrap_or(Type::Unit);
         let checked_match = e.clone();
         let body = Block {
             statements: vec![Statement::PayloadLet(temp.clone(), original)],
@@ -165,8 +166,9 @@ impl Checker {
         e.kind = ExprKind::CheckedPayload(Box::new(Expr {
             kind: ExprKind::Block(body),
             span: e.span,
-            ty: Some(Type::Unit),
+            ty: Some(result_ty),
         }));
+        e.ty = Some(result_ty);
         locals.endpoints.remove(&temp.text);
         Ok(true)
     }
@@ -251,6 +253,7 @@ impl Checker {
             }
             self.charge(&kind.contract(), locals, n.span)?;
             e.kind = ExprKind::ClosePayload(n.clone());
+            e.ty = Some(Type::Unit);
         } else {
             let ExprKind::Match(base, arms) = &mut e.kind else {
                 unreachable!()
@@ -261,6 +264,7 @@ impl Checker {
                 .ok_or_else(|| error("E0230", e.span, "expected Option or Result"))?;
             let available = Self::branch_endpoints(locals, owners);
             let mut arm_moves = None;
+            let mut result_ty: Option<Type> = None;
             for arm in arms {
                 let pos = remaining
                     .iter()
@@ -285,27 +289,42 @@ impl Checker {
                     self.bind_payload(&mut inner, binding, ty)?;
                 }
                 let mut moved = HashSet::new();
-                let ty = self.block_moves(&mut arm.body, inner, Some(Type::Unit), &available, &mut moved)?;
+                let ty = self.block_moves(&mut arm.body, inner, result_ty, &available, &mut moved)?;
                 if arm_moves.as_ref().is_some_and(|prior| prior != &moved) {return Err(error("E0230",arm.body.span,"all arms must consume the same endpoints"));}
                 arm_moves = Some(moved);
-                if let Some(ty) = ty {
-                    matches_type(ty, Type::Unit, arm.body.span)?;
+                let arm_ty = match ty {
+                    Some(ty) => ty,
+                    None => {
+                        arm.body.value = Some(Box::new(Expr {
+                            kind: ExprKind::Unit,
+                            span: arm.body.span,
+                            ty: Some(Type::Unit),
+                        }));
+                        Type::Unit
+                    }
+                };
+                if resource::is_affine(arm_ty, &self.applied, &self.declarations) {
+                    return Err(error(
+                        "E0230",
+                        arm.body.span,
+                        "payload match arm cannot return an owned resource",
+                    ));
+                }
+                if let Some(prev) = result_ty {
+                    matches_type(arm_ty, prev, arm.body.span)?;
                 } else {
-                    arm.body.value = Some(Box::new(Expr {
-                        kind: ExprKind::Unit,
-                        span: arm.body.span,
-                        ty: Some(Type::Unit),
-                    }));
+                    result_ty = Some(arm_ty);
                 }
             }
             for name in arm_moves.into_iter().flatten() {locals.endpoints.get_mut(&name).unwrap().consumed = true;}
             if !remaining.is_empty() {
                 return Err(error("E0208", e.span, "missing payload match arm"));
             }
-            e.ty = Some(Type::Unit);
+            let final_ty = result_ty.unwrap_or(Type::Unit);
+            e.ty = Some(final_ty);
             e.kind = ExprKind::CheckedPayload(Box::new(e.clone()));
+            e.ty = Some(final_ty);
         }
-        e.ty = Some(Type::Unit);
         Ok(true)
     }
 }

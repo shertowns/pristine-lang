@@ -2,49 +2,68 @@ use super::*;
 use crate::generic;
 
 impl Parser<'_> {
-    pub(super) fn parameter(&mut self) -> Result<Option<Name>> {
-        let (param, bound) = self.function_parameter()?;
-        if bound.is_some() {
+    pub(super) fn alias_parameters(&mut self) -> Result<Vec<Name>> {
+        let (params, bounds) = self.function_parameters()?;
+        if bounds.iter().any(Option::is_some) {
             return Err(self.expected("unbounded type alias parameter"));
         }
-        Ok(param)
+        Ok(params)
     }
-    pub(super) fn function_parameter(&mut self) -> Result<(Option<Name>, Option<Type>)> {
+    pub(super) fn function_parameters(&mut self) -> Result<(Vec<Name>, Vec<Option<Type>>)> {
         if !self.take("<") {
-            return Ok((None, None));
+            return Ok((Vec::new(), Vec::new()));
         }
-        let name = self.name()?;
-        let bound = if self.take(":") {
-            let ty = self.ty()?;
-            Callable::of(ty, &self.applied)
-                .ok_or_else(|| error("E0224", name.span, "expected callable parameter bound"))?;
-            Some(ty)
-        } else {
-            None
-        };
+        let mut names = Vec::new();
+        let mut bounds = Vec::new();
+        loop {
+            let name = self.name()?;
+            let idx = names.len();
+            if idx >= generic::MAX_TYPE_PARAMS {
+                return Err(error("E0201", name.span, "too many type parameters (max 8)"));
+            }
+            if self.types.contains_key(&name.text) || self.aliases.contains_key(&name.text) {
+                return Err(error("E0202", name.span, "duplicate type name"));
+            }
+            let bound = if self.take(":") {
+                let ty = self.ty()?;
+                Callable::of(ty, &self.applied)
+                    .ok_or_else(|| error("E0224", name.span, "expected callable parameter bound"))?;
+                Some(ty)
+            } else {
+                None
+            };
+            self.types.insert(name.text.clone(), Type::Param(idx as u8));
+            names.push(name);
+            bounds.push(bound);
+            if !self.take(",") {
+                break;
+            }
+            if matches!(self.peek().s, ">" | ">=") {
+                break;
+            }
+        }
         self.close_angle()?;
-        if self.types.contains_key(&name.text) || self.aliases.contains_key(&name.text) {
-            return Err(error("E0202", name.span, "duplicate type name"));
-        }
-        self.types.insert(name.text.clone(), Type::Param);
-        Ok((Some(name), bound))
+        Ok((names, bounds))
     }
     pub(super) fn alias(&mut self, public: bool) -> Result<()> {
         let name = self.name()?;
-        let param = self.parameter()?;
+        let params = self.alias_parameters()?;
         self.expect("=")?;
-        self.dense = false;
-        let mut body = self.ty()?;
-        if param.is_some() && self.peek().s == "where" {
+        self.dense = 0;
+        self.in_alias = !params.is_empty();
+        let body = self.ty();
+        self.in_alias = false;
+        let mut body = body?;
+        if !params.is_empty() && self.peek().s == "where" {
             return Err(self.expected("non-generic refinement"));
         }
         body = self.inline_refinement(body)?;
         self.take(";");
-        if let Some(param) = &param {
+        for param in &params {
             self.types.remove(&param.text);
         }
         let alias = generic::Alias {
-            generic: param.is_some(),
+            params: params.len() as u8,
             public,
             body,
             dense: self.dense,
@@ -142,7 +161,7 @@ impl Parser<'_> {
                         return self.tokens.get(i + 1).is_some_and(|t| t.s == "(");
                     }
                 }
-                "," | "::" | "(" | ")" => (),
+                "," | "::" | "(" | ")" | "->" => (),
                 s if s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => (),
                 _ => return false,
             }

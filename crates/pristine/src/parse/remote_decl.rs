@@ -74,8 +74,8 @@ impl Parser<'_> {
             generic::Alias {
                 body: id,
                 public: true,
-                generic: false,
-                dense: false,
+                params: 0,
+                dense: 0,
             },
         );
         Ok((

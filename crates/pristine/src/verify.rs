@@ -464,7 +464,7 @@ fn prove(
     requires: &[Predicate],
     ensures: &[Predicate],
 ) -> Check<Outcome> {
-    if f.generic {
+    if f.type_params > 0 {
         return Err(unknown("generic functions require instantiation"));
     }
     if f.inout.contains(&true) {

@@ -257,7 +257,7 @@ impl Emitter<'_> {
             Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
             | Type::Unit
             | Type::Asset(_) | Type::String | Type::Bytes
-            | Type::Param
+            | Type::Param(_)
             | Type::Bool
             | Type::Nominal(_)
             | Type::Applied(_) => {
@@ -302,7 +302,7 @@ impl Emitter<'_> {
             Type::Spatial(k) => format!("engine.spatial.valid({v}, '{}')", k.name()),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
-            Type::Param => "true".into(),
+            Type::Param(_) => "true".into(),
             Type::Applied(id) => match self.applied[id] {
                 Applied::Completion(item) => {
                     let native = if item == Type::Unit {
@@ -380,10 +380,14 @@ impl Emitter<'_> {
                 // The operand is a local, including the saved value of an inout
                 // argument. These comparisons reject both infinities and NaN.
                 format!("type({v}) == 'number' and {v} > -math.huge and {v} < math.huge")
-            } else if let Some(bound) = f.bound.filter(|_| *ty == Type::Param) {
-                self.guard(bound, &v)
-            } else if *ty == Type::Param && f.dense {
-                format!("{v} ~= nil")
+            } else if let Type::Param(i) = *ty {
+                if let Some(bound) = f.bounds.get(i as usize).copied().flatten() {
+                    self.guard(bound, &v)
+                } else if (f.dense & (1u8 << i)) != 0 {
+                    format!("{v} ~= nil")
+                } else {
+                    "true".into()
+                }
             } else {
                 self.guard(*ty, &v)
             };

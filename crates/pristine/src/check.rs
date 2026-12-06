@@ -213,9 +213,9 @@ impl Locals {
 #[derive(Clone)]
 pub(super) struct Signature {
     acquires: bool,
-    bound: Option<Type>,
-    generic: bool,
-    dense: bool,
+    bounds: Vec<Option<Type>>,
+    type_params: u8,
+    dense: u8,
     symbol: String,
     effects: EffectContract,
     local_index: Option<usize>,
@@ -232,10 +232,10 @@ struct Checker {
     address_taken: HashSet<String>,
     acquires: bool,
     realm: packages::Realm,
-    bound: Option<Type>,
+    bounds: Vec<Option<Type>>,
     pending: Option<usize>,
     prefix: String,
-    dense: bool,
+    dense: u8,
     applied: Vec<Applied>,
     enclosing_result: Option<Type>,
     propagates: bool,
@@ -289,18 +289,18 @@ impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
         self.references.clear();
         realm::check_init(f)?;
-        self.bound = f.bound;
+        self.bounds = f.bounds.clone();
         if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
             return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));
         }
-        if self.owned_record(f.result) && (f.generic || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
+        if self.owned_record(f.result) && (f.type_params > 0 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
             return Err(error("E0232",f.name.span,"owned record result requires unconditional concrete transfer"));
         }
         if f.result == Type::Owner(OwnerKind::Connection) && (!f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
             return Err(error("E0232", f.name.span, "Connection result requires unconditional transfer"));
         }
         for (n,t) in &f.params {
-            if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !self.owned_record(*t) && !(matches!(t,Type::Owner(_)) && !f.generic && f.params.len()==1 && f.result==Type::Unit) {
+            if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !self.owned_record(*t) && !(matches!(t,Type::Owner(_)) && f.type_params == 0 && f.params.len()==1 && f.result==Type::Unit) {
                 return Err(error("E0232",n.span,"expected a single concrete consuming owner parameter"));
             }
         }
@@ -312,12 +312,12 @@ impl Checker {
                     "unsupported open generic representation",
                 ));
             }
-            f.dense |= generic::requires_dense(t, &self.applied);
+            f.dense |= generic::dense_mask(t, &self.applied);
         }
         let mut locals = Locals::default();
         for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
             if self.owned_record(*ty) {
-                if f.generic || *inout || f.params.len()!=1 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails) {
+                if f.type_params > 0 || *inout || f.params.len()!=1 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails) {
                     return Err(error("E0232",p.span,"record requires a single unconditional consuming parameter"));
                 }
                 self.bind_payload(&mut locals,p,*ty)?;
@@ -572,8 +572,8 @@ impl Signature {
     pub(super) fn imported(f: &Function) -> Self {
         Self {
             acquires: f.acquires,
-            bound: f.bound,
-            generic: f.generic,
+            bounds: f.bounds.clone(),
+            type_params: f.type_params,
             dense: f.dense,
             inout: f.inout.clone(),
             effects: f.effects.clone(),
@@ -612,10 +612,10 @@ pub(super) fn module(
         address_taken: HashSet::new(),
         acquires: false,
         realm,
-        bound: None,
+        bounds: Vec::new(),
         prefix: prefix.to_owned(),
         pending: None,
-        dense: false,
+        dense: 0,
         applied: std::mem::take(&mut m.applied),
         enclosing_result: None,
         propagates: false,
@@ -748,7 +748,7 @@ pub(super) fn module(
             c.authority.clear();
             c.acquires = false;
             c.propagates = false;
-            c.dense = false;
+            c.dense = 0;
             c.enclosing_result = None;
             if let Err(diagnostic) = c.check_function(&mut function) {
                 let mut is_cycle = false;
@@ -842,7 +842,7 @@ pub(super) fn module(
             stack.pop();
         }
     }
-    c.bound = None;
+    c.bounds.clear();
     let mut names = HashSet::new();
     m.remote_uses = std::mem::take(&mut c.remote_uses);
     // Tests have ordinary serial entry points and no BindToClose handler.

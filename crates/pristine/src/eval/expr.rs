@@ -417,7 +417,7 @@ impl Module {
                 Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
                 | Type::Unit
                 | Type::String | Type::Bytes | Type::Asset(_)
-                | Type::Param
+                | Type::Param(_)
                 | Type::Bool
                 | Type::Nominal(_)
                 | Type::Applied(_) => {
@@ -497,7 +497,31 @@ impl Module {
                         scope.insert(n.text.clone(), val.clone());
                     }
                 }
-                self.eval_block(&arm.body, scope).await?.unwrap()
+                let clone_owner = if matches!(
+                    value.kind,
+                    ExprKind::Engine(engine::Operation::Clone, _)
+                ) && arm.variant.text == "Some"
+                {
+                    v.fields.first().map(|(_, val)| val.clone())
+                } else {
+                    None
+                };
+                match self.eval_block(&arm.body, scope).await {
+                    Ok(val) => val.unwrap(),
+                    Err(exit) => {
+                        if let Some(Value::Engine(owner)) = clone_owner {
+                            if owner.is_owned() {
+                                let _ = self.model_operation(
+                                    engine::Operation::Dispose,
+                                    &[Value::Engine(owner)],
+                                    Type::Bool,
+                                    e.span,
+                                );
+                            }
+                        }
+                        return Err(exit);
+                    }
+                }
             }
             ExprKind::JsonEncode(arg) => {
                 let val = self.eval(arg, env).await?;

@@ -222,6 +222,70 @@ impl Checker {
         self.lower_channel(e, locals, false)
     }
 
+    fn consume_unconditional_endpoints(
+        &mut self,
+        e: &mut Expr,
+        locals: &mut Locals,
+        owners: &[Name],
+    ) -> Result<()> {
+        if let Some((n, op)) = endpoint_call(e) {
+            let name = n.text.clone();
+            if let Some(ep) = locals.endpoints.get(&name).copied() {
+                if op == Op::Finish || ep.one && matches!(op, Op::Dispose | Op::Send) {
+                    self.lower_channel(e, locals, owners.iter().any(|o| o.text == name))?;
+                    locals.endpoints.get_mut(&name).unwrap().consumed = true;
+                    return Ok(());
+                }
+            }
+        }
+        match &mut e.kind {
+            ExprKind::Match(subject, _) => {
+                self.consume_unconditional_endpoints(subject, locals, owners)?;
+            }
+            ExprKind::If(cond, _, _) => {
+                self.consume_unconditional_endpoints(cond, locals, owners)?;
+            }
+            ExprKind::Not(a)
+            | ExprKind::Neg(a)
+            | ExprKind::BitNot(a)
+            | ExprKind::Field(a, _)
+            | ExprKind::NumericUnary(_, a) => {
+                self.consume_unconditional_endpoints(a, locals, owners)?;
+            }
+            ExprKind::Bin(op, a, b) => {
+                self.consume_unconditional_endpoints(a, locals, owners)?;
+                if !matches!(op, crate::Op::And | crate::Op::Or) {
+                    self.consume_unconditional_endpoints(b, locals, owners)?;
+                }
+            }
+            ExprKind::Tuple(xs)
+            | ExprKind::Array(xs)
+            | ExprKind::Variant(_, xs)
+            | ExprKind::Call(_, xs)
+            | ExprKind::Instantiate(_, _, _, xs) => {
+                for x in xs {
+                    self.consume_unconditional_endpoints(x, locals, owners)?;
+                }
+            }
+            ExprKind::Method(base, _, args) | ExprKind::Invoke(base, args) => {
+                self.consume_unconditional_endpoints(base, locals, owners)?;
+                for arg in args {
+                    self.consume_unconditional_endpoints(arg, locals, owners)?;
+                }
+            }
+            ExprKind::Construct(_, _, fields, base) => {
+                for (_, val) in fields {
+                    self.consume_unconditional_endpoints(val, locals, owners)?;
+                }
+                if let Some(base) = base {
+                    self.consume_unconditional_endpoints(base, locals, owners)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn channel_consume(
         &mut self,
         e: &mut Expr,
@@ -246,18 +310,7 @@ impl Checker {
             return Ok(());
         }
         self.channel_arguments(e, locals, owners)?;
-        let Some((n, op)) = endpoint_call(e) else {
-            return Ok(());
-        };
-        let name = n.text.clone();
-        let Some(ep) = locals.endpoints.get(&name) else {
-            return Ok(());
-        };
-        if op == Op::Finish || ep.one && matches!(op, Op::Dispose | Op::Send) {
-            self.lower_channel(e, locals, owners.iter().any(|o| o.text == name))?;
-            locals.endpoints.get_mut(&name).unwrap().consumed = true;
-        }
-        Ok(())
+        self.consume_unconditional_endpoints(e, locals, owners)
     }
 
     pub(super) fn channel_statement(
@@ -422,7 +475,9 @@ impl Checker {
             Statement::Let(_, _, e)
             | Statement::LetTuple(_, e)
             | Statement::Var(_, _, e)
-            | Statement::Discard(e) => {
+            | Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::If(None, e, _, _) => {
                 self.channel_consume(e, locals, owners, scope_owners)?;
                 return Ok(false);
             }

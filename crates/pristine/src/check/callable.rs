@@ -2,7 +2,11 @@ use super::*;
 
 impl Checker {
     pub(super) fn callable_type(&self, ty: Type) -> Option<(Type, Callable)> {
-        let ty = if ty == Type::Param { self.bound? } else { ty };
+        let ty = if let Type::Param(i) = ty {
+            self.bounds.get(i as usize).copied().flatten()?
+        } else {
+            ty
+        };
         Some((ty, Callable::of(ty, &self.applied)?))
     }
 
@@ -31,7 +35,7 @@ impl Checker {
                 .params
                 .iter()
                 .any(|t| matches!(t, Type::Owner(_)) || self.owned_record(*t))
-            || sig.generic
+            || sig.type_params > 0
             || sig.inout.contains(&true)
             || sig.effects.invocation.contains(&Effect::Fails)
         {

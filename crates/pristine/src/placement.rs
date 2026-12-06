@@ -477,7 +477,7 @@ fn compile_realm(
                 .effects
                 .invocation
                 .contains(&packages::effects::Effect::Awaits)
-            || start.generic
+            || start.type_params > 0
         {
             return Err(err(
                 "bootstrap start must be a non-failing, non-generic function with no arguments and cannot await"

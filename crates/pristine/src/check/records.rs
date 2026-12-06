@@ -95,7 +95,7 @@ impl Checker {
         if sig.params.len() != args.len()
             || sig.inout.contains(&true)
             || sig.effects.invocation.contains(&Effect::Fails)
-            || sig.generic
+            || sig.type_params > 0
             || locals.failure_depth != 0
         {
             return Err(error(

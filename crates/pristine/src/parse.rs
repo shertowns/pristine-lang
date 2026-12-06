@@ -168,7 +168,8 @@ struct Parser<'a> {
     shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
-    dense: bool,
+    in_alias: bool,
+    dense: u8,
     tokens: Vec<Token<'a>>,
     at: usize,
     applied: Vec<Applied>,
@@ -282,7 +283,9 @@ impl<'a> Parser<'a> {
                 end: self.tokens[self.at - 1].span.end,
             };
             generic::element(item, &self.applied, span)?;
-            self.dense |= item == Type::Param;
+            if let Type::Param(i) = item {
+                self.dense |= 1u8 << i;
+            }
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
@@ -292,7 +295,7 @@ impl<'a> Parser<'a> {
             self.expect("<")?;
             let start = self.peek().span.start;
             let first = self.ty()?;
-            if constructor == "Map" {
+            if constructor == "Map" && !self.in_alias {
                 self.map_keys.push((
                     first,
                     Span {
@@ -323,7 +326,7 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             let ty = Applied::intern(&mut self.applied, shape);
-            if matches!(constructor, "atom" | "Set" | "Completion") {
+            if matches!(constructor, "atom" | "Set" | "Completion") && !self.in_alias {
                 self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
             }
             Ok(ty)
@@ -373,26 +376,65 @@ impl<'a> Parser<'a> {
         } else {
             let n = self.qualified_name()?;
             if let Some(alias) = self.aliases.get(&n.text).copied() {
-                if !alias.generic {
+                if alias.params == 0 {
                     return Ok(alias.body);
                 }
                 self.expect("<")?;
-                let start = self.peek().span.start;
-                let arg = self.ty()?;
+                let first_start = self.peek().span.start;
+                let mut args = Vec::new();
+                let mut spans = Vec::new();
+                loop {
+                    let arg_start = self.peek().span.start;
+                    let arg = self.ty()?;
+                    let arg_span = Span {
+                        start: arg_start,
+                        end: self.tokens[self.at - 1].span.end,
+                    };
+                    args.push(arg);
+                    spans.push(arg_span);
+                    if !self.take(",") {
+                        break;
+                    }
+                    if matches!(self.peek().s, ">" | ">=") {
+                        break;
+                    }
+                }
                 let span = Span {
-                    start,
+                    start: first_start,
                     end: self.tokens[self.at - 1].span.end,
                 };
                 self.close_angle()?;
-                if alias.dense {
-                    generic::element(arg, &self.applied, span)?;
-                    self.dense |= arg == Type::Param;
+                if args.len() != alias.params as usize {
+                    return Err(error(
+                        "E0201",
+                        span,
+                        format!(
+                            "type alias '{}' expects {} type argument(s), found {}",
+                            n.text,
+                            alias.params,
+                            args.len()
+                        ),
+                    ));
+                }
+                for (i, (&arg, &arg_span)) in args.iter().zip(&spans).enumerate() {
+                    if (alias.dense & (1u8 << i)) != 0 {
+                        generic::element(arg, &self.applied, arg_span)?;
+                        if let Type::Param(j) = arg {
+                            self.dense |= 1u8 << j;
+                        }
+                    }
                 }
                 let first = self.applied.len();
-                let ty = generic::substitute(alias.body, arg, &mut self.applied, span)?;
-                for id in first..self.applied.len() {
-                    if matches!(self.applied[id], Applied::Completion(_)) {
-                        self.shared_types.push((Type::Applied(id), span));
+                let ty = generic::substitute(alias.body, &args, &mut self.applied, span)?;
+                if !self.in_alias {
+                    for id in first..self.applied.len() {
+                        match self.applied[id] {
+                            Applied::Map(k, _) => self.map_keys.push((k, span)),
+                            Applied::Completion(_) | Applied::Atom(_) | Applied::Set(_) => {
+                                self.shared_types.push((Type::Applied(id), span));
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 return Ok(ty);
@@ -468,7 +510,8 @@ pub(super) fn module_at(
         shared_types: vec![],
         aliases: Default::default(),
         declared_aliases: Default::default(),
-        dense: false,
+        in_alias: false,
+        dense: 0,
         applied,
         types,
         tokens,
@@ -632,8 +675,8 @@ pub(super) fn module_at(
             }
             p.expect("fn")?;
             let name = p.name()?;
-            let (param, bound) = p.function_parameter()?;
-            p.dense = false;
+            let (type_params, bounds) = p.function_parameters()?;
+            p.dense = 0;
             p.expect("(")?;
             let mut params = Vec::new();
             let mut inout = Vec::new();
@@ -663,15 +706,15 @@ pub(super) fn module_at(
             for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
             let body = p.activation_block()?;
             p.scope_names.clear();
-            if let Some(param) = &param {
+            for param in &type_params {
                 p.types.remove(&param.text);
             }
             functions.push(Function {
                 references: Vec::new(),
                 deinit: false, acquires: false,
                 explicit_authority,
-                bound,
-                generic: param.is_some(),
+                bounds,
+                type_params: type_params.len() as u8,
                 dense: p.dense,
                 requires,
                 ensures,

@@ -253,7 +253,7 @@ impl Checker {
 
 pub(super) fn check_init(f: &Function) -> Result<()> {
     if f.name.text == "init"
-        && (f.generic
+        && (f.type_params > 0
             || !matches!(f.params.as_slice(), [(_, Type::Realm(RealmType::AppScope))])
             || f.inout.contains(&true)
             || f.result != Type::Unit

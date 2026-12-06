@@ -17,7 +17,7 @@ impl Module {
                 Type::Spatial(_) => "'<SpatialValue>'".into(),
                 Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
                 Type::Unit => "'()'".into(),
-                Type::Bool | Type::Param => format!("tostring({value})"),
+                Type::Bool | Type::Param(_) => format!("tostring({value})"),
             }
         }
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
@@ -213,7 +213,7 @@ impl Module {
         let has_seal = self.has_spatial
             || !self.declarations.is_empty()
             || !self.applied.is_empty()
-            || self.functions.iter().any(|f| f.generic);
+            || self.functions.iter().any(|f| f.type_params > 0);
         if has_seal {
             out.push_str(if part.is_some() {
                 "local nominal_types = state.nominal_types\n"
@@ -241,9 +241,7 @@ impl Module {
                             let Applied::Callable(actual) = actual else {
                                 return None;
                             };
-                            actual
-                                .compatible(target)
-                                .is_ok()
+                            generic::callable_matches(actual, target, &self.applied)
                                 .then(|| format!("[-{}] = true", i + 1))
                         })
                         .collect::<Vec<_>>()
@@ -494,10 +492,21 @@ impl Module {
                 result = format!("(boolean, {result}?)");
             }
             let fn_start = out.len();
+            let type_params = if f.type_params > 0 {
+                format!(
+                    "<{}>",
+                    (0..f.type_params)
+                        .map(|i| format!("P{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                String::new()
+            };
             let fn_header = format!(
                 "function functions.f_{}{}({params}): {}\n",
                 f.name.text,
-                if f.generic { "<P>" } else { "" },
+                type_params,
                 result
             );
             out.push_str(&fn_header);
@@ -795,7 +804,7 @@ impl Module {
                     Type::Applied(_) | Type::Nominal(_) => {
                         out.push_str(&self.display_result(f.result));
                     }
-                    Type::Param => unreachable!(),
+                    Type::Param(_) => unreachable!(),
                     Type::Bytes => writeln!(out, "print({})", strings::luau_hex_display("result")).unwrap(),
                     Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
                     Type::Ui(_) | Type::Realm(_) => out.push_str("print('<realm value>')\n"),

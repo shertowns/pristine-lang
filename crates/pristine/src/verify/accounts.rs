@@ -51,7 +51,7 @@ fn capture(f: &Function, env: &mut Locals) -> Check<()> {
 pub(super) fn boundary(f: &Function) -> bool {
     !f.ensures.is_empty()
         && f.inout.contains(&true)
-        && !f.generic
+        && f.type_params == 0
         && f.effects.invocation.is_empty()
         && matches!(f.result, Type::Int | Type::Bool | Type::Unit)
 }
@@ -153,7 +153,7 @@ fn expression(
 }
 
 pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
-    if f.generic || !f.effects.invocation.is_empty() {
+    if f.type_params > 0 || !f.effects.invocation.is_empty() {
         return Err(unknown("unsupported inout function"));
     }
     if f.params.len() > 64 || f.requires.len() + f.ensures.len() > 64 {

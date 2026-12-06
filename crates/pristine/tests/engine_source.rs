@@ -17,7 +17,7 @@ fn source_calls_check_catalog_and_ownership() {
         ("fn f(h: Folder) uses writes { h.setClassName(\"DataStore\") }", "read-only"),
         ("fn f(h: Instance) uses reads, writes { let ignored = Engine.clone(h) }", "dispose"),
         ("fn f(h: Instance) -> bool uses reads, writes { match Engine.clone(h) { Some(o) => true, None => false } }", "disposal"),
-        ("fn f(h: Folder) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => { let first = parent_to(o, h) parent_to(o, h) }, None => Engine.asInstance(h) } }", "immediate"),
+        ("fn f(h: Folder) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => { let first = parent_to(o, h) parent_to(o, h) }, None => Engine.asInstance(h) } }", "consumed once"),
         ("fn f(h: Folder) -> Instance uses reads, writes { parent_to(h, h) }", "owned clone"),
         ("fn f(h: Folder, p: Player) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => parent_to(o, p), None => Engine.asInstance(h) } }", "ordinary parent"),
         ("fn f(h: Folder) -> Instance uses reads { match Engine.clone(h) { Some(o) => parent_to(o, h), None => Engine.asInstance(h) } }", "writes"),
