@@ -729,9 +729,24 @@ impl Module {
                 }
                 out.push_str("}\n");
             }
-            Target::Tests | Target::SeededTests(_) => {
-                let seed = if let Target::SeededTests(seed) = target { seed } else { property::DEFAULT_PROPERTY_SEED };
+            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _) => {
+                let (seed, filter, collect_outcomes) = match target {
+                    Target::Tests => (property::DEFAULT_PROPERTY_SEED, None, false),
+                    Target::SeededTests(seed) => (seed, None, false),
+                    Target::FilteredTests(seed, filter) => (seed, filter, true),
+                    _ => unreachable!(),
+                };
+                if collect_outcomes {
+                    out.push_str(
+                        "local function __pr_escape(s: string): string\n    return (string.gsub(string.gsub(string.gsub(string.gsub(s, '\\\\', '\\\\\\\\'), '\\n', '\\\\n'), '\\r', '\\\\r'), '\\t', '\\\\t'))\nend\n",
+                    );
+                }
                 for t in &self.tests {
+                    if let Some(needle) = filter {
+                        if !t.name.text.contains(needle) {
+                            continue;
+                        }
+                    }
                     if report {
                         emitter.function.clone_from(&t.name.text);
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
@@ -742,7 +757,31 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
-                    let body_start = if let Some(params) = &t.params {
+                    let body_start = if collect_outcomes {
+                        out.push_str("do\n    local __ok, __err = xpcall(function()\n");
+                        let start = if let Some(params) = &t.params {
+                            let location = emitter.source.map(|s| s.location(t.name.span.start));
+                            property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
+                            None
+                        } else if t.body.value.is_some() {
+                            out.push_str("    local _ = (function()\n");
+                            let s = out.len();
+                            out.push_str(&code);
+                            out.push_str("    end)()\n");
+                            Some(s)
+                        } else {
+                            let s = out.len();
+                            out.push_str(&code);
+                            Some(s)
+                        };
+                        writeln!(
+                            out,
+                            "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
+                            t.name.text, t.name.text
+                        )
+                        .unwrap();
+                        start
+                    } else if let Some(params) = &t.params {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
                         property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
                         None

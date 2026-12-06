@@ -413,10 +413,27 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(ty);
             }
-            self.types
-                .get(&n.text)
-                .copied()
-                .ok_or_else(|| error("E0204", n.span, "unknown type"))
+            self.types.get(&n.text).copied().ok_or_else(|| {
+                const BUILTIN_TYPES: &[&str] = &[
+                    "int", "number", "bool", "string", "bytes", "u32", "i32",
+                    "Array", "Map", "Set", "Option", "Result", "Deque", "atom",
+                    "Instance", "Folder", "Model", "Player", "AudioPlayer", "BasePart",
+                    "Part", "MeshPart", "Humanoid", "Sound", "ProximityPrompt", "Highlight",
+                    "Attachment", "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
+                    "Vector2", "Vector3", "CFrame", "Color3", "UDim", "UDim2", "Font",
+                    "SpatialHit", "Connection", "Scope", "TaskScope", "AppScope",
+                    "UiBuilder", "UiView", "UiSurface", "ImageAsset", "SoundAsset", "MeshAsset",
+                ];
+                let hint = suggest(
+                    &n.text,
+                    self.types
+                        .keys()
+                        .chain(self.aliases.keys())
+                        .map(String::as_str)
+                        .chain(BUILTIN_TYPES.iter().copied()),
+                );
+                error("E0204", n.span, with_hint("unknown type", hint))
+            })
         }
     }
 }

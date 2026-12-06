@@ -434,10 +434,10 @@ impl Checker {
         if self.serve_scope.reserved(n) {
             return Err(error("E0251", n.span, "serve callback is callable only by the generated receiver"));
         }
-        let sig = self
-            .functions
-            .get(&n.text)
-            .ok_or_else(|| error("E0204", n.span, format!("unknown function '{}'", n.text)))?;
+        let sig = self.functions.get(&n.text).ok_or_else(|| {
+            let hint = suggest(&n.text, self.functions.keys().map(String::as_str));
+            error("E0204", n.span, with_hint(format!("unknown function '{}'", n.text), hint))
+        })?;
         if let Some(index) = sig.local_index {
             self.pending = Some(index);
             return Err(error(
@@ -519,7 +519,10 @@ impl Checker {
         fs.iter()
             .find(|f| f.0.text == name.text)
             .map(|f| f.1)
-            .ok_or_else(|| error("E0204", name.span, "unknown field"))
+            .ok_or_else(|| {
+                let hint = suggest(&name.text, fs.iter().map(|f| f.0.text.as_str()));
+                error("E0204", name.span, with_hint("unknown field", hint))
+            })
     }
     fn writable_place(&self, place: &Place, locals: &Locals) -> Result<Type> {
         locals.available(place, place.root.span)?;
@@ -778,8 +781,10 @@ pub(super) fn module(
     // Resolve a signature before using its latent authority, including when a
     // forward-declared function is merely copied. References affect ordering
     // and cycle detection. Only invocations and registration charge authority.
+    let mut errors: Vec<Diagnostic> = Vec::new();
     let mut active = vec![false; m.functions.len()];
     let mut complete = vec![false; m.functions.len()];
+    let mut failed = vec![false; m.functions.len()];
     for start in 0..m.functions.len() {
         if complete[start] {
             continue;
@@ -795,39 +800,74 @@ pub(super) fn module(
             c.dense = false;
             c.enclosing_result = None;
             if let Err(diagnostic) = c.check_function(&mut function) {
+                let mut is_cycle = false;
                 if let Some(next) = c.pending.take() {
-                    if !active[next] {
+                    if !active[next] && !complete[next] {
                         active[next] = true;
                         stack.push(next);
                         continue;
                     }
+                    if failed[next] {
+                        failed[i] = true;
+                        complete[i] = true;
+                        active[i] = false;
+                        stack.pop();
+                        continue;
+                    }
+                    is_cycle = active[next];
                 }
-                return Err(diagnostic);
+                errors.push(diagnostic);
+                failed[i] = true;
+                complete[i] = true;
+                active[i] = false;
+                if !is_cycle {
+                    let local = m.functions[i].name.text.clone();
+                    let mut stub = m.functions[i].clone();
+                    stub.name.text = format!("{prefix}{local}");
+                    c.functions.insert(local, Signature::imported(&stub));
+                }
+                stack.pop();
+                continue;
             }
+            let mut fn_failed = false;
             if function.explicit_authority {
                 if let Some(missing) = c.authority.difference(&function.effects.authority).next() {
-                    return Err(error(
+                    errors.push(error(
                         "E0224",
                         function.name.span,
                         format!("declared authority omits '{missing}'"),
                     ));
+                    fn_failed = true;
                 }
             }
             function.effects.authority.append(&mut c.authority);
             function.acquires = c.acquires;
-            if function.deinit {
-                check_deinit_effects(&function.effects.authority, function.acquires, function.name.span)?;
+            if !fn_failed && function.deinit {
+                if let Err(d) = check_deinit_effects(
+                    &function.effects.authority,
+                    function.acquires,
+                    function.name.span,
+                ) {
+                    errors.push(d);
+                    fn_failed = true;
+                }
             }
-            check_capabilities(
-                &function.effects.authority,
-                capabilities,
-                function.name.span,
-            )?;
+            if !fn_failed {
+                if let Err(d) = check_capabilities(
+                    &function.effects.authority,
+                    capabilities,
+                    function.name.span,
+                ) {
+                    errors.push(d);
+                    fn_failed = true;
+                }
+            }
             let local = function.name.text.clone();
             function.name.text = format!("{prefix}{local}");
             c.functions.insert(local, Signature::imported(&function));
             m.functions[i] = function;
             m.order.push(i);
+            failed[i] = fn_failed;
             complete[i] = true;
             active[i] = false;
             stack.pop();
@@ -870,7 +910,8 @@ pub(super) fn module(
         .collect();
     for t in &mut m.tests {
         if !names.insert(&t.name.text) {
-            return Err(error("E0202", t.name.span, "duplicate test name"));
+            errors.push(error("E0202", t.name.span, "duplicate test name"));
+            continue;
         }
         let mut locals = Locals::default();
         c.authority.clear();
@@ -878,31 +919,42 @@ pub(super) fn module(
         c.propagates = false;
         c.enclosing_result = None;
         c.context.invocation = inline_effects.clone();
-        if let Some(params) = &t.params {
-            c.context.invocation.clear();
-            for (name, ty) in params {
-                c.check_grant_scope(*ty, name.span)?;
-                property::validate(*ty, name, &c.declarations, &c.applied)?;
-                bind(&mut locals, name, *ty)?;
+        let test_res: Result<()> = (|| {
+            if let Some(params) = &t.params {
+                c.context.invocation.clear();
+                for (name, ty) in params {
+                    c.check_grant_scope(*ty, name.span)?;
+                    property::validate(*ty, name, &c.declarations, &c.applied)?;
+                    bind(&mut locals, name, *ty)?;
+                }
             }
-        }
-        if c.block(&mut t.body, locals, None)?
-            .is_some_and(|ty| ty != Type::Unit)
-        {
-            return Err(error(
-                "E0203",
-                t.body.value.as_ref().unwrap().span,
-                "a test must finish with a statement",
-            ));
-        }
-        if let Some(unit) = t.body.value.take() {
-            t.body.statements.push(Statement::Discard(*unit));
-        }
-        if t.params.is_some() && (c.acquires || !c.authority.is_empty()) {
-            return Err(error("E0250", t.name.span, "property requires pure logic without resource acquisition"));
-        }
-        check_capabilities(&c.authority, capabilities, t.name.span)?;
+            if c.block(&mut t.body, locals, None)?
+                .is_some_and(|ty| ty != Type::Unit)
+            {
+                return Err(error(
+                    "E0203",
+                    t.body.value.as_ref().unwrap().span,
+                    "a test must finish with a statement",
+                ));
+            }
+            if let Some(unit) = t.body.value.take() {
+                t.body.statements.push(Statement::Discard(*unit));
+            }
+            if t.params.is_some() && (c.acquires || !c.authority.is_empty()) {
+                return Err(error("E0250", t.name.span, "property requires pure logic without resource acquisition"));
+            }
+            check_capabilities(&c.authority, capabilities, t.name.span)?;
+            Ok(())
+        })();
         c.authority.clear();
+        if let Err(d) = test_res {
+            errors.push(d);
+        }
+    }
+    if !errors.is_empty() {
+        let mut first = errors.remove(0);
+        first.peers = errors;
+        return Err(first);
     }
     for f in &mut m.functions {
         f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);

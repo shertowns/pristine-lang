@@ -177,3 +177,138 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
     );
     assert!(place.is_file());
 }
+
+#[test]
+fn check_reports_multiple_errors_with_snippets_hints_and_json_load_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let multi = dir.path().join("multi.pr");
+    std::fs::write(
+        &multi,
+        r#"
+pub fn f1(p: Part) -> bool uses reads {
+    p.Anchered
+}
+
+pub fn f2(count: int) -> int {
+    cunt + 1
+}
+
+pub fn f3() -> string {
+    json_encde(1)
+}
+
+test "bad test" {
+    let x: int = "wrong"
+    assert x == 1
+}
+"#,
+    )
+    .unwrap();
+
+    // JSON mode reports all 4 independent diagnostics as NDJSON in a single check pass.
+    let json_out = Command::new(pristine_bin())
+        .args(["check", multi.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(!json_out.status.success());
+    let diags: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&json_out.stderr)
+        .into_iter::<serde_json::Value>()
+        .map(|r| r.expect("valid NDJSON diagnostic"))
+        .collect();
+    assert_eq!(diags.len(), 4, "expected 4 independent errors, got {diags:?}");
+    assert!(diags[0]["message"].as_str().unwrap().contains("did you mean 'Anchored'?"));
+    assert!(diags[1]["message"].as_str().unwrap().contains("did you mean 'count'?"));
+    assert!(diags[2]["message"].as_str().unwrap().contains("did you mean 'json_encode'?"));
+    assert_eq!(diags[3]["code"], "E0201");
+
+    // Text mode includes source snippets with carets for every error.
+    let text_out = Command::new(pristine_bin())
+        .args(["check", multi.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!text_out.status.success());
+    let stderr = String::from_utf8_lossy(&text_out.stderr);
+    assert!(stderr.contains("p.Anchered"), "{stderr}");
+    assert!(stderr.contains("^^^^^^^^"), "{stderr}");
+    assert!(stderr.contains("did you mean 'Anchored'?"), "{stderr}");
+    assert!(stderr.contains("did you mean 'count'?"), "{stderr}");
+    assert!(stderr.contains("did you mean 'json_encode'?"), "{stderr}");
+
+    // Missing file under --json emits valid structured JSON.
+    let missing = dir.path().join("does_not_exist.pr");
+    let load_out = Command::new(pristine_bin())
+        .args(["check", missing.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(!load_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&load_out.stderr).expect("valid JSON on load error");
+    assert_eq!(parsed["code"], "E0000");
+
+    // Verify hints on Engine op, type name, and effect name.
+    let e_op = pristine::compile("pub fn f(x: Folder) -> Option<Instance> uses reads { Engine.fndChild(x, \"a\") }").err().unwrap();
+    assert!(e_op.message.contains("did you mean 'findChild'?"), "{}", e_op.message);
+    let e_ty = pristine::compile("pub fn f(x: Int) -> int { x }").err().unwrap();
+    assert!(e_ty.message.contains("did you mean 'int'?"), "{}", e_ty.message);
+    let e_eff = pristine::compile("pub fn f() uses raeds {}").err().unwrap();
+    assert!(e_eff.message.contains("did you mean 'reads'?"), "{}", e_eff.message);
+}
+
+#[test]
+fn test_cli_supports_filter_json_and_runs_all_tests_on_both_backends() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("suite.pr");
+    std::fs::write(
+        &file,
+        r#"
+test "alpha passes" {
+    assert 1 + 1 == 2
+}
+
+test "beta fails one" {
+    assert 2 + 2 == 5
+}
+
+test "gamma fails two" {
+    assert 3 + 3 == 7
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["reference", "lune"] {
+        // Run all tests in JSON mode: reports 1 passed and 2 failed (does not stop at first failure).
+        let out = Command::new(pristine_bin())
+            .args(["test", file.to_str().unwrap(), "--backend", backend, "--json"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected failure on {backend}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&out.stderr).expect("valid JSON test report");
+        assert_eq!(report["passed"], 1, "{backend}: {report}");
+        assert_eq!(report["failed"], 2, "{backend}: {report}");
+        assert_eq!(report["tests"].as_array().unwrap().len(), 3);
+
+        // Filter to passing test only -> exit 0 and passed == 1, failed == 0.
+        let flt = Command::new(pristine_bin())
+            .args([
+                "test",
+                file.to_str().unwrap(),
+                "--backend",
+                backend,
+                "--filter",
+                "alpha",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            flt.status.success(),
+            "filtered test ({backend}) failed: {}",
+            String::from_utf8_lossy(&flt.stderr)
+        );
+        let ok_report: serde_json::Value =
+            serde_json::from_slice(&flt.stdout).expect("valid JSON filtered report");
+        assert_eq!(ok_report["passed"], 1);
+        assert_eq!(ok_report["failed"], 0);
+    }
+}

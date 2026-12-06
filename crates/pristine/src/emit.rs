@@ -14,6 +14,7 @@ pub enum Target<'a> {
     Module,
     Tests,
     SeededTests(u64),
+    FilteredTests(u64, Option<&'a str>),
     Call(&'a str, &'a [Value]),
 }
 pub use Target as EmitTarget;

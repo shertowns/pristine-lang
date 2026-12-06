@@ -277,10 +277,16 @@ impl Checker {
                             ));
                         }
                     } else if class != HandleClass::Instance {
+                        let hint = bindings::properties::class_properties(class.name()).and_then(|props| {
+                            suggest(prop_name, props.iter().filter(|p| p.writable).map(|p| p.name))
+                        });
                         return Err(error(
                             "E0204",
                             prop.span,
-                            format!("unknown Roblox property '{}' on {}", prop_name, class.name()),
+                            with_hint(
+                                format!("unknown Roblox property '{}' on {}", prop_name, class.name()),
+                                hint,
+                            ),
                         ));
                     }
                 }

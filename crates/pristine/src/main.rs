@@ -26,7 +26,7 @@ pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--backend reference|lune] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
 
 run and test default to the reference interpreter. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
@@ -54,11 +54,31 @@ fn diagnostic_json(input: &Path, d: &Diagnostic) -> serde_json::Value {
     result
 }
 
-fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
-    if json {
-        return diagnostic_json(input, &d).to_string();
-    }
-    let (path, line, col) = diagnostic_location(input, &d);
+fn diagnostic_snippet(d: &Diagnostic, line: usize, col: usize) -> Option<String> {
+    let src = d.source.as_ref()?.text.as_str();
+    let text = src.lines().nth(line.saturating_sub(1))?;
+    let line_num = line.to_string();
+    let pad = " ".repeat(line_num.len());
+    let prefix_chars = col.saturating_sub(1);
+    let caret_pad: String = text
+        .chars()
+        .take(prefix_chars)
+        .map(|c| if c == '\t' { '\t' } else { ' ' })
+        .collect();
+    let end = d.span.end.min(src.len());
+    let start = d.span.start.min(end);
+    let span_chars = src[start..end]
+        .split('\n')
+        .next()
+        .map(|s| s.chars().count())
+        .unwrap_or(1)
+        .max(1);
+    let carets = "^".repeat(span_chars);
+    Some(format!("  {line_num} | {text}\n  {pad} | {caret_pad}{carets}"))
+}
+
+fn format_single_diagnostic(input: &Path, d: &Diagnostic) -> String {
+    let (path, line, col) = diagnostic_location(input, d);
     let mut message = format!(
         "{}:{line}:{col}: {}: {} (bytes {}..{})",
         path.display(),
@@ -67,13 +87,32 @@ fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
         d.span.start,
         d.span.end
     );
+    if let Some(snippet) = diagnostic_snippet(d, line, col) {
+        message.push('\n');
+        message.push_str(&snippet);
+    }
     if d.code == "V0001" {
-        for other in d.attached {
+        for other in &d.attached {
             message.push('\n');
-            message.push_str(&diagnostic(input, other, false));
+            message.push_str(&format_single_diagnostic(input, other));
         }
     }
     message
+}
+
+fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
+    if json {
+        let mut lines = vec![diagnostic_json(input, &d).to_string()];
+        for peer in &d.peers {
+            lines.push(diagnostic_json(input, peer).to_string());
+        }
+        return lines.join("\n");
+    }
+    let mut parts = vec![format_single_diagnostic(input, &d)];
+    for peer in &d.peers {
+        parts.push(format_single_diagnostic(input, peer));
+    }
+    parts.join("\n")
 }
 
 fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
@@ -96,11 +135,10 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
     row
 }
 
-fn lune(
+fn run_lune_output(
     script: &str,
     optimize: Option<u8>,
-    sourcemap: Option<&pristine::SourceMap>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<std::process::Output, String> {
     let runner = env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -137,6 +175,39 @@ fn lune(
     };
     drop(input);
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    result.map_err(|e| format!("cannot write Lune script: {e}"))?;
+    Ok(output)
+}
+
+fn unescape_lune_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn lune(
+    script: &str,
+    optimize: Option<u8>,
+    sourcemap: Option<&pristine::SourceMap>,
+) -> std::result::Result<(), String> {
+    let output = run_lune_output(script, optimize)?;
     if !output.stdout.is_empty() {
         let _ = std::io::stdout().write_all(&output.stdout);
     }
@@ -154,7 +225,7 @@ fn lune(
     if !output.stderr.is_empty() {
         let _ = std::io::stderr().write_all(&output.stderr);
     }
-    result.map_err(|e| format!("cannot write Lune script: {e}"))
+    Ok(())
 }
 fn execute() -> std::result::Result<(), String> {
     let mut args = env::args().skip(1);
@@ -212,6 +283,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut json = false;
     let mut abi_snapshot = None;
     let mut seed = None;
+    let mut filter = None;
     let mut backend = None;
     let mut optimize = None;
     let mut copy_report = false;
@@ -224,12 +296,15 @@ fn execute() -> std::result::Result<(), String> {
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "host-abi") && !json => json = true,
+            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "host-abi" | "test") && !json => json = true,
             "--check" if command == "host-abi" && abi_snapshot.is_none() => {
                 abi_snapshot = Some(PathBuf::from(args.next().ok_or("--check requires a saved ABI snapshot")?));
             }
             "--seed" if command == "test" && seed.is_none() => {
                 seed = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seed requires an unsigned 64-bit integer")?);
+            }
+            "--filter" if command == "test" && filter.is_none() => {
+                filter = Some(args.next().ok_or("--filter requires a substring")?);
             }
             "--backend" if matches!(command.as_str(), "run" | "test") && backend.is_none() => {
                 let b = args.next().ok_or("missing backend")?;
@@ -285,6 +360,12 @@ fn execute() -> std::result::Result<(), String> {
             serde_json::Value::Array(vec![verification_json(&path, *r)]).to_string()
         }
         InputError::Verification(r) => diag(r.diagnostic),
+        InputError::Load(message) if json => serde_json::json!({
+            "code": "E0000",
+            "message": message,
+            "file": path.to_string_lossy(),
+        })
+        .to_string(),
         InputError::Load(message) => message,
     };
     if matches!(command.as_str(), "build" | "emit-tree") || rojo.is_some() || client_root.is_some() {
@@ -323,7 +404,9 @@ fn execute() -> std::result::Result<(), String> {
             let reports = m.verify_contracts();
             if reports.is_empty() {
                 return Err(diag(Diagnostic {
-                    code: "V0004", attached: Vec::new(),
+                    code: "V0004",
+                    attached: Vec::new(),
+                    peers: Vec::new(),
                     source: None,
                     span: pristine::Span { start: 0, end: 0 },
                     message: "no declared contracts to verify".into(),
@@ -400,20 +483,116 @@ fn execute() -> std::result::Result<(), String> {
         "test" => {
             let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
             let backend = if use_lune { "lune" } else { "reference" };
-            let result = if use_lune {
+            let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> = Vec::new();
+            if use_lune {
                 let (script, map) = m
-                    .emit_with_sourcemap(EmitTarget::SeededTests(seed), optimize)
+                    .emit_with_sourcemap(
+                        EmitTarget::FilteredTests(seed, filter.as_deref()),
+                        optimize,
+                    )
                     .map_err(diag)?;
-                lune(&script, optimize, Some(&map))
+                let output = run_lune_output(&script, optimize)?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    if let Some(rest) = line.strip_prefix("__PRISTINE_TEST_PASS__\t") {
+                        rows.push((unescape_lune_field(rest), true, None, None));
+                    } else if let Some(rest) = line.strip_prefix("__PRISTINE_TEST_FAIL__\t") {
+                        let (name_raw, err_raw) = rest.split_once('\t').unwrap_or((rest, ""));
+                        let name = unescape_lune_field(name_raw);
+                        let err = map.annotate_stack(&unescape_lune_field(err_raw));
+                        let err_json = serde_json::json!({ "message": err });
+                        rows.push((name, false, Some(err), Some(err_json)));
+                    } else if !json {
+                        println!("{line}");
+                    }
+                }
+                if !output.status.success() {
+                    let stderr = map.annotate_stack(&String::from_utf8_lossy(&output.stderr));
+                    if !stderr.is_empty() && !json {
+                        let _ = std::io::stderr().write_all(stderr.as_bytes());
+                    }
+                    let input = path.to_string_lossy().replace('\'', "'\\''");
+                    let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
+                    let msg = if stderr.is_empty() {
+                        format!("Lune exited with {}", output.status)
+                    } else {
+                        stderr
+                    };
+                    if json {
+                        return Err(serde_json::json!({
+                            "passed": rows.iter().filter(|r| r.1).count(),
+                            "failed": rows.iter().filter(|r| !r.1).count() + 1,
+                            "seed": seed,
+                            "backend": backend,
+                            "error": msg,
+                        })
+                        .to_string());
+                    }
+                    return Err(format!(
+                        "{msg}\nReplay: pristine test '{input}' --backend {backend} --seed {seed}{level}"
+                    ));
+                }
             } else {
-                m.run_tests_with_seed(seed).map_err(diag)
-            };
-            result.map_err(|e| {
+                for outcome in m.run_tests_filtered(seed, filter.as_deref()) {
+                    match outcome.error {
+                        None => rows.push((outcome.name, true, None, None)),
+                        Some(d) => {
+                            let err_json = diagnostic_json(&path, &d);
+                            let err_text = format_single_diagnostic(&path, &d);
+                            rows.push((outcome.name, false, Some(err_text), Some(err_json)));
+                        }
+                    }
+                }
+            }
+            let passed = rows.iter().filter(|r| r.1).count();
+            let failed = rows.len() - passed;
+            if json {
+                let report = serde_json::json!({
+                    "passed": passed,
+                    "failed": failed,
+                    "seed": seed,
+                    "backend": backend,
+                    "tests": rows.iter().map(|(name, ok, _, err_json)| {
+                        let mut obj = serde_json::json!({
+                            "name": name,
+                            "status": if *ok { "passed" } else { "failed" },
+                        });
+                        if let Some(err) = err_json {
+                            obj["error"] = err.clone();
+                        }
+                        obj
+                    }).collect::<Vec<_>>(),
+                });
+                let encoded = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+                if failed > 0 {
+                    return Err(encoded);
+                }
+                println!("{encoded}");
+            } else if failed > 0 {
+                let mut report = Vec::new();
+                for (name, ok, err, _) in &rows {
+                    if !ok {
+                        if let Some(msg) = err {
+                            report.push(format!("FAIL {name}\n{msg}"));
+                        } else {
+                            report.push(format!("FAIL {name}"));
+                        }
+                    }
+                }
                 let input = path.to_string_lossy().replace('\'', "'\\''");
                 let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
-                format!("{e}\nReplay: pristine test '{input}' --backend {backend} --seed {seed}{level}")
-            })?;
-            println!("{} tests passed", m.test_count());
+                let flt = filter
+                    .as_deref()
+                    .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
+                    .unwrap_or_default();
+                report.push(format!("{passed} passed, {failed} failed"));
+                report.push(format!(
+                    "Replay: pristine test '{input}' --backend {backend} --seed {seed}{level}{flt}"
+                ));
+                return Err(report.join("\n"));
+            } else {
+                println!("{passed} tests passed");
+            }
         }
         "run" => {
             let (name, rest) = positionals

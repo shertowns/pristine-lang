@@ -614,6 +614,74 @@ impl Module {
             fields,
         }))
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct TestOutcome {
+    pub name: String,
+    pub passed: bool,
+    pub error: Option<Diagnostic>,
+}
+
+impl Module {
+    fn run_one_test(&self, t: &Test, seed: u64) -> Result<()> {
+        if let Some(params) = &t.params {
+            property::Cases::new(self, params, seed).check(self, t, seed, |args| {
+                let mut env: Env = params
+                    .iter()
+                    .zip(args)
+                    .map(|((n, _), v)| (n.text.clone(), v))
+                    .collect();
+                env.source.clone_from(&t.source);
+                env.task
+                    .clone()
+                    .run(self, self.eval_block(&t.body, env))
+                    .map(|_| ())
+                    .map_err(|exit| exit.diagnostic().at(&t.source))
+            })?;
+            return Ok(());
+        }
+        let env = Env {
+            source: t.source.clone(),
+            ..Env::default()
+        };
+        env.task
+            .clone()
+            .run(self, self.eval_block(&t.body, env))
+            .map_err(|exit| {
+                let mut d = exit.diagnostic();
+                d.message = format!("test {:?}: {}", t.name.text, d.message);
+                d.at(&t.source)
+            })?;
+        Ok(())
+    }
+
+    pub fn run_tests_filtered(&self, seed: u64, filter: Option<&str>) -> Vec<TestOutcome> {
+        let mut outcomes = Vec::new();
+        for t in &self.tests {
+            if let Some(needle) = filter {
+                if !t.name.text.contains(needle) {
+                    continue;
+                }
+            }
+            match self.run_one_test(t, seed) {
+                Ok(()) => outcomes.push(TestOutcome {
+                    name: t.name.text.clone(),
+                    passed: true,
+                    error: None,
+                }),
+                Err(d) => outcomes.push(TestOutcome {
+                    name: t.name.text.clone(),
+                    passed: false,
+                    error: Some(d),
+                }),
+            }
+        }
+        outcomes
+    }
+}
+
+impl Module {
     pub fn test_count(&self) -> usize {
         self.tests.len()
     }
@@ -622,28 +690,7 @@ impl Module {
     }
     pub fn run_tests_with_seed(&self, seed: u64) -> Result<()> {
         for t in &self.tests {
-            if let Some(params) = &t.params {
-                property::Cases::new(self, params, seed).check(self, t, seed, |args| {
-                    let mut env: Env = params.iter().zip(args)
-                        .map(|((n, _), v)| (n.text.clone(), v)).collect();
-                    env.source.clone_from(&t.source);
-                    env.task.clone().run(self, self.eval_block(&t.body, env))
-                        .map(|_| ()).map_err(|exit| exit.diagnostic().at(&t.source))
-                })?;
-                continue;
-            }
-            let env = Env {
-                source: t.source.clone(),
-                ..Env::default()
-            };
-            env.task
-                .clone()
-                .run(self, self.eval_block(&t.body, env))
-                .map_err(|exit| {
-                    let mut d = exit.diagnostic();
-                    d.message = format!("test {:?}: {}", t.name.text, d.message);
-                    d.at(&t.source)
-                })?;
+            self.run_one_test(t, seed)?;
         }
         Ok(())
     }

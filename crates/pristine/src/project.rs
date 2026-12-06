@@ -296,6 +296,9 @@ impl Diagnostic {
                 }
             }
         }
+        for peer in &mut self.peers {
+            *peer = std::mem::replace(peer, error("", Span { start: 0, end: 0 }, "")).at(source);
+        }
         self
     }
 }

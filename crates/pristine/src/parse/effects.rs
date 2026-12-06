@@ -110,7 +110,10 @@ impl Parser<'_> {
                 "serial" => Context::Serial,
                 "no_yield" => Context::NoYield,
                 "frame" => Context::Frame,
-                _ => return Err(error("E0221", token.span, "unknown call context")),
+                _ => {
+                    let hint = suggest(token.s, ["serial", "no_yield", "frame"]);
+                    return Err(error("E0221", token.span, with_hint("unknown call context", hint)));
+                }
             }
         } else if invocation.iter().all(|e| *e == Effect::Fails) {
             Context::Frame
@@ -157,11 +160,20 @@ impl Parser<'_> {
                 self.expect(")")?;
                 Effect::capability(&group.text)
                     .filter(|e| matches!(e, Effect::Io(_)))
-                    .ok_or_else(|| error("E0220", group.span, "unknown io group"))?
+                    .ok_or_else(|| {
+                        let hint = suggest(
+                            &group.text,
+                            ["analytics", "datastore", "http", "messaging", "marketplace", "remotes", "entropy"],
+                        );
+                        error("E0220", group.span, with_hint("unknown io group", hint))
+                    })?
             } else {
                 let effect = Effect::capability(token.s)
                     .filter(|e| !matches!(e, Effect::Io(_)))
-                    .ok_or_else(|| error("E0220", token.span, "unknown effect"))?;
+                    .ok_or_else(|| {
+                        let hint = suggest(token.s, ["reads", "writes", "yields", "fails", "awaits"]);
+                        error("E0220", token.span, with_hint("unknown effect", hint))
+                    })?;
                 self.at += 1;
                 effect
             };

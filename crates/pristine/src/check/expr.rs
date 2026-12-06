@@ -589,10 +589,14 @@ impl Checker {
                             ty
                         }
                         _ => {
+                            let hint = suggest(
+                                &method.text,
+                                ["len", "get", "set", "push", "concat", "slice", "sort", "sort_by"],
+                            );
                             return Err(error(
                                 "E0205",
                                 method.span,
-                                format!("unknown Array method '{}'", method.text),
+                                with_hint(format!("unknown Array method '{}'", method.text), hint),
                             ));
                         }
                     }
@@ -618,10 +622,11 @@ impl Checker {
                             Type::Bool
                         }
                         _ => {
+                            let hint = suggest(&method.text, ["len", "contains", "set", "remove"]);
                             return Err(error(
                                 "E0205",
                                 method.span,
-                                format!("unknown Map method '{}'", method.text),
+                                with_hint(format!("unknown Map method '{}'", method.text), hint),
                             ));
                         }
                     }
@@ -636,10 +641,13 @@ impl Checker {
                         ));
                     };
                     let spec = bindings::properties::lookup(class, prop_name).ok_or_else(|| {
+                        let hint = bindings::properties::class_properties(class).and_then(|props| {
+                            suggest(prop_name, props.iter().filter(|p| p.writable).map(|p| p.name))
+                        });
                         error(
                             "E0204",
                             method.span,
-                            format!("unknown Roblox property '{}' on {}", prop_name, class),
+                            with_hint(format!("unknown Roblox property '{}' on {}", prop_name, class), hint),
                         )
                     })?;
                     if !spec.writable {
@@ -972,10 +980,13 @@ impl Checker {
                 let t = self.expr(base, locals, None)?;
                 if let Some((target, class)) = self.roblox_property_target(t, Some(base), Some(locals)) {
                     let spec = bindings::properties::lookup(class, &n.text).ok_or_else(|| {
+                        let hint = bindings::properties::class_properties(class).and_then(|props| {
+                            suggest(&n.text, props.iter().map(|p| p.name))
+                        });
                         error(
                             "E0204",
                             n.span,
-                            format!("unknown Roblox property '{}' on {}", n.text, class),
+                            with_hint(format!("unknown Roblox property '{}' on {}", n.text, class), hint),
                         )
                     })?;
                     self.charge(
@@ -1180,16 +1191,50 @@ impl Checker {
             ExprKind::Asset(kind, ..) => Type::Asset(*kind),
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Name(n) => *locals
-                .types
-                .get(&n.text)
-                .ok_or_else(|| error("E0204", n.span, format!("unknown binding '{}'", n.text)))?,
+            ExprKind::Name(n) => *locals.types.get(&n.text).ok_or_else(|| {
+                let hint = suggest(
+                    &n.text,
+                    locals
+                        .types
+                        .keys()
+                        .chain(self.constants.keys())
+                        .chain(self.functions.keys())
+                        .map(String::as_str),
+                );
+                error(
+                    "E0204",
+                    n.span,
+                    with_hint(format!("unknown binding '{}'", n.text), hint),
+                )
+            })?,
             ExprKind::Call(n, args) | ExprKind::Bracket(n, args) => {
                 if locals.types.contains_key(&n.text) {
                     return Err(error("E0205", n.span, "scalar binding is not callable"));
                 }
                 let sig = self.functions.get(&n.text).ok_or_else(|| {
-                    error("E0204", n.span, format!("unknown function '{}'", n.text))
+                    const BUILTINS: &[&str] = &[
+                        "concat", "byte_len", "ascii_lower", "int_text", "bool_text",
+                        "str_contains", "starts_with", "ends_with", "str_trim", "str_slice",
+                        "str_split", "str_replace", "str_join", "as_bytes", "bytes_len",
+                        "bytes_concat", "bytes_slice", "json_encode", "json_decode",
+                        "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2",
+                        "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int",
+                        "div_floor", "mod", "checked_mul", "pow", "sqrt", "ln", "log10", "exp",
+                        "asin", "acos", "tan", "deg", "lerp", "floor", "round", "trunc",
+                        "parse_number", "format_fixed", "number_text",
+                    ];
+                    let hint = suggest(
+                        &n.text,
+                        self.functions
+                            .keys()
+                            .map(String::as_str)
+                            .chain(BUILTINS.iter().copied()),
+                    );
+                    error(
+                        "E0204",
+                        n.span,
+                        with_hint(format!("unknown function '{}'", n.text), hint),
+                    )
                 })?;
                 if bracket != sig.effects.invocation.contains(&Effect::Fails) {
                     return Err(error(

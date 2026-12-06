@@ -288,7 +288,7 @@ impl Operation {
         if let Some(class) = HandleClass::narrow_target(&n.text) {
             return Ok(Narrow(class));
         }
-        [
+        let ops = [
             GameplaySeed,
             LogCustomEvent,
             GetPlayers,
@@ -345,10 +345,26 @@ impl Operation {
             SetIsPlaying,
             IsAudioPlayer,
             AsInstance,
-        ]
-        .into_iter()
-        .find(|op| op.name() == n.text)
-        .ok_or_else(|| error("E0231", n.span, "unknown reviewed engine operation"))
+        ];
+        ops.into_iter().find(|op| op.name() == n.text).ok_or_else(|| {
+            const EXTRA: &[&str] = &[
+                "asBasePart", "asPart", "asMeshPart", "asFolder", "asAudioPlayer", "asModel",
+                "asHumanoid", "asSound", "asProximityPrompt", "asHighlight", "asAttachment",
+                "asPointLight", "asSpotLight", "asSurfaceLight", "asParticleEmitter",
+                "rgb", "vector", "vector2", "udim", "udim2", "font", "pose", "add", "delta",
+                "scale", "dot", "cross", "magnitude", "distance", "unit", "lerpVector", "lookAt",
+                "lerpPose", "rightVector", "upVector", "lookVector", "toWorld", "toLocal",
+                "position", "pointToWorld", "directionToWorld", "pointToLocal",
+                "directionToLocal", "pivot", "pivotTo", "raycast", "raycastAll", "blockcast",
+                "partsInBox", "partsInRadius", "hitDistance", "hitPosition", "hitNormal",
+                "heartbeat", "renderStep", "cameraOverride",
+            ];
+            let hint = suggest(
+                &n.text,
+                ops.iter().map(|op| op.name()).chain(EXTRA.iter().copied()),
+            );
+            error("E0231", n.span, with_hint("unknown reviewed engine operation", hint))
+        })
     }
 }
 

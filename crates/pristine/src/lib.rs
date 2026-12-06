@@ -54,7 +54,7 @@ pub use sourcemap::{SourceEntry, SourceMap};
 
 mod property;
 pub use property::DEFAULT_PROPERTY_SEED;
-pub use eval::{Value, camera::ModelCamera};
+pub use eval::{camera::ModelCamera, TestOutcome, Value};
 pub use numeric::MAX_INT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -69,14 +69,71 @@ pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub attached: Vec<Diagnostic>,
+    pub peers: Vec<Diagnostic>,
 }
 fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
-        source: None, attached: Vec::new(),
+        source: None,
+        attached: Vec::new(),
+        peers: Vec::new(),
         code,
         span,
         message: message.into(),
     }
+}
+
+/// Find the closest candidate within edit distance 2 (case-insensitive tie-break).
+pub(crate) fn suggest<'a>(
+    needle: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_low = needle.to_ascii_lowercase();
+    let max_dist = (needle.len() / 2).clamp(1, 2);
+    let mut best: Option<(&'a str, usize)> = None;
+    for cand in candidates {
+        if cand == needle || cand.is_empty() {
+            continue;
+        }
+        let cand_low = cand.to_ascii_lowercase();
+        if cand_low == needle_low {
+            return Some(cand);
+        }
+        if needle_low.len().abs_diff(cand_low.len()) > max_dist {
+            continue;
+        }
+        let d = edit_distance(&needle_low, &cand_low);
+        if d <= max_dist && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((cand, d));
+        }
+    }
+    best.map(|(c, _)| c)
+}
+
+pub(crate) fn with_hint(base: impl Into<String>, hint: Option<&str>) -> String {
+    let mut msg = base.into();
+    if let Some(h) = hint {
+        msg.push_str(&format!(" (did you mean '{h}'?)"));
+    }
+    msg
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
