@@ -14,8 +14,9 @@
 4. **Snapshot values & explicit `inout`.** Values have snapshot semantics; pass mutable places explicitly with `f(inout x)`. Record updates use `Rec { ..base, field: val }` or `Rec { field: val, ..base }`.
 5. **Affine resources must be consumed once.** `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, and `resource` handles cannot be copied or silently dropped — consume with `dispose(x)`, `close(s)`, `join(s)`, `scope.own(x)`, `parent_to(o, p)`, or `move`.
 6. **Roblox properties use `h.Prop` / `h.setProp(v)`.** Never write `h.Prop = v`. Read with `h.<Prop>` (`uses reads`), write with `h.set<Prop>(v)` (`uses writes`), checked against the official Roblox Studio API dump.
-7. **Limited inline closures.** Inline closures (`|x| expr`, `|| { ... }`, `|flag| { ... }`) are only valid in `atom.update`, `Set.filter`, `UiView.on_*`/`keyed_rows`, `UiSurface.mount_state`, and `Signal.connect`. Everywhere else, pass named functions.
-8. **Multi-file crates use `mod name;`.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr`; `use dep::item;` imports from `pristine.toml` dependencies.
+7. **Limited inline closures.** Inline closures (`|x| expr`, `|| { ... }`, `|flag| { ... }`) are only valid in `atom.update`, `Set.filter`, `UiView.on_*`/`keyed_rows`, `UiSurface.mount_state`, and `Signal.connect`. Everywhere else (e.g. `arr.sort_by(cmp)`), pass named functions.
+8. **Multi-file crates use `mod name;`.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr` (duplicate private helpers in sibling submodules stay file-scoped); `use dep::item;` imports from `pristine.toml` dependencies.
+9. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json` (multi-error), and `pristine test FILE --filter SUBSTR --json`.
 
 ## Standard Library Sources
 

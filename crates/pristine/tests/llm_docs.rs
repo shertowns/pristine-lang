@@ -121,13 +121,14 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()",
         "low_u32", "u32_to_int", "low_i32", "i32_to_int",
         // Array & Map ops
-        "arr.len()", "arr.get(", "arr.push(", "arr.concat(", "arr.slice(", "arr[i]",
+        "arr.len()", "arr.get(", "arr.set(", "arr[i] = v", "arr.push(", "arr.concat(", "arr.slice(", "arr.sort()", "arr.sort_by(", "arr[i]",
         "m.len()", "m.contains(", "m.remove(",
-        // String & bytes builtins
+        // String, bytes & JSON builtins
         "concat", "ascii_upper", "ascii_lower", "ascii_alnum", "byte_len", "truncate_bytes",
         "int_text", "bool_text", "str_contains", "starts_with", "ends_with", "str_trim",
         "str_slice", "str_split", "str_replace", "str_join",
         "as_bytes", "bytes_concat", "bytes_len", "bytes_contains", "bytes_trim",
+        "json_encode(", "json_decode<T>(",
         // Enum families (all 18)
         "EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",
         "Material", "HighlightDepthMode", "TextXAlignment", "TextYAlignment",
@@ -140,7 +141,7 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "Engine.distance", "Engine.unit", "Engine.lerpVector", "Engine.lookAt", "Engine.lerpPose",
         "Engine.rightVector", "Engine.upVector", "Engine.lookVector",
         "Engine.pivot", "Engine.pivotTo", "Engine.blockcast", "Engine.raycast", "Engine.raycastAll",
-        "Engine.partsInBox", "Engine.partsInRadius", "Engine.create", "Engine.destroy",
+        "Engine.partsInBox", "Engine.partsInRadius", "Engine.findChild", "Engine.asBasePart", "Engine.create", "Engine.destroy",
         "Engine.getAttrString", "Engine.setAttrString", "Engine.clearAttr",
         "Engine.hasTag", "Engine.addTag", "Engine.removeTag", "Engine.getTagged",
         "Engine.tweenNumber", "Engine.onTouched", "Engine.onPromptTriggered",
@@ -148,6 +149,8 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "Engine.datastoreGet", "Engine.datastoreSet", "Engine.datastoreRemove",
         "Engine.userOwnsGamePass", "Engine.promptProductPurchase", "Engine.promptGamePassPurchase",
         "Engine.heartbeat", "Engine.renderStep", "Engine.cameraOverride", "Engine.gameplaySeed",
+        // CLI
+        "pristine init", "bindings props", "--filter", "--sourcemap",
         "Engine.logCustomEvent", "Engine.getPlayers", "Engine.userId", "Engine.character",
         "Engine.currentCharacter", "Engine.renameCharacter", "Engine.kick",
         "Engine.playerAdded", "Engine.playerRemoving", "Engine.waitForChild", "Engine.clone",

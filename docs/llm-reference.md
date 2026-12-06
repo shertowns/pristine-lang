@@ -67,12 +67,12 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 
 ### Statements & Expressions
 - **Bindings**: `let x = e`, `let x: T = e`, `var x = e`, `var x: T = e`, `let _ = e` (discard non-affine result), `let Rec { a, b: alias } = owned_rec` (unpack `resource record`).
-- **Assignment**: `x = e`, `rec.field = e`, `m[k] = v` (only on `var` or `inout` places).
+- **Assignment**: `x = e`, `rec.field = e`, `m[k] = v`, `arr[i] = v` (only on `var` or `inout` places; `arr[i] = v` traps `R0001` if out of bounds).
 - **Conditionals**:
   - Expression: `if cond { a } else if cond2 { b } else { c }` (all branches same type; `else` required in value position).
   - Statement: `if cond { ... }` or `if cond { ... } else if cond2 { ... }` (trailing `else` optional in statement position).
   - Failure guard: `if let v = failable[x] { use(v) } else { fallback }`.
-- **Match**: `match val { E.A(x) => expr, E.B => { stmts; expr } }` (or `Some(x)`/`None`, `Ok(x)`/`Err(e)`, `Done(x)`/`Cancelled`/`Panicked(p)`). Add `;` after `match ... { ... };` when used as a non-tail statement.
+- **Match**: `match val { E.A(x) => expr, E.B => { stmts; expr } }` (comma optional after block `{ ... }` arms; multiple `_` binders allowed like `E.Hit(_, _)`). Add `;` after `match ... { ... };` in non-tail statement position.
 - **Record construction & spread**: `Point { x: 1, y }`, leading spread `Point { ..base, x: 2 }`, trailing spread `Point { x: 2, ..base }`.
 - **Enum construction**: `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`.
 - **Tuples & Arrays**: `(a, b)` (≥2 elements; index with `t.0`, `t.1`), `[a, b, c]`.
@@ -105,7 +105,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 - **Generics**: Single type parameter `fn f<T>(x: T) -> T` or bounded `fn f<F: Trait>(cb: F)`. Monomorphized/checked cleanly; dense generic params reject `Option`.
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).
-- **Roblox handle types**: `Instance`, `Folder`, `AudioPlayer`, `Model`, `Player`, `OwnedInstance` (affine clone owner), `UiBuilder`, `UiView`, `UiSurface`.
+- **Roblox handle types**: `Instance`, `Folder`, `AudioPlayer`, `Model`, `Player`, `OwnedInstance` (affine clone owner), plus typed world handles `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter` (shadowed automatically if `std/client` aliases are imported), `UiBuilder`, `UiView`, `UiSurface`.
 - **Realm & task types**: `AppScope`, `Scope`, `TaskScope`, `TaskScope<io(...)>`, `Connection`, `Spawner<...>`, `Sender<T>`, `Receiver<T>`, `OneshotSender<T>`, `OneshotReceiver<T>`, `Completion<T>`, `Outcome<T>`, `Admission<T>`, `Panic`.
 
 ---
@@ -151,10 +151,10 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 ### Pure Math, Word, String & Bytes Builtins (`in frame`)
 - **Math & word conversions**: `abs(x)`, `sign(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` (overloaded on `int` or `number`), `sin(x)`, `cos(x)`, `atan(x)`, `atan2(y, x)`, `rad(x)`, `pi() -> number`, `low_u32(int) -> u32`, `u32_to_int(u32) -> int`, `low_i32(int) -> i32`, `i32_to_int(i32) -> int`.
 - **`string`**: `concat(a, b)`, `ascii_upper(s)`, `ascii_lower(s)`, `ascii_alnum(s)`, `byte_len(s) -> int`, `truncate_bytes(s, max_bytes)` (UTF-8 boundary safe), `int_text(n)`, `bool_text(b)`, `str_contains(haystack, needle) -> bool`, `starts_with(s, prefix) -> bool`, `ends_with(s, suffix) -> bool`, `str_trim(s)`, `str_slice(s, start, end)` (0-based UTF-8-safe byte range), `str_split(s, sep) -> Array<string>` (literal sep; `""` splits chars), `str_replace(s, from, to)` (literal), `str_join(parts: Array<string>, sep) -> string`.
-- **`bytes`**: `as_bytes(s) -> bytes`, `bytes_concat(a, b) -> bytes`, `bytes_len(b) -> int`, `bytes_contains(haystack, needle) -> bool`, `ascii_lower(b) -> bytes`, `bytes_trim(b) -> bytes`.
+- **`bytes` & JSON (`in frame`)**: `as_bytes(s)`, `bytes_concat(a, b)`, `bytes_len(b)`, `bytes_contains(haystack, needle)`, `ascii_lower(b)`, `bytes_trim(b)`; `json_encode(val) -> string`, `json_decode<T>(s: string) -> Result<T, string>` (scalars, `Refined`, `Option`, `Array`, `Map<string, V>`, plain records/enums; canonical sorted keys; ignores unknown extra record fields).
 
 ### Containers & Shared State
-- **`Array<T>`** (pure value-snapshot methods, 0-based): `arr.len() -> int`, `arr.get(i: int) -> Option<T>`, `arr[i]` (`uses fails`), `arr.push(v: T) -> Array<T>`, `arr.concat(other: Array<T>) -> Array<T>`, `arr.slice(start: int, end: int) -> Array<T>`.
+- **`Array<T>`** (0-based, snapshot values): `arr.len() -> int`, `arr.get(i) -> Option<T>`, `arr[i]` (`uses fails`), `arr.set(i, v) -> Option<Array<T>>`, `arr[i] = v` (on `var`/`inout`), `arr.push(v)`, `arr.concat(other)`, `arr.slice(start, end)`, `arr.sort()` (scalars), `arr.sort_by(cmp)` (stable sort with `cmp: fn(T, T) -> int`, pure/`reads`).
 - **`Map<K, V>`**: `let m: Map<K, V> = Map.new()` (or `Map()`), pure reads `m.len() -> int`, `m.contains(k) -> bool`, `m[k]` (`uses fails`), mutable place writes `m[k] = v` / `m.set(k, v)` and `m.remove(k)` (on `var`/`inout`), `for (k, v) in m` (scalar, `Player`, or payload-free `enum` keys).
 - **`Set`**: `let s: Set<T> = Set.new()`, pure value methods: `s.contains(v) -> bool`, `s.insert(v) -> Set<T>`, `s.remove(v) -> Set<T>`, `s.remove_all(other) -> Set<T>`, `s.filter(|x| pred) -> Set<T>`.
 - **`Deque`**: `let q: Deque<T> = Deque.new()` (`uses writes`), `q.len() -> int` (`reads`), `q.toArray() -> Array<T>` (`reads`), `q.get(i) -> Option<T>` (`reads`, 0-based), `q.append(v)` (`writes`), `q.replace(i, v) -> bool` (`writes`), `q.popFront() -> Option<T>` (`writes`).
@@ -193,9 +193,10 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 - **3D Spatial**: `Engine.vector(x, y, z) -> Vector3`, `Engine.pose(pos: Vector3, rx, ry, rz) -> CFrame`, `Engine.position(cf) -> Vector3`, `Engine.delta(a, b)` / `Engine.add(a, b)` / `Engine.cross(a, b) -> Vector3`, `Engine.scale(v, s) -> Vector3`, `Engine.dot(a, b)` / `Engine.magnitude(v)` / `Engine.distance(a, b) -> number`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a, b, t) -> Vector3`, `Engine.lookAt(pos, target) -> Option<CFrame>`, `Engine.lerpPose(a, b, t) -> CFrame`, `Engine.rightVector(cf)` / `Engine.upVector(cf)` / `Engine.lookVector(cf) -> Vector3`, `Engine.x(v)` / `Engine.y(v)` / `Engine.z(v) -> number`, `Engine.toWorld(base, local)` / `Engine.toLocal(base, world) -> CFrame`, `Engine.pointToWorld(cf, v)` / `Engine.directionToWorld(cf, v)` / `Engine.pointToLocal(cf, v)` / `Engine.nativePointToLocal(cf, v)` / `Engine.directionToLocal(cf, v) -> Vector3`, `Engine.hitDistance(h: SpatialHit) -> number`, `Engine.hitPosition(h)` / `Engine.hitNormal(h) -> Vector3`.
 
 ### Engine World, Instance, Player, Frame & Service Operations (`Engine.*`)
-- **Instance / Hierarchy / Creation** (`shared`; ordinary classes: `Folder`, `AudioPlayer`, `Part`, `MeshPart`, `Sound`, `Highlight`, `ProximityPrompt`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`):
-  - `Engine.name(h) -> string` (`reads`), `Engine.setName(h, name)` (`writes`), `Engine.className(h) -> string` (`reads`), `Engine.isAudioPlayer(h) -> bool` (`reads`, narrows `Instance` -> `AudioPlayer` in true branch), `Engine.isPlaying(audio) -> bool` (`reads`), `Engine.asInstance(h) -> Instance` (`reads`).
-  - `Engine.create(className: string, parent) -> Option<Instance>` (`writes`), `Engine.destroy(h: Instance)` (`writes`).
+- **Instance / Hierarchy / Creation** (`shared`; ordinary classes: `Folder`, `AudioPlayer`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `Highlight`, `ProximityPrompt`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`):
+  - `Engine.name(h)`, `Engine.setName(h, name)`, `Engine.className(h)`, `Engine.isAudioPlayer(h)` (narrows `Instance` -> `AudioPlayer`), `Engine.isPlaying(audio)`, `Engine.asInstance(h) -> Instance`.
+  - **Narrowing & lookup (`reads`)**: `Engine.findChild(parent, name) -> Option<Instance>`, `Engine.asBasePart` / `asPart` / `asMeshPart` / `asFolder` / `asAudioPlayer` / `asModel` / `asHumanoid` / `asSound` / `asProximityPrompt` / `asHighlight` / `asAttachment` / `asPointLight` / `asSpotLight` / `asSurfaceLight` / `asParticleEmitter(h) -> Option<Class>`.
+  - `Engine.create(className, parent) -> Option<Instance>` (`writes`), `Engine.destroy(h)` (`writes`).
   - `Engine.under(h, ancestor) -> bool` (`reads`), `Engine.renameUnder(h, ancestor, name)` (`writes`, requires fresh `Engine.under` proof).
   - `Engine.waitForChild(h, name: string, timeout: number) -> Option<Instance>` (`reads, yields`, `timeout > 0`).
   - `Engine.clone(h) -> Option<OwnedInstance>` (`reads, writes`; match `Some(o)` MUST immediately consume `o` via `dispose(o)` or `parent_to(o, parent) -> Instance`).
@@ -221,11 +222,8 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 ### Supported `Enum.<Family>.<Item>` Families (18 families, validated from Roblox API dump)
 `EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`, `Material`, `HighlightDepthMode`, `TextXAlignment`, `TextYAlignment`, `HorizontalAlignment`, `VerticalAlignment`, `FillDirection`, `ScaleType`, `AutomaticSize`, `PartType`, `HumanoidStateType`, `ApplyStrokeMode`, `BorderStrokePosition`.
 
-### Unified Dump-Driven Roblox Properties (`h.<Prop>` / `h.set<Prop>(v)`)
-Available on BOTH **Engine handles** (`Instance`, `Folder`, `AudioPlayer`, `Model`, plus `Engine.isAudioPlayer`-narrowed `Instance`) AND **`std/client` handles** (`ClientNode`, `BasePart`, `Humanoid`, `Camera`, `GuiObject`, `GuiButton`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`, `Highlight`, `ProximityPrompt`, `Sound`):
-- **Read**: `h.<Prop>` (`uses reads in no_yield`), e.g. `h.Name`, `h.ClassName`, `part.Anchored`, `part.Color`, `part.Material`, `cam.FieldOfView`, `hum.Health`, `hum.FloorMaterial`, `label.Text`, `gui.Visible`, `audio.Volume`, `audio.IsPlaying`, `sound.Looped`, `prompt.ActionText`, `hl.FillTransparency`.
-- **Write**: `h.set<Prop>(value)` (`uses writes in no_yield`), e.g. `h.setName("Arena")`, `part.setTransparency(0.25)`, `cam.setFieldOfView(88.0)`, `hum.setWalkSpeed(24.0)`, `gui.setVisible(false)`, `audio.setVolume(0.5)`, `box.setClearTextOnFocus(false)`, `img.setScaleType(Enum.ScaleType.Fit)`.
-- Read-only, deprecated, hidden, and security-restricted properties are rejected at compile time against `crates/pristine/bindings/properties.txt` (54 Roblox classes, 400+ properties). Supported property value types: `bool`, `int`, `number`, `string`, `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, and all 18 `Enum` families.
+- **Unified Dump-Driven Roblox Properties (`h.<Prop>` / `h.set<Prop>(v)`)**: Available on ALL typed **Engine handles** (`Instance`, `Folder`, `AudioPlayer`, `Model`, `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`) AND **`std/client` handles** (`ClientNode`, `BasePart`, `Humanoid`, `Camera`, `GuiObject`, `GuiButton`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`, `Highlight`, `ProximityPrompt`, `Sound`).
+  - Read `h.<Prop>` (`reads`), write `h.set<Prop>(value)` (`writes`). Validated against 54 classes / 400+ properties (query via `pristine bindings props [CLASS] [--json]`); emulated in-memory in `pristine test` alongside in-memory DataStore/Messaging/Marketplace mocks.
 
 ### Native Client UI (`UiBuilder`, `UiView`, `UiSurface`)
 - **`UiCore`** (builtin `UiBuilder`, wrapped by `std/ui`):
@@ -294,7 +292,7 @@ serve Buy { store: player_store, key: sender.user_id, transition: apply_buy }
 ```
 
 ### Content Contracts & Host Exports
-- `scene lobby: Folder = "Workspace/Lobby";` → `lobby() -> Option<Folder> uses reads` (`Folder` or `AudioPlayer`).
+- `scene lobby: Folder = "Workspace/Lobby";` → `lobby() -> Option<Folder> uses reads` (any concrete ordinary class: `Folder`, `AudioPlayer`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, lights, `ParticleEmitter`).
 - `asset icon: ImageAsset = "logo";` → `icon() -> ImageAsset` (resolved via `assets.json`; `ImageAsset | SoundAsset | MeshAsset`).
 - `config radius: number<studs> where 1 <= self && self <= 50 = 10<studs> doc "Pickup radius";` → `radius() -> number<studs>`.
 - `pub factory makeDefaults = build_defaults;` — exports Luau function returning fresh mutable deep-converted native table.
@@ -310,7 +308,7 @@ serve Buy { store: player_store, key: sender.user_id, transition: apply_buy }
 
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn` (and `ensures` to atom-backed `serve`).
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
-- `pristine verify` encodes supported arithmetic, boolean, record, enum, map, and binary64 contracts to Z3 (`V0000` proved, `V0001` refuted with replayed counterexample, `V0002` unchecked dependency assumption, `V0003` unknown/timeout).
+- `pristine verify` encodes arithmetic, `abs`/`sign`/`min`/`max`/`clamp`, `var` + assignments, `if`/`else if`, bounded constant `for i in range(a, b)` (≤32 iters), records, enums, maps, and binary64 contracts to Z3 (`V0000` proved, `V0001` refuted with counterexample, `V0002` unchecked dependency, `V0003` unknown/timeout).
 - Set `verify = true` in `pristine.toml` to fail compilation if any contract is unproved; set `release = true` to elide proved integer/float overflow checks (inspect with `pristine check-report`).
 
 ---
@@ -344,13 +342,14 @@ In any Rojo `.project.json` script or mapped `.luau` file:
 
 ### CLI Commands
 ```sh
+pristine init DIR [--realm shared|server|client|dual]
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--backend reference|lune] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
 pristine verify FILE_OR_PROJECT [--json]
 pristine resolve PROJECT [--offline]
 pristine store-lock PROJECT
@@ -358,9 +357,9 @@ pristine host-abi FILE_OR_PROJECT [--json] [--check SNAPSHOT.json]
 pristine guarantees FILE_OR_PROJECT [--json]
 pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
-pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install
+pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
-`--backend lune` automatically annotates runtime stack traces with exact `.pr` file:line:col locations from the emitted source map.
+`pristine check` reports all independent errors across functions/tests in one pass (with source snippets + "did you mean?" hints, or NDJSON under `--json`). `pristine test` runs all matching tests on both reference and Lune backends (with `.pr` source-mapped stack traces on Lune).
 
 ### Diagnostic Code Quick-Map
 - `E0001`–`E0002`: Lexer / syntax error.
