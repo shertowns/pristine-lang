@@ -13,7 +13,7 @@ LIVE_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/Windo
 DIGEST = "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d"
 MEMBERS = {
     "Object": {"ClassName"},
-    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy"},
+    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "FindFirstChild", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
     "Player": {"Kick", "UserId", "Character"},
     "PVInstance": {"GetPivot", "PivotTo"},
@@ -22,6 +22,7 @@ MEMBERS = {
     "Part": set(),
     "TriangleMeshPart": set(),
     "MeshPart": set(),
+    "Humanoid": set(),
     "Model": set(),
     "Folder": set(),
     "AudioPlayer": {"IsPlaying"},

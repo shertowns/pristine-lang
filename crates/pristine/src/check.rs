@@ -475,12 +475,7 @@ impl Checker {
                         class,
                     )
                 }),
-            Type::Engine(
-                class @ (HandleClass::Instance
-                | HandleClass::Folder
-                | HandleClass::AudioPlayer
-                | HandleClass::Model),
-            ) => {
+            Type::Engine(class) if class.is_instance_like() => {
                 let effective = if class == HandleClass::Instance
                     && receiver.zip(locals).is_some_and(|(e, l)| l.instance_facts.proves_audio(e))
                 {

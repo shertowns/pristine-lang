@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum HandleClass {
     Instance,
     Player,
@@ -8,6 +8,18 @@ pub enum HandleClass {
     Folder,
     AudioPlayer,
     OwnedInstance,
+    BasePart,
+    Part,
+    MeshPart,
+    Humanoid,
+    Sound,
+    ProximityPrompt,
+    Highlight,
+    Attachment,
+    PointLight,
+    SpotLight,
+    SurfaceLight,
+    ParticleEmitter,
 }
 
 impl HandleClass {
@@ -18,6 +30,63 @@ impl HandleClass {
             "Model" => Self::Model,
             "Folder" => Self::Folder,
             "AudioPlayer" => Self::AudioPlayer,
+            "BasePart" => Self::BasePart,
+            "Part" => Self::Part,
+            "MeshPart" => Self::MeshPart,
+            "Humanoid" => Self::Humanoid,
+            "Sound" => Self::Sound,
+            "ProximityPrompt" => Self::ProximityPrompt,
+            "Highlight" => Self::Highlight,
+            "Attachment" => Self::Attachment,
+            "PointLight" => Self::PointLight,
+            "SpotLight" => Self::SpotLight,
+            "SurfaceLight" => Self::SurfaceLight,
+            "ParticleEmitter" => Self::ParticleEmitter,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn is_core(self) -> bool {
+        matches!(
+            self,
+            Self::Instance
+                | Self::Player
+                | Self::Model
+                | Self::Folder
+                | Self::AudioPlayer
+                | Self::OwnedInstance
+        )
+    }
+
+    pub(crate) fn is_ordinary(self) -> bool {
+        !matches!(self, Self::Player | Self::Model | Self::OwnedInstance)
+    }
+
+    pub(crate) fn is_concrete_ordinary(self) -> bool {
+        self.is_ordinary() && !matches!(self, Self::Instance | Self::BasePart)
+    }
+
+    pub(crate) fn is_instance_like(self) -> bool {
+        self.is_ordinary() || self == Self::Model
+    }
+
+    pub(crate) fn narrow_target(op_name: &str) -> Option<Self> {
+        Some(match op_name {
+            "asBasePart" => Self::BasePart,
+            "asPart" => Self::Part,
+            "asMeshPart" => Self::MeshPart,
+            "asFolder" => Self::Folder,
+            "asAudioPlayer" => Self::AudioPlayer,
+            "asModel" => Self::Model,
+            "asHumanoid" => Self::Humanoid,
+            "asSound" => Self::Sound,
+            "asProximityPrompt" => Self::ProximityPrompt,
+            "asHighlight" => Self::Highlight,
+            "asAttachment" => Self::Attachment,
+            "asPointLight" => Self::PointLight,
+            "asSpotLight" => Self::SpotLight,
+            "asSurfaceLight" => Self::SurfaceLight,
+            "asParticleEmitter" => Self::ParticleEmitter,
             _ => return None,
         })
     }
@@ -30,6 +99,18 @@ impl HandleClass {
             Self::Folder => "Folder",
             Self::AudioPlayer => "AudioPlayer",
             Self::OwnedInstance => "OwnedInstance",
+            Self::BasePart => "BasePart",
+            Self::Part => "Part",
+            Self::MeshPart => "MeshPart",
+            Self::Humanoid => "Humanoid",
+            Self::Sound => "Sound",
+            Self::ProximityPrompt => "ProximityPrompt",
+            Self::Highlight => "Highlight",
+            Self::Attachment => "Attachment",
+            Self::PointLight => "PointLight",
+            Self::SpotLight => "SpotLight",
+            Self::SurfaceLight => "SurfaceLight",
+            Self::ParticleEmitter => "ParticleEmitter",
         }
     }
 }
@@ -51,6 +132,8 @@ pub(crate) enum Operation {
     PlayerAdded,
     PlayerRemoving,
     WaitForChild,
+    FindChild,
+    Narrow(HandleClass),
     Clone,
     Dispose,
     ParentTo,
@@ -136,6 +219,8 @@ impl Operation {
             PlayerAdded => "playerAdded",
             PlayerRemoving => "playerRemoving",
             WaitForChild => "waitForChild",
+            FindChild => "findChild",
+            Narrow(_) => "narrow",
             Clone => "clone",
             ParentTo => "parent_to",
             Dispose => "dispose",
@@ -200,6 +285,9 @@ impl Operation {
         if let Some(op) = spatial::Op::named(&n.text) {
             return Ok(Spatial(op));
         }
+        if let Some(class) = HandleClass::narrow_target(&n.text) {
+            return Ok(Narrow(class));
+        }
         [
             GameplaySeed,
             LogCustomEvent,
@@ -215,6 +303,7 @@ impl Operation {
             PlayerAdded,
             PlayerRemoving,
             WaitForChild,
+            FindChild,
             Clone,
             Dispose,
             ParentTo,
@@ -268,6 +357,7 @@ pub(crate) const ORDINARY_CLASSES: &[&str] = &[
     "AudioPlayer",
     "Part",
     "MeshPart",
+    "Humanoid",
     "Sound",
     "Highlight",
     "ProximityPrompt",

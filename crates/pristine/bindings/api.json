@@ -97,6 +97,34 @@
         },
         {
           "MemberType": "Function",
+          "Name": "FindFirstChild",
+          "Parameters": [
+            {
+              "Name": "name",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "string"
+              }
+            },
+            {
+              "Default": "false",
+              "Name": "recursive",
+              "Type": {
+                "Category": "Primitive",
+                "Name": "bool"
+              }
+            }
+          ],
+          "ReturnType": {
+            "Category": "Class",
+            "Name": "Instance"
+          },
+          "Security": "None",
+          "SimulationAccess": true,
+          "ThreadSafety": "Safe"
+        },
+        {
+          "MemberType": "Function",
           "Name": "GetAttribute",
           "Parameters": [
             {
@@ -719,6 +747,11 @@
         }
       ],
       "Name": "HttpService",
+      "Superclass": "Instance"
+    },
+    {
+      "Members": [],
+      "Name": "Humanoid",
       "Superclass": "Instance"
     },
     {

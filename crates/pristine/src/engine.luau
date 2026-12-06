@@ -20,10 +20,17 @@ local function wrap(raw: any): EngineHandle?
     return handle
 end
 
+local function isClass(raw: any, class: string): boolean
+    if raw.ClassName == class then return true end
+    if type(raw.IsA) == "function" then return raw:IsA(class) == true end
+    if class == "BasePart" then return raw.ClassName == "Part" or raw.ClassName == "MeshPart" end
+    return false
+end
+
 local function valid(handle: any, class: string): boolean
     local raw = rawByHandle[handle]
     if class == "Player" or class == "Model" then return typeof(raw) == nativeType and raw.ClassName == class end
-    return ordinary(raw) and not owners[handle] and (class == "Instance" or raw.ClassName == class)
+    return ordinary(raw) and not owners[handle] and (class == "Instance" or isClass(raw, class))
 end
 
 local function access(handle: any, class: string, grant: string): any
@@ -98,6 +105,14 @@ return table.freeze({
         return seed
     end,
     -- @analytics-methods
+    findChild = function(h: EngineHandle, name: string): EngineHandle?
+        local raw = anyInstanceRaw(h)
+        local child = if type(raw.FindFirstChild) == "function" then raw:FindFirstChild(text(name)) else nil
+        return if child ~= nil then wrap(child) else nil
+    end,
+    narrow = function(h: EngineHandle, class: string): EngineHandle?
+        return if valid(h, class) then h else nil
+    end,
     create = function(className: string, parent: EngineHandle): EngineHandle?
         local cls = text(className)
         if not (grants[cls] ~= nil or cls == "Model") then return nil end

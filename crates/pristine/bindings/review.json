@@ -1,7 +1,7 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "d3fd92c3ccea6f6a102a7e816f0fbed48522e1267a46039d82368ebe2b83e428",
+  "excerpt_sha256": "9cdc6777e347be1a6e3c4a601ecad5e55e3b10c3b967d8002a423ed5c109d255",
   "classes": {
     "ValueBase": "unprotected",
     "ObjectValue": "world",
@@ -25,6 +25,7 @@
     "Part": "unprotected",
     "TriangleMeshPart": "unprotected",
     "MeshPart": "unprotected",
+    "Humanoid": "unprotected",
     "Model": "players",
     "Folder": "unprotected",
     "AudioPlayer": "unprotected",
@@ -85,6 +86,7 @@
     "Instance.SetAttribute": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":["string","AttributeValue"],"returns":[]}],"callback":null,"result_handling":"world_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#SetAttribute"},
     "Instance.Destroy": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":[],"returns":[]}],"callback":null,"result_handling":"owned_destroy","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Destroy"},
     "Instance.GetChildren": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["Array<Instance>"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#GetChildren"},
+    "Instance.FindFirstChild": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": ["string", "bool"], "returns": ["Option<Instance>"]}], "callback": null, "result_handling": "filter_protected_handle", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#FindFirstChild"},
     "PVInstance.GetPivot": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["CFrame"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#GetPivot"},
     "PVInstance.PivotTo": {"realm": "shared", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["CFrame"], "returns": []}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#PivotTo"},
     "WorldRoot.Blockcast": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": ["CFrame", "Vector3", "Vector3", "RaycastParams"], "returns": ["Option<SpatialHit>"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/WorldRoot#Blockcast"},

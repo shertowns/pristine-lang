@@ -108,14 +108,8 @@ impl Checker {
                             | Type::I32
                             | Type::String
                             | Type::Bool
-                            | Type::Engine(
-                                HandleClass::Instance
-                                    | HandleClass::Model
-                                    | HandleClass::Player
-                                    | HandleClass::Folder
-                                    | HandleClass::AudioPlayer
-                            )
-                    ) =>
+                            | Type::Engine(_)
+                    ) || *t == Type::Engine(HandleClass::OwnedInstance) =>
                 {
                     return Err(error("E0220", span, "Set requires scalar or instance keys"))
                 }

@@ -365,7 +365,10 @@ impl<'a> Parser<'a> {
             self.has_engine = true;
             self.has_spatial = true;
             Ok(Type::Spatial(kind))
-        } else if let Some(class) = HandleClass::named(self.peek().s) {
+        } else if let Some(class) = HandleClass::named(self.peek().s).filter(|class| {
+            class.is_core()
+                || !(self.types.contains_key(self.peek().s) || self.aliases.contains_key(self.peek().s))
+        }) {
             self.at += 1;
             self.has_engine = true;
             Ok(Type::Engine(class))

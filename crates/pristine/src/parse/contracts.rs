@@ -19,11 +19,11 @@ impl Parser<'_> {
             "scene" => {
                 let t = self.name()?;
                 let class = match HandleClass::named(&t.text) {
-                    Some(c @ (HandleClass::Folder | HandleClass::AudioPlayer)) => c,
+                    Some(c) if c.is_concrete_ordinary() => c,
                     _ => return Err(error(
                         "E0260",
                         t.span,
-                        "scene needs a concrete reviewed ordinary class (Folder or AudioPlayer)",
+                        "scene needs a concrete reviewed ordinary class (e.g. Folder, Part, Sound, AudioPlayer)",
                     )),
                 };
                 self.expect("=")?;

@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "9997a84965c03d038016114ddf90510ddce63a2d95aa32571736d28f5782be57";
+const REVIEW_SHA256: &str = "3b372a6d6cbc0839574cf44c8fbfdb4cccf84b2d0d7010c1f765e97cbf5e453b";
 
 type Result<T> = std::result::Result<T, String>;
 

@@ -24,16 +24,11 @@ impl Checker {
     fn check_any_instance(&mut self, arg: &mut Expr, locals: &Locals) -> Result<HandleClass> {
         let ty = self.expr(arg, locals, None)?;
         match ty {
-            Type::Engine(
-                c @ (HandleClass::Instance
-                | HandleClass::Folder
-                | HandleClass::AudioPlayer
-                | HandleClass::Model),
-            ) => Ok(c),
+            Type::Engine(c) if c.is_instance_like() => Ok(c),
             _ => Err(error(
                 "E0231",
                 arg.span,
-                "expected an Instance, Folder, AudioPlayer, or Model handle",
+                "expected an Instance or typed Roblox handle",
             )),
         }
     }
@@ -56,6 +51,39 @@ impl Checker {
         };
 
         let result = match op {
+            FindChild => {
+                let [parent, name] = args else {
+                    return Err(error("E0205", span, "findChild requires parent and name"));
+                };
+                self.check_any_instance(parent, locals)?;
+                matches_type(
+                    self.expr(name, locals, Some(Type::String))?,
+                    Type::String,
+                    name.span,
+                )?;
+                let row = bindings::lookup("Instance", "FindFirstChild", "call")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Option(inst))
+            }
+            Narrow(target) => {
+                let [handle] = args else {
+                    return Err(error("E0205", span, "handle cast requires one instance handle"));
+                };
+                self.check_any_instance(handle, locals)?;
+                let row = bindings::lookup("Object", "ClassName", "read")
+                    .map_err(|why| error("E0231", span, why))?;
+                self.charge(
+                    &row.contract().map_err(|why| error("E0231", span, why))?,
+                    locals,
+                    span,
+                )?;
+                Applied::intern(&mut self.applied, Applied::Option(Type::Engine(target)))
+            }
             Create => {
                 let [class_arg, parent] = args else {
                     return Err(error("E0205", span, "create requires className and parent"));
@@ -248,6 +276,12 @@ impl Checker {
                                 ),
                             ));
                         }
+                    } else if class != HandleClass::Instance {
+                        return Err(error(
+                            "E0204",
+                            prop.span,
+                            format!("unknown Roblox property '{}' on {}", prop_name, class.name()),
+                        ));
                     }
                 }
                 matches_type(self.expr(value, locals, Some(expected))?, expected, value.span)?;

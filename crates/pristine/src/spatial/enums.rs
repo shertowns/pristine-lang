@@ -62,4 +62,11 @@ impl Kind {
             .iter()
             .any(|item| item.family == self && item.code == code)
     }
+
+    pub(crate) fn default_enum_code(self) -> i32 {
+        items()
+            .iter()
+            .find(|item| item.family == self)
+            .map_or(0, |item| item.code)
+    }
 }

@@ -205,9 +205,7 @@ impl Checker {
             if !matches!(&parent.kind, ExprKind::Name(n) if !locals.instance_facts.external.contains(&n.text))
                 || !matches!(
                     self.expr(parent, locals, None)?,
-                    Type::Engine(
-                        HandleClass::Instance | HandleClass::Folder | HandleClass::AudioPlayer
-                    )
+                    Type::Engine(c) if c.is_ordinary()
                 )
             {
                 return Err(error(
@@ -253,9 +251,7 @@ impl Checker {
                 .ok_or_else(|| error("E0205", span, "missing ancestor"))?;
             if !matches!(
                 self.expr(ancestor, locals, None)?,
-                Type::Engine(
-                    HandleClass::Instance | HandleClass::Folder | HandleClass::AudioPlayer
-                )
+                Type::Engine(c) if c.is_ordinary()
             ) {
                 return Err(error(
                     "E0231",

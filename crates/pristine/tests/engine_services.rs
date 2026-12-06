@@ -260,3 +260,93 @@ pub fn wire_client(
     .unwrap();
     assert!(compile_input(&bad_client).is_err());
 }
+
+#[test]
+fn typed_server_handles_narrow_find_child_and_emulate_dump_properties() {
+    let source = r#"
+pub fn setup_arena(root: Folder, character: Model) -> bool uses reads, writes {
+    let part_ok = match Engine.create("Part", root) {
+        Some(inst) => match Engine.asPart(inst) {
+            Some(part) => {
+                part.setName("LaunchPad")
+                part.setAnchored(true)
+                part.setCanCollide(false)
+                part.setTransparency(0.25)
+                part.setMaterial(Enum.Material.Neon)
+                part.setColor(Engine.rgb(0, 200, 255))
+                part.setSize(Engine.vector(6.0, 1.0, 6.0))
+                Engine.tweenNumber(part, "Transparency", 0.75, 0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+                let base_ok = match Engine.asBasePart(Engine.asInstance(part)) {
+                    Some(bp) => bp.Anchored && !bp.CanCollide && bp.Transparency == 0.25 && bp.Material == Enum.Material.Neon,
+                    None => false,
+                }
+                base_ok && part.Name == "LaunchPad"
+            },
+            None => false,
+        },
+        None => false,
+    }
+    let prompt_ok = match Engine.create("ProximityPrompt", root) {
+        Some(inst) => match Engine.asProximityPrompt(inst) {
+            Some(prompt) => {
+                prompt.setActionText("Interact")
+                prompt.setHoldDuration(1.5)
+                prompt.ActionText == "Interact" && prompt.HoldDuration == 1.5
+            },
+            None => false,
+        },
+        None => false,
+    }
+    let sound_ok = match Engine.create("Sound", root) {
+        Some(inst) => match Engine.asSound(inst) {
+            Some(snd) => {
+                snd.setVolume(0.75)
+                snd.setLooped(true)
+                snd.Volume == 0.75 && snd.Looped
+            },
+            None => false,
+        },
+        None => false,
+    }
+    let hum_ok = match Engine.findChild(character, "Humanoid") {
+        Some(child) => match Engine.asHumanoid(child) {
+            Some(h) => {
+                h.setWalkSpeed(24.0)
+                h.setHealth(80.0)
+                h.WalkSpeed == 24.0 && h.Health == 80.0
+            },
+            None => false,
+        },
+        None => false,
+    }
+    part_ok && prompt_ok && sound_ok && hum_ok
+}
+"#;
+    let module = compile(source).expect("compile typed server handles");
+    let root = ModelInstance::new("Folder", "Arena", vec![], false, true);
+    let hum = ModelInstance::new("Humanoid", "Humanoid", vec![], false, true);
+    let character = ModelInstance::new("Model", "Hero", vec![hum], false, true);
+    module.set_model_scene(root.clone());
+    let out = module
+        .run("setup_arena", &[Value::Engine(root), Value::Engine(character)])
+        .expect("run typed server handles");
+    assert_eq!(out, Value::Bool(true));
+
+    let luau = module.emit(EmitTarget::Module, None).expect("emit typed server handles");
+    luau_analyze::check("typed-server-handles", &luau);
+
+    // Unknown property on a typed handle fails compile-time check both directly and in tween*.
+    let bad_prop = r#"
+pub fn bad(p: Part) uses writes {
+    p.setDoesNotExist(1.0)
+}
+"#;
+    assert_eq!(compile(bad_prop).err().unwrap().code, "E0204");
+
+    let bad_tween = r#"
+pub fn bad(p: Part) uses writes {
+    Engine.tweenNumber(p, "DoesNotExist", 1.0, 0.2, Enum.EasingStyle.Linear, Enum.EasingDirection.In)
+}
+"#;
+    assert_eq!(compile(bad_tween).err().unwrap().code, "E0204");
+}

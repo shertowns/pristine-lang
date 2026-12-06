@@ -350,6 +350,26 @@ fn validate_sequence(points: &[[f32; 3]]) -> std::result::Result<(), &'static st
     Ok(())
 }
 impl SpatialValue {
+    pub(crate) fn default_for(kind: Kind) -> Self {
+        match kind {
+            Kind::Color => Self::Color([0, 0, 0]),
+            Kind::Vector => Self::Vector([0.0, 0.0, 0.0]),
+            Kind::Pose => Self::Pose(Arc::new(Pose::default())),
+            Kind::Vector2 => Self::Vector2([0.0, 0.0]),
+            Kind::UDim => Self::UDim(0.0, 0),
+            Kind::UDim2 => Self::UDim2([(0.0, 0), (0.0, 0)]),
+            Kind::Font => Self::Font(Arc::new(FontValue {
+                family: "rbxasset://fonts/families/SourceSansPro.json".into(),
+                weight: Kind::FontWeight.enum_code("Regular").unwrap_or(400),
+                style: Kind::FontStyle.enum_code("Normal").unwrap_or(0),
+            })),
+            Kind::NumberSequenceKeypoint => Self::NumberSequenceKeypoint([0.0, 0.0, 0.0]),
+            Kind::NumberSequence => Self::NumberSequence(Arc::from([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
+            Kind::Hit => Self::Hit(Arc::new(Hit { distance: 0.0, position: [0.0; 3], normal: [0.0, 1.0, 0.0] })),
+            enum_kind => Self::Enum(enum_kind, enum_kind.default_enum_code()),
+        }
+    }
+
     pub(crate) fn luau_literal(&self) -> String {
         let (kind, components): (Kind, Vec<_>) = match self {
             Self::Enum(family, code) => (*family, vec![f64::from(*code)]),

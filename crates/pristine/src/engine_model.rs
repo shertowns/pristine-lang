@@ -16,6 +16,49 @@ enum AttrValue {
 }
 
 #[derive(Clone, Debug)]
+enum PropValue {
+    Bool(bool),
+    Int(i64),
+    Number(f64),
+    String(String),
+    Spatial(spatial::SpatialValue),
+}
+
+impl PropValue {
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Bool(b) => Value::Bool(*b),
+            Self::Int(n) => Value::Int(*n),
+            Self::Number(n) => Value::Number(*n),
+            Self::String(s) => Value::String(s.clone()),
+            Self::Spatial(v) => Value::Spatial(v.clone()),
+        }
+    }
+
+    fn from_value(v: &Value) -> Option<Self> {
+        Some(match v {
+            Value::Bool(b) => Self::Bool(*b),
+            Value::Int(n) => Self::Int(*n),
+            Value::Number(n) => Self::Number(*n),
+            Value::String(s) => Self::String(s.clone()),
+            Value::Spatial(s) => Self::Spatial(s.clone()),
+            _ => return None,
+        })
+    }
+
+    fn default_for(ty: bindings::properties::PropertyType) -> Value {
+        use bindings::properties::PropertyType;
+        match ty {
+            PropertyType::Bool => Value::Bool(false),
+            PropertyType::Int => Value::Int(0),
+            PropertyType::Number => Value::Number(0.0),
+            PropertyType::String => Value::String(String::new()),
+            PropertyType::Spatial(kind) => Value::Spatial(spatial::SpatialValue::default_for(kind)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ModelInstance(Arc<Node>);
 
 #[derive(Debug)]
@@ -30,6 +73,7 @@ struct Node {
     reference: RwLock<Weak<Node>>,
     hull_size: RwLock<Option<spatial::Vector>>,
     attributes: RwLock<HashMap<String, AttrValue>>,
+    properties: RwLock<HashMap<String, PropValue>>,
     tags: RwLock<BTreeSet<String>>,
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
@@ -64,6 +108,7 @@ impl ModelInstance {
             reference: Default::default(),
             hull_size: Default::default(),
             attributes: Default::default(),
+            properties: Default::default(),
             tags: Default::default(),
             user_id: None,
             kicks: Default::default(),
@@ -164,7 +209,9 @@ impl ModelInstance {
         !self.0.disposed.load(Ordering::Relaxed)
             && !self.0.owned.load(Ordering::Relaxed)
             && engine::ORDINARY_CLASSES.contains(&self.0.class.as_str())
-            && (class == HandleClass::Instance || self.0.class == class.name())
+            && (class == HandleClass::Instance
+                || self.0.class == class.name()
+                || bindings::properties::is_a(&self.0.class, class.name()))
     }
 
     fn clone_tree(&self, owned: bool) -> Self {
@@ -191,6 +238,7 @@ impl ModelInstance {
             *copy.0.hull_size.write().unwrap() = *source.0.hull_size.read().unwrap();
             *copy.0.pivot.write().unwrap() = *source.0.pivot.read().unwrap();
             *copy.0.attributes.write().unwrap() = source.0.attributes.read().unwrap().clone();
+            *copy.0.properties.write().unwrap() = source.0.properties.read().unwrap().clone();
             *copy.0.tags.write().unwrap() = source.0.tags.read().unwrap().clone();
             copies.insert(source.identity(), copy.clone());
             copy
@@ -260,6 +308,29 @@ impl Module {
                     .map(Value::Engine)
                     .collect(),
             ));
+        }
+        if op == FindChild {
+            let [Value::Engine(parent), Value::String(name)] = args else {
+                return Err(error("E0301", span, "findChild requires parent and name"));
+            };
+            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
+                return Err(error("E0301", span, "invalid or protected engine receiver"));
+            }
+            let children = parent.0.children.read().unwrap();
+            let found = children
+                .iter()
+                .find(|child| *child.0.name.read().unwrap() == *name)
+                .filter(|child| child.valid(HandleClass::Instance) || child.valid(HandleClass::Model))
+                .cloned()
+                .map(Value::Engine);
+            return Ok(self.option_value(ty, found));
+        }
+        if let Narrow(target) = op {
+            let [Value::Engine(handle)] = args else {
+                return Err(error("E0301", span, "handle cast requires an engine handle"));
+            };
+            let matched = handle.valid(target).then(|| Value::Engine(handle.clone()));
+            return Ok(self.option_value(ty, matched));
         }
         if op == Create {
             let [Value::String(class_name), Value::Engine(parent)] = args else {
@@ -584,15 +655,13 @@ impl Module {
             "ClassName" => Ok(Value::String(handle.0.class.clone())),
             "IsPlaying" => Ok(Value::Bool(handle.0.playing)),
             "Archivable" => Ok(Value::Bool(handle.0.archivable)),
-            other => Err(error(
-                "E0301",
-                span,
-                format!(
-                    "reference model does not emulate Roblox property {}.{}",
-                    class.name(),
-                    other
-                ),
-            )),
+            other => {
+                if let Some(stored) = handle.0.properties.read().unwrap().get(other) {
+                    Ok(stored.to_value())
+                } else {
+                    Ok(PropValue::default_for(spec.ty))
+                }
+            }
         }
     }
 
@@ -611,20 +680,34 @@ impl Module {
             return Err(error("E0301", span, "invalid or protected engine receiver"));
         }
         let spec = bindings::properties::get(prop);
+        if !spec.writable {
+            return Err(error(
+                "E0301",
+                span,
+                format!("Roblox property '{}.{}' is read-only", class.name(), spec.name),
+            ));
+        }
+        if let Value::Number(n) = value {
+            if !n.is_finite() {
+                return Err(error("R0001", span, "nonfinite property value"));
+            }
+        }
         match (spec.name, value) {
             ("Name", Value::String(name)) => {
                 handle.0.name.write().unwrap().clone_from(name);
                 Ok(Value::Unit)
             }
-            (other, _) => Err(error(
-                "E0301",
-                span,
-                format!(
-                    "reference model does not emulate writing Roblox property {}.{}",
-                    class.name(),
-                    other
-                ),
-            )),
+            (other, val) => {
+                let stored = PropValue::from_value(val).ok_or_else(|| {
+                    error(
+                        "E0301",
+                        span,
+                        format!("unsupported value for Roblox property {}.{}", class.name(), other),
+                    )
+                })?;
+                handle.0.properties.write().unwrap().insert(other.to_owned(), stored);
+                Ok(Value::Unit)
+            }
         }
     }
 }

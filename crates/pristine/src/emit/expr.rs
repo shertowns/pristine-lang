@@ -626,6 +626,9 @@ impl Emitter<'_> {
                 format!("{path}.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
+            ExprKind::Engine(engine::Operation::Narrow(class), args) => {
+                format!("engine.narrow({}, {:?})", self.expr(&args[0]), class.name())
+            }
             ExprKind::Engine(op, args) => {
                 let mut values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
                 if op.returns_result() {

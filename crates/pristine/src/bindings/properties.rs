@@ -153,6 +153,63 @@ pub fn all() -> &'static [PropertySpec] {
     &table().specs
 }
 
+/// True if `class` equals `ancestor` or inherits from `ancestor` in the dump catalog.
+pub fn is_a(class: &str, ancestor: &str) -> bool {
+    if class == ancestor {
+        return true;
+    }
+    let tbl = table();
+    let mut current = class;
+    let mut hops = 0;
+    while current != "<<<ROOT>>>" && hops < 32 {
+        let Some(&parent) = tbl.superclass.get(current) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        current = parent;
+        hops += 1;
+    }
+    false
+}
+
+/// Sorted list of all Roblox classes present in the dump property catalog.
+pub fn classes() -> Vec<&'static str> {
+    let mut list: Vec<&'static str> = table().superclass.keys().copied().collect();
+    list.sort_unstable();
+    list
+}
+
+/// All properties (including inherited) available on `class`, sorted by name.
+pub fn class_properties(class: &str) -> Option<Vec<&'static PropertySpec>> {
+    let tbl = table();
+    if !tbl.superclass.contains_key(class) {
+        return None;
+    }
+    let mut chain = Vec::new();
+    let mut current = class;
+    let mut hops = 0;
+    while current != "<<<ROOT>>>" && hops < 32 {
+        chain.push(current);
+        let Some(&parent) = tbl.superclass.get(current) else {
+            break;
+        };
+        current = parent;
+        hops += 1;
+    }
+    let mut by_name: std::collections::BTreeMap<&'static str, &'static PropertySpec> =
+        std::collections::BTreeMap::new();
+    for ancestor in chain.into_iter().rev() {
+        for spec in &tbl.specs {
+            if spec.declared_on == ancestor {
+                by_name.insert(spec.name, spec);
+            }
+        }
+    }
+    Some(by_name.into_values().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
