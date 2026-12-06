@@ -336,6 +336,37 @@ impl Checker {
                             .insert(name.text.clone(), locals.failure_depth);
                     }
                 }
+                Statement::LetTuple(names, e) => {
+                    let ty = self.expr(e, &locals, None)?;
+                    let Some(Applied::Tuple(items)) = Applied::of(ty, &self.applied) else {
+                        return Err(error("E0201", e.span, "expected a tuple value to destructure"));
+                    };
+                    if items.len() != names.len() {
+                        return Err(error(
+                            "E0201",
+                            e.span,
+                            format!(
+                                "tuple has {} element(s), but pattern binds {}",
+                                items.len(),
+                                names.len()
+                            ),
+                        ));
+                    }
+                    let mut seen = HashSet::new();
+                    for (name, item_ty) in names.iter().zip(items) {
+                        if name.text == "_" {
+                            continue;
+                        }
+                        if !seen.insert(&name.text) {
+                            return Err(error(
+                                "E0202",
+                                name.span,
+                                "duplicate binding in tuple pattern",
+                            ));
+                        }
+                        bind(&mut locals, name, item_ty)?;
+                    }
+                }
                 Statement::MapSet(..)
                 | Statement::MapRemove(..)
                 | Statement::IndexSet(..)

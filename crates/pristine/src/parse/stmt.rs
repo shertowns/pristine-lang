@@ -143,28 +143,54 @@ impl<'a> Parser<'a> {
                     self.take(";"); continue;
                 }
                 if self.take("(") {
-                    let sender = self.name()?;
+                    let first = self.name()?;
                     self.expect(",")?;
-                    let receiver = self.name()?;
-                    let mut names = vec![sender.clone(), receiver.clone()];
-                    while self.take(",") { names.push(self.name()?); }
+                    let second = self.name()?;
+                    let mut names = vec![first.clone(), second.clone()];
+                    while self.take(",") {
+                        if self.peek().s == ")" {
+                            break;
+                        }
+                        names.push(self.name()?);
+                    }
                     self.expect(")")?;
                     self.expect("=")?;
                     if self.peek().s == "sync" && !mutable {
                         statements.push(self.group(names, None)?);
-                        self.take(";"); continue;
+                        self.take(";");
+                        continue;
                     }
-                    if names.len() != 2 { return Err(self.expected("sync")); }
-                    let one = self.take("oneshot");
-                    if !one { self.expect("channel")?; }
-                    self.expect("<")?;
-                    let item = self.ty()?;
-                    self.close_angle()?;
-                    self.expect("(")?;
-                    self.expect(")")?;
-                    self.has_scopes = true;
-                    self.has_scheduler = true;
-                    statements.push(Statement::Channel(sender, receiver, item, one));
+                    if names.len() == 2
+                        && matches!(self.peek().s, "channel" | "oneshot")
+                        && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "<")
+                    {
+                        if mutable {
+                            return Err(error("E0101", first.span, "use let for channel bindings"));
+                        }
+                        let one = self.take("oneshot");
+                        if !one {
+                            self.expect("channel")?;
+                        }
+                        self.expect("<")?;
+                        let item = self.ty()?;
+                        self.close_angle()?;
+                        self.expect("(")?;
+                        self.expect(")")?;
+                        self.has_scopes = true;
+                        self.has_scheduler = true;
+                        statements.push(Statement::Channel(first, second, item, one));
+                        self.take(";");
+                        continue;
+                    }
+                    if mutable {
+                        return Err(error(
+                            "E0101",
+                            first.span,
+                            "use let for tuple destructuring",
+                        ));
+                    }
+                    let e = self.expr(0)?;
+                    statements.push(Statement::LetTuple(names, e));
                     self.take(";");
                     continue;
                 }
@@ -325,9 +351,11 @@ impl<'a> Parser<'a> {
                             .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;
                         statements.push(Statement::Assign(place, rhs));
                     }
-                } else if matches!(e.kind,ExprKind::Match(..)) && self.peek().s == ";" || matches!(
+                } else if matches!(
                     e.kind,
-                    ExprKind::Realm(RealmExpr::Register(_)) | ExprKind::Engine(..)
+                    ExprKind::Match(..)
+                        | ExprKind::Realm(RealmExpr::Register(_))
+                        | ExprKind::Engine(..)
                         | ExprKind::Call(..)
                         | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..) | ExprKind::RemoteEvent(..)
                         | ExprKind::Signal(..)

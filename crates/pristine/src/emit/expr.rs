@@ -599,7 +599,7 @@ impl Emitter<'_> {
                     // Modulo a power of two is exact throughout the safe integer
                     // domain. Normalize a possible negative zero to the word zero.
                     numeric::Unary::LowU32 => format!("(({value} % 4294967296) + 0)"),
-                    numeric::Unary::U32ToInt | numeric::Unary::I32ToInt => value,
+                    numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber => value,
                     numeric::Unary::LowI32 => {
                         self.helpers.insert("low_i32".into());
                         format!("numeric.low_i32({value})")

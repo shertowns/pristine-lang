@@ -99,6 +99,10 @@ pub(super) fn expression(
             let b = enc.block(no, env.clone(), &no_path)?;
             enc.bind(ty, format!("(ite {inside} {a} {b})"))?
         }
+        ExprKind::NumericUnary(numeric::Unary::ToNumber, x) => {
+            let term = enc.expr(x, env, path)?;
+            enc.bind(ty, format!("((_ to_fp 11 53) RNE (to_real {term}))"))?
+        }
         ExprKind::NumericUnary(numeric::Unary::Sin, x) => {
             let input = enc.expr(x, env, path)?;
             if enc.sin_terms.is_empty() {

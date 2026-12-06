@@ -515,6 +515,7 @@ impl Module {
                 (numeric::Unary::U32ToInt, Value::U32(n)) => Value::Int(n.into()),
                 (numeric::Unary::LowI32, Value::Int(n)) => Value::I32(n as i32),
                 (numeric::Unary::I32ToInt, Value::I32(n)) => Value::Int(n.into()),
+                (numeric::Unary::ToNumber, Value::Int(n)) => Value::Number(n as f64),
                 _ => unreachable!("checked numeric argument"),
             },
             ExprKind::MathOp(op, args) => {

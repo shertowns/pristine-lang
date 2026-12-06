@@ -13,6 +13,7 @@ pub(super) enum Unary {
     U32ToInt,
     LowI32,
     I32ToInt,
+    ToNumber,
 }
 
 impl Unary {
@@ -26,6 +27,7 @@ impl Unary {
             "u32_to_int" => Some(Self::U32ToInt),
             "low_i32" => Some(Self::LowI32),
             "i32_to_int" => Some(Self::I32ToInt),
+            "to_number" => Some(Self::ToNumber),
             _ => None,
         }
     }
@@ -38,6 +40,7 @@ impl Unary {
             Self::U32ToInt => (U32, Int),
             Self::LowI32 => (Int, I32),
             Self::I32ToInt => (I32, Int),
+            Self::ToNumber => (Int, Number),
         }
     }
 }

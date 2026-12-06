@@ -500,43 +500,60 @@ pub(super) fn module_at(
                 p.name()?
             };
             p.expect("::")?;
-            let function = p.name()?;
-            p.expect(";")?;
-            let file_id = source_file.map_or(0, |s| s.file_id_at(function.span.start));
-            if let Some(alias_ty) = available.get(&(alias.text.clone(), format!("{}.Request", function.text))) {
-                let key = format!("{}.Request", function.text);
-                if p.types.contains_key(&key) {
-                    let same_from_other_file = remote_origins.get(&key).is_some_and(|(a, n, f)| {
-                        a == &alias.text && n == &function.text && *f != file_id
-                    });
-                    if !same_from_other_file {
-                        return Err(error("E0202", function.span, "duplicate remote import"));
+            let functions_list = if p.take("{") {
+                let mut names = Vec::new();
+                while p.peek().s != "}" {
+                    names.push(p.name()?);
+                    if !p.take(",") {
+                        break;
                     }
-                } else {
-                    p.types.insert(key.clone(), alias_ty.body);
-                    remote_origins.insert(key, (alias.text, function.text, file_id));
                 }
-            } else if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
-                if !ty.public {
-                    return Err(error("E0402", function.span, "private type alias"));
+                p.expect("}")?;
+                if names.is_empty() {
+                    return Err(error("E0101", p.peek().span, "empty grouped import"));
                 }
-                if p.types.contains_key(&function.text) {
-                    return Err(error("E0202", function.span, "duplicate imported type"));
-                }
-                if p.aliases.contains_key(&function.text) {
-                    let same_from_other_file =
-                        alias_origins.get(&function.text).is_some_and(|(a, n, f)| {
+                names
+            } else {
+                vec![p.name()?]
+            };
+            p.expect(";")?;
+            for function in functions_list {
+                let file_id = source_file.map_or(0, |s| s.file_id_at(function.span.start));
+                if let Some(alias_ty) = available.get(&(alias.text.clone(), format!("{}.Request", function.text))) {
+                    let key = format!("{}.Request", function.text);
+                    if p.types.contains_key(&key) {
+                        let same_from_other_file = remote_origins.get(&key).is_some_and(|(a, n, f)| {
                             a == &alias.text && n == &function.text && *f != file_id
                         });
-                    if !same_from_other_file {
+                        if !same_from_other_file {
+                            return Err(error("E0202", function.span, "duplicate remote import"));
+                        }
+                    } else {
+                        p.types.insert(key.clone(), alias_ty.body);
+                        remote_origins.insert(key, (alias.text.clone(), function.text, file_id));
+                    }
+                } else if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
+                    if !ty.public {
+                        return Err(error("E0402", function.span, "private type alias"));
+                    }
+                    if p.types.contains_key(&function.text) {
                         return Err(error("E0202", function.span, "duplicate imported type"));
                     }
+                    if p.aliases.contains_key(&function.text) {
+                        let same_from_other_file =
+                            alias_origins.get(&function.text).is_some_and(|(a, n, f)| {
+                                a == &alias.text && n == &function.text && *f != file_id
+                            });
+                        if !same_from_other_file {
+                            return Err(error("E0202", function.span, "duplicate imported type"));
+                        }
+                    } else {
+                        p.aliases.insert(function.text.clone(), ty);
+                        alias_origins.insert(function.text.clone(), (alias.text.clone(), function.text, file_id));
+                    }
                 } else {
-                    p.aliases.insert(function.text.clone(), ty);
-                    alias_origins.insert(function.text.clone(), (alias.text, function.text, file_id));
+                    imports.push((alias.clone(), function));
                 }
-            } else {
-                imports.push((alias, function));
             }
         } else if matches!(p.peek().s, "test" | "property") {
             let property = p.peek().s == "property";

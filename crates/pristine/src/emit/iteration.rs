@@ -28,6 +28,7 @@ fn plain_block(block: &Block, allow_exit: bool) -> bool {
             }
             Statement::Let(_, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => false,
             Statement::Let(_, _, e)
+            | Statement::LetTuple(_, e)
             | Statement::Var(_, _, e)
             | Statement::Assign(_, e)
             | Statement::Assert(e) => plain_value(e),

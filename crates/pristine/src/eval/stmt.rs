@@ -194,6 +194,16 @@ impl Module {
                         env.insert(n.text.clone(), v);
                     }
                 }
+                Statement::LetTuple(names, e) => {
+                    let Value::Aggregate(v) = self.eval(e, env).await? else {
+                        unreachable!()
+                    };
+                    for (i, n) in names.iter().enumerate() {
+                        if n.text != "_" {
+                            env.insert(n.text.clone(), v.fields[i].1.clone());
+                        }
+                    }
+                }
                 Statement::UnpackRecord(_, fields, source) => {
                     let Value::ChannelToken(record) = env.slots[&source.text].read() else {
                         unreachable!()

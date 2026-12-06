@@ -29,7 +29,7 @@ fn statement_span(s: &Statement) -> Option<Span> {
         | Statement::ArraySet(p, _, _) => {
             Some(p.root.span)
         }
-        Statement::Discard(e) | Statement::Assert(e) => Some(e.span),
+        Statement::Discard(e) | Statement::Assert(e) | Statement::LetTuple(_, e) => Some(e.span),
         Statement::If(_, c, _, _) => Some(c.span),
         Statement::Defer(span, _, _) => Some(*span),
         Statement::ForOwnerMap(_, n, _, _) => Some(n.span),
@@ -291,6 +291,27 @@ impl Emitter<'_> {
                         e.ty.unwrap().annotation(self.applied)
                     )
                     .unwrap();
+                }
+                Statement::LetTuple(names, e) => {
+                    let Type::Applied(id) = e.ty.unwrap() else {
+                        unreachable!()
+                    };
+                    let Applied::Tuple(items) = &self.applied[id] else {
+                        unreachable!()
+                    };
+                    let tmp = format!("_tup_{}", e.span.start);
+                    writeln!(out, "{indent}local {tmp} = {}", self.expr(e)).unwrap();
+                    for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
+                        if n.text != "_" {
+                            writeln!(
+                                out,
+                                "{indent}local v_{}: {} = {tmp}.f_{i}",
+                                n.text,
+                                item_ty.annotation(self.applied)
+                            )
+                            .unwrap();
+                        }
+                    }
                 }
                 Statement::MapSet(place, key, value, paths) => {
                     let root = self.raw(place);

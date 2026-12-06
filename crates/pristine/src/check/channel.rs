@@ -414,7 +414,10 @@ impl Checker {
                     return Err(error("E0201", body.span, "loop body requires statements"));
                 }
             }
-            Statement::Let(_, _, e) | Statement::Var(_, _, e) | Statement::Discard(e) => {
+            Statement::Let(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Var(_, _, e)
+            | Statement::Discard(e) => {
                 self.channel_consume(e, locals, owners, scope_owners)?;
                 return Ok(false);
             }

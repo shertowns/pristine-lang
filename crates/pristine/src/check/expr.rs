@@ -1213,7 +1213,7 @@ impl Checker {
                         "str_split", "str_replace", "str_join", "as_bytes", "bytes_len",
                         "bytes_concat", "bytes_slice", "json_encode", "json_decode",
                         "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2",
-                        "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int",
+                        "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int", "to_number",
                         "div_floor", "mod", "checked_mul", "pow", "sqrt", "ln", "log10", "exp",
                         "asin", "acos", "tan", "deg", "lerp", "floor", "round", "trunc",
                         "parse_number", "format_fixed", "number_text",

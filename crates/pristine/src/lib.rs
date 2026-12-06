@@ -407,6 +407,7 @@ enum Statement {
     IndexSet(Place, Expr, Expr),
     ArraySet(Place, Expr, Expr),
     Let(Name, Option<Type>, Expr),
+    LetTuple(Vec<Name>, Expr),
     Var(Name, Option<Type>, Expr),
     Assign(Place, Expr),
     Discard(Expr),

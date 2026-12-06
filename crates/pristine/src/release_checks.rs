@@ -87,7 +87,10 @@ impl Proofs {
         if let Some(stmt) = b.statements.first() {
             match stmt {
                 Statement::If(None, c, a, b) => self.branches(c, a, b, facts),
-                Statement::Let(_, _, e) | Statement::Var(_, _, e) | Statement::Discard(e) => {
+                Statement::Let(_, _, e)
+                | Statement::LetTuple(_, e)
+                | Statement::Var(_, _, e)
+                | Statement::Discard(e) => {
                     self.expr(e, facts);
                 }
                 _ => {}
