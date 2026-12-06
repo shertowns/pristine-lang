@@ -102,8 +102,6 @@ impl<'a> Parser<'a> {
                     )
                 })?)
             }
-        } else if self.take("impl") {
-            self.implementation()?
         } else {
             let name = self.qualified_name()?;
             if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "send")
@@ -188,17 +186,14 @@ impl<'a> Parser<'a> {
                 let value = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::Atom(item, Box::new(value))
-            } else if name.text == "Deque" && self.take(".") {
-                self.expect("new")?;
-                self.expect("(")?;
-                self.expect(")")?;
-                ExprKind::EmptyDeque
             } else if name.text == "Set" && self.take(".") {
                 self.expect("new")?;
                 self.expect("(")?;
                 self.expect(")")?;
                 ExprKind::EmptySet
-            } else if name.text == "Map" && (self.take("(") || self.take(".") && {self.expect("new")?; self.expect("(")?; true}) {
+            } else if name.text == "Map" && self.take(".") {
+                self.expect("new")?;
+                self.expect("(")?;
                 self.expect(")")?;
                 ExprKind::EmptyMap
             } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {

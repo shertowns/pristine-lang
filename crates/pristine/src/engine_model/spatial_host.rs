@@ -1,28 +1,7 @@
 use super::*;
 use spatial::{Kind, Op, SpatialValue};
 
-impl ModelInstance {
-    /// Set the target of an ObjectValue in a deterministic streamed scene.
-    pub fn set_object_value(&self, target: Option<&ModelInstance>) {
-        assert_eq!(self.0.class, "ObjectValue");
-        *self.0.reference.write().unwrap() =
-            target.map(|t| Arc::downgrade(&t.0)).unwrap_or_default();
-    }
-    /// Set or remove the Vector3 HullSize attribute for the next source read.
-    pub fn set_hull_size(&self, size: Option<spatial::Vector>) {
-        *self.0.hull_size.write().unwrap() = size.map(|v| v.map(spatial::engine_number));
-    }
-}
 impl Module {
-    /// Supply native CFrame and Vector3 construction and PointToObjectSpace for the reference evaluator.
-    pub fn set_model_native_point_to_local(
-        &self,
-        transform: impl Fn(spatial::Pose, spatial::Vector) -> std::result::Result<spatial::Vector, String>
-            + 'static,
-    ) {
-        self.model_native_point_to_local
-            .replace(Some(Box::new(transform)));
-    }
     /// Set the deterministic world's nonyielding collision query. An unconfigured world has no colliders.
     pub fn set_model_blockcast(
         &self,
@@ -49,33 +28,6 @@ impl Module {
             return Ok(v);
         }
         match (op, args) {
-            (Op::NativePointToLocal, [Spatial(Pose(frame)), Spatial(Vector(point))]) => {
-                let exceeds_range = |n: &f64| n.abs() > f64::from(f32::MAX);
-                if frame
-                    .position
-                    .iter()
-                    .chain(frame.rotation.iter().flatten())
-                    .any(exceeds_range)
-                {
-                    return Err(error("R0001", span, "CFrame exceeds native range"));
-                }
-                if point.iter().any(exceeds_range) {
-                    return Err(error("R0001", span, "Vector3 exceeds native range"));
-                }
-                let host = self.model_native_point_to_local.borrow();
-                let transform = host.as_ref().ok_or_else(|| {
-                    error(
-                        "E0301",
-                        span,
-                        "nativePointToLocal requires a native geometry host",
-                    )
-                })?;
-                let local = transform(**frame, *point).map_err(|why| error("E0301", span, why))?;
-                if !local.into_iter().all(f64::is_finite) {
-                    return Err(error("R0001", span, "nonfinite spatial result"));
-                }
-                Ok(Spatial(Vector(local)))
-            }
             (Op::Unit, [Spatial(Vector(v))]) => {
                 Ok(self.option_value(ty, spatial::unit_vector(*v).map(|u| Spatial(Vector(u)))))
             }
@@ -154,70 +106,6 @@ impl Module {
                     return Err(error("E0301", span, "invalid blockcast result"));
                 }
                 Ok(self.option_value(ty, hit.map(Spatial)))
-            }
-            (Op::HullSize, [Engine(root)]) => {
-                let size = (*root.0.hull_size.read().unwrap())
-                    .filter(|v| v.iter().all(|n| *n > 0. && *n <= 512.));
-                Ok(self.option_value(ty, size.map(|v| Spatial(Vector(v)))))
-            }
-            (
-                Op::FindModel | Op::FindFolder | Op::FindModelRef,
-                [Engine(root), Value::Array(path)],
-            ) => {
-                let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
-                let lookup = || {
-                    if path.is_empty() {
-                        return None;
-                    }
-                    let mut current = root.clone();
-                    for component in path {
-                        let Value::String(name) = component else {
-                            return None;
-                        };
-                        if name.is_empty()
-                            || !matches!(current.0.class.as_str(), "Folder" | "Model")
-                        {
-                            return None;
-                        }
-                        let next = {
-                            let children = current.0.children.read().unwrap();
-                            let mut matching = children
-                                .iter()
-                                .filter(|c| *c.0.name.read().unwrap() == *name);
-                            let child = matching.next()?.clone();
-                            if matching.next().is_some() {
-                                return None;
-                            }
-                            child
-                        };
-                        current = next;
-                    }
-                    if op == Op::FindModelRef {
-                        if current.0.class != "ObjectValue" {
-                            return None;
-                        }
-                        let target = ModelInstance(current.0.reference.read().unwrap().upgrade()?);
-                        if !target.valid(HandleClass::Model) {
-                            return None;
-                        }
-                        let mut parent = target.0.parent.read().unwrap().upgrade();
-                        while let Some(node) = parent {
-                            if node.class == "Workspace" {
-                                return Some(Engine(target));
-                            }
-                            parent = node.parent.read().unwrap().upgrade();
-                        }
-                        return None;
-                    }
-                    current
-                        .valid(if op == Op::FindModel {
-                            HandleClass::Model
-                        } else {
-                            HandleClass::Folder
-                        })
-                        .then_some(Engine(current))
-                };
-                Ok(self.option_value(ty, lookup()))
             }
             _ => Err(error("E0301", span, "invalid spatial arguments")),
         }

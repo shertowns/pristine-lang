@@ -3,7 +3,7 @@ record Cell { column: int, hot: bool }
 record Board { entries: Map<(Cell, Side), Option<bool>> }
 
 pub fn board() -> Board {
-    var b = Board { entries: Map() }
+    var b = Board { entries: Map.new() }
     let left = Side.Left
     let a = (Cell { hot: false, column: 7 }, left)
     let equal = (Cell { column: 7, hot: false }, Side.Left)
@@ -24,7 +24,7 @@ test "component keys and stored absence" {
     let x = Cell { column: 7, hot: false }
     assert if let v = b.entries[(x, Side.Left)] { v == Some(false) } else { false }
     assert if let v = b.entries[(Cell { hot:true, ..x }, Side.Left)] { false } else { true }
-    var m: Map<bool,int> = Map()
+    var m: Map<bool,int> = Map.new()
     m.set(false, 0)
     let before = m
     m.set(false, 2)
@@ -35,7 +35,7 @@ test "component keys and stored absence" {
     assert if let inner = present[] { inner == None } else { false }
     assert extract(None) && !extract(Some(false))
     let fresh = option {
-        var temp: Map<int,int> = Map()
+        var temp: Map<int,int> = Map.new()
         temp.set(3, 5)
         temp[3]
     }
@@ -43,7 +43,7 @@ test "component keys and stored absence" {
 }
 
 test "present None differs from a present empty array" {
-    var m: Map<int, Option<Array<int>>> = Map()
+    var m: Map<int, Option<Array<int>>> = Map.new()
     m.set(0, None)
     let before = m
     m.set(0, Some([]))
@@ -51,7 +51,7 @@ test "present None differs from a present empty array" {
 }
 
 test "integral key components and mutable input" {
-    var m: Map<(i32, u32, Cell), bool> = Map()
+    var m: Map<(i32, u32, Cell), bool> = Map.new()
     var c = Cell { hot: true, column: 7 }
     m.set((-1, 0xffffffff, c), false)
     c.column = 8
@@ -63,12 +63,12 @@ fn retain(m: inout Map<string,int>) -> Map<string,int> { m }
 fn replace_key(m: inout Map<string,int>) -> string { m.set("x", 5) "x" }
 
 test "flat map iteration preserves byte-exact keys, nil entries and the source snapshot" {
-    var legacy: Map<string,Option<bool>> = Map()
+    var legacy: Map<string,Option<bool>> = Map.new()
     legacy.set("", None)
     legacy.set("雪\0", Some(false))
     legacy.set("雪", Some(true))
     var visited = 0
-    var live: Map<string,int> = Map()
+    var live: Map<string,int> = Map.new()
     for (key, value) in legacy {
         visited = visited + 1
         legacy.set("new", Some(true))
@@ -85,15 +85,15 @@ test "flat map iteration preserves byte-exact keys, nil entries and the source s
 }
 
 fn reentrant_lookup() -> int uses fails {
-    var live: Map<string,int> = Map()
+    var live: Map<string,int> = Map.new()
     live.set("x", 3)
     live[replace_key(inout live)]
 }
 
 pub fn aggregate_legacy() -> Map<string,int> {
-    var source: Map<string,int> = Map()
+    var source: Map<string,int> = Map.new()
     for i in range(0,2000) { source.set(int_text(i), 1) }
-    var totals: Map<string,int> = Map()
+    var totals: Map<string,int> = Map.new()
     for (key,count) in source {
         let group = truncate_bytes(key, 1)
         let previous = totals[group] ?? 0
@@ -113,16 +113,16 @@ test "incremental aggregation at the legacy stack bound" {
 }
 
 pub fn copy_bytes(key: bytes) -> Map<bytes,int> {
-    var input: Map<bytes,int> = Map()
+    var input: Map<bytes,int> = Map.new()
     input.set(key, 7)
-    var copy: Map<bytes,int> = Map()
+    var copy: Map<bytes,int> = Map.new()
     for (k,v) in input { copy.set(k,v) }
     copy
 }
 
 test "publishing a builder inside another map retains a nested snapshot" {
-    var inner: Map<string,int> = Map()
-    var outer: Map<string,Map<string,int>> = Map()
+    var inner: Map<string,int> = Map.new()
+    var outer: Map<string,Map<string,int>> = Map.new()
     inner.set("pearl", 1)
     outer.set("inventory", inner)
     inner.set("pearl", 2)

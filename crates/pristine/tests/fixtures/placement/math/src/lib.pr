@@ -1,7 +1,7 @@
 pub fn answer() -> int { 41 }
 
 pub fn settings() -> Map<int, Option<bool>> {
-    var values: Map<int, Option<bool>> = Map()
+    var values: Map<int, Option<bool>> = Map.new()
     values.set(7, None)
     values
 }

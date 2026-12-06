@@ -6,11 +6,11 @@ pub fn special() -> string { "雪\"\\\n\r\t\07" }
 
 test "keys with \"quotes\", NUL\0 and Unicode 雪" {
     assert echo("") == "" && echo("é") != "é"
-    var plain: Map<string, string> = Map()
+    var plain: Map<string, string> = Map.new()
     plain.set("x\0", special())
     assert (plain[echo("x\0")] ?? "") == special()
     assert (plain["x"] ?? "missing") == "missing"
-    var m: Map<KeyPair, int> = Map()
+    var m: Map<KeyPair, int> = Map.new()
     m.set(KeyPair { first: "a|b", last: "c" }, 1)
     m.set(KeyPair { first: "a", last: "b|c" }, 2)
     m.set(KeyPair { first: "a\0b", last: "c" }, 3)

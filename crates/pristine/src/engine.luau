@@ -298,12 +298,6 @@ return table.freeze({
     under = under,
     character = players.character,
     currentCharacter = players.currentCharacter,
-    renameCharacter = players.renameCharacter,
-    renameUnder = function(h, ancestor, name): true
-        assert(under(h, ancestor), "ancestry changed")
-        access(h, "Instance", "writeName").Name = text(name)
-        return true
-    end,
     wrap = wrap, valid = valid,
     propRaw = function(h: EngineHandle, class: string): any
         assert(valid(h, class), "invalid or protected engine receiver")
@@ -312,21 +306,9 @@ return table.freeze({
     fireClient = function(event: any, player: EngineHandle, frame: buffer)
         event:FireClient(adapterRaw(player, "Player"), frame)
     end,
-    name = function(h) return text(access(h, "Instance", "readName").Name) end,
-    className = function(h) return text(access(h, "Instance", "readClassName").ClassName) end,
-    isAudioPlayer = function(h) return access(h, "Instance", "readClassName").ClassName == "AudioPlayer" end,
     asInstance = function(h)
         access(h, "Instance", "readClassName")
         return h
-    end,
-    isPlaying = function(h)
-        local value = access(h, "AudioPlayer", "readIsPlaying").IsPlaying
-        assert(type(value) == "boolean", "invalid IsPlaying result")
-        return value
-    end,
-    setName = function(h, name): true
-        access(h, "Instance", "writeName").Name = text(name)
-        return true
     end,
     waitForChild = function(h, name, timeout)
         local child = task_state.engine(function()

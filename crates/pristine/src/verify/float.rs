@@ -79,8 +79,8 @@ pub(super) fn expression(
             v
         }
         ExprKind::Number(n) => literal(*n),
-        ExprKind::Int(n) if ty.dimension().is_some() => literal(*n as f64),
-        ExprKind::Neg(x) if ty.dimension().is_some() => {
+        ExprKind::Int(n) if ty.is_number() => literal(*n as f64),
+        ExprKind::Neg(x) if ty.is_number() => {
             format!("(fp.neg {})", enc.expr(x, env, path)?)
         }
         ExprKind::Default(init, fallback) => {
@@ -115,7 +115,7 @@ pub(super) fn expression(
             enc.sin_terms.push(value.clone());
             value
         }
-        ExprKind::Bin(op, a, b) if a.ty.unwrap().dimension().is_some() || matches!(op, Op::Div) => {
+        ExprKind::Bin(op, a, b) if a.ty.unwrap().is_number() || matches!(op, Op::Div) => {
             let operand = |enc: &mut Encoding, x: &Expr| -> Check<String> {
                 let term = enc.expr(x, env, path)?;
                 Ok(if x.ty == Some(Type::Int) {
@@ -151,7 +151,7 @@ pub(super) fn expression(
                 }
             }
             let bound = enc.bind(ty, term)?;
-            if ty.dimension().is_some() {
+            if ty.is_number() {
                 enc.require(path, &finite(&bound));
             }
             bound
@@ -161,7 +161,7 @@ pub(super) fn expression(
     if enc.interval_products {
         let n = match e.kind {
             ExprKind::Number(n) => Some(n),
-            ExprKind::Int(n) if ty.dimension().is_some() => Some(n as f64),
+            ExprKind::Int(n) if ty.is_number() => Some(n as f64),
             _ => None,
         };
         if let Some(n) = n {

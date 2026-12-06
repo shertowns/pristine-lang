@@ -347,10 +347,10 @@ impl Module {
                 Statement::Drain(n, cancel) => {
                     env.scopes[&n.text].drain(self, &env.task, *cancel).await?
                 }
-                Statement::LexicalDeinit(_, body) => {
+                Statement::Defer(_, body, true) => actions.defers.push((body, env.clone())),
+                Statement::Defer(_, body, false) => {
                     actions.owners.push(Scope::lexical_deinit(body, env));
                 }
-                Statement::Defer(_, body) => actions.defers.push((body, env.clone())),
                 Statement::MapSet(place, key, value, paths) => {
                     let k = self.map_key(key, paths, env).await?;
                     let v = self.eval(value, env).await?;

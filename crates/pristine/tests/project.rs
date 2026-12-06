@@ -303,7 +303,7 @@ fn linked_maps_preserve_the_dependency_key_type() {
         r#"
         record Cell { row:int, column:int }
         pub fn key()->Cell { Cell{row:7,column:1} }
-        pub fn empty()->Map<Cell,int> { Map() }
+        pub fn empty()->Map<Cell,int> { Map.new() }
     "#,
     );
     package(

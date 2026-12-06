@@ -87,41 +87,23 @@ fn separate_crates_casts_units_and_exported_callables() {
 
     // Type erasure in the provider's Luau ABI must never affect its imported signature.
     let path = root.join("src/lib.pr");
-    for (reject, control, token, code) in [
-        ("use physics::distance; use physics::Time; fn bad(t:Time) { let d = distance((t), t) }",
-         "use physics::distance; use physics::Time; fn bad(t:Time) { let d = distance(1, t) }",
-         "(t)", "E0201"),
-        ("use physics::callback; fn bad()->fn(number)->number { callback() }",
-         "use physics::Health; use physics::callback; fn bad()->fn(Health)->Health { callback() }",
-         "callback()", "E0224"),
-    ] {
-        fs::write(&path, reject).unwrap();
-        let out = cli(root, "check", &["--json"]);
-        assert!(!out.status.success());
-        let d: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-        let start = reject.rfind(token).unwrap();
-        assert_eq!(d["code"], code);
-        assert_eq!(d["file"], path.canonicalize().unwrap().to_str().unwrap());
-        assert_eq!(d["span"]["start"], start);
-        assert_eq!(d["span"]["end"], start + token.len());
-        fs::write(&path, control).unwrap();
-        good(cli(root, "check", &[]));
-    }
-}
-
-#[test]
-fn checked_dimension_exponents() {
-    let unit = std::iter::repeat_n("studs", 127)
-        .collect::<Vec<_>>()
-        .join("*");
-    let source = format!(
-        "type Huge=number<{unit}>\nfn overflow(a:Huge,b:number<studs>)->number {{ a * b }}"
+    let (reject, control, token, code) = (
+        "use physics::callback; fn bad()->fn(number)->number { callback() }",
+        "use physics::Health; use physics::callback; fn bad()->fn(Health)->Health { callback() }",
+        "callback()",
+        "E0224",
     );
-    let diagnostic = pristine::compile(&source).err().unwrap();
-    assert_eq!(diagnostic.code, "E0201");
-    assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], "a * b");
-    let control = source.replace("b:number<studs>)->number", "b:number)->Huge");
-    pristine::compile(&control).unwrap();
+    fs::write(&path, reject).unwrap();
+    let out = cli(root, "check", &["--json"]);
+    assert!(!out.status.success());
+    let d: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    let start = reject.rfind(token).unwrap();
+    assert_eq!(d["code"], code);
+    assert_eq!(d["file"], path.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(d["span"]["start"], start);
+    assert_eq!(d["span"]["end"], start + token.len());
+    fs::write(&path, control).unwrap();
+    good(cli(root, "check", &[]));
 }
 
 #[test]

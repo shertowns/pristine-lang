@@ -13,7 +13,15 @@ pub fn step(hull: Model, move: Vector3) -> number uses reads, writes {
         None => { Engine.pivotTo(hull,Engine.toWorld(p,Engine.pose(move,0.0,0.0,0.0))); 0.0 }
     }
 }
-pub fn vehicle(root: Folder) -> Option<Model> uses reads { Engine.findModel(root, ["hangar", "boat"]) }
+pub fn vehicle(root: Folder) -> Option<Model> uses reads {
+    match Engine.findChild(root, "hangar") {
+        Some(h) => match Engine.findChild(h, "boat") {
+            Some(b) => Engine.asModel(b),
+            None => None,
+        },
+        None => None,
+    }
+}
 test "position" { assert maths() == 4.0; }
 fn frameDigit(model: Model, digit: number) uses reads,writes in frame {
     let n = Engine.x(Engine.position(Engine.pivot(model)));
@@ -43,12 +51,6 @@ pub fn coords() -> bool {
     let d = Engine.directionToLocal(p,dir);
     Engine.x(world)==7.0 && Engine.y(world)==9.0 && Engine.y(dir)==1.0 && Engine.x(back)>0.999 && Engine.x(d)>0.999
 }
-pub fn referenced(session: Folder) -> Option<Model> uses reads in frame {
-    Engine.findModelRef(session, ["Vehicle"])
-}
-pub fn width(session: Folder) -> number uses reads in frame {
-    match Engine.hullSize(session) { Some(size) => Engine.x(size), None => 0.0 }
-}
 pub fn query(h: Model, size: number, dist: number) -> number uses reads {
     let v = Engine.vector(size,1,1);
     let direction = Engine.vector(dist,0,0);
@@ -64,16 +66,6 @@ pub fn rotateHull(h: Model) uses writes {
     let a = Engine.pose(Engine.vector(3,4,5),0.4,-0.6,0.2);
     let b = Engine.pose(Engine.vector(-1,2,-3),-0.25,0.5,-0.75);
     Engine.pivotTo(h,Engine.toWorld(a,b))
-}
-pub fn clonedRef(session: Folder, parent: Folder) -> bool uses reads,writes {
-    match Engine.clone(session) {
-        Some(copy) => parent_to(copy,parent),
-        None => Engine.asInstance(parent)
-    };
-    match Engine.findFolder(parent,["session"]) {
-        Some(folder) => Engine.findModel(folder,["hull"]) == Engine.findModelRef(folder,["Vehicle"]),
-        None => false
-    }
 }
 pub fn makeVector(x: number) -> Vector3 { Engine.vector(x,2,3) }
 pub fn makeFrame(x: number) -> CFrame { Engine.pose(makeVector(x),0,0,0) }

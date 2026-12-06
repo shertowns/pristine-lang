@@ -43,7 +43,6 @@ impl Remote {
                 | Type::I32
                 | Type::U32
                 | Type::Int
-                | Type::Measured(_)
                 | Type::Refined(_)
                 | Type::Number => Ok(()),
                 Type::Unit => Ok(()),
@@ -173,7 +172,7 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             },
             Type::Unit => "kind='unit'".into(),
             Type::Refined(b) => format!("kind='number', lo={:e}, hi={:e}", b.lower(), b.upper()),
-            Type::Number | Type::Measured(_) => "kind='number'".into(),
+            Type::Number => "kind='number'".into(),
             Type::Int => "kind='int'".into(),
             Type::U32 => "kind='u32'".into(),
             Type::I32 => "kind='i32'".into(),

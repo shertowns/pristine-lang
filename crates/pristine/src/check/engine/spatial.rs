@@ -70,7 +70,6 @@ impl Checker {
                 } else {
                     Type::Unit
                 },
-                slot: None,
                 effects: row
                     .callback
                     .as_ref()
@@ -124,7 +123,7 @@ impl Checker {
             LookAt => (vec![vector, vector], Applied::intern(&mut self.applied, Applied::Option(pose))),
             LerpPose => (vec![pose, pose, number], pose),
             RightVector | UpVector | LookVector => (vec![pose], vector),
-            PointToWorld | DirectionToWorld | PointToLocal | NativePointToLocal | DirectionToLocal => {
+            PointToWorld | DirectionToWorld | PointToLocal | DirectionToLocal => {
                 (vec![pose, vector], vector)
             }
             Pivot => (vec![model], pose),
@@ -151,60 +150,6 @@ impl Checker {
             ),
             HitDistance => (vec![hit], number),
             HitPosition | HitNormal => (vec![hit], vector),
-            FindModel | FindFolder | FindModelRef | HullSize => {
-                let (root, rest) = args
-                    .split_first_mut()
-                    .ok_or_else(|| error("E0205", span, "expected session root"))?;
-                let root_ty = self.expr(root, locals, None)?;
-                if !matches!(
-                    root_ty,
-                    Type::Engine(HandleClass::Folder | HandleClass::Model)
-                ) {
-                    return Err(error(
-                        "E0231",
-                        root.span,
-                        "session lookup requires a Folder or Model",
-                    ));
-                }
-                let params = if op == HullSize {
-                    vec![]
-                } else {
-                    vec![Applied::intern(
-                        &mut self.applied,
-                        Applied::Array(Type::String),
-                    )]
-                };
-                self.arguments(rest, &params, locals, span)?;
-                self.charge(
-                    &row.unwrap()
-                        .contract()
-                        .map_err(|why| error("E0231", span, why))?,
-                    locals,
-                    span,
-                )?;
-                if op == FindModelRef {
-                    for (class, member, access) in [
-                        ("ObjectValue", "Value", "read"),
-                        ("Instance", "IsDescendantOf", "call"),
-                    ] {
-                        let binding = bindings::lookup(class, member, access)
-                            .map_err(|why| error("E0231", span, why))?;
-                        self.charge(
-                            &binding
-                                .contract()
-                                .map_err(|why| error("E0231", span, why))?,
-                            locals,
-                            span,
-                        )?;
-                    }
-                }
-                let item = match op {
-                    HullSize => vector,
-                    FindFolder => Type::Engine(HandleClass::Folder),
-                    _ => model,
-                };
-                return Ok(Applied::intern(&mut self.applied, Applied::Option(item)));
-            }
             Heartbeat | RenderStep | CameraOverride => unreachable!(),
         };
         self.arguments(args, &params, locals, span)?;

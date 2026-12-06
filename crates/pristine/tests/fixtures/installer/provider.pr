@@ -1,5 +1,4 @@
 pub type Installer = fn() -> Connection uses writes authority(io(datastore));
-pub trait Install { fn install() -> Connection uses writes authority(io(datastore)); }
 
 signal changed: fn(int, Sender<int>) uses writes, io(datastore) in no_yield;
 

@@ -7,7 +7,7 @@ pub fn direct(root: Folder) uses reads, writes, yields {
 pub fn run(root: Folder) uses reads, writes, yields {
     let owner = TaskScope.new()
     spawn(owner) {
-        defer { Engine.setName(root, "cleanup") }
+        defer { root.setName("cleanup") }
         finish(root)
     }
     let turn = TaskScope.new()

@@ -26,10 +26,10 @@ impl FloatProofs {
             let f = &module.functions[idx];
             if f.native_client
                 || f.generic
-                || f.result.dimension().is_none()
+                || !f.result.is_number()
                 || !f.effects.invocation.is_empty()
                 || f.inout.iter().any(|v| *v)
-                || f.params.iter().any(|(_, t)| t.dimension().is_none())
+                || f.params.iter().any(|(_, t)| !t.is_number())
             {
                 continue;
             }
@@ -83,7 +83,7 @@ impl Analysis<'_> {
             ExprKind::Number(n) => Some([*n; 2]),
             ExprKind::Int(n) => Some([*n as f64; 2]),
             ExprKind::Name(n) => locals.get(&n.text).copied(),
-            ExprKind::Neg(x) if e.ty?.dimension().is_some() => {
+            ExprKind::Neg(x) if e.ty?.is_number() => {
                 let [lo, hi] = self.expr(x, locals)?;
                 Some([-hi, -lo])
             }
@@ -113,7 +113,7 @@ impl Analysis<'_> {
                 Some([yes[0].min(no[0]), yes[1].max(no[1])])
             }
             ExprKind::Bin(op @ (Op::Add | Op::Sub | Op::Mul | Op::Div), a, b)
-                if e.ty?.dimension().is_some() =>
+                if e.ty?.is_number() =>
             {
                 let a = self.expr(a, locals);
                 let b = self.expr(b, locals);
@@ -156,7 +156,7 @@ fn narrow(condition: &Expr, truth: bool, locals: &mut Locals) {
     let ExprKind::Name(n) = &left.kind else {
         return;
     };
-    if right.ty.and_then(Type::dimension).is_none() {
+    if !right.ty.is_some_and(Type::is_number) {
         return;
     }
     let Some(bound) = check::literal_number(right) else {

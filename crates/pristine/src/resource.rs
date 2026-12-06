@@ -106,7 +106,7 @@ fn classify<'a>(
         Type::Owner(OwnerKind::Token { .. }) => Token,
         Type::Owner(_) | Type::Engine(HandleClass::OwnedInstance) => OtherOwner,
         Type::Applied(id) => match &applied[id] {
-            Applied::Deque(t) | Applied::Atom(t) | Applied::Set(t) | Applied::Array(t) | Applied::Option(t) => {
+            Applied::Atom(t) | Applied::Set(t) | Applied::Array(t) | Applied::Option(t) => {
                 classify(*t, applied, decls, seen)
             }
             Applied::Map(k, v) | Applied::Result(k, v) => {

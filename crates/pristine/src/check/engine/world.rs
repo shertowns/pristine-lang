@@ -329,7 +329,6 @@ impl Checker {
                 let target = Callable {
                     params: vec![inst],
                     result: Type::Unit,
-                    slot: None,
                     effects: row
                         .callback
                         .as_ref()
@@ -366,7 +365,6 @@ impl Checker {
                 let target = Callable {
                     params: vec![player],
                     result: Type::Unit,
-                    slot: None,
                     effects: row
                         .callback
                         .as_ref()
@@ -444,7 +442,6 @@ impl Checker {
                 let target = Callable {
                     params: vec![Type::String],
                     result: Type::Unit,
-                    slot: None,
                     effects: row
                         .callback
                         .as_ref()

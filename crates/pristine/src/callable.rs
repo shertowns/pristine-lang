@@ -1,4 +1,4 @@
-//! Source signature and runtime state for checked callables. A trait object has one named dispatch slot.
+//! Source signature and runtime state for checked callables.
 use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -6,7 +6,6 @@ pub(super) struct Callable {
     pub params: Vec<Type>,
     pub result: Type,
     pub effects: EffectContract,
-    pub slot: Option<(usize, String)>,
 }
 
 impl Callable {
@@ -23,8 +22,7 @@ impl Callable {
     }
 
     pub fn compatible(&self, target: &Self) -> std::result::Result<(), String> {
-        if self.params != target.params || self.result != target.result || self.slot != target.slot
-        {
+        if self.params != target.params || self.result != target.result {
             return Err("incompatible callable signature".into());
         }
         self.effects.fits(&target.effects)

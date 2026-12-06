@@ -73,7 +73,7 @@ struct Encoding {
 
 impl Encoding {
     fn sort(&self, ty: Type) -> Check<&'static str> {
-        if self.binary64 && ty.dimension().is_some() {
+        if self.binary64 && ty.is_number() {
             Ok(float::SORT)
         } else {
             sort(ty)
@@ -486,7 +486,7 @@ fn prove(
     let mut types = Vec::new();
     for (i, (_, ty)) in f.params.iter().enumerate() {
         let p = format!("p{i}");
-        if ty.dimension().is_some() {
+        if ty.is_number() {
             args.push(float::parameter(&mut enc, &p, *ty));
             types.push(*ty);
             continue;

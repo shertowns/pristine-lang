@@ -4,7 +4,7 @@ remote Feed {
     limits: { depth: 4, elements: 20, bytes: 120, rate: 3 per 1 s }
 }
 pub fn sample() -> Feed.Request {
-    var values: Map<string, Option<Option<bool>>> = Map()
+    var values: Map<string, Option<Option<bool>>> = Map.new()
     values.set("z", Some(Some(false)))
     values.set("a", None)
     values.set("m", Some(None))

@@ -27,11 +27,8 @@ pub fn exercise(seen: atom<int>, retain: bool, forward: bool, cancel: bool) uses
         let old = if retain { live } else { State { scalar: 0, nested: Count { value: 0 } } }
         ready.send(1);
         defer {
-            if cancel { record_observation(seen, live, old, retain); } else {}
+            record_observation(seen, live, old, retain);
         }
-        resource { deinit {
-            if !cancel { record_observation(seen, live, old, retain); } else {}
-        } }
         if forward {
             relay(inout live.scalar, inout live.nested, cancel);
         } else {
@@ -57,9 +54,9 @@ pub fn cleanup_order() -> int uses reads, writes, yields {
     let order = atom(0)
     let owner = TaskScope.new()
     spawn(owner) {
-        resource { deinit { order.set(order.get() * 10 + 3) } }
+        defer { order.set(order.get() * 10 + 3) }
+        defer { order.set(order.get() * 10 + 2) }
         defer { order.set(order.get() * 10 + 1) }
-        resource { deinit { order.set(order.get() * 10 + 2) } }
     }
     join(owner)
     order.get()

@@ -231,7 +231,6 @@ impl Parser<'_> {
         self.expect("}")?;
         Ok(Function {
             references: Vec::new(),
-            config: None,
             native_client: false,
             deinit: !asynchronous,
             acquires: false,

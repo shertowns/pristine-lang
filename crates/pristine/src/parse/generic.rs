@@ -118,32 +118,6 @@ impl Parser<'_> {
         Ok(if negative { -value } else { value })
     }
 
-    pub(super) fn number_type(&mut self) -> Result<Type> {
-        if !self.take("<") {
-            return Ok(Type::Number);
-        }
-        let mut dimension = [0; 5];
-        let mut divide = false;
-        loop {
-            if !self.take("1") {
-                let unit = self.name()?;
-                let index = quantity::UNITS
-                    .iter()
-                    .position(|u| *u == unit.text)
-                    .ok_or_else(|| error("E0201", unit.span, "unknown unit of measure"))?;
-                let mut base = [0; 5];
-                base[index] = 1;
-                dimension = quantity::combine(dimension, base, divide, unit.span)?;
-            }
-            divide = self.take("/");
-            if !divide && !self.take("*") {
-                break;
-            }
-        }
-        self.close_angle()?;
-        Ok(Type::from_dimension(dimension))
-    }
-
     pub(super) fn close_angle(&mut self) -> Result<()> {
         if self.peek().s == ">=" {
             let t = &mut self.tokens[self.at];

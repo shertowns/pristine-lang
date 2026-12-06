@@ -1,59 +1,63 @@
-// One deque per enemy. The host can keep the deque between event callbacks.
+// One atom per enemy. The host can keep the ledger between event callbacks.
 record Contribution { player: Player, amount: number, multiplier: number }
-type Ledger = Deque<Contribution>;
+type Ledger = atom<Array<Contribution>>;
 
 pub fn newLedger() -> Ledger uses writes {
-    let ledger: Ledger = Deque.new()
-    ledger
+    let empty: Array<Contribution> = []
+    atom(empty)
 }
-pub fn entryCount(ledger: Ledger) -> int uses reads { ledger.len() }
+pub fn entryCount(ledger: Ledger) -> int uses reads { ledger.get().len() }
 
 // Returns true if this hit merged with the preceding hit.
-pub fn recordHit(ledger: Ledger, player: Player, amount: number, gain: number) -> bool uses reads,writes {
-    if amount <= 0.0 { false } else {
+pub fn recordHit(ledger: Ledger, player: Player, amount: number, gain: number) -> bool uses reads, writes {
+    if amount <= 0.0 {
+        false
+    } else {
         let multiplier = if gain >= 1.0 { gain } else { 1.0 }
-        let last = ledger.len()
-        let merged = match ledger.get(last) {
+        var items = ledger.get()
+        let last = items.len() - 1
+        let merged = match items.get(last) {
             Some(hit) => if hit.player == player && hit.multiplier == multiplier {
-                ledger.replace(last, Contribution { amount: hit.amount + amount, ..hit })
+                items[last] = Contribution { amount: hit.amount + amount, ..hit }
+                ledger.set(items)
+                true
             } else { false },
-            None => false
+            None => false,
         }
-        if merged { true } else {
-            ledger.append(Contribution { player, amount, multiplier })
+        if merged {
+            true
+        } else {
+            ledger.set(items.push(Contribution { player, amount, multiplier }))
             false
         }
     }
 }
 
-pub fn heal(ledger: Ledger, hp: number) uses reads,writes {
+pub fn heal(ledger: Ledger, hp: number) uses reads, writes {
     var remaining = hp
-    for i in range(0, ledger.len()) {
-        if remaining <= 0.0 { break }
-        match ledger.get(1) {
-            Some(hit) => {
-                let cancelled = if remaining < hit.amount { remaining } else { hit.amount }
-                remaining = remaining - cancelled
-                let residual = hit.amount - cancelled
-                if residual <= 1e-9 {
-                    let removed = ledger.popFront()
-                } else {
-                    assert ledger.replace(1, Contribution { amount: residual, ..hit })
-                }
-            },
-            None => { break }
-        };
+    var items = ledger.get()
+    var keep: Array<Contribution> = []
+    for hit in items {
+        if remaining <= 0.0 {
+            keep = keep.push(hit)
+        } else {
+            let cancelled = if remaining < hit.amount { remaining } else { hit.amount }
+            remaining = remaining - cancelled
+            let residual = hit.amount - cancelled
+            if residual > 1e-9 {
+                keep = keep.push(Contribution { amount: residual, ..hit })
+            }
+        }
     }
+    ledger.set(keep)
 }
 
 pub fn damageFor(ledger: Ledger, player: Player) -> number uses reads {
     var amount = 0.0
-    for i in range(0, ledger.len()) {
-        let contribution = match ledger.get(i + 1) {
-            Some(hit) => if hit.player == player { hit.amount } else { 0.0 },
-            None => 0.0
+    for hit in ledger.get() {
+        if hit.player == player {
+            amount = amount + hit.amount
         }
-        amount = amount + contribution
     }
     amount
 }

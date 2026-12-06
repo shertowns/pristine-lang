@@ -33,12 +33,6 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
         currentCharacter = function(p: EngineHandle, h: EngineHandle): boolean
             return characterRaw(p) == rawHandle(h, "Model")
         end,
-        renameCharacter = function(p: EngineHandle, h: EngineHandle, name: string): true
-            local model = rawHandle(h, "Model")
-            assert(characterRaw(p) == model, "character changed")
-            model.Name = text(name)
-            return true
-        end,
         playerAdded = function(owner, handler): true return subscribe("PlayerAdded", owner, handler) end,
         playerRemoving = function(owner, handler): true return subscribe("PlayerRemoving", owner, handler) end,
         getPlayers = function(): {EngineHandle}

@@ -16,7 +16,7 @@ pub fn run_world(root: Folder) -> bool uses reads, writes {
         Some(h) => h,
         None => Engine.asInstance(root),
     }
-    if Engine.className(part) != "Part" {
+    if part.ClassName != "Part" {
         false
     } else {
         Engine.setAttrString(part, "role", "hazard")
@@ -103,7 +103,7 @@ capabilities = ["reads", "writes", "yields", "http", "messaging", "datastore", "
         server.join("src/lib.pr"),
         r#"
 fn on_hit(other: Instance) uses reads, writes in no_yield {
-    let _ = Engine.name(other)
+    let _ = other.Name
 }
 
 fn on_prompt(player: Player) uses reads, writes in no_yield {

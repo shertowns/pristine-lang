@@ -24,7 +24,6 @@ pub(super) fn validate(
             | Type::String
             | Type::Number
             | Type::Refined(_)
-            | Type::Measured(_)
             | Type::Int
             | Type::I32
             | Type::U32 => None,
@@ -121,7 +120,7 @@ fn domain(ty: Type, rng: &mut Random) -> Vec<Value> {
                 })
                 .collect()
         }
-        Type::Number | Type::Refined(_) | Type::Measured(_) => {
+        Type::Number | Type::Refined(_) => {
             let (lo, hi) = if let Type::Refined(b) = ty {
                 (b.lower(), b.upper())
             } else {

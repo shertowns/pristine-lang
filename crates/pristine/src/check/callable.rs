@@ -20,7 +20,6 @@ impl Checker {
         self.context
             .check_call(contract)
             .map_err(|why| error("E0222", span, why))?;
-        locals.instance_facts.after_call(&contract.invocation);
         self.authority.extend(&contract.authority);
         Ok(())
     }
@@ -46,7 +45,6 @@ impl Checker {
             params: sig.params.clone(),
             result: sig.result,
             effects: sig.effects.clone(),
-            slot: None,
         };
         let ty = if let Some((ty, target)) = hint.and_then(|t| self.callable_type(t)) {
             source.fits(&target, n.span)?;
@@ -78,33 +76,14 @@ impl Checker {
     pub(super) fn indirect(
         &mut self,
         base: &mut Expr,
-        method: Option<&Name>,
         args: &mut [Expr],
         locals: &Locals,
     ) -> Result<Type> {
         let ty = self.expr(base, locals, None)?;
-        self.indirect_typed(base, ty, method, args, locals)
-    }
-
-    pub(super) fn indirect_typed(
-        &mut self,
-        base: &mut Expr,
-        ty: Type,
-        method: Option<&Name>,
-        args: &mut [Expr],
-        locals: &Locals,
-    ) -> Result<Type> {
         self.acquires = true; // An erased callable may register a callback.
         let (bound, callable) = self
             .callable_type(ty)
             .ok_or_else(|| error("E0205", base.span, "scalar binding is not callable"))?;
-        if method.map(|n| n.text.as_str()) != callable.slot.as_ref().map(|(_, m)| m.as_str()) {
-            return Err(error(
-                "E0224",
-                base.span,
-                "call does not match trait dispatch slot",
-            ));
-        }
         self.arguments(args, &callable.params, locals, base.span)?;
         self.charge(&callable.effects, locals, base.span)?;
         base.ty = Some(bound);

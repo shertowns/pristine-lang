@@ -129,7 +129,7 @@ impl Emitter<'_> {
                 };
                 format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, n.text)
             }
-            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+            ExprKind::Rebind(base) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
                     unreachable!()
                 };
@@ -141,18 +141,10 @@ impl Emitter<'_> {
             }
             ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
             ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
-            ExprKind::EmptyDeque => format!("deque.new(-{})", applied_id(e)),
             ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
                 format!("map_new(-{})", applied_id(e)),
             ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
             ExprKind::Transform(param, body) => format!("function(v_{}: any): any return {} end", param.text, self.expr(body)),
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Deque(_))) => {
-                let mut values = std::iter::once(base.as_ref()).chain(args.iter()).map(|x| self.expr(x)).collect::<Vec<_>>();
-                if matches!(op.text.as_str(), "get" | "popFront") && self.applied[applied_id(e)-1].boxed(self.applied) {
-                    values.push(format!("-{}", applied_id(e)));
-                }
-                format!("deque.{}({})", op.text, values.join(", "))
-            }
             ExprKind::Method(base, op, args) if op.text == "transact" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_))) => {
                 let ExprKind::InoutTransform(name) = &args[0].kind else { unreachable!() };
                 let request = args.get(1).map(|arg| format!(", {}", self.expr(arg))).unwrap_or_default();
@@ -688,7 +680,7 @@ impl Emitter<'_> {
             ExprKind::Neg(a) => {
                 let a = self.expr(a);
                 let ty = e.ty.unwrap();
-                if ty.dimension().is_some() {
+                if ty.is_number() {
                     format!("(-({a}))")
                 } else {
                     self.arithmetic(ty, "sub", "0", &a, e)

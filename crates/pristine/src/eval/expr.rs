@@ -208,7 +208,7 @@ impl Module {
                 symbol: n.text.clone(),
                 ty: e.ty.unwrap(),
             })),
-            ExprKind::Implement(_, base) | ExprKind::Rebind(base) => {
+            ExprKind::Rebind(base) => {
                 let Value::Callable(mut target) = self.eval(base, env).await? else {
                     unreachable!()
                 };
@@ -217,9 +217,6 @@ impl Module {
             }
             ExprKind::InoutTransform(_) => unreachable!(),
             ExprKind::Atom(_, value) => self.atom(e.ty.unwrap(), self.eval(value, env).await?),
-            ExprKind::EmptyDeque => Value::Deque(shared::Deque::new(e.ty.unwrap(), self.identity.clone())),
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Deque(_))) =>
-                self.deque_method(base, op, args, e.ty.unwrap(), env).await?,
             ExprKind::EmptySet => self.empty_set(e.ty.unwrap()),
             ExprKind::Transform(..) => unreachable!(),
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
@@ -407,7 +404,7 @@ impl Module {
             }
             ExprKind::Int(n) => match e.ty.unwrap() {
                 Type::Int => Int(*n),
-                Type::Number | Type::Measured(_) | Type::Refined(_) => Value::Number(*n as f64),
+                Type::Number | Type::Refined(_) => Value::Number(*n as f64),
                 Type::U32 => Value::U32(*n as u32),
                 Type::I32 => Value::I32(*n as i32),
                 Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
@@ -699,7 +696,7 @@ impl Module {
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
                 Value::SourceTask(_) | Value::Callable(_)
                 | Value::String(_) | Value::Bytes(_)
-                | Value::Deque(_) | Value::Atom(_) | Value::Set(_) | Value::Map(_)
+                | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)
                 | Bool(_)
                 | Value::Sender(_) | Value::ChannelToken(_) | Value::Spatial(_) | Value::Engine(_)

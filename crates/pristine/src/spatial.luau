@@ -1,6 +1,6 @@
 -- Copyable spatial values keep their binary64 components until an engine call.
 local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandle, string) -> any,
-    wrap: (any) -> EngineHandle?, validHandle: (any, string) -> boolean)
+    wrap: (any) -> EngineHandle?, _validHandle: (any, string) -> boolean)
     type Components = {number}
     local kinds: {[any]: string} = setmetatable({}, {__mode="k"}) :: any
     -- Native datatypes are immutable. Retain the original while its sealed import is live.
@@ -134,41 +134,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     end
     local toVector3 = exportNative("Vector3", nativeVector)
     local toCFrame = exportNative("CFrame", nativeFrame)
-    local function nativePointToLocal(base: Components, point: Components): Components
-        local frame = nativeValues[base] or assert(toCFrame(base), "R0001: CFrame exceeds native range")
-        local world = nativeValues[point] or assert(toVector3(point), "R0001: Vector3 exceeds native range")
-        local result = frame:PointToObjectSpace(world)
-        local components = fromVector(result)
-        nativeValues[components] = result
-        return components
-    end
-    local function sessionRaw(root: EngineHandle): any
-        return if validHandle(root,"Folder") then rawHandle(root,"Folder") else rawHandle(root,"Model")
-    end
-    local function find(root: EngineHandle, path: {string}, class: string): EngineHandle?
-        local current = sessionRaw(root)
-        if #path == 0 then return nil end
-        for _, name in path do
-            if name == "" or (current.ClassName ~= "Folder" and current.ClassName ~= "Model") then return nil end
-            local match: any = nil
-            for _, child in current:GetChildren() do
-                if child.Name == name then
-                    if match ~= nil then return nil end
-                    match = child
-                end
-            end
-            if not match then return nil end
-            current = match
-        end
-        if current.ClassName ~= class then return nil end
-        if class == "ObjectValue" then
-            local model = current.Value
-            local instanceType: string = "Instance"
-            if typeof(model) ~= instanceType or model.ClassName ~= "Model" or not model:IsDescendantOf(service("Workspace")) then return nil end
-            return wrap(model)
-        end
-        return wrap(current)
-    end
     local function blockcast(p: Components, size: Components, d: Components, exclude: EngineHandle): Components?
         for _, s in size do assert(s > 0 and s <= 512, "invalid blockcast dimensions or direction") end
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
@@ -410,7 +375,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         pointToWorld = function(a: Components,b: Components) return transformVector(a,b,false,true) end,
         directionToWorld = function(a: Components,b: Components) return transformVector(a,b,false,false) end,
         pointToLocal = function(a: Components,b: Components) return transformVector(a,b,true,true) end,
-        nativePointToLocal = nativePointToLocal,
         directionToLocal = function(a: Components,b: Components) return transformVector(a,b,true,false) end,
         pivot = function(m: EngineHandle)
             return fromFrame(rawHandle(m,"Model"):GetPivot())
@@ -427,18 +391,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         hitDistance = function(h: Components) return h[1] end,
         hitPosition = function(h: Components) return vector(h[2],h[3],h[4]) end,
         hitNormal = function(h: Components) return vector(h[5],h[6],h[7]) end,
-        findModel = function(root: EngineHandle,path: {string}) return find(root,path,"Model") end,
-        findModelRef = function(root: EngineHandle,path: {string}) return find(root,path,"ObjectValue") end,
-        hullSize = function(root: EngineHandle): Components?
-            local size: any = sessionRaw(root):GetAttribute("HullSize")
-            local vectorType: string = "Vector3"
-            if typeof(size) ~= vectorType then return nil end
-            if size.X > 0 and size.X <= 512 and size.Y > 0 and size.Y <= 512 and size.Z > 0 and size.Z <= 512 then
-                return vector(size.X,size.Y,size.Z)
-            end
-            return nil
-        end,
-        findFolder = function(root: EngineHandle,path: {string}) return find(root,path,"Folder") end,
         heartbeat = function(owner: any,handler: (number) -> any) return register(owner,nil,handler) end,
         renderStep = function(owner: any,priority: number,handler: (number) -> any) return register(owner,priority,handler) end,
     })

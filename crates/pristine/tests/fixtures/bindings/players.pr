@@ -106,12 +106,12 @@ pub fn current(c: atom<Option<int>>) -> Option<int> uses reads in no_yield { c.g
 
 pub fn avatar(p: Player) -> Option<Model> uses reads { Engine.character(p) }
 pub fn renameAvatar(p: Player, h: Model, name: string) -> bool uses reads, writes {
-    if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, name) true } else { false }
+    if Engine.currentCharacter(p, h) { h.setName(name) true } else { false }
 }
 pub fn afterWait(p: Player, h: Model, root: Folder) -> bool uses reads, writes, yields {
     if Engine.currentCharacter(p, h) {
         let observed = Engine.waitForChild(root, "wait", 1)
-        if Engine.currentCharacter(p, h) { Engine.renameCharacter(p, h, "still current") true } else { false }
+        if Engine.currentCharacter(p, h) { h.setName("still current") true } else { false }
     } else { false }
 }
 

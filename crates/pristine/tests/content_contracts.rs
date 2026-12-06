@@ -50,19 +50,6 @@ fn rejects_source_contract_errors() {
             "expected ImageAsset",
         ),
         ("{ pin() }", "{ marker() }", "expected Asset(ImageAsset)"),
-        ("24 <studs>", "101 <studs>", "outside range"),
-        ("24 <studs>", "24 <s>", "units differ"),
-        (
-            "Distance at which the map pin becomes visible.",
-            " ",
-            "documentation line",
-        ),
-        (
-            "doc \"Distance at which the map pin becomes visible.\"",
-            "",
-            "expected doc",
-        ),
-        ("where 0 < self && self <= 100", "", "refinement range"),
         ("lobby: Folder", "lobby: RemoteEvent", "ordinary class"),
         (
             "Workspace/Maps/Lobby",
@@ -188,7 +175,6 @@ fn emits_typed_luau_and_resolves_mounted_rojo_instances() {
     let source = String::from_utf8(out.stdout).unwrap();
     luau_analyze::check("content_contracts", &source);
     assert!(source.contains("type ImageAsset = \"rbxassetid://101\""));
-    assert!(source.contains("Distance at which the map pin becomes visible."));
     let mount = f.0.path().join("lobby.model.json");
     fs::write(&mount, r#"{"className":"Folder"}"#).unwrap();
     f.edit(

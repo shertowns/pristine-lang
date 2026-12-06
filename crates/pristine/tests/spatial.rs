@@ -41,40 +41,6 @@ fn reference_query_streaming_frames_and_transforms() {
         false,
         true,
     ));
-    let Value::Engine(session) = &root else {
-        unreachable!()
-    };
-    let reference = ModelInstance::new("ObjectValue", "Vehicle", vec![], false, true);
-    let workspace = ModelInstance::new("Workspace", "Workspace", vec![], false, true);
-    let vehicle = ModelInstance::new("Model", "current", vec![], false, true);
-    let target = || {
-        module
-            .run("referenced", std::slice::from_ref(&root))
-            .unwrap()
-            .to_string()
-    };
-    let width = || module.run("width", std::slice::from_ref(&root)).unwrap();
-    assert_eq!(target(), "None");
-    reference.set_parent(Some(session));
-    reference.set_object_value(Some(&vehicle));
-    assert_eq!(target(), "None");
-    vehicle.set_parent(Some(&workspace));
-    assert_eq!(target(), "Some(<Instance>)");
-    reference.set_object_value(Some(&hangar));
-    assert_eq!(target(), "None");
-    let copied_parent=ModelInstance::new("Folder","copies",vec![],false,true);
-    copied_parent.set_parent(Some(&workspace));
-    let copied_target=ModelInstance::new("Model","hull",vec![],false,true);
-    copied_target.set_parent(Some(session));
-    reference.set_object_value(Some(&copied_target));
-    assert_eq!(module.run("clonedRef",&[root.clone(),Value::Engine(copied_parent)]).unwrap(),Value::Bool(true));
-    assert_eq!(width(), Value::Number(0.));
-    session.set_hull_size(Some([6., 3., 1.]));
-    assert_eq!(width(), Value::Number(6.));
-    for size in [[1., 513., 1.], [1., 0., 1.], [f64::NAN, 1., 1.]] {
-        session.set_hull_size(Some(size));
-        assert_eq!(width(), Value::Number(0.));
-    }
     assert!(module.run("tooFar", std::slice::from_ref(&arg)).is_err());
     for (size, dist) in [(0., 1.), (512.0000001, 1.), (1., 1024.000001), (1e-100, 1.)] {
         assert!(module
@@ -91,12 +57,7 @@ fn reference_query_streaming_frames_and_transforms() {
             .to_string()
     };
     assert_eq!(lookup(), "Some(<Instance>)");
-    let other = ModelInstance::new("Model", "boat", vec![], false, true);
-    other.set_parent(Some(&hangar));
-    assert_eq!(lookup(), "None");
     hull.set_parent(None);
-    assert_eq!(lookup(), "Some(<Instance>)");
-    other.set_parent(None);
     assert_eq!(lookup(), "None");
     assert_eq!(
         module.run("drive", std::slice::from_ref(&arg)).unwrap(),
@@ -153,8 +114,8 @@ fn compiler_rejects_wrong_authority_realm_and_yielding_frames() {
         ),
         (
             "client",
-            "fn f(a: Player) -> Option<Model> uses reads { Engine.findModel(a,[\"boat\"]) }",
-            "Folder or Model",
+            "fn f(a: Player) -> Option<Instance> uses reads { Engine.findChild(a, \"boat\") }",
+            "Instance",
         ),
     ] {
         let dir = project(realm, source);
@@ -240,77 +201,6 @@ fn standalone_geometry_signatures_enable_host_conversions() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-}
-
-#[test]
-fn native_point_to_local_matches_lune_at_tile_seams() {
-    let source = r#"
-        pub fn native(p: CFrame, v: Vector3) -> Vector3 { Engine.nativePointToLocal(p, v) }
-        pub fn portable(p: CFrame, v: Vector3) -> Vector3 { Engine.pointToLocal(p, v) }
-        pub fn vector(x: number, y: number, z: number) -> Vector3 { Engine.vector(x, y, z) }
-        pub fn pose(v: Vector3, x: number, y: number, z: number) -> CFrame {
-            Engine.pose(v, x, y, z)
-        }
-        pub fn x(v: Vector3) -> number { Engine.x(v) }
-        pub fn y(v: Vector3) -> number { Engine.y(v) }
-        pub fn z(v: Vector3) -> number { Engine.z(v) }
-        pub fn ring(v: Vector3) -> int {
-            let x = Engine.x(v)
-            let z = Engine.z(v)
-            let ax = if x < 0 { -x } else { x }
-            let az = if z < 0 { -z } else { z }
-            let d = if ax > az { ax } else { az }
-            let r = floor[d / 200.0 + 0.5] ?? 3
-            if r > 3 { 3 } else { r }
-        }
-    "#;
-    let module = pristine::compile(source).unwrap();
-    let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
-    luau_analyze::check("native_seam", &code);
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("api.luau"), code).unwrap();
-    fs::write(
-        dir.path().join("run.luau"),
-        include_str!("fixtures/spatial/native_seam.luau"),
-    )
-    .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let output = Command::new(lune)
-        .current_dir(dir.path())
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
-fn lune_cli_constructs_native_geometry() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("geometry.pr");
-    fs::write(
-        &path,
-        "pub fn rounded() -> number {
-            let frame = Engine.pose(Engine.vector(0, 0, 0), 0, 0, 0)
-            let point = Engine.vector(16777217, 0, 0)
-            Engine.x(Engine.nativePointToLocal(frame, point))
-        }",
-    )
-    .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .env("PRISTINE_LUNE", lune)
-        .arg("run")
-        .arg(path)
-        .args(["rounded", "--backend", "lune"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"16777216\n");
 }
 
 #[test]

@@ -487,7 +487,7 @@ use client::Humanoid;
 record Hud { open: bool, clicks: int }
 
 pub fn audio_active(inst: Instance) -> bool uses reads {
-    if Engine.isAudioPlayer(inst) { inst.IsPlaying } else { false }
+    match Engine.asAudioPlayer(inst) { Some(a) => a.IsPlaying, None => false }
 }
 
 pub fn rename_folder(folder: Folder, title: string) uses writes {

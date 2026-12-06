@@ -74,7 +74,7 @@ fn input<'a>(
         });
     }
     let p = format!("p{}", types.len());
-    let term = if ty.dimension().is_some() {
+    let term = if ty.is_number() {
         float::parameter(enc, &p, ty)
     } else {
         writeln!(enc.script, "(declare-const {p} {})", sort(ty)?).unwrap();

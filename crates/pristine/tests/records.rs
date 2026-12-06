@@ -124,7 +124,7 @@ use closer::begin;
 use closer::finish;
 use closer::Handle;
 pub fn roundtrip() uses writes, yields {
-    var map: Map<int,Handle> = Map()
+    var map: Map<int,Handle> = Map.new()
     match map.insert(10,begin(27)) { Some(v) => { let n = finish(v); assert false }, None => {} };
     for (key, session) in map.drain() {
         let n = finish(session)

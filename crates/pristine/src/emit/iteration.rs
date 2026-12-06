@@ -45,7 +45,7 @@ fn plain_value(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
         Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | Inout(_) | FunctionValue(_)
-        | EmptyMap | EmptySet | EmptyDeque => true,
+        | EmptyMap | EmptySet => true,
         Not(x)
         | Neg(x)
         | BitNot(x)

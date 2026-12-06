@@ -490,7 +490,7 @@ fn ui_rejects_bad_callbacks_raw_gui_realm_effect_and_affine_misuse() {
         ("fn bad(s:UiSurface)->Connection {s.mount()}", "writes"),
         ("fn bad(s:UiSurface) uses writes {let c=s.mount() dispose(c) dispose(c)}", "consumed"),
         ("fn bad(s:UiSurface) uses writes {let c=s.mount()}", "consume"),
-        ("fn bad(v:UiView)->string uses reads {Engine.name(v)}", "nominal engine handle"),
+        ("fn bad(v:UiView)->Instance {Engine.asInstance(v)}", "nominal engine handle"),
         ("fn bad()->ScreenGui {ScreenGui.new()}", "type"),
         ("fn bad()->UiView {Instance.new(\"Frame\")}", "Instance"),
         ("fn bad()->UiView {game.GetService(\"Players\")}", "game"),

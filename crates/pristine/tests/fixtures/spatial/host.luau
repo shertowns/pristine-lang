@@ -18,7 +18,16 @@ function run:UnbindFromRenderStep(key) assert(bindings[key]); bindings[key]=nil;
 local hull = {ClassName="Model",Name="boat",frame=rbx.CFrame.identity}
 function hull:GetPivot() return self.frame end
 function hull:PivotTo(frame) assert(typeof(frame)=="CFrame"); self.frame=frame end
-local function folder(name, children) return {ClassName="Folder",Name=name,children=children,GetChildren=function(self) return self.children end} end
+local function folder(name, children)
+    return {
+        ClassName="Folder",Name=name,children=children,
+        GetChildren=function(self) return self.children end,
+        FindFirstChild=function(self, n)
+            for _, c in self.children do if c.Name == n then return c end end
+            return nil
+        end,
+    }
+end
 local hangar=folder("hangar",{hull})
 local session=folder("session",{hangar})
 local objects={[hull]=true,[hangar]=true,[session]=true}
@@ -61,37 +70,11 @@ local values, wanted = {hull.frame:GetComponents()}, {expected:GetComponents()}
 for i,v in wanted do assert(math.abs(values[i]-v)<1e-5, "world pose component " .. i) end
 hull.frame = saved
 local s=assert(api["$engineHandle"](session))
-assert(api.referenced(s)==nil)
-local link = {Name="Vehicle",ClassName="ObjectValue"}
-table.insert(session.children,link)
-link.Value = hull
-local inWorld = false
-function hull:IsDescendantOf(ancestor) assert(ancestor==workspace); return inWorld end
-assert(api.referenced(s)==nil)
-inWorld = true
-assert(api.referenced(s)==h)
-link.Value = session
-assert(api.referenced(s)==nil)
-link.Value = hull
-inWorld = false
-assert(api.referenced(s)==nil)
-function session:GetAttribute(name) assert(name=="HullSize"); return self.size end
-assert(api.width(s)==0)
-session.size = "5,2,1"
-assert(api.width(s)==0)
-session.size = rbx.Vector3.new(6,3,1)
-assert(api.width(s)==6)
-for _,size in {rbx.Vector3.new(1,513,1),rbx.Vector3.new(1,0,1),rbx.Vector3.new(0/0,1,1)} do
-    session.size = size
-    assert(api.width(s)==0)
-end
 assert(not pcall(api.tooFar,h))
 for _,pair in {{0,1},{512.0000001,1},{1,1024.000001},{1e-100,1}} do
     assert(not pcall(api.query,h,pair[1],pair[2]))
 end
 assert(api.vehicle(s)==h)
-hangar.children={hull,{ClassName="Model",Name="boat"}}
-assert(api.vehicle(s)==nil)
 hangar.children={folder("boat",{})}
 assert(api.vehicle(s)==nil)
 local replacement={ClassName="Model",Name="boat"}

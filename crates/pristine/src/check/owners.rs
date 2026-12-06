@@ -85,7 +85,6 @@ impl Checker {
             if kind.close_only() {
                 return Err(error("E0232", n.span, "resource requires close"));
             }
-            locals.instance_facts.after_call(&kind.contract().invocation);
             return Ok(());
         }
         let sig = self.ready_signature(op)?;

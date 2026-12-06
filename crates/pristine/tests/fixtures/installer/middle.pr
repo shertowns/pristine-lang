@@ -1,5 +1,4 @@
 use provider::Installer;
-use provider::Install;
 use provider::make;
 pub fn forward() -> Installer {
     let first = make()
@@ -8,4 +7,3 @@ pub fn forward() -> Installer {
     copy
 }
 pub fn invoke<F: Installer>(f: F) -> Connection uses writes { f() }
-pub fn object() -> dyn Install { impl Install { install = forward() } }

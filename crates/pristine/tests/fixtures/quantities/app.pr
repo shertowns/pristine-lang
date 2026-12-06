@@ -8,10 +8,9 @@ use physics::distance;
 use physics::speed;
 use physics::callback;
 
-type Frequency = number<1 / s>
+type Frequency = number
 fn frequency(t:Time)->Frequency { if t != 0 { 1/t } else { 0 } }
 
-type Equivalent = number<s * studs / s / s>
 pub fn bounded(x:Health)->Health { x }
 pub fn cast(x:number)->Health { Health[x] ?? 1000 }
 pub fn positive(x:number)->bool { if let h = Positive[x] { h > 0 } else { false } }
@@ -21,7 +20,7 @@ fn identity<T>(x:T)->T { x }
 fn recover(x:number)->Health uses fails { Health[x] }
 fn ratio(x:Positive)->number { x / x }
 pub fn velocity(x:Length, t:Time)->Speed { if t != 0 { identity(x / t) } else { 0 } }
-fn scaled(v:Equivalent, scale:number)->Speed { v * scale }
+fn scaled(v:Speed, scale:number)->Speed { v * scale }
 fn traveled(x:Length, t:Time)->Length { distance(scaled(speed(x,t),2),t) }
 test "package quantities" {
     assert frequency(4)==0.25

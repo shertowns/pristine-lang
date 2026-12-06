@@ -7,125 +7,6 @@ mod players;
 #[path = "engine/world.rs"]
 mod world;
 
-// Facts in sibling scopes have separate guards. A possible write in a nested
-// scope invalidates earlier guards in enclosing scopes as well.
-#[derive(Clone, Default)]
-pub(super) struct InstanceFacts {
-    guards: HashMap<String, usize>,
-    versions: std::rc::Rc<std::cell::RefCell<HashMap<String, usize>>>,
-    relations: HashMap<(Operation, String, String), (usize, usize, usize)>,
-    epoch: std::rc::Rc<std::cell::Cell<usize>>,
-    external: HashSet<String>,
-}
-
-impl InstanceFacts {
-    pub(super) fn external_place(&mut self, n: &Name) {
-        self.external.insert(n.text.clone());
-    }
-
-    fn version(&self, n: &Name) -> usize {
-        self.versions
-            .borrow()
-            .get(&n.text)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub(super) fn record(&mut self, condition: &Expr) {
-        let ExprKind::Engine(op, args) = &condition.kind else {
-            return;
-        };
-        match (op, args.as_slice()) {
-            (Operation::Under | Operation::CurrentCharacter, [a, b]) => {
-                if let (ExprKind::Name(a), ExprKind::Name(b)) = (&a.kind, &b.kind) {
-                    if !self.external.contains(&a.text) && !self.external.contains(&b.text) {
-                        self.relations.insert(
-                            (*op, a.text.clone(), b.text.clone()),
-                            (self.version(a), self.version(b), self.epoch.get()),
-                        );
-                    }
-                }
-            }
-            (
-                Operation::IsAudioPlayer,
-                [Expr {
-                    kind: ExprKind::Name(n),
-                    ..
-                }],
-            )
-                // An incoming inout getter can observe a different host value on each read.
-                if !self.external.contains(&n.text) =>
-            {
-                self.guards.insert(n.text.clone(), self.version(n));
-            }
-            _ => {}
-        }
-    }
-
-    fn operands(args: &[Expr]) -> Option<(&Name, &Name)> {
-        let [a, b, ..] = args else { return None };
-        match (&a.kind, &b.kind) {
-            (ExprKind::Name(a), ExprKind::Name(b)) => Some((a, b)),
-            _ => None,
-        }
-    }
-
-    fn require(&self, op: Operation, args: &[Expr], span: Span) -> Result<()> {
-        if let Some((a, b)) = Self::operands(args) {
-            let key = (op, a.text.clone(), b.text.clone());
-            if self.relations.get(&key)
-                == Some(&(self.version(a), self.version(b), self.epoch.get()))
-            {
-                return Ok(());
-            }
-        }
-        Err(error(
-            "E0231",
-            span,
-            format!(
-                "requires a fresh Engine.{} guard on these locals",
-                op.name()
-            ),
-        ))
-    }
-
-    pub(super) fn forget_guards(&mut self) {
-        self.guards.clear();
-        self.relations.clear();
-    }
-
-    pub(super) fn enter_loop(&mut self, places: &HashMap<String, usize>) {
-        // A later iteration may follow a write or a rebinding in this body.
-        self.relations.clear();
-        self.guards.retain(|name, _| !places.contains_key(name));
-    }
-
-    pub(super) fn after_call(&self, effects: &Effects) {
-        if effects
-            .iter()
-            .any(|e| matches!(e, Effect::Writes | Effect::Yields | Effect::Awaits))
-        {
-            self.world_changed();
-        }
-    }
-
-    pub(super) fn world_changed(&self) {
-        self.epoch.set(self.epoch.get() + 1);
-    }
-
-    pub(super) fn invalidate(&self, n: &Name) {
-        *self
-            .versions
-            .borrow_mut()
-            .entry(n.text.clone())
-            .or_default() += 1;
-    }
-
-    pub(in crate::check) fn proves_audio(&self, expr: &Expr) -> bool {
-        matches!(&expr.kind, ExprKind::Name(n) if self.guards.get(&n.text) == Some(&self.version(n)))
-    }
-}
-
 // Until the language supports general affine locals, an owned clone may only
 // enter an exhaustive match whose successful arm immediately consumes it.
 pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
@@ -202,7 +83,7 @@ impl Checker {
             if class != HandleClass::OwnedInstance {
                 return Err(error("E0231", span, "parent_to requires an owned clone"));
             }
-            if !matches!(&parent.kind, ExprKind::Name(n) if !locals.instance_facts.external.contains(&n.text))
+            if !matches!(&parent.kind, ExprKind::Name(n) if !locals.external_places.contains(&n.text))
                 || !matches!(
                     self.expr(parent, locals, None)?,
                     Type::Engine(c) if c.is_ordinary()
@@ -245,7 +126,7 @@ impl Checker {
         if class == HandleClass::Player {
             return Err(error("E0231", span, "expected a reviewed Player operation"));
         }
-        if matches!(op, Under | RenameUnder) {
+        if op == Under {
             let (ancestor, tail) = rest
                 .split_first_mut()
                 .ok_or_else(|| error("E0205", span, "missing ancestor"))?;
@@ -259,16 +140,8 @@ impl Checker {
                     "expected an ordinary ancestor",
                 ));
             }
-            let (member, access, params, result) = if op == Under {
-                ("IsDescendantOf", "call", &[][..], Type::Bool)
-            } else {
-                ("Name", "write", &[Type::String][..], Type::Unit)
-            };
-            self.arguments(tail, params, locals, span)?;
-            if op == RenameUnder {
-                locals.instance_facts.require(Under, args, span)?;
-            }
-            let row = bindings::lookup(class.name(), member, access)
+            self.arguments(tail, &[], locals, span)?;
+            let row = bindings::lookup(class.name(), "IsDescendantOf", "call")
                 .map_err(|why| error("E0231", span, why))?;
             row.check_ordinary(self.realm)
                 .map_err(|why| error("E0231", span, why))?;
@@ -277,7 +150,7 @@ impl Checker {
                 locals,
                 span,
             )?;
-            return Ok(result);
+            return Ok(Type::Bool);
         }
         if op == AsInstance {
             self.arguments(rest, &[], locals, span)?;
@@ -286,20 +159,7 @@ impl Checker {
         let (member, access) = match op {
             WaitForChild => ("WaitForChild", "call"),
             Clone => ("Clone", "call"),
-            Name => ("Name", "read"),
-            SetName => ("Name", "write"),
-            ClassName | IsAudioPlayer => ("ClassName", "read"),
-            SetClassName => ("ClassName", "write"),
-            IsPlaying => ("IsPlaying", "read"),
-            SetIsPlaying => ("IsPlaying", "write"),
             _ => unreachable!(),
-        };
-        let class = if matches!(op, IsPlaying | SetIsPlaying)
-            && locals.instance_facts.proves_audio(receiver)
-        {
-            HandleClass::AudioPlayer
-        } else {
-            class
         };
         let row = bindings::lookup(class.name(), member, access)
             .map_err(|why| error("E0231", span, why))?;
@@ -330,9 +190,6 @@ impl Checker {
                 rest[1].span,
                 "timeout must be finite and positive",
             ));
-        }
-        if op == IsAudioPlayer {
-            return Ok(Type::Bool);
         }
         match signature.returns.first().map(String::as_str) {
             None => Ok(Type::Unit),

@@ -24,11 +24,11 @@ fn defaults() -> Config {
         mount: Engine.pose(offset, 0, 0, 0),
         tint: Engine.rgb(24, 96, 255)
     };
-    var catalog: Map<string, Torpedo> = Map();
+    var catalog: Map<string, Torpedo> = Map.new();
     catalog.set("standard", torpedo);
-    var slots: Map<int, string> = Map();
+    var slots: Map<int, string> = Map.new();
     slots.set(-2, "port");
-    var enabled: Map<bool, bool> = Map();
+    var enabled: Map<bool, bool> = Map.new();
     enabled.set(false, false);
     let engine = EngineSettings { governor: STOCK, gears: [2, 4] };
     let coins = Reward { kind: "coins", coins: Some(0), tokens: None };

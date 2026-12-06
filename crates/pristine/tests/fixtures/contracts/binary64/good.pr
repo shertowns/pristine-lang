@@ -4,7 +4,7 @@ pub fn armor_left(x: Armor) -> number
     ensures result >= 0.0 && result <= 1.0
 { 1.0 - x }
 
-pub fn reverse(x: number<studs>) -> number<studs>
+pub fn reverse(x: number) -> number
     ensures result == -x
 { -x }
 

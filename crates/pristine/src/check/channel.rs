@@ -386,7 +386,6 @@ impl Checker {
                     if let Some(kind)=self.token_kind(ep.item) { self.charge(&kind.contract(),locals,queue.span)?; }
                     locals.endpoints.get_mut(&queue.text).unwrap().consumed=true;
                     let mut inner=locals.clone();
-                    inner.instance_facts.enter_loop(&inner.places);
                     inner.receiver_outer=Some(locals.endpoints.keys().chain(locals.scopes.keys()).cloned().collect());
                     self.bind_payload(&mut inner,item,ep.item)?;
                     if let Some(t)=self.block(body,inner,Some(Type::Unit))? { matches_type(t,Type::Unit,body.span)?; }
@@ -408,7 +407,6 @@ impl Checker {
                 ep.consumed = true;
                 let ty = ep.item;
                 let mut inner = locals.clone();
-                inner.instance_facts.enter_loop(&inner.places);
                 inner.receiver_outer = None;
                 self.bind_payload(&mut inner, item, ty)?;
 

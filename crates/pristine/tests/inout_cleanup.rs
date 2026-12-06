@@ -48,9 +48,9 @@ fn cleanup_and_sleep_effects() {
     for source in [
         "fn bad() { sleep(1) }",
         "fn bad() uses yields { sleep(false) }",
-        "fn bad() uses yields { resource { deinit { sleep(0) } } }",
-        "resource R { deinit {} } fn bad() { resource { deinit { let r = R.new(); dispose(r) } } }",
-        "fn bad(a: atom<int>) { resource { deinit { a.set(1) } } }",
+        "fn bad() uses yields { defer { sleep(0) } }",
+        "resource R { deinit {} } fn bad() { defer { let r = R.new(); dispose(r) } }",
+        "fn bad(a: atom<int>) { defer { a.set(1) } }",
     ] {
         assert!(compile(source).is_err(), "{source}");
     }

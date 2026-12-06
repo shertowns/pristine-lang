@@ -31,7 +31,7 @@ fn statement_span(s: &Statement) -> Option<Span> {
         }
         Statement::Discard(e) | Statement::Assert(e) => Some(e.span),
         Statement::If(_, c, _, _) => Some(c.span),
-        Statement::LexicalDeinit(span, _) | Statement::Defer(span, _) => Some(*span),
+        Statement::Defer(span, _, _) => Some(*span),
         Statement::ForOwnerMap(_, n, _, _) => Some(n.span),
         Statement::UnpackRecord(_, _, n) => Some(n.span),
         Statement::Group { arms, .. } => arms.first().map(|(b, _)| b.span),
@@ -261,16 +261,16 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                 }
-                Statement::LexicalDeinit(_, cleanup) => {
+                Statement::Defer(_, cleanup, true) => {
+                    let body = self.block(cleanup, &format!("{indent}    "));
+                    writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
+                }
+                Statement::Defer(_, cleanup, false) => {
                     let prefix = if b.value.is_some() { "return " } else { "" };
                     let body = self.block(cleanup, &format!("{indent}    "));
                     writeln!(out, "{indent}{prefix}task_state.owned(function(guard: any)").unwrap();
                     writeln!(out, "{indent}guard.own(function()\n{body}{indent}end)").unwrap();
                     owners.push(Some("-1".into()));
-                }
-                Statement::Defer(_, cleanup) => {
-                    let body = self.block(cleanup, &format!("{indent}    "));
-                    writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
                 }
                 Statement::Let(n, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => {
                     let prefix = if b.value.is_some() { "return " } else { "" };

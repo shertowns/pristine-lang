@@ -72,7 +72,6 @@ impl Checker {
                 let target = Callable {
                     params,
                     result: Type::Unit,
-                    slot: None,
                     effects: EffectContract {
                         context: Context::NoYield,
                         invocation: effects.clone(),
@@ -186,7 +185,7 @@ impl Checker {
                 "expected a typed key or view function",
             ));
         };
-        if callback.params != [item] || callback.slot.is_some() {
+        if callback.params != [item] {
             return Err(error(
                 "E0224",
                 expr.span,

@@ -225,7 +225,7 @@ impl Emitter<'_> {
                 return format!("({a} {symbol} {b})");
             }
         }
-        if ty.dimension().is_some() {
+        if ty.is_number() {
             let proof = self.float_proofs.get(e);
             let (operation, symbol) = match op {
                 "add" => ("number_add", "+"),
@@ -251,7 +251,7 @@ impl Emitter<'_> {
         }
         let prefix = match ty {
             Type::Int => "int",
-            Type::Number | Type::Measured(_) | Type::Refined(_) => "number",
+            Type::Number | Type::Refined(_) => "number",
             Type::U32 => "u32",
             Type::I32 => "i32",
             Type::Spatial(_) | Type::Ui(_) | Type::Realm(_) | Type::Owner(_) | Type::Engine(_)
@@ -268,7 +268,7 @@ impl Emitter<'_> {
         self.helpers.insert(name.clone());
         let call = format!("numeric.{name}({a}, {b})");
         match ty {
-            Type::Int | Type::Number | Type::Measured(_) | Type::Refined(_) => {
+            Type::Int | Type::Number | Type::Refined(_) => {
                 let message = if ty == Type::Int {
                     "integer overflow"
                 } else {
@@ -330,7 +330,7 @@ impl Emitter<'_> {
                     "({v} == nil or (type({v}) == 'table' and nominal_types[{v}] == -{}))",
                     id + 1
                 ),
-                Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
+                Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
                     format!("type({v}) == 'table' and nominal_types[{v}] == -{}", id + 1)
                 }
             },
@@ -342,7 +342,7 @@ impl Emitter<'_> {
             Type::Refined(bounds) => format!(
                 "type({v}) == 'number' and {v} >= {:e} and {v} <= {:e}", bounds.lower(), bounds.upper()
             ),
-            Type::Number | Type::Measured(_) => {
+            Type::Number => {
                 self.helpers.insert("finite".into());
                 format!("type({v}) == 'number' and numeric.finite({v}) ~= nil")
             }
@@ -376,7 +376,7 @@ impl Emitter<'_> {
             } else {
                 format!("v_{}", p.text)
             };
-            let condition = if matches!(ty, Type::Number | Type::Measured(_)) {
+            let condition = if matches!(ty, Type::Number) {
                 // The operand is a local, including the saved value of an inout
                 // argument. These comparisons reject both infinities and NaN.
                 format!("type({v}) == 'number' and {v} > -math.huge and {v} < math.huge")
@@ -387,7 +387,7 @@ impl Emitter<'_> {
             } else {
                 self.guard(*ty, &v)
             };
-            if ty.dimension().is_some() {
+            if ty.is_number() {
                 writeln!(out, "    if not ({condition}) then error('E0301: invalid argument {}') end", p.text).unwrap();
             } else {
                 writeln!(out, "    assert({condition}, 'E0301: invalid argument {}')", p.text).unwrap();

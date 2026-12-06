@@ -11,7 +11,6 @@ pub(super) struct ArmCheck<'a> {
 impl Checker {
     pub(super) fn callback_capture(&self, locals: &Locals) -> Locals {
         let mut capture = locals.clone();
-        capture.instance_facts.forget_guards();
         for state in capture.scopes.values_mut() {
             *state = tasks::ScopeState::Captured;
         }
@@ -302,7 +301,6 @@ impl Checker {
     }
 
     fn cleanup_body(&mut self, body: &mut Block, mut captures: Locals) -> Result<()> {
-        captures.instance_facts.forget_guards();
         captures.receiver_outer = None;
         captures.capture_uses.clear();
         captures.endpoints.retain(|_, ep| ep.copyable());

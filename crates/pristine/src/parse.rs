@@ -262,11 +262,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("Panic") { self.has_realm = true; return Ok(Type::Realm(RealmType::Panic)); }
         if self.take("fn") {
-            return self.callable_type(None);
-        }
-        if self.take("dyn") {
-            let name = self.name()?;
-            return self.trait_type(&name);
+            return self.callable_type();
         }
         if self.take("(") {
             let fields = self.list(")", |p| p.ty())?;
@@ -289,7 +285,7 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
-        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Deque" | "Set" | "atom" | "Completion") {
+        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom" | "Completion") {
             let constructor = self.peek().s;
             self.at += 1;
             self.expect("<")?;
@@ -312,7 +308,6 @@ impl<'a> Parser<'a> {
                     Applied::Completion(first)
                 }
                 "atom" => Applied::Atom(first),
-                "Deque" => Applied::Deque(first),
                 "Set" => Applied::Set(first),
                 "Option" => Applied::Option(first),
                 "Map" => {
@@ -327,7 +322,7 @@ impl<'a> Parser<'a> {
             };
             self.close_angle()?;
             let ty = Applied::intern(&mut self.applied, shape);
-            if matches!(constructor, "Deque" | "atom" | "Set" | "Completion") {
+            if matches!(constructor, "atom" | "Set" | "Completion") {
                 self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
             }
             Ok(ty)
@@ -365,7 +360,7 @@ impl<'a> Parser<'a> {
         } else if self.take("int") {
             Ok(Type::Int)
         } else if self.take("number") {
-            self.number_type()
+            Ok(Type::Number)
         } else if self.take("u32") {
             Ok(Type::U32)
         } else if self.take("i32") {
@@ -406,7 +401,7 @@ impl<'a> Parser<'a> {
             self.types.get(&n.text).copied().ok_or_else(|| {
                 const BUILTIN_TYPES: &[&str] = &[
                     "int", "number", "bool", "string", "bytes", "u32", "i32",
-                    "Array", "Map", "Set", "Option", "Result", "Deque", "atom",
+                    "Array", "Map", "Set", "Option", "Result", "atom",
                     "Instance", "Folder", "Model", "Player", "AudioPlayer", "BasePart",
                     "Part", "MeshPart", "Humanoid", "Sound", "ProximityPrompt", "Highlight",
                     "Attachment", "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
@@ -569,7 +564,7 @@ pub(super) fn module_at(
         } else {
             let public = p.take("pub");
             let keyword = p.peek().s;
-            if matches!(keyword, "config" | "asset" | "scene") {
+            if matches!(keyword, "asset" | "scene") {
                 p.at += 1;
                 let name = p.name()?;
                 functions.push(p.content_declaration(public, keyword, name)?);
@@ -609,10 +604,6 @@ pub(super) fn module_at(
                     declaration.resource = true;
                     declarations.push(declaration);
                 } else { functions.push(p.resource_declaration()?); }
-                continue;
-            }
-            if p.take("trait") {
-                p.trait_declaration(public)?;
                 continue;
             }
             if p.take("signal") {
@@ -675,7 +666,6 @@ pub(super) fn module_at(
             }
             functions.push(Function {
                 references: Vec::new(),
-                config: None,
                 native_client,
                 deinit: false, acquires: false,
                 explicit_authority,
@@ -716,7 +706,6 @@ pub(super) fn module_at(
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,
             analytics_events: Default::default(),
-            model_native_point_to_local: Default::default(),
             model_blockcast: Default::default(),
             model_scene: Default::default(),
             profile_events: Default::default(),

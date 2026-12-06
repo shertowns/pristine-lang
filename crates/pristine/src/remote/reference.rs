@@ -184,7 +184,7 @@ impl<'a> Reader<'a> {
             }
             Type::U32 => Ok(Some(Value::U32(u32::from_le_bytes(self.word()?)))),
             Type::I32 => Ok(Some(Value::I32(i32::from_le_bytes(self.word()?)))),
-            Type::Number | Type::Measured(_) | Type::Refined(_) | Type::Int => {
+            Type::Number | Type::Refined(_) | Type::Int => {
                 let x = f64::from_le_bytes(self.word()?);
                 if !x.is_finite() {
                     return Err("number");

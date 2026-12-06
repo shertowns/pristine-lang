@@ -2,16 +2,16 @@ pub fn lookup(root: Folder, child: string, seconds: number) -> Option<Instance> 
     Engine.waitForChild(root, child, seconds)
 }
 pub fn playing(handle: Instance) -> bool uses reads in no_yield {
-    if Engine.isAudioPlayer(handle) { Engine.isPlaying(handle) } else { false }
+    match Engine.asAudioPlayer(handle) { Some(a) => a.IsPlaying, None => false }
 }
 pub fn rename(handle: Instance, name: string) uses writes in no_yield {
-    Engine.setName(handle, name)
+    handle.setName(name)
 }
 pub fn title(handle: Instance) -> string uses reads in no_yield {
-    Engine.name(handle)
+    handle.Name
 }
 pub fn class(handle: Instance) -> string uses reads in no_yield {
-    Engine.className(handle)
+    handle.ClassName
 }
 pub fn generalize(handle: AudioPlayer) -> Instance {
     Engine.asInstance(handle)
@@ -32,12 +32,12 @@ pub fn lookupOrRoot(root: Folder, child: string) -> Instance uses reads, yields 
 }
 
 pub fn renameDescendant(h: Instance, root: Folder, name: string) -> bool uses reads, writes {
-    if Engine.under(h, root) { Engine.renameUnder(h, root, name) true } else { false }
+    if Engine.under(h, root) { h.setName(name) true } else { false }
 }
 pub fn rebound(h: Instance, root: Folder) -> bool uses reads, writes {
     var candidate = h
     if Engine.under(candidate, root) {
         candidate = Engine.asInstance(root)
-        if Engine.under(candidate, root) { Engine.renameUnder(candidate, root, "bad") true } else { false }
+        if Engine.under(candidate, root) { candidate.setName("bad") true } else { false }
     } else { false }
 }

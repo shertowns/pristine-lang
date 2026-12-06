@@ -13,26 +13,23 @@ fn source_calls_check_catalog_and_ownership() {
         ("fn f(h: Folder) -> Option<Instance> uses reads in no_yield { Engine.waitForChild(h, \"x\", 1) }", "yields"),
         ("fn f(h: Folder) -> Option<Instance> uses reads, yields { Engine.waitForChild(h, \"x\", 0) }", "positive"),
         ("fn f(h: Folder) -> Option<Instance> uses reads, yields { Engine.waitForChild(h, \"x\") }", "argument"),
-        ("fn f(h: AudioPlayer) uses writes { Engine.setIsPlaying(h, true) }", "access denied"),
-        ("fn f(h: Folder) uses writes { Engine.setClassName(h, \"DataStore\") }", "access denied"),
+        ("fn f(h: AudioPlayer) uses writes { h.setIsPlaying(true) }", "read-only"),
+        ("fn f(h: Folder) uses writes { h.setClassName(\"DataStore\") }", "read-only"),
         ("fn f(h: Instance) uses reads, writes { let ignored = Engine.clone(h) }", "dispose"),
         ("fn f(h: Instance) -> bool uses reads, writes { match Engine.clone(h) { Some(o) => true, None => false } }", "disposal"),
         ("fn f(h: Folder) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => { let first = parent_to(o, h) parent_to(o, h) }, None => Engine.asInstance(h) } }", "immediate"),
         ("fn f(h: Folder) -> Instance uses reads, writes { parent_to(h, h) }", "owned clone"),
         ("fn f(h: Folder, p: Player) -> Instance uses reads, writes { match Engine.clone(h) { Some(o) => parent_to(o, p), None => Engine.asInstance(h) } }", "ordinary parent"),
         ("fn f(h: Folder) -> Instance uses reads { match Engine.clone(h) { Some(o) => parent_to(o, h), None => Engine.asInstance(h) } }", "writes"),
-        ("fn f(h: Instance) -> bool uses reads { Engine.isPlaying(h) }", "no reviewed binding"),
-        ("fn f(h: Instance, next: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { x = next Engine.isPlaying(x) } else { false } }", "no reviewed binding"),
-        ("fn replace(x: inout Instance, next: Instance) { x = next } fn f(h: Instance, next: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { replace(inout x, next) Engine.isPlaying(x) } else { false } }", "no reviewed binding"),
-        ("fn pick<T>(a: Instance, b: T) -> T { b } fn f(h: Instance, next: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { let v = pick({ x = next; next }, Engine.isPlaying(x)) v } else { false } }", "no reviewed binding"),
-        ("fn f(h: Instance) -> string { Engine.name(h) }", "reads"),
-        ("fn f(h: DataStore) -> string uses reads { Engine.name(h) }", "unknown type"),
+        ("fn f(h: Instance) -> bool uses reads { h.IsPlaying }", "unknown Roblox property"),
+        ("fn f(h: Instance) -> string { h.Name }", "reads"),
+        ("fn f(h: DataStore) -> string uses reads { h.Name }", "unknown type"),
         ("fn f() -> Instance { Engine.asInstance(1) }", "nominal engine handle"),
     ] {
         let err = compile(source).err().expect(source);
         assert!(err.message.contains(message), "{source}: {}", err.message);
     }
-    compile("fn f(h: Instance) -> bool uses reads { var x = h if Engine.isAudioPlayer(x) { Engine.isPlaying(x) } else { false } }").unwrap();
+    compile("fn f(h: Instance) -> bool uses reads { match Engine.asAudioPlayer(h) { Some(a) => a.IsPlaying, None => false } }").unwrap();
 }
 
 #[test]
@@ -157,7 +154,7 @@ fn caller_needs_transitive_engine_capability() {
     .unwrap();
     fs::write(
         root.join("provider/src/lib.pr"),
-        "pub fn title(h: Instance) -> string uses reads { Engine.name(h) }",
+        "pub fn title(h: Instance) -> string uses reads { h.Name }",
     )
     .unwrap();
     fs::write(
@@ -264,132 +261,8 @@ fn generated_place_checks_cancellation_when_imported_engine_call_returns() {
 }
 
 #[test]
-fn ancestry_proof_tracks_both_locals_and_current_world() {
-    let source = |guard: &str, body: &str| {
-        format!(
-            r#"
-        fn replace(x: inout Instance, next: Instance) {{ x = next }}
-        fn touch() uses writes {{}}
-        fn pause() uses yields {{}}
-        fn f(h: Instance, root: Instance) uses reads, writes, yields {{
-            var a = h
-            var b = root
-            if {guard} {{ {body} }} else {{ () }}
-        }}
-    "#
-        )
-    };
-    let guard = "Engine.under(a, b)";
-    let rename = r#"Engine.renameUnder(a, b, "live")"#;
-    for (condition, invalidation) in [
-        ("true", ""),
-        ("Engine.under(b, a)", ""),
-        (guard, "touch()"),
-        (guard, "pause()"),
-        (guard, "a = root"),
-        (guard, "b = h"),
-        (guard, "replace(inout a, root)"),
-        (guard, "replace(inout b, h)"),
-        (guard, r#"Engine.setName(root, "new")"#),
-    ] {
-        let input = source(condition, &format!("{invalidation} {rename}"));
-        let error = compile(&input).err().expect(&input);
-        assert!(
-            error.message.contains("fresh Engine.under"),
-            "{input}: {}",
-            error.message
-        );
-    }
-    let input = source(guard, r#"Engine.renameUnder(a, b, { touch(); "stale" })"#);
-    assert!(compile(&input)
-        .err()
-        .unwrap()
-        .message
-        .contains("fresh Engine.under"));
-    for input in [
-        r#"fn f(a: Instance, b: Instance, c: Completion<int>) uses reads, writes, awaits { if Engine.under(a, b) { let observed = c.await() Engine.renameUnder(a, b, "stale") } else { () } }"#,
-        r#"fn f(a: inout Instance, b: Instance) uses reads, writes { if Engine.under(a, b) { Engine.renameUnder(a, b, "unstable") } else { () } }"#,
-        r#"fn f(a: Instance, b: Instance) uses reads, writes { let seen = Engine.under(a, b) if seen { Engine.renameUnder(a, b, "stale") } else { () } }"#,
-    ] {
-        let err = compile(input).err().unwrap();
-        assert!(
-            err.message.contains("fresh Engine.under"),
-            "{input}: {}",
-            err.message
-        );
-    }
-    compile(&source(
-        guard,
-        &format!("pause() if {guard} {{ {rename} }} else {{ () }}"),
-    ))
-    .unwrap();
-    compile("fn f(h: Instance) -> bool uses reads, writes, yields { if Engine.isAudioPlayer(h) { Engine.setName(h, \"same class\") let child = Engine.waitForChild(h, \"x\", 1) Engine.isPlaying(h) } else { false } }").unwrap();
-}
-
-#[test]
-fn reference_native_point_to_local_uses_explicit_host() {
-    use pristine::spatial::{Pose, SpatialValue};
-
-    let source =
-        "fn localPoint(p: CFrame, v: Vector3) -> Vector3 { Engine.nativePointToLocal(p, v) }";
-    let module = compile(source).unwrap();
-    let frame = Pose {
-        position: [1.00000000001, 2., 3.],
-        ..Pose::default()
-    };
-    let point = [1.00000000002, 4., 5.];
-    let args = [
-        Value::Spatial(SpatialValue::Pose(frame.into())),
-        Value::Spatial(SpatialValue::Vector(point)),
-    ];
-    let run = || module.run("localPoint", &args);
-    assert_eq!(
-        run().unwrap_err().message,
-        "nativePointToLocal requires a native geometry host"
-    );
-    module.set_model_native_point_to_local(move |p, v| {
-        assert_eq!(p, frame);
-        assert_eq!(v, point);
-        Ok([7., 8., 9.])
-    });
-    assert_eq!(
-        run().unwrap(),
-        Value::Spatial(SpatialValue::Vector([7., 8., 9.]))
-    );
-    module.set_model_native_point_to_local(|_, _| Err("geometry unavailable".into()));
-    assert_eq!(run().unwrap_err().message, "geometry unavailable");
-    module.set_model_native_point_to_local(|_, _| Ok([f64::INFINITY, 0., 0.]));
-    assert_eq!(run().unwrap_err().message, "nonfinite spatial result");
-
-    let max = f64::from(f32::MAX);
-    let beyond = f64::from_bits(max.to_bits() + 1);
-    module.set_model_native_point_to_local(move |p, v| {
-        assert_eq!(p.position[1], max);
-        assert_eq!(v[2], -max);
-        Ok([0.; 3])
-    });
-    let at_limit = |position_y, point_z| {
-        let p = Pose {
-            position: [0., position_y, 0.],
-            ..frame
-        };
-        module.run(
-            "localPoint",
-            &[
-                Value::Spatial(SpatialValue::Pose(p.into())),
-                Value::Spatial(SpatialValue::Vector([0., 0., point_z])),
-            ],
-        )
-    };
-    assert!(at_limit(max, -max).is_ok());
-    for (p, v, why) in [
-        (beyond, -max, "CFrame exceeds native range"),
-        (max, -beyond, "Vector3 exceeds native range"),
-    ] {
-        let error = at_limit(p, v).unwrap_err();
-        assert_eq!(error.code, "R0001");
-        assert_eq!(error.message, why);
-    }
+fn typed_narrowing_allows_audio_properties_after_yields() {
+    compile("fn f(h: Instance) -> bool uses reads, writes, yields { match Engine.asAudioPlayer(h) { Some(a) => { a.setName(\"same class\") let child = Engine.waitForChild(a, \"x\", 1) a.IsPlaying } None => false } }").unwrap();
 }
 
 #[test]
@@ -416,7 +289,7 @@ pub fn audioVolume(a: AudioPlayer) -> number uses reads { a.Volume }
 pub fn setAudioVolume(a: AudioPlayer, vol: number) uses writes { a.setVolume(vol) }
 pub fn modelName(m: Model) -> string uses reads { m.Name }
 pub fn narrowedPlaying(i: Instance) -> bool uses reads {
-    if Engine.isAudioPlayer(i) { i.IsPlaying } else { false }
+    match Engine.asAudioPlayer(i) { Some(a) => a.IsPlaying, None => false }
 }
 "#;
     let m = compile(source).unwrap();

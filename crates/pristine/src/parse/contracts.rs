@@ -12,9 +12,7 @@ impl Parser<'_> {
 
     pub(super) fn content_declaration(&mut self, public: bool, keyword: &str, name: Name) -> Result<Function> {
         self.expect(":")?;
-        let mut config = None;
         let mut effects = EffectContract::default();
-        let type_span = self.peek().span;
         let (result, kind, span) = match keyword {
             "scene" => {
                 let t = self.name()?;
@@ -66,61 +64,11 @@ impl Parser<'_> {
                     span,
                 )
             }
-            "config" => {
-                let result = self.ty()?;
-                if !matches!(result, Type::Measured(_)) {
-                    return Err(error(
-                        "E0262",
-                        type_span,
-                        "config requires a measured number type",
-                    ));
-                }
-                if self.peek().s != "where" {
-                    return Err(self.expected("where refinement range"));
-                }
-                let Type::Refined(bounds) = self.inline_refinement(Type::Number)? else {
-                    unreachable!()
-                };
-                self.expect("=")?;
-                let span = self.peek().span;
-                let value = self.interval_endpoint()?;
-                if !bounds.contains(value) {
-                    return Err(error(
-                        "E0262",
-                        span,
-                        format!("config literal {value} outside range {bounds:?}"),
-                    ));
-                }
-                let unit_span = self.peek().span;
-                if self.peek().s != "<" {
-                    return Err(self.expected("explicit <units> on config literal"));
-                }
-                if self.number_type()? != result {
-                    return Err(error(
-                        "E0262",
-                        unit_span,
-                        "config literal units differ from declared units",
-                    ));
-                }
-                self.expect("doc")?;
-                let doc_span = self.peek().span;
-                let doc = self.contract_string("quoted config documentation line")?;
-                if doc.trim().is_empty() || doc.contains(['\n', '\r']) {
-                    return Err(error(
-                        "E0262",
-                        doc_span,
-                        "config requires one nonempty documentation line",
-                    ));
-                }
-                config = Some((doc, bounds));
-                (result, ExprKind::Number(value), span)
-            }
             _ => unreachable!(),
         };
         self.expect(";")?;
         Ok(Function {
             references: Vec::new(),
-            config,
             native_client: false,
             deinit: false,
             acquires: false,

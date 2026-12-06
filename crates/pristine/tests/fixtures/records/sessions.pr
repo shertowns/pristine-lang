@@ -40,7 +40,7 @@ pub fn sessions(first: Player, second: Player, again: Player) uses writes, yield
 }
 
 pub fn bounded() uses writes, yields {
-    var map: Map<int,Session> = Map()
+    var map: Map<int,Session> = Map.new()
     match map.try_insert(1, begin(51), 1) {
         Ok(done) => {}, Err(back) => { close(back); assert false },
     };

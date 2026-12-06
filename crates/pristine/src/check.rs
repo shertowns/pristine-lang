@@ -62,7 +62,7 @@ struct Locals {
     loans: Vec<Place>,
     types: HashMap<String, Type>,
     nonzero: HashSet<String>,
-    instance_facts: handles::InstanceFacts,
+    external_places: HashSet<String>,
     // Each mutable binding records the failure depth at its introduction.
     places: HashMap<String, usize>,
     failure_depth: usize,
@@ -167,9 +167,6 @@ impl Locals {
     fn guarded(&self, cond: &Expr, truth: bool) -> Self {
         let mut result = self.clone();
         result.record_guard(cond, truth);
-        if truth {
-            result.instance_facts.record(cond);
-        }
         result
     }
 
@@ -361,7 +358,7 @@ impl Checker {
             bind(&mut locals, p, *ty)?;
             if *inout {
                 locals.places.insert(p.text.clone(), 0);
-                locals.instance_facts.external_place(p);
+                locals.external_places.insert(p.text.clone());
             }
         }
         self.context = EffectContract::default();
@@ -473,12 +470,7 @@ impl Checker {
     fn key_paths(&self, ty: Type, span: Span) -> Result<maps::KeyPaths> {
         maps::KeyPaths::build(ty, &self.applied, &self.declarations, span)
     }
-    fn roblox_property_target(
-        &self,
-        t: Type,
-        receiver: Option<&Expr>,
-        locals: Option<&Locals>,
-    ) -> Option<(PropertyTarget, &'static str)> {
+    fn roblox_property_target(&self, t: Type) -> Option<(PropertyTarget, &'static str)> {
         match t {
             Type::Nominal(id) => self
                 .declarations
@@ -491,14 +483,7 @@ impl Checker {
                     )
                 }),
             Type::Engine(class) if class.is_instance_like() => {
-                let effective = if class == HandleClass::Instance
-                    && receiver.zip(locals).is_some_and(|(e, l)| l.instance_facts.proves_audio(e))
-                {
-                    HandleClass::AudioPlayer
-                } else {
-                    class
-                };
-                Some((PropertyTarget::Engine(effective), effective.name()))
+                Some((PropertyTarget::Engine(class), class.name()))
             }
             _ => None,
         }
@@ -513,7 +498,7 @@ impl Checker {
                 .and_then(|i| fields.get(i).copied())
                 .ok_or_else(|| error("E0204", name.span, "unknown tuple component"));
         }
-        if let Some((_, class)) = self.roblox_property_target(t, None, None) {
+        if let Some((_, class)) = self.roblox_property_target(t) {
             return Err(error(
                 "E0231",
                 name.span,
@@ -543,9 +528,6 @@ impl Checker {
         locals.available(place, place.root.span)?;
         let mut ty = locals.writable(&place.root)?;
         if let Some(access) = locals.arm_places.get(&place.root.text) { access.set(Some(Access::Write)); }
-        if matches!(ty, Type::Engine(_)) {
-            locals.instance_facts.invalidate(&place.root);
-        }
         for field in &place.fields {
             ty = self.field_type(ty, field, place.root.span)?;
         }
@@ -570,7 +552,7 @@ impl Checker {
                 Applied::Outcome(t) => vec![variant("Done", Some(t)), variant("Cancelled", None), variant("Panicked", Some(Type::Realm(RealmType::Panic)))],
                 Applied::Completion(_) => return None,
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
-                Applied::Deque(_) | Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
+                Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
                     return None
                 }
                 Applied::Result(t, e) => vec![variant("Ok", Some(t)), variant("Err", Some(e))],

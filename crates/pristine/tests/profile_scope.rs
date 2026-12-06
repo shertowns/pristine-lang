@@ -21,9 +21,9 @@ pub fn failed_lookup() -> int {
 fn crash() -> int { assert 101 == 102 0 }
 pub fn fail() -> int {
     profile.scope("outer", || {
-        resource { deinit { profile.scope("cleanup", || ()); } }
+        defer { profile.scope("cleanup", || ()); }
         profile.scope("inner", || {
-            resource { deinit { profile.scope("release", || ()); } }
+            defer { profile.scope("release", || ()); }
             crash()
         })
     })
@@ -54,7 +54,7 @@ const LINKED_CLEANUP: &str = r#"
 fn cleanup_fault() { assert 15 == 16 }
 pub fn cleanup_panic() -> int {
     profile.scope("release-panic", || {
-        resource { deinit { profile.scope("release", || cleanup_fault()); } }
+        defer { profile.scope("release", || cleanup_fault()); }
         fallible[true] ?? 99
     })
 }

@@ -110,7 +110,7 @@ fn parse_model(out: &str, types: &[Type]) -> Check<Vec<Value>> {
         let value = match (ty, token) {
             (Type::Bool, "true") => Value::Bool(true),
             (Type::Bool, "false") => Value::Bool(false),
-            (ty, s) if ty.dimension().is_some() => {
+            (ty, s) if ty.is_number() => {
                 let hex = s
                     .strip_prefix("#x")
                     .filter(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))

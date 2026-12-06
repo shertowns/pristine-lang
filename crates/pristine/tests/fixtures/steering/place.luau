@@ -20,17 +20,23 @@ end
 local world = {}
 local objects = {}
 local function player(id, x)
-    local model = {ClassName = "Model", frame = rbx.CFrame.new(x, 0, 0)}
+    local model = {ClassName = "Model", Name = "Vehicle", frame = rbx.CFrame.new(x, 0, 0)}
     function model:GetPivot() return self.frame end
     function model:PivotTo(frame) self.frame = frame end
     function model:IsDescendantOf(root) return root == world end
-    local ref = {ClassName = "ObjectValue", Name = "Vehicle", Value = model}
-    local session = {ClassName = "Folder", Name = "DiveSession", size = rbx.Vector3.new(4, 2, 6)}
-    function session:GetChildren() return {ref} end
-    function session:GetAttribute(name) return if name == "HullSize" then self.size else nil end
-    local avatar = {ClassName = "Model", GetChildren = function() return {session} end}
+    local session = {ClassName = "Folder", Name = "DiveSession", size = {4, 2, 6}}
+    function session:FindFirstChild(name) return if name == "Vehicle" then model else nil end
+    function session:GetAttribute(name)
+        if not self.size then return nil end
+        if name == "HullX" then return self.size[1]
+        elseif name == "HullY" then return self.size[2]
+        elseif name == "HullZ" then return self.size[3]
+        end
+        return nil
+    end
+    local avatar = {ClassName = "Model", FindFirstChild = function(_, name) return if name == "DiveSession" then session else nil end}
     local p = {ClassName = "Player", UserId = id, Character = avatar}
-    for _, instance in {model, ref, session, avatar, p} do objects[instance] = true end
+    for _, instance in {model, session, avatar, p} do objects[instance] = true end
     return p, model, session
 end
 

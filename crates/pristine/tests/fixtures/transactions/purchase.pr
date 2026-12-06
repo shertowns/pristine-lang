@@ -60,7 +60,7 @@ pub fn buy(shop: atom<Shop>, buyer: int, item: int, id: int) -> Result<bool, Den
 }
 
 pub fn open_shop() -> atom<Shop> uses writes {
-    var s = Shop { prices: Map(), coins: Map(), inventory: Map(), receipts: Set.new(), season: 7 }
+    var s = Shop { prices: Map.new(), coins: Map.new(), inventory: Map.new(), receipts: Set.new(), season: 7 }
     s.prices.set(10, 4)
     s.prices.set(11, 0)
     s.coins.set(1, 10)

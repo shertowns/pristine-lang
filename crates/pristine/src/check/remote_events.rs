@@ -53,7 +53,6 @@ impl Checker {
             let target = Callable {
                 params,
                 result: Type::Unit,
-                slot: None,
                 effects: EffectContract {
                     invocation,
                     authority,

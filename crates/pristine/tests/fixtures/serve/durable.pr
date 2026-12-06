@@ -6,7 +6,7 @@ record Purchase { item: int, id: string, price: int }
 
 serve BuyItem { store: accounts, key: sender.user_id, transition: purchase }
 
-pub fn initial() -> Account { Account { coins: 12, count: 0, receipts: Map() } }
+pub fn initial() -> Account { Account { coins: 12, count: 0, receipts: Map.new() } }
 
 fn authorize(req: BuyItem.Request, a: Account) -> Option<Purchase> {
     if req.item == 1 && a.coins >= 4 { Some(Purchase { item: req.item, id: req.id, price: 4 }) }

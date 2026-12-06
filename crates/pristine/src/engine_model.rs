@@ -79,8 +79,6 @@ struct Node {
     playing: bool,
     archivable: bool,
     pivot: RwLock<spatial::Pose>,
-    reference: RwLock<Weak<Node>>,
-    hull_size: RwLock<Option<spatial::Vector>>,
     attributes: RwLock<HashMap<String, AttrValue>>,
     properties: RwLock<HashMap<String, PropValue>>,
     tags: RwLock<BTreeSet<String>>,
@@ -114,8 +112,6 @@ impl ModelInstance {
             playing,
             archivable,
             pivot: Default::default(),
-            reference: Default::default(),
-            hull_size: Default::default(),
             attributes: Default::default(),
             properties: Default::default(),
             tags: Default::default(),
@@ -224,11 +220,7 @@ impl ModelInstance {
     }
 
     fn clone_tree(&self, owned: bool) -> Self {
-        fn copy_subtree(
-            source: &ModelInstance,
-            copies: &mut std::collections::HashMap<usize, ModelInstance>,
-            references: &mut Vec<(ModelInstance, ModelInstance)>,
-        ) -> ModelInstance {
+        fn copy_subtree(source: &ModelInstance) -> ModelInstance {
             let children = source.0.children.read().unwrap().clone();
             let copy = ModelInstance::new(
                 &source.0.class,
@@ -236,29 +228,18 @@ impl ModelInstance {
                 children
                     .iter()
                     .filter(|child| child.0.archivable)
-                    .map(|child| copy_subtree(child, copies, references))
+                    .map(copy_subtree)
                     .collect(),
                 source.0.playing,
                 source.0.archivable,
             );
-            if let Some(target) = source.0.reference.read().unwrap().upgrade() {
-                references.push((copy.clone(), ModelInstance(target)));
-            }
-            *copy.0.hull_size.write().unwrap() = *source.0.hull_size.read().unwrap();
             *copy.0.pivot.write().unwrap() = *source.0.pivot.read().unwrap();
             *copy.0.attributes.write().unwrap() = source.0.attributes.read().unwrap().clone();
             *copy.0.properties.write().unwrap() = source.0.properties.read().unwrap().clone();
             *copy.0.tags.write().unwrap() = source.0.tags.read().unwrap().clone();
-            copies.insert(source.identity(), copy.clone());
             copy
         }
-        let mut copies = std::collections::HashMap::new();
-        let mut references = Vec::new();
-        let root = copy_subtree(self, &mut copies, &mut references);
-        // Roblox remaps references into the cloned subtree, preserving external targets.
-        for (reference, target) in references {
-            reference.set_object_value(Some(copies.get(&target.identity()).unwrap_or(&target)));
-        }
+        let root = copy_subtree(self);
         root.0.owned.store(owned, Ordering::Relaxed);
         root
     }
@@ -586,7 +567,7 @@ impl Module {
         }
         if matches!(
             op,
-            UserId | UnderPlayers | Character | CurrentCharacter | RenameCharacter | Kick
+            UserId | UnderPlayers | Character | CurrentCharacter | Kick
         ) {
             if !receiver.valid(HandleClass::Player) {
                 return Err(error("E0301", span, "invalid Player handle"));
@@ -602,26 +583,15 @@ impl Module {
                     ty,
                     node.character.read().unwrap().clone().map(Value::Engine),
                 ),
-                CurrentCharacter | RenameCharacter => {
-                    let [Value::Engine(model), args @ ..] = rest else {
+                CurrentCharacter => {
+                    let [Value::Engine(model)] = rest else {
                         unreachable!()
                     };
                     if !model.valid(HandleClass::Model) {
                         return Err(error("E0301", span, "invalid character model"));
                     }
                     let current = node.character.read().unwrap();
-                    if op == CurrentCharacter {
-                        Value::Bool(current.as_ref() == Some(model))
-                    } else {
-                        if current.as_ref() != Some(model) {
-                            return Err(error("E0301", span, "character changed"));
-                        }
-                        let [Value::String(name)] = args else {
-                            unreachable!()
-                        };
-                        model.0.name.write().unwrap().clone_from(name);
-                        Value::Unit
-                    }
+                    Value::Bool(current.as_ref() == Some(model))
                 }
                 Kick => {
                     let [Value::String(message)] = rest else {
@@ -664,36 +634,19 @@ impl Module {
                 .transferred += 1;
             return Ok(Value::Engine(receiver.clone()));
         }
-        let class = if op == IsPlaying {
-            HandleClass::AudioPlayer
-        } else {
-            HandleClass::Instance
-        };
-        if !receiver.valid(class) {
+        if !receiver.valid(HandleClass::Instance) {
             return Err(error("E0301", span, "invalid or protected engine receiver"));
         }
         Ok(match op {
-            Under | RenameUnder => {
-                let [Value::Engine(ancestor), args @ ..] = rest else {
+            Under => {
+                let [Value::Engine(ancestor)] = rest else {
                     unreachable!()
                 };
                 if !ancestor.valid(HandleClass::Instance) {
                     return Err(error("E0301", span, "invalid or protected ancestor"));
                 }
                 let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
-                let under = receiver.under(ancestor);
-                if op == Under {
-                    Value::Bool(under)
-                } else {
-                    if !under {
-                        return Err(error("E0301", span, "ancestry changed"));
-                    }
-                    let [Value::String(name)] = args else {
-                        unreachable!()
-                    };
-                    node.name.write().unwrap().clone_from(name);
-                    Value::Unit
-                }
+                Value::Bool(receiver.under(ancestor))
             }
             WaitForChild => {
                 let [Value::String(name), Value::Number(timeout)] = rest else {
@@ -722,17 +675,6 @@ impl Module {
                 }),
             ),
             AsInstance => args[0].clone(),
-            Name => Value::String(node.name.read().unwrap().clone()),
-            SetName => {
-                let [Value::String(name)] = rest else {
-                    unreachable!()
-                };
-                node.name.write().unwrap().clone_from(name);
-                Value::Unit
-            }
-            ClassName => Value::String(node.class.clone()),
-            IsAudioPlayer => Value::Bool(node.class == "AudioPlayer"),
-            IsPlaying => Value::Bool(node.playing),
             Destroy => {
                 receiver.set_parent(None);
                 node.disposed.store(true, Ordering::Relaxed);

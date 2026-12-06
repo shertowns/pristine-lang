@@ -1,9 +1,5 @@
-//! Binary64 intervals use inclusive representable endpoints. A dimension's
-//! coordinates are exponents of studs, seconds, radians, pixels, and scale.
+//! Binary64 refinement intervals using inclusive representable endpoints.
 use super::{error, Result, Span, Type};
-
-pub const UNITS: [&str; 5] = ["studs", "s", "rad", "px", "scale"];
-pub type Dimension = [i8; 5];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
@@ -52,36 +48,7 @@ impl Type {
         }
     }
 
-    pub(crate) fn dimension(self) -> Option<Dimension> {
-        match self {
-            Self::Number | Self::Refined(_) => Some([0; 5]),
-            Self::Measured(dimension) => Some(dimension),
-            _ => None,
-        }
+    pub(crate) fn is_number(self) -> bool {
+        matches!(self, Self::Number | Self::Refined(_))
     }
-
-    pub(crate) fn from_dimension(dimension: Dimension) -> Self {
-        if dimension == [0; 5] {
-            Self::Number
-        } else {
-            Self::Measured(dimension)
-        }
-    }
-}
-
-pub(crate) fn combine(
-    mut left: Dimension,
-    right: Dimension,
-    divide: bool,
-    span: Span,
-) -> Result<Dimension> {
-    for (a, b) in left.iter_mut().zip(right) {
-        *a = if divide {
-            a.checked_sub(b)
-        } else {
-            a.checked_add(b)
-        }
-        .ok_or_else(|| error("E0201", span, "unit exponent outside supported range"))?;
-    }
-    Ok(left)
 }

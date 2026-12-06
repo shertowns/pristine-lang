@@ -24,7 +24,6 @@ impl Checker {
             | ExprKind::Signal(..)
             | ExprKind::FunctionValue(..)
             | ExprKind::Rebind(..)
-            | ExprKind::Implement(..)
             | ExprKind::Method(..)
             | ExprKind::Instantiate(..)
             | ExprKind::Array(_)
@@ -34,7 +33,7 @@ impl Checker {
                 _ => None,
             },
             ExprKind::ConstructionBound(b, ..) => Some(Type::Refined(*b)),
-            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptyDeque | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
+            ExprKind::Atom(..) | ExprKind::InoutTransform(_) | ExprKind::Transform(..) | ExprKind::EmptySet | ExprKind::Variant(..) | ExprKind::Tuple(_) | ExprKind::EmptyMap => None,
             ExprKind::ExtractOption(base) => {
                 match Applied::of(self.anchor(base, locals)?, &self.applied)? {
                     Applied::Option(v) => Some(v),
@@ -106,18 +105,12 @@ impl Checker {
                 self.operand_anchor(a, b, locals).map(Type::unrefined)
             }
             ExprKind::Bin(op @ (Op::Mul | Op::Div), a, b) => {
-                let left = self.anchor(a, locals);
-                let right = self.anchor(b, locals);
-                if matches!(left, Some(Type::Measured(_))) || matches!(right, Some(Type::Measured(_))) {
-                    let dimension = |ty: Option<Type>, operand: &Expr| {
-                        ty.and_then(Type::dimension).or_else(|| literal_number(operand).map(|_| [0; 5]))
-                    };
-                    quantity::combine(dimension(left, a)?, dimension(right, b)?, matches!(op, Op::Div), e.span)
-                        .ok().map(Type::from_dimension)
-                } else if matches!(op, Op::Div) {
+                if matches!(op, Op::Div) {
                     Some(Type::Number)
                 } else {
-                    left.or(right).map(Type::unrefined)
+                    self.anchor(a, locals)
+                        .or_else(|| self.anchor(b, locals))
+                        .map(Type::unrefined)
                 }
             }
             ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => [a, b]
@@ -131,7 +124,7 @@ impl Checker {
             }
             ExprKind::Field(base, n) => {
                 let base_ty = self.anchor(base, locals)?;
-                if let Some((_, class)) = self.roblox_property_target(base_ty, Some(base), Some(locals)) {
+                if let Some((_, class)) = self.roblox_property_target(base_ty) {
                     return bindings::properties::lookup(class, &n.text)
                         .map(|spec| spec.ty.to_type());
                 }
@@ -270,7 +263,7 @@ impl Checker {
                 }
             }
         }
-        if hint.is_some_and(|t| t.dimension().is_some()) && matches!(e.kind, ExprKind::Neg(_)) {
+        if hint.is_some_and(|t| t.is_number()) && matches!(e.kind, ExprKind::Neg(_)) {
             if let Some(value) = literal_number(e) {
                 e.kind = ExprKind::Number(value);
             }
@@ -497,10 +490,9 @@ impl Checker {
             }
             ExprKind::Engine(op, args) => self.engine(*op, args, locals, e.span, false)?,
             ExprKind::FunctionValue(n) => self.function_value(n, hint)?,
-            ExprKind::Invoke(base, args) => self.indirect(base, None, args, locals)?,
+            ExprKind::Invoke(base, args) => self.indirect(base, args, locals)?,
             ExprKind::Atom(item, value) => self.new_atom(*item, value, locals, hint)?,
             ExprKind::InoutTransform(_) | ExprKind::Transform(..) => return Err(error("E0201", e.span, "unexpected transformation")),
-            ExprKind::EmptyDeque => self.new_deque(hint, locals, e.span)?,
             ExprKind::EmptySet => hint.filter(|t| matches!(Applied::of(*t,&self.applied), Some(Applied::Set(_))))
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {
@@ -542,7 +534,6 @@ impl Checker {
                                 Type::Int
                                     | Type::Number
                                     | Type::Refined(_)
-                                    | Type::Measured(_)
                                     | Type::U32
                                     | Type::I32
                                     | Type::String
@@ -567,7 +558,6 @@ impl Checker {
                             let target = Callable {
                                 params: vec![item, item],
                                 result: Type::Int,
-                                slot: None,
                                 effects: EffectContract {
                                     invocation: Effects::from([Effect::Reads]),
                                     authority: Effects::from([Effect::Reads]),
@@ -628,7 +618,7 @@ impl Checker {
                             ));
                         }
                     }
-                } else if let Some((target, class)) = self.roblox_property_target(ty, Some(base), Some(locals)) {
+                } else if let Some((target, class)) = self.roblox_property_target(ty) {
                     let Some(prop_name) =
                         method.text.strip_prefix("set").filter(|s| !s.is_empty())
                     else {
@@ -686,21 +676,14 @@ impl Checker {
                     ));
                     Type::Unit
                 } else {
-                    self.indirect_typed(base, ty, Some(method), args, locals)?
+                    return Err(error(
+                        "E0205",
+                        method.span,
+                        format!("unknown method '{}'", method.text),
+                    ));
                 }
             }
             ExprKind::Signal(name, op, ty, args) => self.signal(name, *op, *ty, args, locals)?,
-            ExprKind::Implement(ty, base) => {
-                let mut slot = Callable::of(*ty, &self.applied).unwrap();
-                slot.slot = None;
-                let expected = Applied::intern(&mut self.applied, Applied::Callable(slot));
-                matches_type(
-                    self.expr(base, locals, Some(expected))?,
-                    expected,
-                    base.span,
-                )?;
-                *ty
-            }
             ExprKind::Rebind(_) => unreachable!(),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => {
@@ -907,7 +890,7 @@ impl Checker {
             }
             ExprKind::Int(n) => {
                 let ty = hint
-                    .filter(|t| t.dimension().is_some() || matches!(t, Type::Int | Type::I32 | Type::U32))
+                    .filter(|t| t.is_number() || matches!(t, Type::Int | Type::I32 | Type::U32))
                     .unwrap_or(Type::Int);
                 if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n as f64)) {
                     return Err(error("E0101", e.span, "literal outside refinement interval"));
@@ -976,7 +959,7 @@ impl Checker {
             }
             ExprKind::Field(base, n) => {
                 let t = self.expr(base, locals, None)?;
-                if let Some((target, class)) = self.roblox_property_target(t, Some(base), Some(locals)) {
+                if let Some((target, class)) = self.roblox_property_target(t) {
                     let spec = bindings::properties::lookup(class, &n.text).ok_or_else(|| {
                         let hint = bindings::properties::class_properties(class).and_then(|props| {
                             suggest(&n.text, props.iter().map(|p| p.name))
@@ -1178,7 +1161,7 @@ impl Checker {
                 }
             }
             ExprKind::Number(n) => {
-                let ty = hint.filter(|t| t.dimension().is_some()).unwrap_or(Type::Number);
+                let ty = hint.filter(|t| t.is_number()).unwrap_or(Type::Number);
                 if matches!(ty, Type::Refined(bounds) if !bounds.contains(*n)) {
                     return Err(error("E0101", e.span, "literal outside refinement interval"));
                 }
@@ -1301,7 +1284,7 @@ impl Checker {
             }
             ExprKind::Neg(a) => {
                 let ty = self.expr(a, locals, hint)?;
-                if ty.dimension().is_none() && !matches!(ty, Type::Int | Type::I32 | Type::U32) {
+                if !ty.is_number() && !matches!(ty, Type::Int | Type::I32 | Type::U32) {
                     return Err(error("E0201", a.span, "expected numeric operand"));
                 }
                 ty.unrefined()

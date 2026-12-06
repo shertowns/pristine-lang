@@ -1,28 +1,6 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn trait_declaration(&mut self, public: bool) -> Result<()> {
-        let name = self.name()?;
-        self.expect("{")?;
-        self.expect("fn")?;
-        let method = self.name()?;
-        let ty = self.callable_type(Some((self.applied.len(), method.text)))?;
-        self.take(";");
-        self.expect("}")?;
-        let alias = generic::Alias {
-            generic: false,
-            public,
-            body: ty,
-            dense: false,
-        };
-        if self.types.contains_key(&name.text)
-            || self.aliases.insert(name.text.clone(), alias).is_some()
-        {
-            return Err(error("E0202", name.span, "duplicate type name"));
-        }
-        self.declared_aliases.insert(name.text, alias);
-        Ok(())
-    }
     pub(super) fn signal_declaration(&mut self, public: bool) -> Result<()> {
         let name = self.name()?;
         if public {
@@ -33,7 +11,7 @@ impl Parser<'_> {
         self.expect(";")?;
         let sig = Callable::of(ty, &self.applied)
             .ok_or_else(|| error("E0225", name.span, "signal requires a callable type"))?;
-        if sig.result != Type::Unit || sig.slot.is_some() || sig.effects.context < Context::NoYield
+        if sig.result != Type::Unit || sig.effects.context < Context::NoYield
         {
             return Err(error(
                 "E0225",
@@ -46,29 +24,8 @@ impl Parser<'_> {
         }
         Ok(())
     }
-    pub(super) fn implementation(&mut self) -> Result<ExprKind> {
-        let name = self.name()?;
-        let ty = self.trait_type(&name)?;
-        self.expect("{")?;
-        let method = self.name()?;
-        let callable = Callable::of(ty, &self.applied).unwrap();
-        if callable.slot.unwrap().1 != method.text {
-            return Err(error("E0224", method.span, "unknown trait method"));
-        }
-        self.expect("=")?;
-        let target = self.expr(0)?;
-        self.expect("}")?;
-        Ok(ExprKind::Implement(ty, Box::new(target)))
-    }
-    pub(super) fn trait_type(&self, name: &Name) -> Result<Type> {
-        self.aliases
-            .get(&name.text)
-            .map(|a| a.body)
-            .filter(|t| Callable::of(*t, &self.applied).is_some_and(|s| s.slot.is_some()))
-            .ok_or_else(|| error("E0224", name.span, "unknown callable trait"))
-    }
 
-    pub(super) fn callable_type(&mut self, slot: Option<(usize, String)>) -> Result<Type> {
+    pub(super) fn callable_type(&mut self) -> Result<Type> {
         self.expect("(")?;
         let params = self.list(")", |p| p.ty())?;
         let result = if self.take("->") {
@@ -90,7 +47,6 @@ impl Parser<'_> {
                 params,
                 result,
                 effects,
-                slot,
             }),
         ))
     }

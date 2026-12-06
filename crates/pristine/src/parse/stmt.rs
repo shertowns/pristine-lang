@@ -272,20 +272,14 @@ impl<'a> Parser<'a> {
                 }
             } else if self.task_operation() {
                 statements.push(self.task_submission_or_drain()?);
-            } else if self.peek().s == "resource" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") {
-                let span = self.peek().span;
-                self.at += 2;
-                self.expect("deinit")?;
-                statements.push(Statement::LexicalDeinit(span, self.block()?));
-                self.expect("}")?;
-                self.has_scopes = true;
-                self.has_scheduler = true;
             } else if self.peek().s == "defer"
                 && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{")
             {
                 let span = self.peek().span;
                 self.at += 1;
-                statements.push(Statement::Defer(span, self.block()?));
+                self.has_scopes = true;
+                self.has_scheduler = true;
+                statements.push(Statement::Defer(span, self.block()?, false));
             } else if self.take("assert") {
                 statements.push(Statement::Assert(self.expr(0)?));
             } else if self.peek().s == "if" {

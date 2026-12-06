@@ -462,7 +462,6 @@ operations! {
     PointToWorld => "pointToWorld",
     DirectionToWorld => "directionToWorld",
     PointToLocal => "pointToLocal",
-    NativePointToLocal => "nativePointToLocal",
     DirectionToLocal => "directionToLocal",
     Pivot => "pivot",
     PivotTo => "pivotTo",
@@ -474,10 +473,6 @@ operations! {
     HitDistance => "hitDistance",
     HitPosition => "hitPosition",
     HitNormal => "hitNormal",
-    FindModel => "findModel",
-    FindFolder => "findFolder",
-    FindModelRef => "findModelRef",
-    HullSize => "hullSize",
     Heartbeat => "heartbeat",
     RenderStep => "renderStep",
     CameraOverride => "cameraOverride",
@@ -491,10 +486,6 @@ impl Op {
             Self::Raycast | Self::RaycastAll => ("WorldRoot", "Raycast", "call"),
             Self::PartsInBox => ("WorldRoot", "GetPartBoundsInBox", "call"),
             Self::PartsInRadius => ("WorldRoot", "GetPartBoundsInRadius", "call"),
-            Self::HullSize => ("Instance", "GetAttribute", "call"),
-            Self::FindModel | Self::FindFolder | Self::FindModelRef => {
-                ("Instance", "GetChildren", "call")
-            }
             Self::Heartbeat => ("RunService", "Heartbeat", "connect"),
             Self::RenderStep | Self::CameraOverride => ("RunService", "BindToRenderStep", "call"),
             _ => return None,
@@ -623,6 +614,5 @@ impl Op {
         Ok(Some(result))
     }
 }
-pub(crate) type NativePointToLocalHost = dyn Fn(Pose, Vector) -> std::result::Result<Vector, String>;
 pub type QueryHost =
     dyn Fn(Pose, Vector, Vector, &ModelInstance) -> std::result::Result<Option<Hit>, String>;

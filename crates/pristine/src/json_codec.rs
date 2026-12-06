@@ -27,7 +27,6 @@ pub(crate) fn validate_type(
             | Type::I32
             | Type::Number
             | Type::Refined(_)
-            | Type::Measured(_)
             | Type::String => Ok(()),
             Type::Applied(id) => match applied[id] {
                 Applied::Option(inner) => {
@@ -100,7 +99,7 @@ pub(crate) fn luau_schema(
             Type::Int => "{k='int'}".into(),
             Type::U32 => "{k='u32'}".into(),
             Type::I32 => "{k='i32'}".into(),
-            Type::Number | Type::Measured(_) => "{k='number'}".into(),
+            Type::Number => "{k='number'}".into(),
             Type::Refined(bounds) => {
                 format!("{{k='refined',lo={:?},hi={:?}}}", bounds.lower(), bounds.upper())
             }
@@ -203,7 +202,7 @@ pub(crate) fn encode_value(
                 Value::I32(n) => Ok(serde_json::Value::Number((*n).into())),
                 _ => Err("expected i32".into()),
             },
-            Type::Number | Type::Refined(_) | Type::Measured(_) => match value {
+            Type::Number | Type::Refined(_) => match value {
                 Value::Number(n) => {
                     let clean = if *n == 0.0 { 0.0 } else { *n };
                     serde_json::Number::from_f64(clean)
@@ -346,7 +345,7 @@ pub(crate) fn decode_value(
                 }
                 Ok(Value::I32(n as i32))
             }
-            Type::Number | Type::Measured(_) => {
+            Type::Number => {
                 let n = raw
                     .as_f64()
                     .filter(|n| n.is_finite())

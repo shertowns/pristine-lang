@@ -1,6 +1,6 @@
 record State { coins: Map<int,int>, receipts: Set<(int,int)> }
 pub type Ledger = State
-pub fn empty() -> Ledger { State { coins: Map(), receipts: Set.new() } }
+pub fn empty() -> Ledger { State { coins: Map.new(), receipts: Set.new() } }
 
 pub fn point(entry: Map<int,int>, key: int, value: int) -> Map<int,int> {
     var next = entry

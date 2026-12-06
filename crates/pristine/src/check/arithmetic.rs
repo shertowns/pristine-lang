@@ -29,7 +29,7 @@ impl Checker {
         b: &mut Expr,
         locals: &Locals,
         hint: Option<Type>,
-        span: Span,
+        _span: Span,
     ) -> Result<Type> {
         if let Op::Word(op) = op {
             let shift = matches!(op, WordOp::Shl | WordOp::Shr);
@@ -44,13 +44,8 @@ impl Checker {
             return Ok(word);
         }
         let arithmetic = matches!(op, Op::Add | Op::Sub | Op::Mul);
-        let compose = matches!(op, Op::Mul | Op::Div);
         let anchor = self.operand_anchor(a, b, locals);
-        let base_hint = |t: Type| match t {
-            Type::Refined(_) => Type::Number,
-            Type::Measured(_) if compose => Type::Number,
-            other => other,
-        };
+        let base_hint = |t: Type| t.unrefined();
         let operand_hint = anchor
             .or(if arithmetic { hint } else { None })
             .map(base_hint);
@@ -66,32 +61,21 @@ impl Checker {
         let left = left.unrefined();
         let right = right.unrefined();
         let quotient = matches!(op, Op::Div);
-        let result = match (op, left.dimension(), right.dimension()) {
-            (Op::Mul | Op::Div, Some(x), Some(y)) => {
-                Type::from_dimension(quantity::combine(x, y, quotient, span)?)
+        matches_type(right, left, b.span)?;
+        let result = match op {
+            Op::And | Op::Or => {
+                matches_type(left, Type::Bool, a.span)?;
+                Type::Bool
             }
-            _ => {
-                matches_type(right, left, b.span)?;
-                match op {
-                    Op::And | Op::Or => {
-                        matches_type(left, Type::Bool, a.span)?;
-                        Type::Bool
-                    }
-                    Op::Eq | Op::Ne => Type::Bool,
-                    Op::Lt | Op::Le | Op::Gt | Op::Ge if left == Type::Bytes => Type::Bool,
-                    _ if left.dimension().is_none()
-                        && !matches!(left, Type::Int | Type::I32 | Type::U32) =>
-                    {
-                        return Err(error("E0201", a.span, "expected numeric operand"))
-                    }
-                    Op::Div if left == Type::Int => Type::Number,
-                    Op::Div => {
-                        return Err(error("E0201", a.span, "division requires int or number"))
-                    }
-                    Op::Add | Op::Sub | Op::Mul => left,
-                    _ => Type::Bool,
-                }
+            Op::Eq | Op::Ne => Type::Bool,
+            Op::Lt | Op::Le | Op::Gt | Op::Ge if left == Type::Bytes => Type::Bool,
+            _ if !left.is_number() && !matches!(left, Type::Int | Type::I32 | Type::U32) => {
+                return Err(error("E0201", a.span, "expected numeric operand"))
             }
+            Op::Div if left == Type::Int || left == Type::Number => Type::Number,
+            Op::Div => return Err(error("E0201", a.span, "division requires int or number")),
+            Op::Add | Op::Sub | Op::Mul => left,
+            _ => Type::Bool,
         };
         if quotient && !locals.known_nonzero(b) {
             return Err(error(

@@ -1,3 +1,0 @@
-type Length = number<studs>
-type Time = number<s>
-fn add(x:Length, t:Length)->Length { x + (t) }

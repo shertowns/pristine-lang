@@ -75,7 +75,7 @@ fn installer_delivers_once_per_registration_on_every_dispatch_route() {
     for backend in ["reference", "lune"] {
         assert_eq!(
             success(cli(path, "run", &["entry", "--backend", backend])),
-            "4\n"
+            "3\n"
         );
     }
     luau_analyze::check("installer", &success(cli(path, "emit", &[])));
@@ -108,7 +108,6 @@ fn copying_and_forwarding_preserve_authority_without_charging_it() {
             "use middle::invoke; use middle::forward;",
             "invoke(forward())",
         ),
-        ("use middle::object;", "object().install()"),
     ] {
         let source = format!("{imports} pub fn entry()->Connection uses writes {{{expr}}}");
         root(path, &source, "'writes'");
@@ -129,7 +128,6 @@ fn narrowing_callable_assignment_generic_bound_and_trait_slot_fails() {
     for (program, token) in [
         ("pub fn bad()->Narrow {make()}", "make()"),
         ("pub fn bad(f0:Narrow)->Narrow {var f:Narrow=f0 f=make() f}", "make()"),
-        ("trait Bad {fn install()->Connection uses writes;} pub fn bad()->dyn Bad {impl Bad {install=make()}}", "make()"),
         ("fn invoke<F:Narrow>(f:F)->Connection uses writes {f()} pub fn bad()->Connection uses writes {invoke(make())}", "make()"),
     ] {
         let source = format!("{prefix}{program}");
@@ -254,7 +252,7 @@ fn local_forward_references_use_the_completed_summary_and_check_declared_ceiling
         "E0224",
         "declared authority omits 'io(datastore)'",
     );
-    let source = "type F=fn()->int; fn good()->int {7} pub fn run(f:fn() -> int uses reads, n:int)->int uses reads {f()+n} trait Setter {fn set()->int;} pub fn entry()->int uses reads {let obj=impl Setter {set=good} obj.set()+run(good,1)}";
+    let source = "type F=fn()->int; fn good()->int {7} pub fn run(f:fn() -> int uses reads, n:int)->int uses reads {f()+n} pub fn entry()->int uses reads {let f: F = good; f()+run(good,1)}";
     root(path, source, "'reads'");
     assert_eq!(success(cli(path, "run", &["entry"])), "15\n");
     assert_eq!(

@@ -1,5 +1,5 @@
 type Positive = number where 0 < self && self <= 100
-type Length = number<studs>
+type Length = number
 record Fighter { hp: Positive, armor: u32 }
 record Team { lead: Fighter, title: string }
 fn hp(f: Fighter)->Positive { f.hp }

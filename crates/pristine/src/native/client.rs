@@ -14,8 +14,7 @@ fn shape(ty: Type, types: &[Applied], decls: &HashMap<usize, Declaration>) -> Op
         Type::Applied(_) => match Applied::of(ty, types)? {
             Applied::Option(item) => return Some(format!("{}?", shape(item, types, decls)?)),
             Applied::Callable(c)
-                if c.slot.is_none()
-                    && c.result == Type::Unit
+                if c.result == Type::Unit
                     && c.effects == contract(&[Effect::Reads, Effect::Writes]) =>
             {
                 return Some(format!(

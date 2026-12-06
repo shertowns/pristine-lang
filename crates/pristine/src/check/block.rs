@@ -25,7 +25,6 @@ impl Checker {
         locals: &Locals,
     ) -> Result<()> {
         let mut inner = locals.clone();
-        inner.instance_facts.enter_loop(&inner.places);
         inner
             .nonzero
             .retain(|name| !inner.places.contains_key(name));
@@ -276,14 +275,15 @@ impl Checker {
                     if !matches!(locals.owner_types.get(&n.text),Some(OwnerKind::Task(_))) {return Err(error("E0232", n.span,"spawn requires a task scope"));}
                     self.spawn(n, body, &mut locals, &channel_owners, moved, None)?;
                 }
-                Statement::LexicalDeinit(span, body) => {
-                    self.lexical_deinit(*span, body, &locals)?;
-                }
-                Statement::Defer(span, body) => {
-                    self.defer(*span, body, &locals, can_defer)?;
+                Statement::Defer(span, body, task_scoped) => {
+                    *task_scoped = can_defer;
+                    if can_defer {
+                        self.defer(*span, body, &locals, true)?;
+                    } else {
+                        self.lexical_deinit(*span, body, &locals)?;
+                    }
                 }
                 Statement::Drain(n, cancel) => {
-                    locals.instance_facts.world_changed();
                     if let Some(kind) = locals.owner_types.get(&n.text) { if !kind.close_only() || (!*cancel && !matches!(kind, OwnerKind::Task(_))) {return Err(error("E0232",n.span,"invalid cleanup operation for this owner"));} }
                     locals.require_open(n)?;
                     if !owned.iter().any(|o| o.text == n.text) {

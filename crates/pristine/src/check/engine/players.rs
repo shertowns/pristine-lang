@@ -45,18 +45,10 @@ impl Checker {
                     Applied::Option(Type::Engine(HandleClass::Model)),
                 )
             }
-            CurrentCharacter | RenameCharacter => {
+            CurrentCharacter => {
                 let model = Type::Engine(HandleClass::Model);
-                if op == CurrentCharacter {
-                    self.arguments(args, &[player, model], locals, span)?;
-                    Type::Bool
-                } else {
-                    self.arguments(args, &[player, model, Type::String], locals, span)?;
-                    locals
-                        .instance_facts
-                        .require(CurrentCharacter, args, span)?;
-                    Type::Unit
-                }
+                self.arguments(args, &[player, model], locals, span)?;
+                Type::Bool
             }
             Kick => {
                 self.arguments(args, &[player, Type::String], locals, span)?;
@@ -89,7 +81,6 @@ impl Checker {
                 let target = Callable {
                     params: vec![player],
                     result: Type::Unit,
-                    slot: None,
                     effects: callback
                         .contract()
                         .map_err(|why| error("E0231", span, why))?,
