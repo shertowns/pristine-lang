@@ -39,7 +39,9 @@ fn canonical_examples_in_llm_reference_compile_run_and_pass_strict_luau() {
                     "LLM reference example #{count} failed to compile ({}): {}\n{code}",
                     d.code, d.message
                 ),
-                InputError::Verification(_) => panic!("LLM reference example #{count} verification error"),
+                InputError::Verification(_) => {
+                    panic!("LLM reference example #{count} verification error")
+                }
             })
         } else {
             compile(code).unwrap_or_else(|err| {
@@ -58,7 +60,7 @@ fn canonical_examples_in_llm_reference_compile_run_and_pass_strict_luau() {
             });
         }
         let luau = module.emit(EmitTarget::Module, None).unwrap();
-        if code.contains("use ui::") || code.contains("use client::") {
+        if code.contains("UiCore") || code.contains("UiView") {
             luau_analyze::check(
                 &format!("llm_doc_example_{count}"),
                 &luau.replacen(
@@ -93,8 +95,6 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
             let trimmed = line.trim();
             let symbol = if let Some(after) = trimmed.strip_prefix("pub fn ") {
                 after.split(['(', '<']).next()
-            } else if let Some(after) = trimmed.strip_prefix("pub native client fn ") {
-                after.split(['(', '<']).next()
             } else if let Some(after) = trimmed.strip_prefix("pub type ") {
                 after.split([' ', '=']).next()
             } else {
@@ -109,17 +109,20 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         }
     }
 
-    // Core builtins, string/bytes ops, Engine ops, Enum families, and UI methods must stay listed.
+    // Core builtins, ergonomics, containers, Engine/Client ops, Enum families, and UI methods must stay listed.
     for token in [
         // Bracket primitives & pure math
         "div_floor", "mod[", "checked_mul", "pow[", "sqrt[", "ln[", "log10", "exp[",
         "asin[", "acos[", "tan[", "deg[", "lerp[", "floor[", "round[", "trunc[",
         "parse_number", "format_fixed", "number_text",
-        "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()",
+        "to_number(", "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()",
         "low_u32", "u32_to_int", "low_i32", "i32_to_int",
-        // Array & Map ops
+        // Ergonomics & generics
+        "let (a, _, b) =", "use dep::{", "fn map<A, B>", "type Pair<A, B>", "profile.scope(\"label\", ||",
+        // Array, Map & Set ops
         "arr.len()", "arr.get(", "arr.set(", "arr[i] = v", "arr.push(", "arr.concat(", "arr.slice(", "arr.sort()", "arr.sort_by(", "arr[i]",
-        "m.len()", "m.contains(", "m.remove(",
+        "m.len()", "m.get(", "m.contains(", "m.remove(",
+        "s.len()", "s.contains(", "s.insert(", "s.remove(", "for x in s",
         // String, bytes & JSON builtins
         "concat", "ascii_upper", "ascii_lower", "ascii_alnum", "byte_len", "truncate_bytes",
         "int_text", "bool_text", "str_contains", "starts_with", "ends_with", "str_trim",
@@ -131,38 +134,60 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "Material", "HighlightDepthMode", "TextXAlignment", "TextYAlignment",
         "HorizontalAlignment", "VerticalAlignment", "FillDirection", "ScaleType",
         "AutomaticSize", "PartType", "HumanoidStateType", "ApplyStrokeMode", "BorderStrokePosition",
-        // Engine spatial + world + players + services
-        "Engine.rgb", "Engine.vector2", "Engine.udim", "Engine.udim2", "Engine.font",
+        // Engine spatial + layout + world + client + players + services
+        "Engine.rgb", "Engine.vector2", "Engine.center", "Engine.udim", "Engine.radius",
+        "Engine.udim2", "Engine.px", "Engine.fill", "Engine.font",
         "Engine.numberKeypoint", "Engine.numberSequence", "Engine.vector", "Engine.pose",
         "Engine.add", "Engine.scale", "Engine.dot", "Engine.cross", "Engine.magnitude",
         "Engine.distance", "Engine.unit", "Engine.lerpVector", "Engine.lookAt", "Engine.lerpPose",
         "Engine.rightVector", "Engine.upVector", "Engine.lookVector",
         "Engine.pivot", "Engine.pivotTo", "Engine.blockcast", "Engine.raycast", "Engine.raycastAll",
-        "Engine.partsInBox", "Engine.partsInRadius", "Engine.findChild", "Engine.asBasePart", "Engine.create", "Engine.destroy",
+        "Engine.partsInBox", "Engine.partsInRadius", "Engine.findChild", "Engine.findChildPath",
+        "Engine.asBasePart", "Engine.create", "Engine.destroy",
         "Engine.getAttrString", "Engine.setAttrString", "Engine.clearAttr",
         "Engine.hasTag", "Engine.addTag", "Engine.removeTag", "Engine.getTagged",
         "Engine.tweenNumber", "Engine.onTouched", "Engine.onPromptTriggered",
+        "Engine.workspace", "Engine.localGui", "Engine.localCharacter", "Engine.localHumanoid",
+        "Engine.currentCamera", "Engine.cameraSubject", "Engine.partSubject", "Engine.humanoidSubject",
+        "Engine.setCameraSubject", "Engine.followCameraSubject",
+        "Engine.onActivated", "Engine.onMouseEnter", "Engine.onMouseLeave",
+        "Engine.onMouseButton1Down", "Engine.onMouseButton1Up",
+        "Engine.onTextChanged", "Engine.onFocusLost", "Engine.onCameraChanged",
+        "Engine.onChildrenChanged", "Engine.onInputBegan", "Engine.onInputEnded",
+        "Engine.asCamera", "asGuiObject", "asGuiButton", "asFrame", "asScreenGui",
+        "asTextLabel", "asTextButton", "asImageLabel", "asImageButton", "asTextBox",
+        "asCanvasGroup", "asScrollingFrame",
         "Engine.httpGet", "Engine.httpPost", "Engine.messagingPublish", "Engine.messagingSubscribe",
         "Engine.datastoreGet", "Engine.datastoreSet", "Engine.datastoreRemove",
         "Engine.userOwnsGamePass", "Engine.promptProductPurchase", "Engine.promptGamePassPurchase",
         "Engine.heartbeat", "Engine.renderStep", "Engine.cameraOverride", "Engine.gameplaySeed",
+        "Engine.logCustomEvent", "Engine.getPlayers", "Engine.userId", "Engine.character",
+        "Engine.currentCharacter", "Engine.kick", "Engine.playerAdded", "Engine.playerRemoving",
+        "Engine.waitForChild", "Engine.clone", "Engine.under",
+        // UI surface & view methods
+        "UiCore", "surface_named", "mount_state", "display_order", "reset_on_spawn", "is_mounted",
+        "keyed_rows", "on_click", "on_hover", "on_press", "on_input", "on_text_change", "on_submit",
+        "stroke_name", ".rim(", "text_input", "image_button", "image_url", "canvas",
+        "align_h", "align_v", "scale_type", "group_transparency", "clear_on_focus",
         // CLI
         "pristine init", "bindings props", "--filter", "--sourcemap",
-        "Engine.logCustomEvent", "Engine.getPlayers", "Engine.userId", "Engine.character",
-        "Engine.currentCharacter", "Engine.renameCharacter", "Engine.kick",
-        "Engine.playerAdded", "Engine.playerRemoving", "Engine.waitForChild", "Engine.clone",
-        "Engine.isAudioPlayer", "Engine.under", "Engine.renameUnder",
-        // UI surface & view methods
-        "surface_named", "mount_state", "display_order", "reset_on_spawn", "is_mounted",
-        "keyed_rows", "on_click", "on_hover", "on_press", "on_input", "on_text_change", "on_submit",
-        "stroke_name", "text_input", "image_button", "image_url", "canvas",
-        "align_h", "align_v", "scale_type", "group_transparency", "clear_on_focus",
-        // CLI sourcemap
-        "--sourcemap",
     ] {
         assert!(
             DOC.contains(token),
             "compiler surface item '{token}' is missing from docs/llm-reference.md"
+        );
+    }
+
+    // Deleted legacy features must stay out of docs/llm-reference.md.
+    for removed in [
+        "host-abi", "store-lock", "guarantee-diff", "Deque<", "opaque resource",
+        "opaque record", "native fn", "native client fn", "$bindHost",
+        "Engine.isAudioPlayer", "Engine.renameUnder", "Engine.renameCharacter",
+        "number<studs>", "std/ui", "std/client", "std/analytics",
+    ] {
+        assert!(
+            !DOC.contains(removed),
+            "removed legacy item '{removed}' still appears in docs/llm-reference.md"
         );
     }
 }

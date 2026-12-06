@@ -8,7 +8,7 @@ cargo run -p pristine -- run examples/keyed-ui scoped --backend lune
 cargo test -p pristine --test ui
 ```
 
-The client imports `builder` from the versioned `std/ui` package. Its factory returns `UiCore`, a built-in expression of type `UiBuilder` available in any client package, including one with no dependencies or capabilities. Dependency aliases only change the import spelling. Creating a surface, mounting it and updating it require `writes`. The compiled runtime owns the raw Roblox GUI handles.
+The client uses `UiCore`, a built-in expression of type `UiBuilder` available in any client package with no extra dependencies. Creating a surface, mounting it, and updating it require `writes`. The compiled runtime owns the raw Roblox GUI handles.
 
 `column`, `row`, `text`, `child` and `padding` build immutable views. Padding takes integer pixels clamped to 0–1024. `keyed_rows` takes an array and two checked callbacks. Keys are strings or integers and must be unique among siblings. A no-yield view callback can attach an `on_input` handler. Its signature is `fn() uses writes in no_yield`. Roblox input objects stay in the adapter.
 

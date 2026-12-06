@@ -1,6 +1,6 @@
 # Pristine
 
-Pristine is an experimental, statically typed language that compiles to Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local interpreter, verify supported contracts with Z3, and link server and client packages into a Roblox place.
+Pristine is an experimental, statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
 
 ## Try it
 
@@ -34,14 +34,14 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
-Build the current checkout for features added after the `0.1.0` binary, including the client adapter, native client UI, dump-driven Roblox properties, multi-file `mod` crates, native geometry and UI/enum defaults, public constants, writable module configs and factories, host decoders, public Luau ABI checks, binary byte search/ordering, binary64 formatting, and fixed-width bitwise operators. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
+Build the current checkout for features added after the `0.1.0` binary, including unified built-in client/UI/analytics `Engine.*` and `UiCore` APIs, dump-driven Roblox properties, multi-file `mod` crates and grouped `use` imports, multi-parameter generics, tuple destructuring, container symmetries (`Map.get`, `Set.len`, deterministic `for x in set`), native geometry and UI/enum defaults, public constants, binary byte search/ordering, binary64 formatting, and fixed-width bitwise operators. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
 
 ## Language and tools
 
-- [Complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — single context-window-sized specification covering all syntax, types, effects, builtins, `std/` libraries, Roblox Engine/UI/client APIs, remotes, durable stores, Rojo linking, contracts, CLI commands, and diagnostic codes.
-- [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `std/ui`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.
+- [Complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — single context-window-sized specification covering all syntax, types, effects, builtins, `std/` libraries, unified Roblox Engine/Client/UI APIs, remotes, Rojo linking, contracts, CLI commands, and diagnostic codes.
+- [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `UiCore`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.
+- [Keyed client scoreboard](examples/keyed-ui/README.md) — keyed reactive reconciliation on `UiCore` with retryable mount handling.
 - [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
-- [ProfileStore interop example](examples/profile-store-interop/README.md) — bind an existing initialized Luau library while keeping its key, profile object, and save layout.
 - [Formal model](formal/README.md) — Lean 4 kernel theorems and assumptions.
 
 Install Lune 0.11.2 for `--backend lune`, Rojo 7 for place builds, or Z3 for contract verification. From a source checkout, [the Lune setup script](tools/setup-lune.sh) installs the pinned runner. The Roblox integration suite runs generated places under Lune with simulated services. Live Studio and production DataStore behavior need separate validation.
