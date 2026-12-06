@@ -29,19 +29,11 @@ pub(crate) struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    /// Lower the root export bodies for a contract report without building a place.
-    pub(crate) fn for_root_report(pkg: &'a packages::Package, declarations: Vec<Range<usize>>) -> Self {
-        Self {
-            source: pkg.directory.join("src/lib.pr"), root: true, realm: pkg.realm,
-            dev_blocked_wait_ms: None, name: &pkg.name, requires: Vec::new(), declarations,
-        }
-    }
-
     pub fn has_declaration(&self, id: Type) -> bool {
         matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
     }
 
-    pub fn write_prelude(&self, code: &mut String, analytics: bool, bound_startup: bool) {
+    pub fn write_prelude(&self, code: &mut String, analytics: bool) {
         if self.root {
             code.push_str(include_str!("nominal_state.luau"));
             code.push_str(include_str!("maps_state.luau"));
@@ -62,14 +54,7 @@ impl<'a> Part<'a> {
                 writeln!(code, "local instrument = blockedWaitDiagnostic({ms} / 1000, task.delay, task.cancel, warn)").unwrap();
                 instrument = "instrument";
             }
-            let register_abort = if bound_startup {
-                code.push_str("local abortStartup: () -> () = function() end\n");
-                "function(abort) abortStartup = abort end"
-            } else {
-                "nil"
-            };
-            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, {register_abort})").unwrap();
-            if bound_startup { code.push_str("return realm_runtime.startBound(function(): any\n"); }
+            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, nil)").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers}\n");
             if self.realm == Realm::Server {
                 if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }
@@ -537,14 +522,7 @@ fn link_realm(
     }
     let (slots, bootstrap) = slots(document, namespace).map_err(err)?;
     bootstrap.bootstrap(root.realm).map_err(err)?;
-    let mut endpoints: BTreeSet<&str> = module.remote_uses.iter().map(String::as_str).collect();
-    endpoints.extend(module.serves.iter().map(|b| b.endpoint.text.as_str()));
-    endpoints.extend(
-        module
-            .functions
-            .iter()
-            .filter_map(|f| f.native_net.as_ref().map(|(name, _)| name.text.as_str())),
-    );
+    let endpoints: BTreeSet<&str> = module.remote_uses.iter().map(String::as_str).collect();
     if !endpoints.is_empty() && module.transport_realm.is_none() {
         return Err(err(format!(
             "place root {} needs the remotes capability for linked transport",

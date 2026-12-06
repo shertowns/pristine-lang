@@ -34,7 +34,6 @@ pub struct Package {
     pub version: String,
     pub verify: bool,
     pub release: bool,
-    pub store: Option<StoreConfig>,
     pub capabilities: Effects,
     pub dependencies: BTreeMap<String, PathBuf>,
 }
@@ -56,18 +55,8 @@ impl Package {
 struct Manifest {
     #[serde(rename = "crate")]
     metadata: Metadata,
-    store: Option<StoreConfig>,
     #[serde(default)]
     dependencies: BTreeMap<String, Dependency>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoreConfig {
-    pub schema: PathBuf,
-    pub lock: Option<PathBuf>,
-    #[serde(default)]
-    pub fixtures: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -247,7 +236,6 @@ impl Resolver<'_> {
         }
         let Manifest {
             metadata,
-            store,
             dependencies,
         } = read(&manifest)?;
         let capabilities = effects::parse_capabilities(metadata.capabilities)
@@ -298,7 +286,6 @@ impl Resolver<'_> {
                 dependencies: aliases,
                 verify: metadata.verify,
                 release: metadata.release,
-                store,
                 capabilities,
             },
         );

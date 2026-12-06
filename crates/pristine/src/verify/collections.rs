@@ -463,7 +463,7 @@ impl Machine<'_> {
         Ok(v)
     }
     fn body(&mut self, f: &Function, env: &mut Frame, entry: &str) -> Check<String> {
-        if f.generic || f.native || !f.effects.invocation.is_empty() {
+        if f.generic || f.native_client || !f.effects.invocation.is_empty() {
             return Err(unknown("unsupported effectful or generic collection body"));
         }
         let mut path = entry.to_owned();

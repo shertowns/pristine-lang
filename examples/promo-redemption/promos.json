@@ -1,8 +1,0 @@
-{
-  "schema":"promo.v1", "version":1, "initial":"initial", "transition":"transition", "migrations":{},
-  "ids": {
-    "Row.used":1, "Row.coins":2, "Row.blocked":3, "Row.head":4, "Row.entries":5,
-    "Entry.status":1, "Entry.previous":2, "Status.Absent":1, "Status.Held":2,
-    "Status.Granted":3, "Status.Refused":4, "Status.Full":5
-  }
-}

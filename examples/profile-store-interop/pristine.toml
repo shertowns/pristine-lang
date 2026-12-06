@@ -1,5 +1,0 @@
-[crate]
-name = "profiles"
-version = "0.1.0"
-realm = "server"
-capabilities = ["reads", "writes", "yields", "datastore", "awaits"]

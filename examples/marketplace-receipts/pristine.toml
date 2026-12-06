@@ -1,8 +1,0 @@
-[crate]
-name = "marketplace-receipts"
-version = "1.0.0"
-realm = "server"
-capabilities = ["yields", "datastore", "marketplace"]
-
-[store]
-schema = "wallet.json"

@@ -1,8 +1,0 @@
-[crate]
-name = "promo-redemption"
-version = "1.0.0"
-realm = "server"
-capabilities = ["yields", "datastore"]
-
-[store]
-schema = "promos.json"

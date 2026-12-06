@@ -45,18 +45,18 @@ fn layout_constructors_preserve_offsets_and_reject_invalid_components() {
 }
 
 #[test]
-fn native_layout_factories_match_lune() {
+fn native_layout_values_match_lune() {
     let source = format!(
         "{SOURCE}
-        record Layout {{ anchor: Vector2, radius: UDim, size: UDim2 }}
-        fn defaults() -> Layout {{
-            Layout {{ anchor: anchor(0.17, 0.11), radius: radius(0.5, 16777217),
-                      size: size(1, -2147483648, 0, 2147483647) }}
+        test \"layout equality\" {{
+            assert anchor(0.17, 0.11) == Engine.vector2(0.17, 0.11)
+            assert radius(0.5, 16777217) == Engine.udim(0.5, 16777217)
+            assert size(1.0, -2147483648, 0.0, 2147483647) == Engine.udim2(1.0, -2147483648, 0.0, 2147483647)
         }}
-        pub factory newLayout = defaults;
     "
     );
     let module = compile(&source).unwrap();
+    module.run_tests().unwrap();
     let code = module.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("layout_values", &code);
     let dir = tempfile::tempdir().unwrap();
@@ -69,11 +69,6 @@ fn native_layout_factories_match_lune() {
             environment = {Vector2 = rbx.Vector2, UDim = rbx.UDim, UDim2 = rbx.UDim2},
             injectGlobals = true,
         })()
-        local layout = api.newLayout()
-        assert(typeof(layout.anchor) == "Vector2" and layout.anchor == rbx.Vector2.new(.17, .11))
-        assert(typeof(layout.radius) == "UDim" and layout.radius.Scale == .5 and layout.radius.Offset == 16777217)
-        assert(typeof(layout.size) == "UDim2" and layout.size.X.Scale == 1 and layout.size.Y.Scale == 0)
-        assert(layout.size.X.Offset == -2147483648 and layout.size.Y.Offset == 2147483647)
         assert(not pcall(api.radius, 0, .5))
         assert(not pcall(api.size, 1, -2147483649, 0, 0))
         assert(not pcall(api.size, 1, 0, 0, 2147483648))

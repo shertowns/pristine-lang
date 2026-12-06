@@ -6,12 +6,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-mod guarantee_cli;
-
 const HELP: &str = "pristine --version
 pristine init DIR [--realm shared|server|client|dual]
 pristine resolve PROJECT [--offline]
-pristine store-lock PROJECT
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 pristine bindings props [CLASS] [--json]
@@ -20,11 +17,8 @@ pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N]
 pristine verify FILE_OR_PROJECT [--json]
-pristine guarantees FILE_OR_PROJECT [--json]
-pristine host-abi FILE_OR_PROJECT [--json] [--check SNAPSHOT]
-pristine guarantee-diff OLD NEW [--json]
 pristine check-report FILE_OR_PROJECT [--json]
-pristine emit FILE_OR_PROJECT [--store SCHEMA.json] [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--optimize 0|1|2]
+pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
 
@@ -120,7 +114,6 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
     if !report.normal_return_assumptions.is_empty() {
         row["normal_return_assumptions"] = serde_json::json!(report.normal_return_assumptions);
     }
-    if let Some(endpoint) = report.endpoint { row["endpoint"] = serde_json::json!(endpoint); }
     row["function"] = report.function.into();
     row["status"] = report.status.into();
     if report.status == "refuted" {
@@ -238,9 +231,6 @@ fn execute() -> std::result::Result<(), String> {
         println!("{HELP}");
         return Ok(());
     }
-    if matches!(command.as_str(), "guarantees" | "guarantee-diff") {
-        return guarantee_cli::run(command == "guarantee-diff", args);
-    }
     if command == "bindings" {
         return pristine::bindings::cli(args.collect());
     }
@@ -275,20 +265,18 @@ fn execute() -> std::result::Result<(), String> {
     }
     if !matches!(
         command.as_str(),
-        "store-lock" | "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build" | "emit-tree" | "host-abi"
+        "run" | "check" | "check-report" | "verify" | "emit" | "test" | "build" | "emit-tree"
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
     let path = PathBuf::from(args.next().ok_or(HELP)?);
     let mut json = false;
-    let mut abi_snapshot = None;
     let mut seed = None;
     let mut filter = None;
     let mut backend = None;
     let mut optimize = None;
     let mut copy_report = false;
     let mut sourcemap_out = None;
-    let mut store_schema = None;
     let mut output = None;
     let mut rojo = None;
     let mut client_root = None;
@@ -296,10 +284,7 @@ fn execute() -> std::result::Result<(), String> {
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "host-abi" | "test") && !json => json = true,
-            "--check" if command == "host-abi" && abi_snapshot.is_none() => {
-                abi_snapshot = Some(PathBuf::from(args.next().ok_or("--check requires a saved ABI snapshot")?));
-            }
+            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "test") && !json => json = true,
             "--seed" if command == "test" && seed.is_none() => {
                 seed = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seed requires an unsigned 64-bit integer")?);
             }
@@ -326,9 +311,6 @@ fn execute() -> std::result::Result<(), String> {
                     Some(args.next().and_then(|n| n.parse().ok()).ok_or(
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
                     )?);
-            }
-            "--store" if command == "emit" && store_schema.is_none() => {
-                store_schema = Some(args.next().ok_or("--store requires a schema file")?);
             }
             "--copy-report" if command == "emit" => copy_report = true,
             "--sourcemap" if command == "emit" && sourcemap_out.is_none() => {
@@ -385,21 +367,8 @@ fn execute() -> std::result::Result<(), String> {
         )
         .map_err(input_error);
     }
-    if command == "host-abi" {
-        let manifest = pristine::host_abi::generate(&path).map_err(input_error)?;
-        if let Some(snapshot) = abi_snapshot {
-            return pristine::host_abi::check_snapshot(&manifest, &snapshot);
-        }
-        println!("{}", serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?);
-        return Ok(());
-    }
-    let mut m = compile_input(&path).map_err(input_error)?;
-    if let Some(schema) = store_schema {
-        let source = fs::read_to_string(&schema).map_err(|e| format!("{schema}: {e}"))?;
-        m.bind_store(&source)?;
-    }
+    let m = compile_input(&path).map_err(input_error)?;
     match command.as_str() {
-        "store-lock" => println!("{}", m.store_lock()?),
         "verify" => {
             let reports = m.verify_contracts();
             if reports.is_empty() {

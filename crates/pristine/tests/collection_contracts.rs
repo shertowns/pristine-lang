@@ -171,17 +171,6 @@ fn checked_call_retains_collection_contracts_across_mutation() {
             .count(),
         2
     );
-    let guarantees = cli("guarantees", &caller, &["--json"]);
-    let summary: Value = serde_json::from_slice(&guarantees.stdout).unwrap();
-    let export = &summary["functions"]["record_receipt"];
-    assert_eq!(export["ensures"][0]["evidence"], "verified proof");
-    let checks = export["normal_return_assumptions"][0]["checks"]
-        .as_array()
-        .unwrap();
-    assert_eq!(checks.len(), 2);
-    assert!(checks
-        .iter()
-        .all(|c| c["evidence"] == "release postcheck on direct verified call"));
     let emitted = cli("emit", &caller, &["--copy-report"]);
     let copies = String::from_utf8_lossy(&emitted.stderr);
     for field in ["coins", "receipts"] {

@@ -14,7 +14,6 @@ pub(super) enum Op {
 
 pub(super) struct Remote {
     pub source: Option<Arc<SourceFile>>,
-    pub declaration: Span,
     pub name: Name,
     pub request: Type,
     pub bytes: u32,
@@ -211,9 +210,6 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         _ => {}
     }
     out.push_str("local wire_types: {any} = {}\nlocal remote_endpoints = {}\n");
-    if linked && !m.serves.is_empty() {
-        out.push_str("local served_receivers: {[string]: any} = {}\n");
-    }
     let mut types = Vec::new();
     for r in &m.remotes {
         let index = schema(r.request, m, out, &mut types);
@@ -247,9 +243,6 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                     r.bytes, r.rate, r.seconds
                 )
                 .unwrap();
-                if linked && !m.serves.is_empty() {
-                    writeln!(out, "served_receivers[{name:?}] = receive").unwrap();
-                }
                 format!(", receiver = function(event: any, clock: () -> number, accept: (number, {ty}) -> ()) return receive(event, clock, function(id, req, _) accept(id, req) end) end")
             }
             _ => String::new(),

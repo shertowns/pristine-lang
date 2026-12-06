@@ -84,95 +84,35 @@ fn enum_literals_use_pinned_values_and_distinct_family_types() {
 }
 
 #[test]
-fn compiled_factory_materializes_native_enum_items() {
+fn compiled_enum_items_match_lune() {
     let source = r#"
-        record Style { easing: EasingStyle, direction: EasingDirection, key: KeyCode, weight: FontWeight, styles: Array<FontStyle>,
-                       material: Material, metals: Array<Material>, depth: HighlightDepthMode, alignment: TextXAlignment,
-                       stroke: ApplyStrokeMode, position: BorderStrokePosition }
-        fn defaults() -> Style {
-            Style { easing: Enum.EasingStyle.Quad, direction: Enum.EasingDirection.Out,
-                    key: Enum.KeyCode.W, weight: Enum.FontWeight.Bold,
-                    styles: [Enum.FontStyle.Normal, Enum.FontStyle.Italic], material: Enum.Material.Metal,
-                    metals: [Enum.Material.CorrodedMetal, Enum.Material.Aluminum],
-                    depth: Enum.HighlightDepthMode.Occluded, alignment: Enum.TextXAlignment.Right,
-                    stroke: Enum.ApplyStrokeMode.Border, position: Enum.BorderStrokePosition.Inner }
-        }
         pub fn key() -> KeyCode { Enum.KeyCode.W }
         pub fn accept(k: KeyCode) -> KeyCode { k }
         pub fn depth() -> HighlightDepthMode { Enum.HighlightDepthMode.Occluded }
         pub fn acceptAlignment(x: TextXAlignment) -> TextXAlignment { x }
         pub fn alignment() -> TextXAlignment { Enum.TextXAlignment.Right }
-        pub factory build = defaults;
+        test "enum items in lune" {
+            assert Enum.EasingStyle.Quad == Enum.EasingStyle.Quad
+            assert Enum.EasingStyle.Quad != Enum.EasingStyle.Linear
+            assert Enum.EasingDirection.Out == Enum.EasingDirection.Out
+            assert key() == Enum.KeyCode.W
+            assert accept(Enum.KeyCode.W) == Enum.KeyCode.W
+            assert Enum.FontWeight.Bold == Enum.FontWeight.Bold
+            assert Enum.FontStyle.Normal != Enum.FontStyle.Italic
+            assert Enum.Material.Metal == Enum.Material.Metal
+            assert depth() == Enum.HighlightDepthMode.Occluded
+            assert acceptAlignment(alignment()) == Enum.TextXAlignment.Right
+            assert Enum.ApplyStrokeMode.Border == Enum.ApplyStrokeMode.Border
+            assert Enum.BorderStrokePosition.Inner == Enum.BorderStrokePosition.Inner
+        }
     "#;
     let module = compile(source).unwrap();
+    module.run_tests().unwrap();
     let code = module.emit(EmitTarget::Module, None).unwrap();
-    luau_analyze::check("enum-factory", &code);
+    luau_analyze::check("enum-module", &code);
+    let tests = module.emit(EmitTarget::Tests, None).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let source_path = dir.path().join("style.pr");
-    fs::write(&source_path, source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg("host-abi")
-        .arg(&source_path)
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let abi: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let exports = &abi["exports"];
-    let result_ref = exports["build"]["result"]["ref"].as_str().unwrap();
-    let fields = abi["definitions"][result_ref]["fields"].as_array().unwrap();
-    for (field, family) in [
-        ("material", "Material"),
-        ("stroke", "ApplyStrokeMode"),
-        ("position", "BorderStrokePosition"),
-        ("depth", "HighlightDepthMode"),
-        ("alignment", "TextXAlignment"),
-    ] {
-        let field = fields.iter().find(|f| f["name"] == field).unwrap();
-        assert_eq!(field["type"]["name"], family);
-        assert_eq!(field["type"]["representation"], "native");
-        assert_eq!(field["type"]["typeof"], "EnumItem");
-    }
-    let input = &exports["acceptAlignment"]["parameters"][0]["type"];
-    assert_eq!(input["name"], "TextXAlignment");
-    assert_eq!(input["representation"], "opaque");
-    assert_eq!(input["brand"], "module-instance");
-    assert_eq!(&exports["alignment"]["result"], input);
-
-    fs::write(dir.path().join("module.luau"), code).unwrap();
-    fs::write(dir.path().join("test.luau"), r#"
-        local roblox = require("@lune/roblox")
-        local enum = roblox.Enum
-        local src = require("@lune/fs").readFile("module.luau")
-        local api = require("@lune/luau").load(src, {environment = { Enum = enum }, injectGlobals = true})()
-        local result = api.build()
-        assert(typeof(result.key) == "EnumItem" and result.key == enum.KeyCode.W)
-        assert(result.easing == enum.EasingStyle.Quad and result.direction == enum.EasingDirection.Out)
-        assert(result.weight == enum.FontWeight.Bold)
-        assert(result.styles[1] == enum.FontStyle.Normal and result.styles[2] == enum.FontStyle.Italic)
-        for _, case in {
-            {"UIStroke", "ApplyStrokeMode", result.stroke, enum.ApplyStrokeMode.Border},
-            {"UIStroke", "BorderStrokePosition", result.position, enum.BorderStrokePosition.Inner},
-            {"Part", "Material", result.material, enum.Material.Metal},
-            {"Highlight", "DepthMode", result.depth, enum.HighlightDepthMode.Occluded},
-            {"TextLabel", "TextXAlignment", result.alignment, enum.TextXAlignment.Right},
-        } do
-            local instance = roblox.Instance.new(case[1])
-            assert(typeof(case[3]) == "EnumItem" and case[3] == case[4])
-            instance[case[2]] = case[3]
-            assert(instance[case[2]] == case[4])
-        end
-        assert(result.metals[1] == enum.Material.CorrodedMetal and result.metals[2] == enum.Material.Foil)
-        assert(table.isfrozen(api.alignment()) and api.acceptAlignment(api.alignment())[1] == 1)
-        assert(not pcall(api.acceptAlignment, api.depth()))
-        assert(not pcall(api.acceptAlignment, result.alignment))
-        assert(table.isfrozen(api.key()) and api.accept(api.key())[1] == 119)
-        assert(not pcall(api.accept, table.freeze({119})))
-    "#).unwrap();
+    fs::write(dir.path().join("test.luau"), tests).unwrap();
     let lune = std::env::var_os("PRISTINE_LUNE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {

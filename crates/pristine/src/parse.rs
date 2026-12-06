@@ -105,21 +105,6 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     Ok(out)
 }
 
-/// Normalize checked source for location-independent diagnostic snapshots.
-pub(crate) fn contract_tokens<'a>(src: &'a str, base: usize, right_shifts: &[usize]) -> Result<Vec<&'a str>> {
-    let mut tokens = lex(src)?.into_iter();
-    let mut words = Vec::new();
-    while let Some(t) = tokens.next() {
-        if t.s == ">" && right_shifts.binary_search(&(base + t.span.start)).is_ok() {
-            tokens.next();
-            words.push(">>");
-        } else if !t.s.is_empty() {
-            words.push(t.s);
-        }
-    }
-    Ok(words)
-}
-
 /// Collect top-level `mod <name>;` declarations from a source file without
 /// touching `mod[a, b]` modulo expressions inside blocks.
 pub(crate) fn top_level_mods(src: &str) -> Result<Vec<(String, Span, Span)>> {
@@ -164,7 +149,6 @@ pub(crate) fn top_level_mods(src: &str) -> Result<Vec<(String, Span, Span)>> {
 const PREFIX_PRECEDENCE: u8 = 11;
 
 struct Parser<'a> {
-    declaration_types: Vec<(Type, Span)>,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
     has_ui: bool,
@@ -178,14 +162,12 @@ struct Parser<'a> {
     branches: bool,
     activation: usize,
     scope_names: Vec<String>,
-    opaque_resources: std::collections::HashSet<String>,
     resources: std::collections::HashMap<String, (OwnerKind, Name)>,
     map_keys: Vec<(Type, Span)>,
     shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     dense: bool,
-    right_shifts: Vec<usize>,
     tokens: Vec<Token<'a>>,
     at: usize,
     applied: Vec<Applied>,
@@ -452,7 +434,6 @@ pub(super) fn module_at(
     module_id: usize,
     applied: Vec<Applied>,
     available: &std::collections::HashMap<(String, String), generic::Alias>,
-    source_path: Option<&std::path::Path>,
     source_file: Option<&project::SourceFile>,
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
@@ -472,7 +453,6 @@ pub(super) fn module_at(
     let mut declarations = Vec::new();
     let mut p = Parser {
         module_id,
-        declaration_types: vec![],
         signals: Default::default(),
         has_ui: false,
         has_analytics: false,
@@ -486,7 +466,6 @@ pub(super) fn module_at(
         activation: 0,
         scope_names: Vec::new(),
         resources: Default::default(),
-        opaque_resources: Default::default(),
         map_keys: vec![],
         shared_types: vec![],
         aliases: Default::default(),
@@ -494,14 +473,10 @@ pub(super) fn module_at(
         dense: false,
         applied,
         types,
-        right_shifts: Vec::new(),
         tokens,
         at: 0,
     };
-    let mut decoders = Vec::new();
-    let mut materialized_exports = Vec::new();
     let mut constants = Vec::new();
-    let mut serves = Vec::new();
     let mut remotes = Vec::new();
     let mut imports = Vec::new();
     let mut alias_origins: std::collections::HashMap<String, (String, String, usize)> =
@@ -517,8 +492,6 @@ pub(super) fn module_at(
                 p.peek().span,
                 "module declarations require compiling from a file or package directory",
             ));
-        } else if p.take("serve") {
-            serves.push(p.serve_binding()?);
         } else if p.take("use") {
             let alias = if p.peek().s.starts_with('"') {
                 let alias = strings::literal(p.peek().s, 0)?.0;
@@ -596,42 +569,10 @@ pub(super) fn module_at(
         } else {
             let public = p.take("pub");
             let keyword = p.peek().s;
-            if matches!(keyword, "factory" | "config" | "asset" | "scene") {
+            if matches!(keyword, "config" | "asset" | "scene") {
                 p.at += 1;
                 let name = p.name()?;
-                let mode = match keyword {
-                    "factory" => Materialization::Factory,
-                    "config" if p.peek().s == "=" => Materialization::Config,
-                    _ => {
-                        functions.push(p.content_declaration(public, keyword, name)?);
-                        continue;
-                    }
-                };
-                if !public { return Err(error("E0240", name.span, format!("a host {keyword} requires pub"))); }
-                p.expect("=")?;
-                let producer = p.name()?;
-                p.expect(";")?;
-                materialized_exports.push(MaterializedExport { name, producer, mode });
-                continue;
-            }
-            if p.take("decoder") {
-                let name = p.name()?;
-                if !public { return Err(error("E0240", name.span, "a host decoder requires pub")); }
-                p.expect(":")?;
-                let ty = p.ty()?;
-                let max_entries = if p.take("max_entries") {
-                    if let Ok(count) = p.peek().s.parse::<u32>() {
-                        p.at += 1;
-                        Some(DecoderLimit::Count(count))
-                    } else {
-                        let name = p.name().map_err(|_| {
-                            p.expected("an unsigned 32-bit decimal entry limit or integer constant name")
-                        })?;
-                        Some(DecoderLimit::Constant(name))
-                    }
-                } else { None };
-                p.expect(";")?;
-                decoders.push(HostDecoder { name, ty, max_entries });
+                functions.push(p.content_declaration(public, keyword, name)?);
                 continue;
             }
             if p.take("const") {
@@ -652,17 +593,12 @@ pub(super) fn module_at(
                 continue;
             }
             if p.take("opaque") {
-                if p.peek().s == "record" {
-                    let mut decl=p.declaration()?;
-                    if !matches!(&decl.shape,Shape::Record(fields) if fields.is_empty()) {return Err(error("E0240",decl.name.span,"opaque record cannot expose fields"));}
-                    if public { p.declaration_types.push((decl.id, decl.name.span)); }
-                    decl.opaque=true;
-                    declarations.push(decl);
-                    continue;
+                let mut decl = p.declaration()?;
+                if !matches!(&decl.shape, Shape::Record(fields) if fields.is_empty()) {
+                    return Err(error("E0240", decl.name.span, "opaque record cannot expose fields"));
                 }
-                p.expect("resource")?;
-                p.opaque_resources.insert(p.peek().s.to_owned());
-                functions.push(p.resource_declaration()?);
+                decl.opaque = true;
+                declarations.push(decl);
                 continue;
             }
             if p.take("resource") {
@@ -670,7 +606,6 @@ pub(super) fn module_at(
                     p.has_scopes = true;
                     p.has_scheduler = true;
                     let mut declaration = p.declaration()?;
-                    if public { p.declaration_types.push((declaration.id, declaration.name.span)); }
                     declaration.resource = true;
                     declarations.push(declaration);
                 } else { functions.push(p.resource_declaration()?); }
@@ -690,21 +625,15 @@ pub(super) fn module_at(
             }
             if matches!(p.peek().s, "record" | "enum") {
                 let d = p.declaration()?;
-                if public { p.declaration_types.push((d.id, d.name.span)); }
                 declarations.push(d);
                 continue;
             }
-            let native = p.take("native");
-            let native_client = native && p.take("client");
-            let native_wait = native && !native_client && p.take("wait");
-            let native_net = if native && !native_client && p.take("net") {
-                p.expect("(")?;
-                let endpoint = p.name()?;
-                let request = *p.types.get(&format!("{}.Request", endpoint.text))
-                    .ok_or_else(|| error("E0252", endpoint.span, "import the native remote schema"))?;
-                p.expect(")")?;
-                Some((endpoint, request))
-            } else { None };
+            let native_client = if p.take("native") {
+                p.expect("client")?;
+                true
+            } else {
+                false
+            };
             p.expect("fn")?;
             let name = p.name()?;
             let (param, bound) = p.function_parameter()?;
@@ -727,7 +656,6 @@ pub(super) fn module_at(
             p.expect(")")?;
             let result = if p.take("->") { p.ty()? } else { Type::Unit };
             let (effects, explicit_authority) = p.effect_contract(false)?;
-            let signature_end = p.tokens[p.at - 1].span.end;
             let mut requires = Vec::new();
             while p.take("requires") {
                 requires.push(p.expr(0)?);
@@ -737,7 +665,7 @@ pub(super) fn module_at(
                 ensures.push(p.expr(0)?);
             }
             for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
-            let body = if native {
+            let body = if native_client {
                 p.expect(";")?;
                 Block { statements: vec![], value: None, span: name.span }
             } else { p.activation_block()? };
@@ -748,10 +676,6 @@ pub(super) fn module_at(
             functions.push(Function {
                 references: Vec::new(),
                 config: None,
-                signature_end,
-                native,
-                native_wait,
-                native_net,
                 native_client,
                 deinit: false, acquires: false,
                 explicit_authority,
@@ -776,35 +700,18 @@ pub(super) fn module_at(
             });
         }
     }
-    // Reports reprint checked source. Preserve actual shifts while keeping
-    // nested generic delimiters in their existing canonical spelling.
-    let mut right_shifts = std::collections::BTreeMap::new();
-    if let Some(path) = source_path.filter(|_| !p.right_shifts.is_empty()) {
-        right_shifts.insert(path.to_owned(), p.right_shifts);
-    }
     Ok((
         Module {
-            right_shifts,
             constants,
             has_asset_types: p.has_asset_types,
             assets: Default::default(),
-            serve_type_sources: Default::default(),
             generated_sources: Default::default(),
             source_routes: Default::default(),
-            declaration_types: p.declaration_types,
-            decoders,
-            materialized_exports,
-            serves,
-            store_binding: None,
-            store_authorized: false,
-            marketplace_authorized: false,
-            marketplace_binding: None,
             release: false,
-            store_schema: None,
             remotes, remote_uses: Default::default(), transport_realm: None, remote_targets: Default::default(), remote_outbox: Default::default(),
             proof_inputs: Default::default(),
             proof_assumptions: Default::default(),
-            native_modules: Default::default(),
+            has_client_catalog: false,
             player_handlers: Default::default(),
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,

@@ -121,10 +121,7 @@ impl Parser<'_> {
         Ok(Function {
             references: Vec::new(),
             config,
-            signature_end: self.tokens[self.at - 1].span.end,
-            native: false,
-            native_net: None, native_client: false,
-            native_wait: false,
+            native_client: false,
             deinit: false,
             acquires: false,
             explicit_authority: true,

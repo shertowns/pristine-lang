@@ -24,7 +24,7 @@ impl FloatProofs {
         // only to a checked, finite argument at every by-value parameter.
         for &idx in &module.order {
             let f = &module.functions[idx];
-            if f.native
+            if f.native_client
                 || f.generic
                 || f.result.dimension().is_none()
                 || !f.effects.invocation.is_empty()

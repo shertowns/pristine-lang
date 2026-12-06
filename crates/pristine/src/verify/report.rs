@@ -11,7 +11,6 @@ pub struct ReturnAssumption {
 
 /// Result for one source declaration. Model values follow parameter order.
 pub struct Report {
-    pub endpoint: Option<guarantees::Endpoint>,
     pub function: String,
     pub model: Vec<(String, Value)>,
     pub status: &'static str,
@@ -149,7 +148,6 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
     let mut diagnostic = error(code, span, format!("{name}: {message}")).at(&f.source);
     diagnostic.attached = attached;
     Report {
-        endpoint: None,
         function: name.into(),
         model,
         status,
@@ -161,70 +159,15 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
 impl Module {
     pub fn verify_contracts(&self) -> Vec<Report> {
         let cache = std::cell::OnceCell::new();
-        let mut reports: Vec<_> = self
-            .functions
+        self.functions
             .iter()
-            .filter(|f| {
-                !f.name.text.starts_with(serve::TRANSITION_PREFIX)
-                    && (!f.requires.is_empty() || !f.ensures.is_empty())
-            })
+            .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty())
             .map(|f| {
                 report(
                     self,
                     f,
                     cache.get_or_init(|| cache::Cache::open(self)).as_ref(),
                 )
-            })
-            .collect();
-        reports.extend(self.verify_serves());
-        reports
-    }
-
-    pub(crate) fn verify_serves(&self) -> Vec<Report> {
-        let cache = std::cell::OnceCell::new();
-        self.serves
-            .iter()
-            .map(|b| {
-                let transition = b
-                    .transition()
-                    .and_then(|symbol| self.functions.iter().find(|f| f.name.text == symbol))
-                    .filter(|f| !f.ensures.is_empty());
-                let name = format!("serve {}", b.endpoint.text);
-                let mut r = if let Some(f) = transition {
-                    report(
-                        self,
-                        f,
-                        cache.get_or_init(|| cache::Cache::open(self)).as_ref(),
-                    )
-                } else {
-                    Report {
-                        function: name.clone(),
-                        status: "unestablished",
-                        model: vec![],
-                        normal_return_assumptions: vec![],
-                        endpoint: None,
-                        diagnostic: error(
-                            "V0004",
-                            b.endpoint.span,
-                            "no declared endpoint transition contract",
-                        )
-                        .at(&self
-                            .functions
-                            .iter()
-                            .find(|f| f.name.text == b.callback().text)
-                            .unwrap()
-                            .source),
-                    }
-                };
-                let endpoint = guarantees::Endpoint::from_binding(self, b, transition, r.status);
-                r.function = name;
-                r.diagnostic.message = format!(
-                    "{}\n{}",
-                    r.diagnostic.message,
-                    endpoint.readable(&b.endpoint.text)
-                );
-                r.endpoint = Some(endpoint);
-                r
             })
             .collect()
     }
@@ -246,8 +189,7 @@ impl Module {
             }
         }
         for f in &mut self.functions[offset..] {
-            // Endpoint eligibility is a proof premise. Ineligible requests still reach authorize.
-            f.checked_entry = !f.name.text.starts_with(serve::TRANSITION_PREFIX);
+            f.checked_entry = true;
         }
         let cache = cache::Cache::open(self);
         for f in &self.functions[offset..] {

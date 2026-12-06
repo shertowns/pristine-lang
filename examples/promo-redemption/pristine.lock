@@ -1,9 +1,0 @@
-format = 2
-
-[git]
-
-[packages."."]
-name = "promo-redemption"
-version = "1.0.0"
-
-[packages.".".dependencies]

@@ -1,7 +1,6 @@
 mod block;
 mod expr;
 mod arithmetic;
-mod decoder;
 mod remote_events;
 mod shared;
 mod ui;
@@ -234,7 +233,6 @@ struct Checker {
     constant_records: HashSet<usize>,
     remote_uses: std::collections::BTreeSet<String>,
     references: Vec<(Span, String)>,
-    serve_scope: serve::GrantScope,
     address_taken: HashSet<String>,
     acquires: bool,
     realm: packages::Realm,
@@ -294,10 +292,6 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
 impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
         self.references.clear();
-        self.serve_scope.enter(&f.name.text);
-        for ty in f.params.iter().map(|p| p.1).chain([f.result]).chain(f.bound) {
-            self.check_grant_scope(ty, f.name.span)?;
-        }
         realm::check_init(f)?;
         if f.native_client {
             self.acquires = f.result == Type::Owner(OwnerKind::Connection);
@@ -313,14 +307,6 @@ impl Checker {
                 }
             }
             return Ok(());
-        }
-        if f.native {
-            return native::check_signature(f, &self.applied, &self.declarations, || {
-                self.check_host_schema(
-                    decoder::HostSchema::NativeResult, f.result, f.name.span,
-                    &mut Vec::new(), &mut Vec::new(),
-                )
-            });
         }
         self.bound = f.bound;
         if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
@@ -420,7 +406,6 @@ impl Checker {
         self.context = f.effects.clone();
         self.enclosing_result = Some(f.result);
         locals.connection_result = f.result == Type::Owner(OwnerKind::Connection);
-        self.serve_scope.enter_generated_body();
         let result = self.block(&mut f.body, locals, Some(f.result))?;
         let span = f.body.value.as_ref().map_or(f.body.span, |v| v.span);
         if result.is_none() && f.result != Type::Unit {
@@ -467,9 +452,6 @@ impl Checker {
     }
 
     fn ready_signature(&mut self, n: &Name) -> Result<Signature> {
-        if self.serve_scope.reserved(n) {
-            return Err(error("E0251", n.span, "serve callback is callable only by the generated receiver"));
-        }
         let sig = self.lookup_function(n)?.clone();
         if let Some(index) = sig.local_index {
             self.pending = Some(index);
@@ -636,7 +618,7 @@ impl Signature {
     pub(super) fn imported(f: &Function) -> Self {
         Self {
             acquires: f.acquires,
-            native: f.native,
+            native: f.native_client,
             bound: f.bound,
             generic: f.generic,
             dense: f.dense,
@@ -649,8 +631,6 @@ impl Signature {
         }
     }
 }
-
-mod serve;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn module(
@@ -676,7 +656,6 @@ pub(super) fn module(
         constant_records,
         remote_uses: Default::default(),
         references: vec![],
-        serve_scope: serve::GrantScope::from_module(m)?,
         address_taken: HashSet::new(),
         acquires: false,
         realm,
@@ -728,25 +707,6 @@ pub(super) fn module(
         };
         c.declarations.insert(id, d.clone());
     }
-    let mut host_names: HashSet<_> = m.functions.iter().map(|f| f.name.text.as_str())
-        .chain(m.constants.iter().map(|c| c.name.text.as_str())).collect();
-    let mut checked_decoder_types = Vec::new();
-    for HostDecoder { name, ty, max_entries } in &m.decoders {
-        if max_entries.is_some() && !matches!(*ty, Type::Applied(id) if matches!(c.applied[id], Applied::Map(..))) {
-            return Err(error("E0240", name.span, "max_entries requires a dictionary decoder"));
-        }
-        if !host_names.insert(&name.text) {
-            return Err(error("E0202", name.span, "duplicate host export"));
-        }
-        c.check_grant_scope(*ty, name.span)?;
-        c.check_host_schema(decoder::HostSchema::Decoder, *ty, name.span, &mut Vec::new(), &mut checked_decoder_types)?;
-    }
-    for export in &m.materialized_exports {
-        if !host_names.insert(&export.name.text) {
-            return Err(error("E0202", export.name.span, "duplicate host export"));
-        }
-    }
-    for &(ty, span) in &m.declaration_types { c.check_grant_scope(ty, span)?; }
     for remote in &m.remotes {
         if realm != packages::Realm::Shared {
             return Err(error("E0252", remote.name.span, "declare the remote schema in a shared crate"));
@@ -772,22 +732,6 @@ pub(super) fn module(
         matches_type(ty, constant.ty, constant.value.span)?;
         constants::Constant::collect_types(&constant.value, &mut c.constant_records)?;
         c.constants.insert(name.clone(), constant.clone());
-    }
-    for decoder in &mut m.decoders {
-        if let Some(DecoderLimit::Constant(name)) = &decoder.max_entries {
-            let constant = c.constants.get(&name.text).ok_or_else(|| {
-                error("E0204", name.span, format!("unknown max_entries constant '{}'", name.text))
-            })?;
-            let (Type::Int | Type::I32 | Type::U32, ExprKind::Int(n)) =
-                (constant.ty, &constant.value.kind)
-            else {
-                return Err(error("E0240", name.span, "max_entries requires an int, i32, or u32 constant"));
-            };
-            let count = u32::try_from(*n).map_err(|_| {
-                error("E0240", name.span, "max_entries constant must be in 0..=4294967295")
-            })?;
-            decoder.max_entries = Some(DecoderLimit::Count(count));
-        }
     }
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, f) in m.functions.iter().enumerate() {
@@ -961,32 +905,6 @@ pub(super) fn module(
             stack.pop();
         }
     }
-    c.serve_scope.leave();
-    let mut checked_export_types = Vec::new();
-    for export in &mut m.materialized_exports {
-        let kind = export.mode.keyword();
-        let producer = &mut export.producer;
-        let symbol = format!("{prefix}{}", producer.text);
-        let f = m.functions.iter().find(|f| f.name.text == symbol)
-            .ok_or_else(|| error("E0204", producer.span, format!("expected a local {kind} producer function")))?;
-        if f.generic || f.native || f.deinit || f.acquires || !f.params.is_empty()
-            || !f.effects.invocation.is_empty() || !f.effects.authority.is_empty()
-        {
-            return Err(error("E0240", producer.span, format!("{kind} producer must be a pure nongeneric source function with no parameters")));
-        }
-        c.check_grant_scope(f.result, producer.span)?;
-        c.check_host_schema(decoder::HostSchema::Materialized, f.result, producer.span, &mut Vec::new(), &mut checked_export_types)?;
-        producer.text = symbol;
-    }
-    let mut served = HashSet::new();
-    for binding in &m.serves {
-        if !served.insert(&binding.endpoint.text) { return Err(error("E0251", binding.endpoint.span, "duplicate serve binding")); }
-        c.check_serve(binding, prefix, capabilities)?;
-        if let Some(f) = c.serve_transition(binding)? {
-            m.order.push(m.functions.len());
-            m.functions.push(f);
-        }
-    }
     c.bound = None;
     let mut names = HashSet::new();
     m.remote_uses = std::mem::take(&mut c.remote_uses);
@@ -1012,7 +930,6 @@ pub(super) fn module(
             if let Some(params) = &t.params {
                 c.context.invocation.clear();
                 for (name, ty) in params {
-                    c.check_grant_scope(*ty, name.span)?;
                     property::validate(*ty, name, &c.declarations, &c.applied)?;
                     bind(&mut locals, name, *ty)?;
                 }

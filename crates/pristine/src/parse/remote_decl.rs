@@ -81,10 +81,6 @@ impl Parser<'_> {
         Ok((
             remote::Remote {
                 source: None,
-                declaration: Span {
-                    start: name.span.start,
-                    end: self.tokens[self.at - 1].span.end,
-                },
                 name,
                 request: id,
                 bytes: limits["bytes"],
@@ -113,83 +109,5 @@ impl Parser<'_> {
             .map_err(|_| self.expected("unsigned 32-bit limit"))?;
         self.at += 1;
         Ok(n)
-    }
-}
-
-impl Parser<'_> {
-    pub(super) fn serve_binding(&mut self) -> Result<serve::Binding> {
-        let endpoint = self.name()?;
-        let request = *self
-            .types
-            .get(&format!("{}.Request", endpoint.text))
-            .ok_or_else(|| {
-                error(
-                    "E0251",
-                    endpoint.span,
-                    "import the served remote schema before the binding",
-                )
-            })?;
-        self.expect("{")?;
-        fn field(p: &mut Parser, key: &str) -> Result<Name> {
-            p.expect(key)?;
-            p.expect(":")?;
-            p.name()
-        }
-        let backend = if self.tokens[self.at].s == "state" {
-            let state = field(self, "state")?;
-            self.expect(",")?;
-            let authorize = field(self, "authorize")?;
-            self.expect(",")?;
-            serve::Backend::Atom {
-                state,
-                authorize,
-                commit: field(self, "commit")?,
-            }
-        } else {
-            let store = field(self, "store")?;
-            for token in [
-                ",",
-                "key",
-                ":",
-                "sender",
-                ".",
-                "user_id",
-                ",",
-                "transition",
-                ":",
-            ] {
-                self.expect(token)?;
-            }
-            serve::Backend::Store {
-                store,
-                transition: self.name()?,
-            }
-        };
-        self.take(",");
-        self.expect("}")?;
-        let mut requires = Vec::new();
-        let mut ensures = Vec::new();
-        while self.take("requires") {
-            requires.push(self.expr(0)?);
-        }
-        while self.take("ensures") {
-            ensures.push(self.expr(0)?);
-        }
-        if (!requires.is_empty() || !ensures.is_empty())
-            && (ensures.is_empty() || !matches!(backend, serve::Backend::Atom { .. }))
-        {
-            return Err(error(
-                "E0251",
-                endpoint.span,
-                "serve contract requires an atom binding and an ensures clause",
-            ));
-        }
-        Ok(serve::Binding {
-            requires,
-            ensures,
-            endpoint,
-            request,
-            backend,
-        })
     }
 }

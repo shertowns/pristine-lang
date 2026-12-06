@@ -268,7 +268,7 @@ fn search(
     posts: &[Predicate],
     widen: bool,
 ) -> Check<Outcome> {
-    if f.native || !f.effects.invocation.is_empty() {
+    if f.native_client || !f.effects.invocation.is_empty() {
         return Err(unknown("expected pure aggregate body"));
     }
     let mut enc = Encoding {

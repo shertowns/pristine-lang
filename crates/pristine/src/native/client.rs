@@ -1,7 +1,7 @@
 //! The client ABI is closed over these operations, opaque handle types and
 //! effect bounds. A declaration selects compiler-owned code by its signature.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn shape(ty: Type, types: &[Applied], decls: &HashMap<usize, Declaration>) -> Option<String> {
     let name = match ty {

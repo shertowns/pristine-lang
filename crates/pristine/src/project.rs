@@ -353,16 +353,14 @@ impl Build<'_> {
             self.exports.len(),
             std::mem::take(&mut self.output.applied),
             &aliases,
-            Some(&source.path),
             Some(&source),
         )
         .map_err(located)?;
-        if module.functions.iter().any(|f| f.native) {
-            let native = native::review(&self.graph.root, directory, &source, package.realm, &module.functions, &module.applied).map_err(InputError::Load)?;
-            if !native.client_catalog {
-                module.has_scheduler = true;
+        if module.functions.iter().any(|f| f.native_client) {
+            if package.realm != packages::Realm::Client {
+                return Err(InputError::Load("native client bindings require a client package".into()));
             }
-            self.output.native_modules.insert(source.path.clone(), native);
+            self.output.has_client_catalog = true;
             module.has_scopes = true;
         }
         let mut imports = HashMap::new();
@@ -469,19 +467,11 @@ impl Build<'_> {
         self.output.has_ui |= module.has_ui;
         self.output.has_analytics |= module.has_analytics;
         self.output.has_asset_types |= module.has_asset_types;
-        self.output.right_shifts.append(&mut module.right_shifts);
         self.output.has_spatial |= module.has_spatial;
         self.output.has_engine |= module.has_engine;
         self.output.remote_uses.append(&mut module.remote_uses);
         self.output.has_scopes |= module.has_scopes;
         self.output.has_scheduler |= module.has_scheduler;
-        if root {
-            self.output.decoders = std::mem::take(&mut module.decoders);
-            self.output.materialized_exports = std::mem::take(&mut module.materialized_exports);
-            self.output.marketplace_authorized = package.capabilities.contains(&Effect::Io("marketplace"));
-            self.output.store_authorized = package.realm == packages::Realm::Server
-                && [Effect::Io("datastore"), Effect::Yields].iter().all(|e| package.capabilities.contains(e));
-        }
         if root && package.capabilities.contains(&Effect::Io("remotes")) {
             self.output.transport_realm = Some(package.realm);
         }
@@ -492,7 +482,6 @@ impl Build<'_> {
             }
             self.output.remotes.push(remote);
         }
-        self.output.serves.extend(module.serves);
         self.output.functions.extend(module.functions);
         self.output.applied = module.applied;
         let first = self.output.declarations.len();
@@ -519,7 +508,7 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
         let route = path.file_name().and_then(|s| s.to_str()).unwrap_or("main.pr");
         let source = SourceFile::load_crate(path.to_owned(), route)?;
         let mut module =
-            compile_source(&source.text, Some(&source.path)).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
+            compile_source(&source.text).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
         for f in &mut module.functions {
             f.source = Some(source.clone());
         }
@@ -530,6 +519,21 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
     }
     let graph = packages::resolve(path, false).map_err(InputError::Load)?;
     Ok(compile_graph(&graph)?.0)
+}
+
+fn source_names(
+    graph: &packages::Resolution,
+    dir: &Path,
+    prefix: String,
+    names: &mut BTreeMap<PathBuf, String>,
+) {
+    if names.contains_key(&dir.join("src/lib.pr")) {
+        return;
+    }
+    names.insert(dir.join("src/lib.pr"), format!("{prefix}src/lib.pr"));
+    for (alias, path) in &graph.packages[dir].dependencies {
+        source_names(graph, path, format!("{prefix}{alias}/"), names);
+    }
 }
 
 pub(crate) fn compile_graph(
@@ -548,27 +552,10 @@ pub(crate) fn compile_graph(
     build.output.proof_inputs.add(b"project");
     build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
     let root = &graph.packages[&graph.root];
-    guarantees::source_names(graph, &graph.root, String::new(), &mut build.output.source_routes, &mut Vec::new());
+    source_names(graph, &graph.root, String::new(), &mut build.output.source_routes);
     build.package(&graph.root, &root.logical_id())?;
-    if !build.output.serves.is_empty() {
-        for (dir, ids) in &build.declaration_ranges {
-            let file = &build.output.source_routes[&dir.join("src/lib.pr")];
-            build.output.serve_type_sources.extend(ids.clone().map(|id| (id, file.clone())));
-        }
-    }
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root)).map_err(InputError::Source)?;
-    if let Some(config) = &root.store {
-        build.output.configure_store(&graph.root, config, root.release).map_err(InputError::Load)?;
-    }
     build.output.release = root.release;
-    for binding in &build.output.serves {
-        if !build.output.remotes.iter().any(|r| r.request == binding.request && r.name.text == binding.endpoint.text) {
-            return Err(InputError::Load(format!("unknown served remote {}", binding.endpoint.text)));
-        }
-        if matches!(binding.backend, serve::Backend::Store { .. }) && build.output.store_binding.is_none() {
-            return Err(InputError::Load("durable serve requires a configured [store]".into()));
-        }
-    }
     Ok((build.output, build.declaration_ranges))
 }
 

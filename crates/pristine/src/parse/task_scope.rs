@@ -149,7 +149,7 @@ impl Parser<'_> {
             self.at = start;
             return Ok(None);
         }
-        if self.opaque_resources.contains(self.tokens[start].s) { return Err(error("E0240",self.tokens[start].span,"opaque resource requires native acquisition")); }
+        let _ = start;
         self.expect("(")?;
         let cleanup = if let Some(name) = cleanup {
             Some((name, self.list(")", |p| p.expr(0))?))
@@ -232,8 +232,7 @@ impl Parser<'_> {
         Ok(Function {
             references: Vec::new(),
             config: None,
-            signature_end: name.span.end,
-            native: false, native_wait: false, native_net: None, native_client: false,
+            native_client: false,
             deinit: !asynchronous,
             acquires: false,
             public: false,

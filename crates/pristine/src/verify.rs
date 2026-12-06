@@ -308,7 +308,7 @@ impl Encoding {
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
-        if f.native {
+        if f.native_client {
             return Err(unknown("native implementation requires trusted semantics"));
         }
         if f.effects.invocation.contains(&Effect::Fails) {
@@ -620,5 +620,3 @@ mod tests {
         );
     }
 }
-
-pub(crate) mod compatibility;

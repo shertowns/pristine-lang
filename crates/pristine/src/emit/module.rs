@@ -159,44 +159,9 @@ impl Module {
             writeln!(out, "--!optimize {level}").unwrap();
         }
         out.push_str("--!strict\n");
-        let client_catalog = self.native_modules.values().any(|n| n.client_catalog);
-        if self.native_modules.values().any(|n| !n.client_catalog) && part.is_none() {
-            return Err(error("E0240", Span {start:0,end:0}, "native module requires a linked build"));
-        }
-        let native_module = part.and_then(|p| self.native_modules.get(&p.source))
-            .filter(|n| !n.client_catalog);
-        let host_inputs: std::collections::BTreeSet<_> = self.native_modules.values()
-            .filter_map(|n| n.host_library.as_ref().map(|lib| lib.name.as_str())).collect();
-        let bind_root = !host_inputs.is_empty() && part.is_some_and(|p| p.root);
-        let defer_native = !host_inputs.is_empty() && native_module.is_some();
-        if let Some(native) = native_module {
-            // The compiled adapter must have no lexical access to the injected
-            // objects, realm state or engine host, even during initialization.
-            if defer_native {
-                out.push_str("local function loadReviewedNative()\n");
-                out.push_str(&native.code);
-                out.push_str("return native_api, native_values\nend\n");
-            } else {
-                out.push_str(&native.code);
-            }
-        }
-        if bind_root {
-            out.push_str(include_str!("../native/bind_host.luau"));
-            out.push_str("return hostModule({");
-            for name in host_inputs {
-                write!(out, "[{}]=true,", strings::luau_literal(name)).unwrap();
-            }
-            out.push_str("}, function(host_libraries: {[string]: any}): any\n");
-        }
+        let client_catalog = self.has_client_catalog;
         if let Some(part) = part {
-            part.write_prelude(&mut out, self.has_analytics, bind_root);
-            if bind_root { out.push_str("state.hostLibraries = host_libraries\n"); }
-            if defer_native {
-                out.push_str("local native_api, native_values = loadReviewedNative()\n");
-            }
-            if let Some(lib) = native_module.and_then(|n| n.host_library.as_ref()) {
-                writeln!(out, "local injected_library: any = state.hostLibraries[{}]", strings::luau_literal(&lib.name)).unwrap();
-            }
+            part.write_prelude(&mut out, self.has_analytics);
             if self.has_ui && part.root {
                 out.push_str(include_str!("../ui_roblox.luau"));
                 out.push_str(include_str!("../ui.luau"));
@@ -445,7 +410,6 @@ impl Module {
             check_sites: report.then(Vec::new),
             ..Default::default()
         };
-        let mut decoder_shapes = Vec::new();
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
         emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
@@ -502,18 +466,12 @@ impl Module {
             }
             emitter.proofs = release_checks::Proofs::for_body(f);
             emitter.stmt_marks = collect_map.then(Vec::new);
-            let mut body = if f.native {
-                let record_decoder = if !f.native_client && matches!(f.result, Type::Nominal(_)) {
-                    Some(decoder::emit_type(f.result, None, self, &mut emitter, &mut decoder_shapes, &mut out))
-                } else {
-                    None
-                };
-                native::body(f, &self.applied, emitter.guard(f.result, "value"), record_decoder,
-                    native_module.is_some_and(|n| n.host_library.is_some()))
+            let mut body = if f.native_client {
+                native::body(f, &self.applied)
             } else { emitter.block(&f.body, "    ") };
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             let mut body_prefix_len = 0usize;
-            if !f.native && f.result == Type::Unit && f.body.value.is_none() {
+            if !f.native_client && f.result == Type::Unit && f.body.value.is_none() {
                 body.push_str("    return true\n");
             }
             for (name, ty) in f.params.iter().rev() {
@@ -529,7 +487,7 @@ impl Module {
                     body = format!("{pre}{body}    end)\n");
                 }
             }
-            if let Some((n,Type::Owner(_))) = f.params.first().filter(|_|!f.native) {
+            if let Some((n,Type::Owner(_))) = f.params.first().filter(|_|!f.native_client) {
                 let pre = format!("    return v_{}.withOwner(function()\n", n.text);
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
@@ -662,11 +620,6 @@ impl Module {
         match target {
             Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
             Target::Module => {
-                if let Some(binding) = &self.store_binding { out.push_str(binding); }
-                if part.is_some() {
-                    if let Some(binding) = &self.marketplace_binding { out.push_str(binding); }
-                    serve::emit(self, &mut out);
-                }
                 if part.is_some()
                     && self
                         .functions
@@ -675,23 +628,13 @@ impl Module {
                 {
                     out.push_str("functions.f_start()\n");
                 }
-                let decoders = decoder::emit_exports(self, &mut emitter, &mut decoder_shapes, &mut out);
-                let materialized_exports = factory::emit(self, &mut out);
                 out.push_str("return {\n");
                 for constant in self.constants.iter().filter(|c| c.public) {
                     constant.emit_export(&mut out);
                 }
-                out.push_str(&decoders);
-                out.push_str(&materialized_exports);
-                if self.store_binding.is_some() {
-                    out.push_str("    [\"$store\"] = bind_store,\n    [\"$robloxStore\"] = bind_roblox_store,\n");
-                }
                 if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
-                    if native_module.is_some_and(|n| n.host_library.is_none()) {
-                        out.push_str("    [\"$nativeHost\"] = native_api.host,\n");
-                    }
                 }
                 if emitter.profile_runtime && part.is_none() {
                     out.push_str("    [\"$profileEvents\"] = profile_events,\n    [\"$profileCalls\"] = profile_calls,\n");
@@ -887,7 +830,6 @@ impl Module {
         if task_entry {
             out.push_str("end)\n");
         }
-        if bind_root { out.push_str("end, abortStartup, task_runtime)\nend)\n"); }
         let pre_insert_len = out.len();
         if emitter.snapshots {
             out.insert_str(mutation_offset, include_str!("../snapshot.luau"));

@@ -58,7 +58,7 @@ impl Cache {
             Some(path) => PathBuf::from(path),
             None => user_cache_dir()?,
         };
-        if !module.native_modules.is_empty() {
+        if module.has_client_catalog {
             return None;
         }
         let mut inputs = module.proof_inputs.clone();

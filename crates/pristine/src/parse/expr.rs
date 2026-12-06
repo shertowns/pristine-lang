@@ -388,7 +388,6 @@ impl<'a> Parser<'a> {
                 break;
             }
             if right_shift {
-                self.right_shifts.push(token.span.start);
                 self.at += 1;
             }
             self.at += 1;

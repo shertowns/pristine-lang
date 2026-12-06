@@ -31,14 +31,12 @@ mod maps;
 mod native;
 mod analytics;
 mod remote;
-mod serve;
 mod nominal;
 pub mod numeric;
 mod quantity;
 pub use quantity::Bounds;
 mod parse;
 mod strings;
-mod store;
 pub mod tasks;
 use nominal::*;
 pub mod placement;
@@ -46,8 +44,6 @@ pub mod project;
 use project::SourceFile;
 use std::sync::Arc;
 pub mod verify;
-pub mod guarantees;
-pub mod host_abi;
 pub mod init;
 pub mod sourcemap;
 pub use sourcemap::{SourceEntry, SourceMap};
@@ -439,10 +435,6 @@ struct Block {
 struct Function {
     references: Vec<(Span, String)>,
     config: Option<(String, Bounds)>,
-    signature_end: usize,
-    native: bool,
-    native_wait: bool,
-    native_net: Option<(Name, Type)>,
     native_client: bool,
     deinit: bool,
     acquires: bool,
@@ -473,66 +465,14 @@ struct Test {
     name: Name,
     body: Block,
 }
-const DEFAULT_DECODER_MAP_ENTRIES: u32 = 2000;
-
-enum DecoderLimit {
-    Count(u32),
-    Constant(Name),
-}
-
-struct HostDecoder {
-    name: Name,
-    ty: Type,
-    max_entries: Option<DecoderLimit>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Materialization {
-    Factory,
-    Config,
-}
-
-impl Materialization {
-    fn keyword(self) -> &'static str {
-        match self {
-            Self::Factory => "factory",
-            Self::Config => "config",
-        }
-    }
-}
-
-struct MaterializedExport {
-    name: Name,
-    producer: Name,
-    mode: Materialization,
-}
-
-impl MaterializedExport {
-    fn checked_producer<'a>(&self, module: &'a Module) -> &'a Function {
-        module.functions.iter().find(|f| f.name.text == self.producer.text)
-            .expect("checked host export producer")
-    }
-}
-
 #[derive(Default)]
 pub struct Module {
-    right_shifts: std::collections::BTreeMap<std::path::PathBuf, Vec<usize>>,
     constants: Vec<constants::Constant>,
-    serve_type_sources: std::collections::BTreeMap<usize, String>,
     generated_sources: std::collections::BTreeMap<std::path::PathBuf, project::GeneratedSource>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
-    declaration_types: Vec<(Type, Span)>,
-    decoders: Vec<HostDecoder>,
-    materialized_exports: Vec<MaterializedExport>,
     has_asset_types: bool,
     assets: contracts::Assets,
-    serves: Vec<serve::Binding>,
-    store_binding: Option<String>,
-    store_authorized: bool,
-    marketplace_authorized: bool,
-    marketplace_binding: Option<String>,
     release: bool,
-    pub(crate) store_schema: Option<String>,
     remotes: Vec<remote::Remote>,
     remote_uses: std::collections::BTreeSet<String>,
     remote_targets: std::cell::RefCell<Vec<(String, ModelInstance, Vec<u8>)>>,
@@ -540,7 +480,7 @@ pub struct Module {
     transport_realm: Option<packages::Realm>,
     proof_inputs: verify::cache::Inputs,
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,
-    native_modules: std::collections::BTreeMap<std::path::PathBuf, native::Reviewed>,
+    has_client_catalog: bool,
     player_handlers: std::cell::RefCell<eval::players::Handlers>,
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
     has_ui: bool,
@@ -573,12 +513,12 @@ pub struct Module {
 }
 
 pub fn compile(source: &str) -> Result<Module> {
-    compile_source(source, None)
+    compile_source(source)
 }
 
-fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module> {
+fn compile_source(source: &str) -> Result<Module> {
     let (mut module, imports) =
-        parse::module_at(source, 0, 0, Vec::new(), &Default::default(), path, None)?;
+        parse::module_at(source, 0, 0, Vec::new(), &Default::default(), None)?;
     if let Some((alias, _)) = imports.first() {
         return Err(error(
             "E0401",
@@ -586,8 +526,8 @@ fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module
             "imports require a project directory",
         ));
     }
-    if let Some(f) = module.functions.iter().find(|f| f.native) {
-        return Err(error("E0240", f.name.span, "native declaration requires a reviewed project"));
+    if let Some(f) = module.functions.iter().find(|f| f.native_client) {
+        return Err(error("E0240", f.name.span, "native client declaration requires a client project"));
     }
     module.assets = contracts::Assets::resolve(&mut module, None)?;
     check::module(
@@ -606,5 +546,3 @@ fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module
 }
 pub use emit::EmitTarget;
 pub use pristine_packages as packages;
-
-mod sequential_projection;

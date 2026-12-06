@@ -214,7 +214,6 @@ impl Checker {
             let param_ty = match (param, target.params.as_slice()) {
                 (None, []) => Type::Unit,
                 (Some(param), [parameter]) => {
-                    self.check_grant_scope(*parameter, param.span)?;
                     bind(&mut capture, param, *parameter)?;
                     *parameter
                 }

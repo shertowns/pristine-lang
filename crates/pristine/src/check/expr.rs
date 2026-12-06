@@ -168,9 +168,7 @@ impl Checker {
     }
 
     pub(super) fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
-        let ty = self.expr_in_scope(e, locals, hint, accept_connection)?;
-        self.check_grant_scope(ty, e.span)?;
-        Ok(ty)
+        self.expr_in_scope(e, locals, hint, accept_connection)
     }
 
     pub(super) fn expr_in_scope(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {

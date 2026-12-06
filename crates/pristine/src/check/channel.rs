@@ -75,15 +75,6 @@ impl Checker {
             return Ok(());
         };
         for (arg, param) in args.iter_mut().zip(&sig.params) {
-            if sig.native && matches!(param,Type::Owner(OwnerKind::Token{..})) {
-                let ExprKind::Name(n)=&arg.kind else {return Err(error("E0240",arg.span,"pass a local acquired token"));};
-                let ep=locals.endpoints.get_mut(&n.text).ok_or_else(||error("E0240",arg.span,"expected a matching acquired token"))?;
-                if ep.kind!=Kind::Payload || ep.item!=*param || ep.consumed || locals.failure_depth!=0 || !owners.iter().any(|o|o.text==n.text) {return Err(error("E0240",arg.span,"expected a matching acquired token"));}
-                ep.consumed=true;
-                arg.ty=Some(*param);
-                arg.kind=ExprKind::ChannelArg(n.clone());
-                continue;
-            }
             let Some(Applied::Endpoint(kind, item, one)) = Applied::of(*param, &self.applied)
             else {
                 continue;

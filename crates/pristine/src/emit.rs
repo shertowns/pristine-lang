@@ -3,8 +3,6 @@ mod expr;
 mod module;
 use super::*;
 mod realm;
-mod decoder;
-mod factory;
 mod iteration;
 mod profile;
 use std::collections::HashSet;

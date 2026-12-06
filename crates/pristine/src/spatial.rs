@@ -35,20 +35,6 @@ pub enum Kind {
 mod enums;
 
 impl Kind {
-    pub(crate) fn factory_type(self) -> Option<&'static str> {
-        match self {
-            Self::Hit => None,
-            Self::Vector | Self::Pose | Self::Color | Self::Vector2 | Self::UDim | Self::UDim2
-            | Self::EasingStyle | Self::EasingDirection | Self::KeyCode | Self::FontWeight
-            | Self::FontStyle | Self::Material | Self::HighlightDepthMode | Self::TextXAlignment
-            | Self::ApplyStrokeMode | Self::BorderStrokePosition
-            | Self::TextYAlignment | Self::HorizontalAlignment | Self::VerticalAlignment
-            | Self::FillDirection | Self::ScaleType | Self::AutomaticSize
-            | Self::PartType | Self::HumanoidStateType
-            | Self::Font | Self::NumberSequenceKeypoint | Self::NumberSequence => Some(self.name()),
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::EasingStyle => "EasingStyle",
