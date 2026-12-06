@@ -255,10 +255,11 @@ impl Module {
             out.push_str(include_str!("../scene.luau"));
         }
         let header_len = out.len();
-        if self.has_spatial || !self.declarations.is_empty()
+        let has_seal = self.has_spatial
+            || !self.declarations.is_empty()
             || !self.applied.is_empty()
-            || self.functions.iter().any(|f| f.generic)
-        {
+            || self.functions.iter().any(|f| f.generic);
+        if has_seal {
             out.push_str(if part.is_some() {
                 "local nominal_types = state.nominal_types\n"
             } else {
@@ -294,7 +295,6 @@ impl Module {
                         .join(", ");
                     writeln!(out, "callable_bounds[-{}] = {{{allowed}}}", id + 1).unwrap();
                 }
-                out.push_str(include_str!("../callable.luau"));
             }
             for (id, shape) in self.applied.iter().enumerate() {
                 if generic::open(Type::Applied(id), &self.applied) {
@@ -439,6 +439,7 @@ impl Module {
         });
         let mut emitter = Emitter {
             applied: &self.applied,
+            declarations: &self.declarations,
             float_proofs: release_checks::FloatProofs::for_module(self),
             need_failure_token: has_maps,
             check_sites: report.then(Vec::new),
@@ -867,8 +868,21 @@ impl Module {
         if emitter.need_array_at {
             out.insert_str(mutation_offset, array_at_luau);
         }
+        if out.contains("callable_body(") {
+            out.insert_str(mutation_offset, &format!("{}\n", include_str!("../callable.luau")));
+        }
         if emitter.need_array_ops {
             out.insert_str(mutation_offset, array_ops_luau);
+        }
+        if emitter.need_json_codec {
+            let seal_arg = if has_seal { "seal" } else { "nil" };
+            let map_sizes_arg = if has_maps { "map_sizes" } else { "nil" };
+            let present_none_arg = if has_maps { "present_none" } else { "nil" };
+            let json_luau = format!(
+                "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n",
+                include_str!("../json_codec.luau")
+            );
+            out.insert_str(mutation_offset, &json_luau);
         }
         if emitter.need_array_snapshot {
             out.insert_str(mutation_offset, &format!("-- Snapshot{array_snapshot_luau}"));

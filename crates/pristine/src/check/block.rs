@@ -68,6 +68,37 @@ impl Checker {
             }
             if matches!(s, Statement::Channel(..)) { self.acquires = true; }
             if self.channel_statement(s, &mut locals, &mut channel_owners, &owned)? { continue; }
+            if let Statement::IndexSet(place, key, value) = s {
+                let place = place.clone();
+                let ty = self.writable_place(&place, &locals)?;
+                match Applied::of(ty, &self.applied) {
+                    Some(Applied::Map(k, v)) => {
+                        let paths = self.key_paths(k, key.span)?;
+                        matches_type(self.expr(key, &locals, Some(k))?, k, key.span)?;
+                        matches_type(self.expr(value, &locals, Some(v))?, v, value.span)?;
+                        let placeholder = Expr { kind: ExprKind::Unit, span: key.span, ty: None };
+                        let key = std::mem::replace(key, placeholder.clone());
+                        let value = std::mem::replace(value, placeholder);
+                        *s = Statement::MapSet(place, key, value, paths);
+                    }
+                    Some(Applied::Array(item)) => {
+                        matches_type(self.expr(key, &locals, Some(Type::Int))?, Type::Int, key.span)?;
+                        matches_type(self.expr(value, &locals, Some(item))?, item, value.span)?;
+                        let placeholder = Expr { kind: ExprKind::Unit, span: key.span, ty: None };
+                        let key = std::mem::replace(key, placeholder.clone());
+                        let value = std::mem::replace(value, placeholder);
+                        *s = Statement::ArraySet(place, key, value);
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            place.root.span,
+                            "index assignment requires a Map or Array",
+                        ));
+                    }
+                }
+                continue;
+            }
             if let Statement::Discard(e) = s {
                 if let Some(write) = self.map_write(e, &locals)? {
                     *s = write;
@@ -305,8 +336,11 @@ impl Checker {
                             .insert(name.text.clone(), locals.failure_depth);
                     }
                 }
-                Statement::MapSet(..) | Statement::MapRemove(..) => {
-                    unreachable!("map writes are lowered during checking")
+                Statement::MapSet(..)
+                | Statement::MapRemove(..)
+                | Statement::IndexSet(..)
+                | Statement::ArraySet(..) => {
+                    unreachable!("index writes are lowered during checking")
                 }
                 Statement::If(binding, c, a, b) => {
                     let (yes, no) = self.branch_scopes(binding.as_ref(), c, &locals)?;

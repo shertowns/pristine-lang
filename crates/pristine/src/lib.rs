@@ -26,6 +26,7 @@ pub mod release_checks;
 mod eval;
 mod failure;
 mod generic;
+mod json_codec;
 mod maps;
 mod native;
 mod analytics;
@@ -219,6 +220,8 @@ enum ExprKind {
     NumericUnary(numeric::Unary, Box<Expr>),
     MathOp(numeric::MathOp, Vec<Expr>),
     StringOp(strings::Op, Vec<Expr>),
+    JsonEncode(Box<Expr>),
+    JsonDecode(Type, Span, Box<Expr>),
     Sleep(Box<Expr>),
     UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),
@@ -359,6 +362,8 @@ enum Statement {
     Defer(Span, Block),
     MapSet(Place, Expr, Expr, maps::KeyPaths),
     MapRemove(Place, Expr, maps::KeyPaths),
+    IndexSet(Place, Expr, Expr),
+    ArraySet(Place, Expr, Expr),
     Let(Name, Option<Type>, Expr),
     Var(Name, Option<Type>, Expr),
     Assign(Place, Expr),

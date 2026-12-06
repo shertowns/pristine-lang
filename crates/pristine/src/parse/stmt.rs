@@ -316,35 +316,16 @@ impl<'a> Parser<'a> {
                 let e = self.expr(0)?;
                 if self.take("=") {
                     let rhs = self.expr(0)?;
-                    let span = Span { start: e.span.start, end: rhs.span.end };
                     if let ExprKind::MapGet(base, key, _) = e.kind {
-                        statements.push(Statement::Discard(Expr {
-                            kind: ExprKind::Method(
-                                base,
-                                Name { text: "set".into(), span: e.span },
-                                vec![*key, rhs],
-                            ),
-                            span,
-                            ty: None,
-                        }));
+                        let place = Place::from_expr(&base)
+                            .ok_or_else(|| error("E0211", base.span, "assignment requires a place"))?;
+                        statements.push(Statement::IndexSet(place, *key, rhs));
                     } else if let ExprKind::Bracket(name, mut args) = e.kind {
                         if args.len() != 1 {
                             return Err(error("E0211", e.span, "assignment requires a place"));
                         }
-                        let base = Box::new(Expr {
-                            kind: ExprKind::Name(name.clone()),
-                            span: name.span,
-                            ty: None,
-                        });
-                        statements.push(Statement::Discard(Expr {
-                            kind: ExprKind::Method(
-                                base,
-                                Name { text: "set".into(), span: e.span },
-                                vec![args.pop().unwrap(), rhs],
-                            ),
-                            span,
-                            ty: None,
-                        }));
+                        let place = Place { root: name, fields: Vec::new() };
+                        statements.push(Statement::IndexSet(place, args.pop().unwrap(), rhs));
                     } else {
                         let place = Place::from_expr(&e)
                             .ok_or_else(|| error("E0211", e.span, "assignment requires a place"))?;

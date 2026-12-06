@@ -33,6 +33,7 @@ fn plain_block(block: &Block, allow_exit: bool) -> bool {
             | Statement::Assert(e) => plain_value(e),
             Statement::MapSet(_, key, value, _) => plain_value(key) && plain_value(value),
             Statement::MapRemove(_, key, _) => plain_value(key),
+            Statement::ArraySet(_, idx, val) => plain_value(idx) && plain_value(val),
             // A nested loop owns its body exits. Its bounds still belong to this loop.
             Statement::ForArray(_, source, _) | Statement::ForMap(_, _, source, _) => plain_value(source),
             Statement::ForRange(_, first, end, _) => plain_value(first) && plain_value(end),

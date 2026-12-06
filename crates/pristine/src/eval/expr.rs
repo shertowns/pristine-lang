@@ -250,6 +250,80 @@ impl Module {
                         let out = if lo < hi { items[lo..hi].to_vec() } else { Vec::new() };
                         Value::Array(out)
                     }
+                    ("set", [Value::Int(idx), val]) => {
+                        let updated = usize::try_from(*idx)
+                            .ok()
+                            .filter(|&i| i < items.len())
+                            .map(|i| {
+                                let mut copy = items;
+                                copy[i] = val.clone();
+                                Value::Array(copy)
+                            });
+                        self.option_value(e.ty.unwrap(), updated)
+                    }
+                    ("sort", []) => {
+                        let mut sorted = items;
+                        sorted.sort_by(|a, b| match (a, b) {
+                            (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                            (Value::U32(x), Value::U32(y)) => x.cmp(y),
+                            (Value::I32(x), Value::I32(y)) => x.cmp(y),
+                            (Value::Number(x), Value::Number(y)) => x.total_cmp(y),
+                            (Value::String(x), Value::String(y)) => x.cmp(y),
+                            (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+                            _ => unreachable!("checked sortable scalar"),
+                        });
+                        Value::Array(sorted)
+                    }
+                    ("sort_by", [cmp]) => {
+                        let n = items.len();
+                        if n <= 1 {
+                            Value::Array(items)
+                        } else {
+                            let mut src = items;
+                            let mut width = 1usize;
+                            while width < n {
+                                let mut dst = Vec::with_capacity(n);
+                                let mut left = 0usize;
+                                while left < n {
+                                    let mid = (left + width).min(n);
+                                    let right = (left + 2 * width).min(n);
+                                    let mut i = left;
+                                    let mut j = mid;
+                                    while i < mid && j < right {
+                                        let Value::Int(ord) = self
+                                            .call_value(
+                                                cmp.clone(),
+                                                &[src[i].clone(), src[j].clone()],
+                                                env,
+                                            )
+                                            .await?
+                                        else {
+                                            unreachable!("checked int comparator")
+                                        };
+                                        if ord <= 0 {
+                                            dst.push(src[i].clone());
+                                            i += 1;
+                                        } else {
+                                            dst.push(src[j].clone());
+                                            j += 1;
+                                        }
+                                    }
+                                    while i < mid {
+                                        dst.push(src[i].clone());
+                                        i += 1;
+                                    }
+                                    while j < right {
+                                        dst.push(src[j].clone());
+                                        j += 1;
+                                    }
+                                    left += 2 * width;
+                                }
+                                src = dst;
+                                width *= 2;
+                            }
+                            Value::Array(src)
+                        }
+                    }
                     _ => unreachable!("checked Array method"),
                 }
             }
@@ -433,9 +507,24 @@ impl Module {
                     .unwrap();
                 let mut scope = env.clone();
                 for (n, (_, val)) in arm.bindings.iter().zip(&v.fields) {
-                    scope.insert(n.text.clone(), val.clone());
+                    if n.text != "_" {
+                        scope.insert(n.text.clone(), val.clone());
+                    }
                 }
                 self.eval_block(&arm.body, scope).await?.unwrap()
+            }
+            ExprKind::JsonEncode(arg) => {
+                let val = self.eval(arg, env).await?;
+                let text = json_codec::encode_value(self, arg.ty.unwrap(), &val)
+                    .map_err(|why| error("R0001", e.span, why))?;
+                Value::String(text)
+            }
+            ExprKind::JsonDecode(target_ty, _, arg) => {
+                let Value::String(src) = self.eval(arg, env).await? else { unreachable!() };
+                match json_codec::decode_value(self, *target_ty, &src) {
+                    Ok(val) => self.variant_value(e.ty.unwrap(), "Ok", Some(val)),
+                    Err(msg) => self.variant_value(e.ty.unwrap(), "Err", Some(Value::String(msg))),
+                }
             }
             ExprKind::StringOp(op, args) => op.apply(&self.eval_args(args, env).await?),
             ExprKind::NumericUnary(op, x) => match (op, self.eval(x, env).await?) {

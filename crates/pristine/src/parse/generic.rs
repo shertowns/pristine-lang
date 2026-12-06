@@ -169,7 +169,7 @@ impl Parser<'_> {
                         return self.tokens.get(i + 1).is_some_and(|t| t.s == "(");
                     }
                 }
-                "," => (),
+                "," | "::" | "(" | ")" => (),
                 s if s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => (),
                 _ => return false,
             }

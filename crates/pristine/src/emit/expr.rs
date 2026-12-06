@@ -176,7 +176,7 @@ impl Emitter<'_> {
                         }
                         format!("(array_ops.get({}) :: {})", values.join(", "), e.ty.unwrap().annotation(self.applied))
                     }
-                    "push" | "concat" | "slice" => {
+                    "push" | "concat" | "slice" | "set" => {
                         self.need_array_ops = true;
                         let values = std::iter::once(base.as_ref())
                             .chain(args.iter())
@@ -184,6 +184,27 @@ impl Emitter<'_> {
                             .collect::<Vec<_>>()
                             .join(", ");
                         format!("(array_ops.{}({values}) :: {})", op.text, e.ty.unwrap().annotation(self.applied))
+                    }
+                    "sort" => {
+                        self.need_array_ops = true;
+                        let Some(Applied::Array(item)) = Applied::of(base.ty.unwrap(), self.applied) else {
+                            unreachable!()
+                        };
+                        let is_bool = item == Type::Bool;
+                        format!(
+                            "(array_ops.sort({}, {is_bool}) :: {})",
+                            self.expr(base),
+                            e.ty.unwrap().annotation(self.applied)
+                        )
+                    }
+                    "sort_by" => {
+                        self.need_array_ops = true;
+                        let cmp = self.checked_callable(&args[0]);
+                        format!(
+                            "(array_ops.sortBy({}, {cmp}) :: {})",
+                            self.expr(base),
+                            e.ty.unwrap().annotation(self.applied)
+                        )
                     }
                     _ => unreachable!("checked Array method"),
                 }
@@ -440,6 +461,9 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                     for (i, n) in a.bindings.iter().enumerate() {
+                        if n.text == "_" {
+                            continue;
+                        }
                         let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
                             match a.variant.text.as_str() {
                                 "Done" => "subject.value", "Panicked" => "subject.panic", "Ok" => "subject.completion", "Err" => "subject.work", _ => unreachable!(),
@@ -516,6 +540,21 @@ impl Emitter<'_> {
                         .map(|a| self.expr(a))
                         .collect::<Vec<_>>()
                         .join(", ")
+                )
+            }
+            ExprKind::JsonEncode(arg) => {
+                self.need_json_codec = true;
+                let schema = json_codec::luau_schema(arg.ty.unwrap(), self.applied, self.declarations);
+                format!("json_codec.encode({}, {schema})", self.expr(arg))
+            }
+            ExprKind::JsonDecode(target_ty, _, arg) => {
+                self.need_json_codec = true;
+                let schema = json_codec::luau_schema(*target_ty, self.applied, self.declarations);
+                format!(
+                    "(json_codec.decode({}, {schema}, -{}) :: {})",
+                    self.expr(arg),
+                    applied_id(e),
+                    e.ty.unwrap().annotation(self.applied)
                 )
             }
             ExprKind::StringOp(op, args) => {

@@ -22,7 +22,11 @@ fn statement_span(s: &Statement) -> Option<Span> {
         | Statement::PayloadLet(n, _)
         | Statement::DrainOwnerMap(n, _)
         | Statement::FinishQueue(n, _, _) => Some(n.span),
-        Statement::Assign(p, _) | Statement::MapSet(p, _, _, _) | Statement::MapRemove(p, _, _) => {
+        Statement::Assign(p, _)
+        | Statement::MapSet(p, _, _, _)
+        | Statement::MapRemove(p, _, _)
+        | Statement::IndexSet(p, _, _)
+        | Statement::ArraySet(p, _, _) => {
             Some(p.root.span)
         }
         Statement::Discard(e) | Statement::Assert(e) => Some(e.span),
@@ -329,6 +333,19 @@ impl Emitter<'_> {
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
                     let store = self.store(place, &format!("map_remove({root}, path)"));
                     writeln!(out, "{indent}do local path = {path}; {store} end").unwrap();
+                }
+                Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
+                Statement::ArraySet(place, index, value) => {
+                    self.need_array_ops = true;
+                    let root = self.raw(place);
+                    let idx = self.expr(index);
+                    let val = self.expr(value);
+                    let store = self.store(place, &format!("array_ops.setInPlace({root}, idx, assigned)"));
+                    writeln!(
+                        out,
+                        "{indent}do local idx = {idx}; local assigned = {val}; {store} end"
+                    )
+                    .unwrap();
                 }
                 Statement::If(binding, c, a, b) => {
                     self.write_if(

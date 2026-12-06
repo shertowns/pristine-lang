@@ -366,6 +366,22 @@ impl Module {
                         Rc::make_mut(map).entries.remove(&k);
                     });
                 }
+                Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
+                Statement::ArraySet(place, index, value) => {
+                    let Value::Int(idx) = self.eval(index, env).await? else { unreachable!() };
+                    let val = self.eval(value, env).await?;
+                    let mut out_of_bounds = false;
+                    env.slot(place).update(|slot| {
+                        let Value::Array(items) = slot else { unreachable!() };
+                        match usize::try_from(idx).ok().filter(|&i| i < items.len()) {
+                            Some(i) => items[i] = val,
+                            None => out_of_bounds = true,
+                        }
+                    });
+                    if out_of_bounds {
+                        return Err(error("R0001", index.span, "array index out of bounds").into());
+                    }
+                }
                 Statement::If(binding, c, a, b) => {
                     let (success, scope) = self.select(binding.as_ref(), c, env).await?;
                     self.eval_block(if success { a } else { b }, scope).await?;

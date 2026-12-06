@@ -35,6 +35,7 @@ struct IfBranch<'a> {
 #[derive(Default)]
 struct Emitter<'a> {
     applied: &'a [Applied],
+    declarations: &'a [Declaration],
     helpers: HashSet<String>,
     need_failure_token: bool,
     need_succeed: bool,
@@ -45,6 +46,7 @@ struct Emitter<'a> {
     need_array_snapshot: bool,
     need_array_ops: bool,
     need_array_at: bool,
+    need_json_codec: bool,
     need_same_value: bool,
     need_realm_host: bool,
     profile_runtime: bool,

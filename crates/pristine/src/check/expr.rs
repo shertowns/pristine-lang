@@ -63,6 +63,8 @@ impl Checker {
                     .then(|| args.first().and_then(|a| self.anchor(a, locals)))
                     .flatten()
             }),
+            ExprKind::JsonEncode(_) => Some(Type::String),
+            ExprKind::JsonDecode(..) => None,
             ExprKind::Name(n) => locals.types.get(&n.text).copied().or_else(|| self.constants.get(&n.text).map(|c| c.ty)),
             ExprKind::Primitive(op, _) => Some(op.result()),
             ExprKind::Bracket(n, _) if locals.types.contains_key(&n.text) => {
@@ -290,11 +292,26 @@ impl Checker {
             None
         };
         if let ExprKind::Call(name, args) = &mut e.kind {
-            if explicit.is_none()
-                && !self.functions.contains_key(&name.text)
+            if !self.functions.contains_key(&name.text)
                 && !locals.types.contains_key(&name.text)
             {
-                if let Some(op) = numeric::Unary::named(&name.text) {
+                if let Some((target_ty, ty_span)) = explicit {
+                    if name.text == "json_decode" {
+                        if args.len() != 1 {
+                            return Err(error("E0205", e.span, "json_decode expects one string argument"));
+                        }
+                        e.kind = ExprKind::JsonDecode(
+                            target_ty,
+                            ty_span,
+                            Box::new(args.pop().unwrap()),
+                        );
+                    }
+                } else if name.text == "json_encode" {
+                    if args.len() != 1 {
+                        return Err(error("E0205", e.span, "json_encode expects one argument"));
+                    }
+                    e.kind = ExprKind::JsonEncode(Box::new(args.pop().unwrap()));
+                } else if let Some(op) = numeric::Unary::named(&name.text) {
                     if args.len() != 1 {
                         return Err(error("E0205", e.span, format!("{} expects one argument", name.text)));
                     }
@@ -514,6 +531,61 @@ impl Checker {
                         }
                         "slice" => {
                             self.arguments(args, &[Type::Int, Type::Int], locals, method.span)?;
+                            ty
+                        }
+                        "set" => {
+                            self.arguments(args, &[Type::Int, item], locals, method.span)?;
+                            Applied::intern(&mut self.applied, Applied::Option(ty))
+                        }
+                        "sort" => {
+                            self.arguments(args, &[], locals, method.span)?;
+                            if !matches!(
+                                item,
+                                Type::Int
+                                    | Type::Number
+                                    | Type::Refined(_)
+                                    | Type::Measured(_)
+                                    | Type::U32
+                                    | Type::I32
+                                    | Type::String
+                                    | Type::Bool
+                            ) {
+                                return Err(error(
+                                    "E0201",
+                                    method.span,
+                                    "sort requires an Array of scalar elements (use sort_by for records/enums)",
+                                ));
+                            }
+                            ty
+                        }
+                        "sort_by" => {
+                            let [cmp] = args.as_mut_slice() else {
+                                return Err(error(
+                                    "E0205",
+                                    method.span,
+                                    "sort_by requires a comparator function",
+                                ));
+                            };
+                            let target = Callable {
+                                params: vec![item, item],
+                                result: Type::Int,
+                                slot: None,
+                                effects: EffectContract {
+                                    invocation: Effects::from([Effect::Reads]),
+                                    authority: Effects::from([Effect::Reads]),
+                                    context: Context::NoYield,
+                                },
+                            };
+                            let target_ty = Applied::intern(
+                                &mut self.applied,
+                                Applied::Callable(target.clone()),
+                            );
+                            let actual = self.expr(cmp, locals, Some(target_ty))?;
+                            let (_, callable) = self.callable_type(actual).ok_or_else(|| {
+                                error("E0224", cmp.span, "sort_by requires a fn(T, T) -> int comparator")
+                            })?;
+                            callable.fits(&target, cmp.span)?;
+                            self.charge(&callable.effects, locals, method.span)?;
                             ty
                         }
                         _ => {
@@ -975,6 +1047,16 @@ impl Checker {
                     }
                     let mut scope = locals.clone();
                     for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
+                        if b.text == "_" {
+                            if resource::is_affine(*ty, &self.applied, &self.declarations) {
+                                return Err(error(
+                                    "E0230",
+                                    b.span,
+                                    "cannot discard affine resource in pattern",
+                                ));
+                            }
+                            continue;
+                        }
                         bind(&mut scope, b, *ty)?;
                     }
                     if scope.receiver_outer.is_some() && arm.body.value.is_none() && result.or(hint)==Some(Type::Unit) {
@@ -1034,6 +1116,17 @@ impl Checker {
                         target
                     }
                 }
+            }
+            ExprKind::JsonEncode(arg) => {
+                let arg_ty = self.expr(arg, locals, None)?;
+                json_codec::validate_type(arg_ty, &self.applied, &self.declarations, arg.span)?;
+                Type::String
+            }
+            ExprKind::JsonDecode(target_ty, ty_span, arg) => {
+                let actual = self.expr(arg, locals, Some(Type::String))?;
+                matches_type(actual, Type::String, arg.span)?;
+                json_codec::validate_type(*target_ty, &self.applied, &self.declarations, *ty_span)?;
+                Applied::intern(&mut self.applied, Applied::Result(*target_ty, Type::String))
             }
             ExprKind::StringOp(op, args) => {
                 if matches!(op, strings::Op::AsciiLower) {
