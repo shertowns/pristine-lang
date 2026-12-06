@@ -1,0 +1,111 @@
+local testServiceHost = (function()
+    local stores: {[string]: {[string]: string}} = {}
+    local topics: {[string]: {(any) -> ()}} = {}
+    local tagsByInst: {[any]: {[string]: boolean}} = setmetatable({}, {__mode = "k"}) :: any
+    local taggedByName: {[string]: {any}} = {}
+    local mockServices: {[string]: any} = {
+        DataStoreService = {
+            GetDataStore = function(_self: any, name: string): any
+                local bucket = stores[name]
+                if bucket == nil then
+                    bucket = {}
+                    stores[name] = bucket
+                end
+                return {
+                    GetAsync = function(_s: any, key: string): string?
+                        return bucket[key]
+                    end,
+                    SetAsync = function(_s: any, key: string, val: string)
+                        bucket[key] = val
+                    end,
+                    RemoveAsync = function(_s: any, key: string)
+                        bucket[key] = nil
+                    end,
+                }
+            end,
+        },
+        MessagingService = {
+            PublishAsync = function(_self: any, topic: string, msg: string)
+                local subs = topics[topic]
+                if subs ~= nil then
+                    for _, fn in subs do
+                        fn({ Data = msg })
+                    end
+                end
+            end,
+            SubscribeAsync = function(_self: any, topic: string, fn: (any) -> ()): any
+                local subs = topics[topic]
+                if subs == nil then
+                    subs = {}
+                    topics[topic] = subs
+                end
+                table.insert(subs, fn)
+                return {
+                    Disconnect = function()
+                        local idx = table.find(subs, fn)
+                        if idx ~= nil then table.remove(subs, idx) end
+                    end,
+                }
+            end,
+        },
+        MarketplaceService = {
+            UserOwnsGamePassAsync = function(_self: any, _userId: number, _passId: number): boolean
+                return false
+            end,
+            PromptProductPurchase = function(_self: any, _player: any, _productId: number) end,
+            PromptGamePassPurchase = function(_self: any, _player: any, _passId: number) end,
+        },
+        CollectionService = {
+            HasTag = function(_self: any, inst: any, tag: string): boolean
+                local t = tagsByInst[inst]
+                return t ~= nil and t[tag] == true
+            end,
+            AddTag = function(_self: any, inst: any, tag: string)
+                local t = tagsByInst[inst]
+                if t == nil then t = {}; tagsByInst[inst] = t end
+                if not t[tag] then
+                    t[tag] = true
+                    local list = taggedByName[tag]
+                    if list == nil then list = {}; taggedByName[tag] = list end
+                    table.insert(list, inst)
+                end
+            end,
+            RemoveTag = function(_self: any, inst: any, tag: string)
+                local t = tagsByInst[inst]
+                if t ~= nil and t[tag] then
+                    t[tag] = nil
+                    local list = taggedByName[tag]
+                    if list ~= nil then
+                        local idx = table.find(list, inst)
+                        if idx ~= nil then table.remove(list, idx) end
+                    end
+                end
+            end,
+            GetTagged = function(_self: any, tag: string): {any}
+                return taggedByName[tag] or {}
+            end,
+        },
+        TweenService = {
+            Create = function(_self: any, _inst: any, _info: any, _goal: any): any
+                return { Play = function() end }
+            end,
+        },
+        HttpService = {
+            GetAsync = function(_self: any, url: string): string
+                error("no mock HTTP response for " .. url, 0)
+            end,
+            PostAsync = function(_self: any, url: string): string
+                error("no mock HTTP response for " .. url, 0)
+            end,
+        },
+    }
+    return function(name: string): any
+        local svc = mockServices[name]
+        if svc == nil then error("requires linked Roblox service: " .. name, 0) end
+        return svc
+    end
+end)()
+local function engineService(name: string): any return testServiceHost(name) end
+local function engineInstanceNew(_className: string): any error('requires linked Roblox runtime', 0) end
+local function engineTweenInfo(_d: number, _s: any, _dir: any): any return {} end
+local function httpContentType(mime: string): any return mime end

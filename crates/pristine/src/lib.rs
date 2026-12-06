@@ -48,6 +48,7 @@ use std::sync::Arc;
 pub mod verify;
 pub mod guarantees;
 pub mod host_abi;
+pub mod init;
 pub mod sourcemap;
 pub use sourcemap::{SourceEntry, SourceMap};
 
@@ -493,6 +494,7 @@ pub struct Module {
     profile_events: std::cell::RefCell<Vec<(String, String)>>,
     gameplay_seeds: std::cell::RefCell<std::collections::VecDeque<i64>>,
     model_players: std::cell::RefCell<Vec<ModelInstance>>,
+    model_services: std::cell::RefCell<engine_model::ModelServices>,
     resource_counts: std::cell::RefCell<std::collections::BTreeMap<String, resource::Counts>>,
     initializers: std::collections::BTreeMap<std::path::PathBuf, String>,
     has_realm: bool,

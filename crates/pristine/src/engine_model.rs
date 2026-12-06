@@ -8,6 +8,15 @@ use std::sync::{Mutex, RwLock, Weak};
 // Moving a node changes its parent and both child lists as one tree edit.
 static TREE_EDIT: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModelServices {
+    pub(crate) datastores: HashMap<(String, String), String>,
+    pub(crate) http_responses: HashMap<String, String>,
+    pub(crate) game_passes: std::collections::HashSet<(i64, i64)>,
+    pub(crate) messages: Vec<(String, String)>,
+    pub(crate) purchase_prompts: Vec<(i64, i64, bool)>,
+}
+
 #[derive(Clone, Debug)]
 enum AttrValue {
     String(String),
@@ -276,6 +285,29 @@ impl Module {
         self.model_players.replace(players);
     }
 
+    /// Configure a mock HTTP response body for `Engine.httpGet` / `Engine.httpPost` in tests.
+    pub fn set_model_http_response(&self, url: &str, body: &str) {
+        self.model_services
+            .borrow_mut()
+            .http_responses
+            .insert(url.to_owned(), body.to_owned());
+    }
+
+    /// Configure mock game-pass ownership for `Engine.userOwnsGamePass` in tests.
+    pub fn set_model_game_pass(&self, user_id: i64, pass_id: i64, owned: bool) {
+        let mut svc = self.model_services.borrow_mut();
+        if owned {
+            svc.game_passes.insert((user_id, pass_id));
+        } else {
+            svc.game_passes.remove(&(user_id, pass_id));
+        }
+    }
+
+    /// Drain messages published via `Engine.messagingPublish` during tests.
+    pub fn take_model_messages(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.model_services.borrow_mut().messages)
+    }
+
     pub(crate) fn model_operation(
         &self,
         op: engine::Operation,
@@ -368,18 +400,92 @@ impl Module {
             }
             return Ok(Value::Array(found));
         }
-        if matches!(
-            op,
-            HttpGet | HttpPost | MessagingPublish | DatastoreGet | DatastoreSet | DatastoreRemove | UserOwnsGamePass
-        ) {
-            return Ok(self.variant_value(
-                ty,
-                "Err",
-                Some(Value::String("service requires linked Roblox server".into())),
-            ));
-        }
-        if matches!(op, PromptProductPurchase | PromptGamePassPurchase) {
-            return Ok(Value::Unit);
+        match op {
+            DatastoreGet => {
+                let [Value::String(store), Value::String(key)] = args else {
+                    return Err(error("E0301", span, "datastoreGet requires store and key"));
+                };
+                let Some(Applied::Result(opt_ty, _)) = Applied::of(ty, &self.applied) else {
+                    unreachable!()
+                };
+                let found = self
+                    .model_services
+                    .borrow()
+                    .datastores
+                    .get(&(store.clone(), key.clone()))
+                    .cloned()
+                    .map(Value::String);
+                let inner = self.option_value(opt_ty, found);
+                return Ok(self.variant_value(ty, "Ok", Some(inner)));
+            }
+            DatastoreSet => {
+                let [Value::String(store), Value::String(key), Value::String(value)] = args else {
+                    return Err(error("E0301", span, "datastoreSet requires store, key, and value"));
+                };
+                self.model_services
+                    .borrow_mut()
+                    .datastores
+                    .insert((store.clone(), key.clone()), value.clone());
+                return Ok(self.variant_value(ty, "Ok", Some(Value::Unit)));
+            }
+            DatastoreRemove => {
+                let [Value::String(store), Value::String(key)] = args else {
+                    return Err(error("E0301", span, "datastoreRemove requires store and key"));
+                };
+                self.model_services
+                    .borrow_mut()
+                    .datastores
+                    .remove(&(store.clone(), key.clone()));
+                return Ok(self.variant_value(ty, "Ok", Some(Value::Unit)));
+            }
+            MessagingPublish => {
+                let [Value::String(topic), Value::String(message)] = args else {
+                    return Err(error("E0301", span, "messagingPublish requires topic and message"));
+                };
+                self.model_services
+                    .borrow_mut()
+                    .messages
+                    .push((topic.clone(), message.clone()));
+                return Ok(self.variant_value(ty, "Ok", Some(Value::Unit)));
+            }
+            UserOwnsGamePass => {
+                let [Value::Int(user_id), Value::Int(pass_id)] = args else {
+                    return Err(error("E0301", span, "userOwnsGamePass requires userId and passId"));
+                };
+                let owns = self
+                    .model_services
+                    .borrow()
+                    .game_passes
+                    .contains(&(*user_id, *pass_id));
+                return Ok(self.variant_value(ty, "Ok", Some(Value::Bool(owns))));
+            }
+            HttpGet | HttpPost => {
+                let Some(Value::String(url)) = args.first() else {
+                    return Err(error("E0301", span, "HTTP operation requires url"));
+                };
+                let found = self.model_services.borrow().http_responses.get(url).cloned();
+                return Ok(match found {
+                    Some(body) => self.variant_value(ty, "Ok", Some(Value::String(body))),
+                    None => self.variant_value(
+                        ty,
+                        "Err",
+                        Some(Value::String(format!("no mock HTTP response for {url}"))),
+                    ),
+                });
+            }
+            PromptProductPurchase | PromptGamePassPurchase => {
+                if let [Value::Engine(player), Value::Int(item_id)] = args {
+                    if let Some(uid) = player.0.user_id {
+                        self.model_services.borrow_mut().purchase_prompts.push((
+                            uid,
+                            *item_id,
+                            op == PromptGamePassPurchase,
+                        ));
+                    }
+                }
+                return Ok(Value::Unit);
+            }
+            _ => {}
         }
         let [Value::Engine(receiver), rest @ ..] = args else {
             return Err(error("E0301", span, "expected an engine handle"));

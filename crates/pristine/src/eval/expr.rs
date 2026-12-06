@@ -622,11 +622,9 @@ impl Module {
             ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
             ExprKind::Engine(op, args) if op.is_subscription() => match op {
                 engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => Value::Unit,
-                engine::Operation::MessagingSubscribe => self.variant_value(
-                    e.ty.unwrap(),
-                    "Err",
-                    Some(Value::String("service requires linked Roblox server".into())),
-                ),
+                engine::Operation::MessagingSubscribe => {
+                    self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
+                }
                 _ => self.register_player_handler(*op, args, env, e.span).await?,
             },
             ExprKind::Engine(op, args) => {

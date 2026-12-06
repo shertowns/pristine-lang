@@ -1,0 +1,179 @@
+use pristine::project::compile_input;
+use std::process::Command;
+
+fn pristine_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_pristine")
+}
+
+#[test]
+fn in_memory_server_services_work_in_reference_and_lune_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("pristine.toml"),
+        r#"[crate]
+name = "svc-mock"
+version = "0.1.0"
+realm = "server"
+capabilities = ["fails", "reads", "writes", "yields", "datastore", "messaging", "marketplace", "http"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.pr"),
+        r#"
+record Save { level: int, name: string }
+
+pub fn fetch_url(url: string) -> Result<string, string> uses yields, io(http) {
+    Engine.httpGet(url)
+}
+
+pub fn check_vip(uid: int, pass: int) -> Result<bool, string> uses yields, io(marketplace) {
+    Engine.userOwnsGamePass(uid, pass)
+}
+
+test "datastore, messaging, and marketplace work in memory" {
+    let encoded = json_encode(Save { level: 7, name: "Hero" })
+    assert match Engine.datastoreSet("Saves", "u1", encoded) { Ok(_) => true, Err(_) => false }
+    let loaded = match Engine.datastoreGet("Saves", "u1") {
+        Ok(opt) => match opt {
+            Some(raw) => match json_decode<Save>(raw) {
+                Ok(s) => s.level == 7 && s.name == "Hero",
+                Err(_) => false,
+            },
+            None => false,
+        },
+        Err(_) => false,
+    }
+    assert loaded
+
+    assert match Engine.datastoreRemove("Saves", "u1") { Ok(_) => true, Err(_) => false }
+    assert match Engine.datastoreGet("Saves", "u1") {
+        Ok(opt) => match opt { None => true, Some(_) => false },
+        Err(_) => false,
+    }
+
+    assert match Engine.messagingPublish("global", "hello") { Ok(_) => true, Err(_) => false }
+    assert match Engine.userOwnsGamePass(42, 999) { Ok(owns) => !owns, Err(_) => false }
+    assert match Engine.httpGet("https://unstubbed.test") { Ok(_) => false, Err(_) => true }
+}
+"#,
+    )
+    .unwrap();
+
+    // Test via Rust API with HTTP + GamePass mocks configured.
+    let module = compile_input(root).unwrap_or_else(|e| panic!("compile server mock crate: {}", match e {
+        pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+        pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+        pristine::project::InputError::Load(m) => m,
+    }));
+    module.set_model_http_response("https://api.test/status", "{\"ok\":true}");
+    module.set_model_game_pass(42, 777, true);
+    let http_val = module
+        .run("fetch_url", &[pristine::Value::String("https://api.test/status".into())])
+        .expect("run mocked httpGet");
+    assert!(http_val.to_string().contains("{\"ok\":true}"), "got {http_val}");
+    let vip_val = module
+        .run("check_vip", &[pristine::Value::Int(42), pristine::Value::Int(777)])
+        .expect("run mocked userOwnsGamePass");
+    assert!(vip_val.to_string().contains("true"), "got {vip_val}");
+
+    // Test via CLI on both reference and Lune backends.
+    for backend in ["reference", "lune"] {
+        let out = Command::new(pristine_bin())
+            .args(["test", root.to_str().unwrap(), "--backend", backend])
+            .output()
+            .expect("run pristine test");
+        assert!(
+            out.status.success(),
+            "pristine test --backend {backend} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn bindings_props_cli_lists_classes_properties_and_suggests_typos() {
+    let list = Command::new(pristine_bin())
+        .args(["bindings", "props", "--json"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let classes: Vec<String> = serde_json::from_slice(&list.stdout).unwrap();
+    assert!(classes.contains(&"Part".to_string()));
+    assert!(classes.contains(&"Humanoid".to_string()));
+    assert!(classes.len() >= 50);
+
+    let part = Command::new(pristine_bin())
+        .args(["bindings", "props", "Part", "--json"])
+        .output()
+        .unwrap();
+    assert!(part.status.success());
+    let body: serde_json::Value = serde_json::from_slice(&part.stdout).unwrap();
+    assert_eq!(body["class"], "Part");
+    let props = body["properties"].as_array().unwrap();
+    assert!(props.iter().any(|p| p["name"] == "Anchored" && p["writable"] == true));
+    assert!(props.iter().any(|p| p["name"] == "ClassName" && p["writable"] == false));
+
+    let typo = Command::new(pristine_bin())
+        .args(["bindings", "props", "part"])
+        .output()
+        .unwrap();
+    assert!(!typo.status.success());
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("did you mean \"Part\"?"));
+}
+
+#[test]
+fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Server template passes check, reference test, and lune test out of the box.
+    let srv = dir.path().join("my-server");
+    let out = Command::new(pristine_bin())
+        .args(["init", srv.to_str().unwrap(), "--realm", "server"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "init server: {}", String::from_utf8_lossy(&out.stderr));
+    for backend in ["reference", "lune"] {
+        let t = Command::new(pristine_bin())
+            .args(["test", srv.to_str().unwrap(), "--backend", backend])
+            .output()
+            .unwrap();
+        assert!(
+            t.status.success(),
+            "server template test ({backend}): {}",
+            String::from_utf8_lossy(&t.stderr)
+        );
+    }
+
+    // Dual-realm template passes check, test, verify, and Rojo place build!
+    let dual = dir.path().join("my-game");
+    let out = Command::new(pristine_bin())
+        .args(["init", dual.to_str().unwrap(), "--realm", "dual"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "init dual: {}", String::from_utf8_lossy(&out.stderr));
+    let place = dual.join("place.rbxlx");
+    let build = Command::new(pristine_bin())
+        .args([
+            "build",
+            dual.join("server").to_str().unwrap(),
+            "--client",
+            dual.join("client").to_str().unwrap(),
+            "--rojo",
+            dual.join("default.project.json").to_str().unwrap(),
+            "-o",
+            place.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "dual template build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(place.is_file());
+}

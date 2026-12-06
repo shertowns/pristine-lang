@@ -790,6 +790,7 @@ pub(super) fn module_at(
             profile_events: Default::default(),
             gameplay_seeds: Default::default(),
             model_players: Default::default(),
+            model_services: Default::default(),
             resource_counts: Default::default(),
             signal_handlers: Default::default(),
             has_spatial: p.has_spatial,

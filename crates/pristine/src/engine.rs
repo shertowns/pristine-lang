@@ -415,7 +415,7 @@ pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spa
     code.push_str(if linked {
         "local function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
     } else {
-        "local function engineService(_name: string): any error('requires linked Roblox service', 0) end\nlocal function engineInstanceNew(_className: string): any error('requires linked Roblox runtime', 0) end\nlocal function engineTweenInfo(_d: number, _s: any, _dir: any): any error('requires linked Roblox runtime', 0) end\nlocal function httpContentType(mime: string): any return mime end\n"
+        include_str!("engine_test_services.luau")
     });
     if spatial {
         // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.

@@ -604,17 +604,105 @@ pub fn lookup(receiver: &str, member: &str, access: &str) -> Result<&'static Bin
 }
 
 pub fn cli(args: Vec<String>) -> Result<()> {
-    let output = match args.as_slice() {
-        [op] if op == "generate" => serde_json::to_string_pretty(catalog()?),
-        [op, receiver, member, access] if op == "inspect" => {
-            serde_json::to_string_pretty(lookup(receiver, member, access)?)
+    let mut json = false;
+    let mut positional: Vec<&str> = Vec::new();
+    for arg in &args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            positional.push(arg.as_str());
         }
-        _ => return Err(
-            "expected bindings generate or bindings inspect CLASS MEMBER call|read|write|connect|install"
-                .into(),
-        ),
-    };
-    println!("{}", output.map_err(|e| e.to_string())?);
+    }
+    match positional.as_slice() {
+        ["generate"] => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(catalog()?).map_err(|e| e.to_string())?
+            );
+        }
+        ["inspect", receiver, member, access] => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(lookup(receiver, member, access)?)
+                    .map_err(|e| e.to_string())?
+            );
+        }
+        ["props"] => {
+            let classes = properties::classes();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&classes).map_err(|e| e.to_string())?
+                );
+            } else {
+                for class in classes {
+                    println!("{class}");
+                }
+            }
+        }
+        ["props", class] => {
+            let Some(specs) = properties::class_properties(class) else {
+                let classes = properties::classes();
+                let lower = class.to_ascii_lowercase();
+                let hint = classes
+                    .iter()
+                    .find(|c| c.to_ascii_lowercase() == lower)
+                    .or_else(|| {
+                        classes
+                            .iter()
+                            .find(|c| c.to_ascii_lowercase().contains(&lower))
+                    });
+                return Err(match hint {
+                    Some(h) => format!("unknown Roblox property class {class:?} (did you mean {h:?}?)"),
+                    None => format!(
+                        "unknown Roblox property class {class:?}; run `pristine bindings props` to list classes"
+                    ),
+                });
+            };
+            if json {
+                let rows: Vec<_> = specs
+                    .iter()
+                    .map(|s| {
+                        let ty_str = if s.ty.is_enum() {
+                            format!("Enum.{}", s.ty.runtime_tag())
+                        } else {
+                            s.ty.runtime_tag().to_owned()
+                        };
+                        serde_json::json!({
+                            "name": s.name,
+                            "type": ty_str,
+                            "writable": s.writable,
+                            "declared_on": s.declared_on,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "class": class,
+                        "properties": rows,
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                for s in specs {
+                    let ty_str = if s.ty.is_enum() {
+                        format!("Enum.{}", s.ty.runtime_tag())
+                    } else {
+                        s.ty.runtime_tag().to_owned()
+                    };
+                    let mode = if s.writable { "rw" } else { "ro" };
+                    println!("{}: {} ({}, {})", s.name, ty_str, mode, s.declared_on);
+                }
+            }
+        }
+        _ => {
+            return Err(
+                "expected bindings generate, bindings inspect CLASS MEMBER call|read|write|connect|install, or bindings props [CLASS] [--json]"
+                    .into(),
+            );
+        }
+    }
     Ok(())
 }
 

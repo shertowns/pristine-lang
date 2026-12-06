@@ -9,10 +9,12 @@ use std::process::{Command, ExitCode, Stdio};
 mod guarantee_cli;
 
 const HELP: &str = "pristine --version
+pristine init DIR [--realm shared|server|client|dual]
 pristine resolve PROJECT [--offline]
 pristine store-lock PROJECT
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write|connect|install
+pristine bindings props [CLASS] [--json]
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
@@ -170,6 +172,24 @@ fn execute() -> std::result::Result<(), String> {
     }
     if command == "bindings" {
         return pristine::bindings::cli(args.collect());
+    }
+    if command == "init" {
+        let dir = PathBuf::from(args.next().ok_or(HELP)?);
+        let mut template = pristine::init::Template::Shared;
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--realm" => {
+                    let kind = args.next().ok_or("--realm requires shared|server|client|dual")?;
+                    template = pristine::init::Template::parse(&kind)?;
+                }
+                _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
+            }
+        }
+        let created = pristine::init::scaffold(&dir, template)?;
+        for path in created {
+            println!("created {path}");
+        }
+        return Ok(());
     }
     if command == "resolve" {
         let project = PathBuf::from(args.next().ok_or(HELP)?);
