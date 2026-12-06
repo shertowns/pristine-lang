@@ -248,6 +248,9 @@ struct Checker {
     first_local_declaration: usize,
     declarations: HashMap<usize, Declaration>,
     functions: HashMap<String, Signature>,
+    scoped_functions: HashMap<(usize, String), Signature>,
+    ambiguous_functions: HashSet<String>,
+    current_file: Option<usize>,
     context: EffectContract,
     authority: Effects,
 }
@@ -430,14 +433,44 @@ impl Checker {
         f.dense |= std::mem::take(&mut self.dense);
         Ok(())
     }
+    fn has_function(&self, name: &str) -> bool {
+        self.current_file
+            .is_some_and(|fid| self.scoped_functions.contains_key(&(fid, name.to_owned())))
+            || self.functions.contains_key(name)
+    }
+
+    fn lookup_function(&self, n: &Name) -> Result<&Signature> {
+        if let Some(fid) = self.current_file {
+            if let Some(sig) = self.scoped_functions.get(&(fid, n.text.clone())) {
+                return Ok(sig);
+            }
+        }
+        if let Some(sig) = self.functions.get(&n.text) {
+            return Ok(sig);
+        }
+        if self.ambiguous_functions.contains(&n.text) {
+            return Err(error(
+                "E0202",
+                n.span,
+                format!(
+                    "ambiguous private function '{}' defined in multiple submodules",
+                    n.text
+                ),
+            ));
+        }
+        let hint = suggest(&n.text, self.functions.keys().map(String::as_str));
+        Err(error(
+            "E0204",
+            n.span,
+            with_hint(format!("unknown function '{}'", n.text), hint),
+        ))
+    }
+
     fn ready_signature(&mut self, n: &Name) -> Result<Signature> {
         if self.serve_scope.reserved(n) {
             return Err(error("E0251", n.span, "serve callback is callable only by the generated receiver"));
         }
-        let sig = self.functions.get(&n.text).ok_or_else(|| {
-            let hint = suggest(&n.text, self.functions.keys().map(String::as_str));
-            error("E0204", n.span, with_hint(format!("unknown function '{}'", n.text), hint))
-        })?;
+        let sig = self.lookup_function(n)?.clone();
         if let Some(index) = sig.local_index {
             self.pending = Some(index);
             return Err(error(
@@ -447,7 +480,7 @@ impl Checker {
             ));
         }
         self.references.push((n.span, sig.symbol.clone()));
-        Ok(sig.clone())
+        Ok(sig)
     }
 
     fn local_declaration(&self, id: usize) -> Option<&Declaration> {
@@ -619,6 +652,7 @@ impl Signature {
 
 mod serve;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn module(
     m: &mut Module,
     imports: HashMap<String, Signature>,
@@ -627,6 +661,7 @@ pub(super) fn module(
     linked: &[Declaration],
     capabilities: Option<&Effects>,
     realm: packages::Realm,
+    source: Option<&project::SourceFile>,
 ) -> Result<()> {
     if m.has_ui && realm != packages::Realm::Client {
         return Err(error("E0231", Span { start: 0, end: 0 }, "UI requires a client package"));
@@ -663,6 +698,9 @@ pub(super) fn module(
             })
             .collect(),
         functions: imports,
+        scoped_functions: HashMap::new(),
+        ambiguous_functions: HashSet::new(),
+        current_file: None,
         context: EffectContract::default(),
         authority: Effects::new(),
     };
@@ -751,15 +789,46 @@ pub(super) fn module(
             decoder.max_entries = Some(DecoderLimit::Count(count));
         }
     }
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, f) in m.functions.iter().enumerate() {
+        by_name.entry(f.name.text.clone()).or_default().push(index);
+    }
+    let mut scoped_file: Vec<Option<usize>> = vec![None; m.functions.len()];
+    for (name, indices) in &by_name {
+        if indices.len() > 1 && !c.functions.contains_key(name) && !c.constants.contains_key(name) {
+            let mut seen_files = HashSet::new();
+            let all_private_distinct = indices.iter().all(|&idx| {
+                let f = &m.functions[idx];
+                !f.public
+                    && source
+                        .map(|s| s.file_id_at(f.name.span.start))
+                        .is_some_and(|fid| seen_files.insert(fid))
+            });
+            if all_private_distinct {
+                c.ambiguous_functions.insert(name.clone());
+                for &idx in indices {
+                    let fid = source
+                        .map(|s| s.file_id_at(m.functions[idx].name.span.start))
+                        .unwrap();
+                    scoped_file[idx] = Some(fid);
+                }
+            }
+        }
+    }
     for (index, f) in m.functions.iter().enumerate() {
         if c.constants.contains_key(&f.name.text) {
             return Err(error("E0202", f.name.span, "function conflicts with constant name"));
         }
         let mut sig = Signature::imported(f);
         sig.local_index = Some(index);
-        sig.symbol = format!("{prefix}{}", f.name.text);
-        if c.functions.insert(f.name.text.clone(), sig).is_some() {
-            return Err(error("E0202", f.name.span, "duplicate function"));
+        if let Some(fid) = scoped_file[index] {
+            sig.symbol = format!("{prefix}__m{fid}_{}", f.name.text);
+            c.scoped_functions.insert((fid, f.name.text.clone()), sig);
+        } else {
+            sig.symbol = format!("{prefix}{}", f.name.text);
+            if c.functions.insert(f.name.text.clone(), sig).is_some() {
+                return Err(error("E0202", f.name.span, "duplicate function"));
+            }
         }
     }
     for f in &m.functions {
@@ -793,6 +862,7 @@ pub(super) fn module(
         active[start] = true;
         while let Some(&i) = stack.last() {
             let mut function = m.functions[i].clone();
+            c.current_file = source.map(|s| s.file_id_at(function.name.span.start));
             c.context = EffectContract::default();
             c.authority.clear();
             c.acquires = false;
@@ -823,8 +893,13 @@ pub(super) fn module(
                 if !is_cycle {
                     let local = m.functions[i].name.text.clone();
                     let mut stub = m.functions[i].clone();
-                    stub.name.text = format!("{prefix}{local}");
-                    c.functions.insert(local, Signature::imported(&stub));
+                    if let Some(fid) = scoped_file[i] {
+                        stub.name.text = format!("{prefix}__m{fid}_{local}");
+                        c.scoped_functions.insert((fid, local), Signature::imported(&stub));
+                    } else {
+                        stub.name.text = format!("{prefix}{local}");
+                        c.functions.insert(local, Signature::imported(&stub));
+                    }
                 }
                 stack.pop();
                 continue;
@@ -863,8 +938,14 @@ pub(super) fn module(
                 }
             }
             let local = function.name.text.clone();
-            function.name.text = format!("{prefix}{local}");
-            c.functions.insert(local, Signature::imported(&function));
+            if let Some(fid) = scoped_file[i] {
+                function.name.text = format!("{prefix}__m{fid}_{local}");
+                c.scoped_functions
+                    .insert((fid, local), Signature::imported(&function));
+            } else {
+                function.name.text = format!("{prefix}{local}");
+                c.functions.insert(local, Signature::imported(&function));
+            }
             m.functions[i] = function;
             m.order.push(i);
             failed[i] = fn_failed;
@@ -913,6 +994,7 @@ pub(super) fn module(
             errors.push(error("E0202", t.name.span, "duplicate test name"));
             continue;
         }
+        c.current_file = source.map(|s| s.file_id_at(t.name.span.start));
         let mut locals = Locals::default();
         c.authority.clear();
         c.acquires = false;

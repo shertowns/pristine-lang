@@ -433,6 +433,7 @@ impl Build<'_> {
             &self.output.declarations,
             Some(&package.capabilities),
             package.realm,
+            Some(&source),
         )
         .map_err(located)?;
         let mut exports = HashMap::new();

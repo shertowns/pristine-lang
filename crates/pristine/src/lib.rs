@@ -598,6 +598,7 @@ fn compile_source(source: &str, path: Option<&std::path::Path>) -> Result<Module
         &[],
         None,
         packages::Realm::Shared,
+        None,
     )?;
     module.proof_inputs.add(b"standalone");
     module.proof_inputs.add(source.as_bytes());

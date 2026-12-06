@@ -87,7 +87,7 @@ impl Checker {
                 .filter(|s| !s.generic)
                 .map(|s| s.result)
                 .or_else(|| {
-                    if self.functions.contains_key(&n.text) || locals.types.contains_key(&n.text) {
+                    if self.has_function(&n.text) || locals.types.contains_key(&n.text) {
                         return None;
                     }
                     numeric::Unary::named(&n.text)
@@ -292,7 +292,7 @@ impl Checker {
             None
         };
         if let ExprKind::Call(name, args) = &mut e.kind {
-            if !self.functions.contains_key(&name.text)
+            if !self.has_function(&name.text)
                 && !locals.types.contains_key(&name.text)
             {
                 if let Some((target_ty, ty_span)) = explicit {
@@ -384,7 +384,7 @@ impl Checker {
                     }),
                     Box::new(args.pop().unwrap()),
                 );
-            } else if !self.functions.contains_key(&n.text) && !locals.types.contains_key(&n.text) {
+            } else if !self.has_function(&n.text) && !locals.types.contains_key(&n.text) {
                 if let Some(op) = failure::Primitive::named(&n.text) {
                     e.kind = ExprKind::Primitive(op, std::mem::take(args));
                 }
@@ -405,7 +405,7 @@ impl Checker {
         };
         match &mut e.kind {
             ExprKind::Name(n)
-                if !locals.types.contains_key(&n.text) && self.functions.contains_key(&n.text) =>
+                if !locals.types.contains_key(&n.text) && self.has_function(&n.text) =>
             {
                 e.kind = ExprKind::FunctionValue(n.clone());
             }
@@ -1211,7 +1211,22 @@ impl Checker {
                 if locals.types.contains_key(&n.text) {
                     return Err(error("E0205", n.span, "scalar binding is not callable"));
                 }
-                let sig = self.functions.get(&n.text).ok_or_else(|| {
+                let sig = if let Some(sig) = self
+                    .current_file
+                    .and_then(|fid| self.scoped_functions.get(&(fid, n.text.clone())))
+                    .or_else(|| self.functions.get(&n.text))
+                {
+                    sig
+                } else if self.ambiguous_functions.contains(&n.text) {
+                    return Err(error(
+                        "E0202",
+                        n.span,
+                        format!(
+                            "ambiguous private function '{}' defined in multiple submodules",
+                            n.text
+                        ),
+                    ));
+                } else {
                     const BUILTINS: &[&str] = &[
                         "concat", "byte_len", "ascii_lower", "int_text", "bool_text",
                         "str_contains", "starts_with", "ends_with", "str_trim", "str_slice",
@@ -1230,12 +1245,12 @@ impl Checker {
                             .map(String::as_str)
                             .chain(BUILTINS.iter().copied()),
                     );
-                    error(
+                    return Err(error(
                         "E0204",
                         n.span,
                         with_hint(format!("unknown function '{}'", n.text), hint),
-                    )
-                })?;
+                    ));
+                };
                 if bracket != sig.effects.invocation.contains(&Effect::Fails) {
                     return Err(error(
                         "E0209",

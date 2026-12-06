@@ -14,16 +14,21 @@ use super::*;
 struct Token<'a> {
     s: &'a str,
     span: Span,
+    newline_before: bool,
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     let mut i = 0;
+    let mut saw_newline = false;
     while i < bytes.len() {
         let start = i;
         let b = bytes[i];
         i += 1;
         if b.is_ascii_whitespace() {
+            if b == b'\n' {
+                saw_newline = true;
+            }
             continue;
         }
         if src[start..].starts_with("//") {
@@ -88,11 +93,14 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
         out.push(Token {
             s: &src[start..i],
             span: Span { start, end: i },
+            newline_before: saw_newline,
         });
+        saw_newline = false;
     }
     out.push(Token {
         s: "",
         span: Span { start: i, end: i },
+        newline_before: saw_newline,
     });
     Ok(out)
 }

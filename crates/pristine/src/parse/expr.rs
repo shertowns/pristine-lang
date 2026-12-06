@@ -214,9 +214,9 @@ impl<'a> Parser<'a> {
                 self.expect(">")?;
                 self.expect("(")?;
                 ExprKind::Instantiate(name, arg, span, self.list(")", |p| p.expr(0))?)
-            } else if self.take("(") {
+            } else if !self.peek().newline_before && self.take("(") {
                 ExprKind::Call(name, self.list(")", |p| p.expr(0))?)
-            } else if self.take("[") {
+            } else if !self.peek().newline_before && self.take("[") {
                 let args = self.list("]", |p| p.expr(0))?;
                 match self.aliases.get(&name.text) {
                     Some(generic::Alias { generic: false, body: Type::Refined(bounds), .. }) =>
@@ -239,7 +239,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn expression_continues(&self) -> bool {
-        matches!(self.peek().s, "." | "[" | "(" | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/")
+        match self.peek().s {
+            "." | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" => true,
+            "[" | "(" => !self.peek().newline_before,
+            _ => false,
+        }
     }
 
     pub(super) fn transform_argument(&mut self) -> Result<Expr> {
@@ -253,7 +257,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn expr_postfix(&mut self, mut left: Expr, min: u8) -> Result<Expr> {
-        while matches!(self.peek().s, "." | "[" | "(") {
+        while self.peek().s == "."
+            || (matches!(self.peek().s, "[" | "(") && !self.peek().newline_before)
+        {
             let start = left.span.start;
             let kind = if self.take("(") {
                 ExprKind::Invoke(Box::new(left), self.list(")", |p| p.expr(0))?)

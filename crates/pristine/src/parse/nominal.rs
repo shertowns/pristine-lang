@@ -81,46 +81,65 @@ impl Parser<'_> {
     pub(super) fn match_expr(&mut self) -> Result<ExprKind> {
         let value = self.expr(0)?;
         self.expect("{")?;
-        let arms = self.list("}", |p| {
-            let first = p.name()?;
-            let (owner, variant) = if p.take(".") {
+        let mut arms = Vec::new();
+        while self.peek().s != "}" {
+            let first = self.name()?;
+            let (owner, variant) = if self.take(".") {
                 (
                     Some(
-                        *p.types
+                        *self
+                            .types
                             .get(&first.text)
                             .ok_or_else(|| error("E0204", first.span, "unknown pattern type"))?,
                     ),
-                    p.name()?,
+                    self.name()?,
                 )
             } else {
                 (None, first)
             };
-            let bindings = if p.take("(") {
-                p.list(")", |p| p.name())?
+            let bindings = if self.take("(") {
+                self.list(")", |p| p.name())?
             } else {
                 vec![]
             };
-            p.expect("=>")?;
-            let body = if p.task_operation() && matches!(p.peek().s, "spawn" | "detach") && p.scope_names.iter().any(|n| n == p.tokens[p.at+2].s) {
-                let span=p.peek().span;
-                Block { statements: vec![p.task_submission_or_drain()?], value: Some(Box::new(Expr{kind:ExprKind::Unit,span,ty:None})), span }
-            } else if p.peek().s == "{" {
-                p.block()?
+            self.expect("=>")?;
+            let mut is_block = false;
+            let body = if self.task_operation()
+                && matches!(self.peek().s, "spawn" | "detach")
+                && self.scope_names.iter().any(|n| n == self.tokens[self.at + 2].s)
+            {
+                let span = self.peek().span;
+                Block {
+                    statements: vec![self.task_submission_or_drain()?],
+                    value: Some(Box::new(Expr {
+                        kind: ExprKind::Unit,
+                        span,
+                        ty: None,
+                    })),
+                    span,
+                }
+            } else if self.peek().s == "{" {
+                is_block = true;
+                self.block()?
             } else {
-                let e = p.expr(0)?;
+                let e = self.expr(0)?;
                 Block {
                     span: e.span,
                     statements: vec![],
                     value: Some(Box::new(e)),
                 }
             };
-            Ok(Arm {
+            arms.push(Arm {
                 owner,
                 variant,
                 bindings,
                 body,
-            })
-        })?;
+            });
+            if !self.take(",") && !is_block {
+                break;
+            }
+        }
+        self.expect("}")?;
         Ok(ExprKind::Match(Box::new(value), arms))
     }
 }

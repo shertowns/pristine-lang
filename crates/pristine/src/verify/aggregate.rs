@@ -157,28 +157,78 @@ fn components(enc: &mut Encoding, e: &Expr, env: &Locals, path: &str) -> Check<F
 fn returns(
     enc: &mut Encoding,
     block: &Block,
+    env: Locals,
+    path: &str,
+    posts: &[Predicate],
+) -> Check<()> {
+    returns_slice(enc, &block.statements, block.value.as_deref(), env, path, posts)
+}
+
+fn returns_slice(
+    enc: &mut Encoding,
+    stmts: &[Statement],
+    tail: Option<&Expr>,
     mut env: Locals,
     path: &str,
     posts: &[Predicate],
 ) -> Check<()> {
-    for s in &block.statements {
+    for (idx, s) in stmts.iter().enumerate() {
         match s {
-            Statement::Let(n, _, v) => {
+            Statement::Let(n, _, v) | Statement::Var(n, _, v) => {
                 for (suffix, v) in components(enc, v, &env, path)? {
                     env.insert(format!("{}{suffix}", n.text), v);
+                }
+            }
+            Statement::Assign(place, v) => {
+                let mut key = place.root.text.clone();
+                for f in &place.fields {
+                    write!(key, ".{}", f.text).unwrap();
+                }
+                for (suffix, val) in components(enc, v, &env, path)? {
+                    env.insert(format!("{key}{suffix}"), val);
                 }
             }
             Statement::Assert(e) => {
                 let v = enc.expr(e, &env, path)?;
                 enc.require(path, &v);
             }
+            Statement::If(None, cond, yes, no) => {
+                let c = enc.expr(cond, &env, path)?;
+                let p_yes = enc.guard(path, &c)?;
+                let p_no = enc.guard(path, &format!("(not {c})"))?;
+                let rest = &stmts[idx + 1..];
+                let mut yes_stmts = yes.statements.clone();
+                yes_stmts.extend_from_slice(rest);
+                let mut no_stmts = no.statements.clone();
+                no_stmts.extend_from_slice(rest);
+                returns_slice(enc, &yes_stmts, tail, env.clone(), &p_yes, posts)?;
+                return returns_slice(enc, &no_stmts, tail, env, &p_no, posts);
+            }
+            Statement::ForRange(n, start, end, body) => {
+                let (Some(lo), Some(hi)) = (const_int(start), const_int(end)) else {
+                    return Err(unknown("for range loop requires constant integer bounds"));
+                };
+                if hi.saturating_sub(lo) > 32 || has_loop_exit(body) {
+                    return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
+                }
+                let mut unrolled = Vec::new();
+                for k in lo..hi {
+                    let iter_lit = Expr {
+                        kind: ExprKind::Int(k),
+                        span: n.span,
+                        ty: Some(Type::Int),
+                    };
+                    unrolled.push(Statement::Let(n.clone(), Some(Type::Int), iter_lit));
+                    unrolled.extend_from_slice(&body.statements);
+                }
+                unrolled.extend_from_slice(&stmts[idx + 1..]);
+                return returns_slice(enc, &unrolled, tail, env, path, posts);
+            }
+            Statement::Discard(e) if matches!(e.kind, ExprKind::Unit) => {}
             _ => return Err(unknown("unsupported aggregate statement")),
         }
     }
-    let e = block
-        .value
-        .as_ref()
-        .ok_or_else(|| unknown("expected aggregate return value"))?;
+    let e = tail.ok_or_else(|| unknown("expected aggregate return value"))?;
     if let ExprKind::If(c, a, b) = &e.kind {
         let c = enc.expr(c, &env, path)?;
         let yes = enc.guard(path, &c)?;

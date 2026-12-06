@@ -64,6 +64,7 @@ struct Encoding {
     product_zero_paths: Vec<String>,
     intervals: HashMap<String, (f64,f64)>,
     sin_terms: Vec<String>,
+    var_types: HashMap<String, Type>,
     script: String,
     symbols: usize,
     nodes: usize,
@@ -99,21 +100,94 @@ impl Encoding {
         self.failures.push(format!("(and {path} (not {cond}))"));
     }
 
-    fn block(&mut self, block: &Block, mut env: Locals, path: &str) -> Check<String> {
+    fn block_env(&mut self, block: &Block, mut env: Locals, path: &str) -> Check<Locals> {
         for stmt in &block.statements {
             #[allow(unreachable_patterns)]
             match stmt {
-                Statement::Let(n, _, e) => {
+                Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let v = self.expr(e, &env, path)?;
+                    if let Some(ty) = e.ty {
+                        self.var_types.insert(n.text.clone(), ty);
+                    }
                     env.insert(n.text.clone(), v);
+                }
+                Statement::Assign(place, e) if place.fields.is_empty() => {
+                    let v = self.expr(e, &env, path)?;
+                    if let Some(ty) = e.ty {
+                        self.var_types.insert(place.root.text.clone(), ty);
+                    }
+                    env.insert(place.root.text.clone(), v);
                 }
                 Statement::Assert(e) => {
                     let v = self.expr(e, &env, path)?;
                     self.require(path, &v);
                 }
+                Statement::If(None, cond, yes, no) => {
+                    let c = self.expr(cond, &env, path)?;
+                    let p_yes = self.guard(path, &c)?;
+                    let p_no = self.guard(path, &format!("(not {c})"))?;
+                    let env_yes = self.block_env(yes, env.clone(), &p_yes)?;
+                    let env_no = self.block_env(no, env.clone(), &p_no)?;
+                    let keys: Vec<String> = env.keys().cloned().collect();
+                    for name in keys {
+                        let orig = &env[&name];
+                        let sy = &env_yes[&name];
+                        let sn = &env_no[&name];
+                        if sy != orig || sn != orig {
+                            let ty = *self
+                                .var_types
+                                .get(&name)
+                                .ok_or_else(|| unknown("missing mutated variable type"))?;
+                            let merged = self.bind(ty, format!("(ite {c} {sy} {sn})"))?;
+                            env.insert(name, merged);
+                        }
+                    }
+                }
+                Statement::ForRange(n, start, end, body) => {
+                    let (Some(lo), Some(hi)) = (const_int(start), const_int(end)) else {
+                        return Err(unknown("for range loop requires constant integer bounds"));
+                    };
+                    if hi.saturating_sub(lo) > 32 || has_loop_exit(body) {
+                        return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
+                    }
+                    let prev_val = env.get(&n.text).cloned();
+                    let prev_ty = self.var_types.get(&n.text).copied();
+                    self.var_types.insert(n.text.clone(), Type::Int);
+                    for k in lo..hi {
+                        let lit = if k < 0 {
+                            format!("(- {})", k.unsigned_abs())
+                        } else {
+                            k.to_string()
+                        };
+                        env.insert(n.text.clone(), lit);
+                        env = self.block_env(body, env, path)?;
+                    }
+                    match prev_val {
+                        Some(v) => {
+                            env.insert(n.text.clone(), v);
+                        }
+                        None => {
+                            env.remove(&n.text);
+                        }
+                    }
+                    match prev_ty {
+                        Some(t) => {
+                            self.var_types.insert(n.text.clone(), t);
+                        }
+                        None => {
+                            self.var_types.remove(&n.text);
+                        }
+                    }
+                }
+                Statement::Discard(e) if matches!(e.kind, ExprKind::Unit) => {}
                 _ => return Err(unknown("unsupported statement")),
             }
         }
+        Ok(env)
+    }
+
+    fn block(&mut self, block: &Block, env: Locals, path: &str) -> Check<String> {
+        let env = self.block_env(block, env, path)?;
         self.expr(
             block
                 .value
@@ -196,6 +270,34 @@ impl Encoding {
                 };
                 format!("({smt} {x} {y})")
             }
+            ExprKind::MathOp(op, args) if ty == Type::Int => match (op, args.as_slice()) {
+                (numeric::MathOp::Abs, [x]) => {
+                    let x = self.expr(x, env, path)?;
+                    format!("(ite (< {x} 0) (- {x}) {x})")
+                }
+                (numeric::MathOp::Sign, [x]) => {
+                    let x = self.expr(x, env, path)?;
+                    format!("(ite (< {x} 0) (- 1) (ite (> {x} 0) 1 0))")
+                }
+                (numeric::MathOp::Min, [a, b]) => {
+                    let a = self.expr(a, env, path)?;
+                    let b = self.expr(b, env, path)?;
+                    format!("(ite (<= {a} {b}) {a} {b})")
+                }
+                (numeric::MathOp::Max, [a, b]) => {
+                    let a = self.expr(a, env, path)?;
+                    let b = self.expr(b, env, path)?;
+                    format!("(ite (>= {a} {b}) {a} {b})")
+                }
+                (numeric::MathOp::Clamp, [x, lo, hi]) => {
+                    let x = self.expr(x, env, path)?;
+                    let lo = self.expr(lo, env, path)?;
+                    let hi = self.expr(hi, env, path)?;
+                    let above = self.bind(Type::Int, format!("(ite (>= {x} {lo}) {x} {lo})"))?;
+                    format!("(ite (<= {above} {hi}) {above} {hi})")
+                }
+                _ => return Err(unknown("unsupported math operation")),
+            },
             _ => return Err(unknown("unsupported expression")),
         };
         let v = self.bind(ty, term)?;
@@ -215,14 +317,40 @@ impl Encoding {
         if !f.effects.invocation.is_empty() {
             return Err(unknown("unsupported effectful function"));
         }
-        let env = f
-            .params
-            .iter()
-            .zip(args)
-            .map(|((n, _), v)| (n.text.clone(), v.clone()))
-            .collect();
+        let mut env = Locals::new();
+        for ((n, ty), v) in f.params.iter().zip(args) {
+            self.var_types.insert(n.text.clone(), *ty);
+            env.insert(n.text.clone(), v.clone());
+        }
         self.block(&f.body, env, path)
     }
+}
+
+pub(super) fn const_int(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Neg(inner) => const_int(inner).and_then(i64::checked_neg),
+        _ => None,
+    }
+}
+
+pub(super) fn has_loop_exit(block: &Block) -> bool {
+    fn in_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::LoopExit(_) => true,
+            ExprKind::Block(b) => has_loop_exit(b),
+            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
+            ExprKind::Match(_, arms) => arms.iter().any(|arm| has_loop_exit(&arm.body)),
+            _ => false,
+        }
+    }
+    block.value.as_deref().is_some_and(in_expr)
+        || block.statements.iter().any(|s| match s {
+            Statement::Discard(e) => in_expr(e),
+            Statement::If(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
+            Statement::ForRange(_, _, _, b) | Statement::ForArray(_, _, b) => has_loop_exit(b),
+            _ => false,
+        })
 }
 
 /// Prove defined execution and every postcondition for all admitted inputs.
