@@ -78,16 +78,17 @@ fn effects_and_fresh_places_are_checked_at_each_boundary() {
 }
 
 #[test]
-fn scalar_verifier_reports_unknown_for_failure_and_mutation() {
+fn scalar_verifier_reports_unknown_for_failure_and_proves_local_mutation() {
     use pristine::verify::{verify, Contract, Outcome};
     let m = compile(
         "fn a()->int uses fails {1} fn b()->int { var x=1; x=2; x } fn c()->int { 1 ?? 2 }",
     )
     .unwrap();
-    for name in ["a", "b", "c"] {
+    for name in ["a", "c"] {
         assert!(matches!(
             verify(&m, name, Contract::default()),
             Outcome::Unknown(_)
         ));
     }
+    assert_eq!(verify(&m, "b", Contract::default()), Outcome::Proved);
 }

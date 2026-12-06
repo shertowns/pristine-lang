@@ -938,13 +938,20 @@ pub(super) fn module(
                 }
             }
             let local = function.name.text.clone();
+            let mut sig = Signature::imported(&function);
+            if fn_failed {
+                if let Some(caps) = capabilities {
+                    sig.effects.authority.retain(|e| caps.contains(e));
+                }
+            }
             if let Some(fid) = scoped_file[i] {
                 function.name.text = format!("{prefix}__m{fid}_{local}");
-                c.scoped_functions
-                    .insert((fid, local), Signature::imported(&function));
+                sig.symbol.clone_from(&function.name.text);
+                c.scoped_functions.insert((fid, local), sig);
             } else {
                 function.name.text = format!("{prefix}{local}");
-                c.functions.insert(local, Signature::imported(&function));
+                sig.symbol.clone_from(&function.name.text);
+                c.functions.insert(local, sig);
             }
             m.functions[i] = function;
             m.order.push(i);

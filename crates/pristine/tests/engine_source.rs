@@ -435,8 +435,10 @@ pub fn narrowedPlaying(i: Instance) -> bool uses reads {
     assert_eq!(m.run("modelName", std::slice::from_ref(&model)).unwrap(), Value::String("Rig".into()));
     assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&audio)).unwrap(), Value::Bool(true));
     assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&folder)).unwrap(), Value::Bool(false));
-    // Unmodeled property returns clear reference diagnostic (Luau host handles it at runtime).
-    assert!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap_err().message.contains("Volume"));
+    // Dump-driven properties default cleanly and round-trip in the reference property bag.
+    assert_eq!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(), Value::Number(0.0));
+    m.run("setAudioVolume", &[audio.clone(), Value::Number(0.75)]).unwrap();
+    assert_eq!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(), Value::Number(0.75));
 
     // Run emitted Luau under Lune with real @lune/roblox instances!
     let dir = tempfile::tempdir().unwrap();
