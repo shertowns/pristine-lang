@@ -156,6 +156,136 @@ test "for map supports int u32 i32 bool and enum keys" {
     }
     assert gsum == 14 && saw_head
 }
+
+record Coord { x: int, y: int }
+
+pub fn map_and_set_in_frame(m: Map<string, Option<int>>, s: Set<int>) -> int in frame {
+    let from_map = match m.get("a") {
+        Some(inner) => match inner {
+            Some(v) => v * 10,
+            None => 1,
+        },
+        None => 0,
+    }
+    var sum = from_map + s.len()
+    for n in s {
+        if n == 20 { continue }
+        sum = sum + n
+        if n >= 30 { break }
+    }
+    sum
+}
+
+test "map get handles plain values, composite keys, and nested Option values" {
+    var m: Map<string, Option<int>> = Map.new()
+    m["a"] = Some(5)
+    m["b"] = None
+    assert match m.get("a") {
+        Some(inner) => match inner { Some(v) => v == 5, None => false },
+        None => false,
+    }
+    assert match m.get("b") {
+        Some(inner) => match inner { Some(_) => false, None => true },
+        None => false,
+    }
+    assert match m.get("c") { Some(_) => false, None => true }
+
+    var plain: Map<string, int> = Map.new()
+    plain["hp"] = 100
+    assert match plain.get("hp") { Some(v) => v == 100, None => false }
+    assert match plain.get("mp") { Some(_) => false, None => true }
+    assert (plain.get("hp")[] ?? 0) == 100
+    assert (plain.get("mp")[] ?? -1) == -1
+    assert if let v = plain.get("hp")[] { v == 100 } else { false }
+
+    var comp: Map<(int, string), int> = Map.new()
+    comp[(1, "x")] = 42
+    assert match comp.get((1, "x")) { Some(v) => v == 42, None => false }
+    assert match comp.get((1, "y")) { None => true, Some(_) => false }
+}
+
+test "set len and deterministic for-in iteration on scalar and composite sets" {
+    let empty_ints: Set<int> = Set.new()
+    assert empty_ints.len() == 0
+
+    let ints = empty_ints.insert(30).insert(10).insert(40).insert(20).insert(10)
+    assert ints.len() == 4
+    var ordered: Array<int> = []
+    for x in ints {
+        ordered = ordered.push(x)
+    }
+    assert ordered == [10, 20, 30, 40]
+
+    // Inline set expression + break/continue
+    var clipped: Array<int> = []
+    for x in ints.insert(5) {
+        if x == 10 { continue }
+        if x > 25 { break }
+        clipped = clipped.push(x)
+    }
+    assert clipped == [5, 20]
+
+    let words: Set<string> = Set.new().insert("charlie").insert("alpha").insert("bravo")
+    assert words.len() == 3
+    var word_order: Array<string> = []
+    for w in words {
+        word_order = word_order.push(w)
+    }
+    assert word_order == ["alpha", "bravo", "charlie"]
+
+    let bools: Set<bool> = Set.new().insert(true).insert(false)
+    assert bools.len() == 2
+    var bool_order: Array<bool> = []
+    for b in bools {
+        bool_order = bool_order.push(b)
+    }
+    assert bool_order == [false, true]
+
+    let coords: Set<Coord> = Set.new()
+        .insert(Coord { x: 2, y: 1 })
+        .insert(Coord { x: 1, y: 5 })
+        .insert(Coord { x: 1, y: 2 })
+        .insert(Coord { x: 1, y: 2 })
+    assert coords.len() == 3
+    var coord_order: Array<int> = []
+    for c in coords {
+        coord_order = coord_order.push(c.x * 10 + c.y)
+    }
+    assert coord_order == [12, 15, 21]
+
+    let pairs: Set<(int, string)> = Set.new()
+        .insert((2, "a"))
+        .insert((1, "z"))
+        .insert((1, "a"))
+    assert pairs.len() == 3
+    var pair_order: Array<string> = []
+    for p in pairs {
+        let (n, s) = p
+        pair_order = pair_order.push(s)
+        assert n >= 1
+    }
+    assert pair_order == ["a", "z", "a"]
+
+    let slots: Set<Slot> = Set.new().insert(Slot.Head).insert(Slot.Boots).insert(Slot.Chest)
+    assert slots.len() == 3
+    var slot_count = 0
+    for sl in slots {
+        match sl {
+            Slot.Boots => { slot_count = slot_count + 1 }
+            Slot.Chest => { slot_count = slot_count + 10 }
+            Slot.Head => { slot_count = slot_count + 100 }
+        }
+    }
+    assert slot_count == 111
+
+    var m: Map<string, Option<int>> = Map.new()
+    m["a"] = Some(5)
+    assert map_and_set_in_frame(m, ints) == 50 + 4 + 10 + 30
+    m["a"] = None
+    assert map_and_set_in_frame(m, ints) == 1 + 4 + 10 + 30
+    m.remove("a")
+    assert map_and_set_in_frame(m, ints) == 0 + 4 + 10 + 30
+}
 "#;
 
     let module = compile(source).expect("compile containers");

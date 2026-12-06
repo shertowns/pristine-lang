@@ -49,6 +49,46 @@ impl Module {
         })
     }
 
+    pub(super) fn iterate_set<'a>(
+        &'a self,
+        item: &'a Name,
+        source: &'a Expr,
+        body: &'a Block,
+        paths: Option<&'a maps::KeyPaths>,
+        env: &'a Env,
+    ) -> Evaluation<'a, ()> {
+        Box::pin(async move {
+            let Value::Set(set) = self.eval(source, env).await? else {
+                unreachable!()
+            };
+            let mut items = set.members().to_vec();
+            if let Some(paths) = paths {
+                let mut keyed: Vec<(Vec<maps::Component>, Value)> = items
+                    .into_iter()
+                    .map(|v| (Self::key_components(&v, paths), v))
+                    .collect();
+                keyed.sort_by(|a, b| a.0.cmp(&b.0));
+                items = keyed.into_iter().map(|(_, v)| v).collect();
+            } else {
+                items.sort_by(|a, b| match (a, b) {
+                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                    (Value::I32(x), Value::I32(y)) => x.cmp(y),
+                    (Value::U32(x), Value::U32(y)) => x.cmp(y),
+                    (Value::String(x), Value::String(y)) => x.cmp(y),
+                    (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+                    (Value::Engine(x), Value::Engine(y)) => x.identity().cmp(&y.identity()),
+                    _ => std::cmp::Ordering::Equal,
+                });
+            }
+            for value in items {
+                if self.iteration([(item, value)], body, env).await? {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(super) async fn iteration<const N: usize>(
         &self,
         bindings: [(&Name, Value); N],
@@ -294,6 +334,9 @@ impl Module {
                 }
                 Statement::ForMap(key, item, source, body) => {
                     self.iterate_map(key, item, source, body, env).await?;
+                }
+                Statement::ForSet(n, source, body, paths) => {
+                    self.iterate_set(n, source, body, paths.as_ref(), env).await?;
                 }
                 Statement::ForArray(n, source, body) => {
                     let Value::Array(items) = self.eval(source, env).await? else { unreachable!() };

@@ -5,6 +5,7 @@ fn statement_span(s: &Statement) -> Option<Span> {
         Statement::Let(n, _, _)
         | Statement::Var(n, _, _)
         | Statement::ForArray(n, _, _)
+        | Statement::ForSet(n, _, _, _)
         | Statement::ForMap(n, _, _, _)
         | Statement::ForRange(n, _, _, _)
         | Statement::ForReceiver(n, _, _)
@@ -182,6 +183,24 @@ impl Emitter<'_> {
                     self.copies.push(format!("{}: snapshot mutable native arrays before iteration",self.location(source.span.start)));
                     let source = self.expr(source);
                     writeln!(out, "{indent}for _, v_{} in array_snapshot({source}, {levels}) do", n.text).unwrap();
+                    out.push_str(&self.iteration(body, indent));
+                }
+                Statement::ForSet(n, source, body, paths) => {
+                    let item_ty = match Applied::of(source.ty.unwrap(), self.applied) {
+                        Some(Applied::Set(item)) => item,
+                        _ => unreachable!(),
+                    };
+                    let source = self.expr(source);
+                    if paths.is_some() {
+                        writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
+                    } else {
+                        let order = match item_ty {
+                            Type::Int | Type::I32 | Type::U32 | Type::String => "\"scalar\"",
+                            Type::Bool => "\"bool\"",
+                            _ => "\"none\"",
+                        };
+                        writeln!(out, "{indent}for _, v_{} in shared.items({source}, {order}) do", n.text).unwrap();
+                    }
                     out.push_str(&self.iteration(body, indent));
                 }
                 Statement::ForRange(n, first, end, body) => {

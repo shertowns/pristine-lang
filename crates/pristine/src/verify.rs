@@ -345,7 +345,9 @@ pub(super) fn has_loop_exit(block: &Block) -> bool {
         || block.statements.iter().any(|s| match s {
             Statement::Discard(e) => in_expr(e),
             Statement::If(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
-            Statement::ForRange(_, _, _, b) | Statement::ForArray(_, _, b) => has_loop_exit(b),
+            Statement::ForRange(_, _, _, b)
+            | Statement::ForArray(_, _, b)
+            | Statement::ForSet(_, _, b, _) => has_loop_exit(b),
             _ => false,
         })
 }

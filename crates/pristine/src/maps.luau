@@ -14,6 +14,16 @@ local function map_get(root: any, path: {any}): any
     return node
 end
 
+local function map_option_get(root: any, path: {any}, boxed: number?): any
+    local node = root
+    for _, key in path do
+        node = node[key]
+        if node == nil then return nil end
+    end
+    local value = if node == present_none then nil else node
+    return if boxed ~= nil then seal(boxed, {p_0 = value}) else value
+end
+
 local function map_set(root: any, path: {any}, value: any): any
     local result = table.clone(root)
     local node = result

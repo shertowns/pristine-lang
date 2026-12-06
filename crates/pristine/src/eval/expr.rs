@@ -359,6 +359,13 @@ impl Module {
                     Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
                 })?
             }
+            ExprKind::MapOptionGet(base, key, paths) => {
+                let Value::Map(m) = self.eval(base, env).await? else {
+                    unreachable!()
+                };
+                let k = self.map_key(key, paths, env).await?;
+                self.option_value(e.ty.unwrap(), m.entries.get(&k).cloned())
+            }
             ExprKind::MapContains(base, key, paths) => {
                 let Value::Map(m) = self.eval(base, env).await? else {
                     unreachable!()

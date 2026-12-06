@@ -317,6 +317,20 @@ impl Emitter<'_> {
                     e.ty.unwrap().annotation(self.applied)
                 )
             }
+            ExprKind::MapOptionGet(base, key, paths) => {
+                let mut call_args = vec![
+                    self.expr(base),
+                    paths.luau(&self.expr(key), key.ty.unwrap()),
+                ];
+                if self.applied[applied_id(e) - 1].boxed(self.applied) {
+                    call_args.push(format!("-{}", applied_id(e)));
+                }
+                format!(
+                    "(map_option_get({}) :: {})",
+                    call_args.join(", "),
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
             ExprKind::MapContains(base, key, paths) => {
                 format!(
                     "map_contains({}, {})",

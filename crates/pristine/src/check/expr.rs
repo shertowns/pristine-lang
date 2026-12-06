@@ -47,6 +47,7 @@ impl Checker {
                 }
             }
             ExprKind::MapContains(..) => Some(Type::Bool),
+            ExprKind::MapOptionGet(..) => e.ty,
             ExprKind::Int(_) => None,
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
@@ -496,7 +497,24 @@ impl Checker {
             ExprKind::EmptySet => hint.filter(|t| matches!(Applied::of(*t,&self.applied), Some(Applied::Set(_))))
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
             ExprKind::Method(base, method, args) => {
-                let ty = self.expr(base, locals, None)?;
+                let base_hint = match method.text.as_str() {
+                    "insert" | "remove" | "filter" | "remove_all"
+                        if hint.is_some_and(|t| {
+                            matches!(Applied::of(t, &self.applied), Some(Applied::Set(_)))
+                        }) =>
+                    {
+                        hint
+                    }
+                    "push" | "concat" | "slice" | "sort" | "sort_by"
+                        if hint.is_some_and(|t| {
+                            matches!(Applied::of(t, &self.applied), Some(Applied::Array(_)))
+                        }) =>
+                    {
+                        hint
+                    }
+                    _ => None,
+                };
+                let ty = self.expr(base, locals, base_hint)?;
                 if let Type::Ui(kind) = ty {
                     self.ui_method(kind, method, args, locals)?
                 } else if let Some(result) = self.shared_method(ty, method, args, locals)? {
@@ -588,11 +606,26 @@ impl Checker {
                             ));
                         }
                     }
-                } else if let Some(Applied::Map(k, _)) = Applied::of(ty, &self.applied) {
+                } else if let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) {
                     match method.text.as_str() {
                         "len" => {
                             self.arguments(args, &[], locals, method.span)?;
                             Type::Int
+                        }
+                        "get" => {
+                            self.arguments(args, &[k], locals, method.span)?;
+                            let paths = self.key_paths(k, method.span)?;
+                            let receiver = std::mem::replace(
+                                base,
+                                Box::new(Expr {
+                                    kind: ExprKind::Unit,
+                                    span: base.span,
+                                    ty: None,
+                                }),
+                            );
+                            let key = Box::new(args.pop().unwrap());
+                            rewrite = Some(ExprKind::MapOptionGet(receiver, key, paths));
+                            Applied::intern(&mut self.applied, Applied::Option(v))
                         }
                         "contains" => {
                             self.arguments(args, &[k], locals, method.span)?;
@@ -610,7 +643,7 @@ impl Checker {
                             Type::Bool
                         }
                         _ => {
-                            let hint = suggest(&method.text, ["len", "contains", "set", "remove"]);
+                            let hint = suggest(&method.text, ["len", "get", "contains", "set", "remove"]);
                             return Err(error(
                                 "E0205",
                                 method.span,
@@ -775,7 +808,7 @@ impl Checker {
                 matches_type(self.expr(index, locals, Some(Type::Int))?, Type::Int, index.span)?;
                 item
             }
-            ExprKind::MapContains(..) => unreachable!(),
+            ExprKind::MapContains(..) | ExprKind::MapOptionGet(..) => unreachable!(),
             ExprKind::Tuple(fields) => {
                 let hints = match hint.and_then(|t| Applied::of(t, &self.applied)) {
                     Some(Applied::Tuple(ts)) => ts,

@@ -310,6 +310,10 @@ impl Checker {
                     ty
                 }
             }
+            (false, "len") => {
+                self.arguments(args, &[], locals, op.span)?;
+                Type::Int
+            }
             (false, "contains" | "insert" | "remove") => {
                 self.arguments(args, &[item], locals, op.span)?;
                 if op.text == "contains" {

@@ -54,6 +54,23 @@ function shared.transact(handle: any, transition: any, ...: any): any
     if result.tag == "Ok" then shared.set(handle, draft) end
     return result
 end
+function shared.len(set: any): number
+    local n = 0
+    for _ in set do n += 1 end
+    return n
+end
+function shared.items(set: any, order: string): {any}
+    local out: {any} = {}
+    for key in set do table.insert(out, key) end
+    if order == "scalar" then
+        table.sort(out)
+    elseif order == "bool" then
+        table.sort(out, function(a: any, b: any): boolean
+            return (not a) and b
+        end)
+    end
+    return out
+end
 function shared.contains(set: any, key: any): boolean
     return set[key] == true
 end

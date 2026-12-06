@@ -142,6 +142,9 @@ impl Module {
                 Ok(Value::Unit)
             }
             Value::Set(mut set) => {
+                if op.text == "len" {
+                    return Ok(Value::Int(set.len() as i64));
+                }
                 if op.text == "filter" {
                     let mut retained = Vec::new();
                     for key in set.items.iter() {

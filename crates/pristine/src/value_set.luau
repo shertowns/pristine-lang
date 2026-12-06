@@ -2,6 +2,46 @@
 -- Each leaf retains the checked source key for filter predicates.
 local value_set = {paths = {} :: {[number]: (any) -> {any}}}
 
+function value_set.len(set: any): number
+    return map_sizes[set]
+end
+
+local function compare_paths(a: {any}, b: {any}): boolean
+    for i = 1, #a do
+        local x = a[i]
+        local y = b[i]
+        if x ~= y then
+            local tx = type(x)
+            if tx == "number" or tx == "string" then
+                return x < y
+            elseif tx == "boolean" then
+                return (not x) and y
+            end
+            return tostring(x) < tostring(y)
+        end
+    end
+    return false
+end
+
+function value_set.items(set: any): {any}
+    local out: {any} = {}
+    local function collect(node: any)
+        for _, child in node do
+            if nominal_types[child] then
+                table.insert(out, child)
+            else
+                collect(child)
+            end
+        end
+    end
+    collect(set)
+    local pathOf = value_set.paths[nominal_types[set]]
+    table.sort(out, function(a: any, b: any): boolean
+        return compare_paths(pathOf(a), pathOf(b))
+    end)
+    return out
+end
+
 function value_set.contains(set: any, key: any): boolean
     local node = set
     for _, component in value_set.paths[nominal_types[set]](key) do

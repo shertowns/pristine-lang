@@ -370,7 +370,12 @@ impl Checker {
             }
             Statement::ForDrained(item, queue, body) => {
                 if !locals.endpoints.contains_key(&queue.text)
-                    && locals.types.get(&queue.text).is_some_and(|ty| matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))))
+                    && locals.types.get(&queue.text).is_some_and(|ty| {
+                        matches!(
+                            Applied::of(*ty, &self.applied),
+                            Some(Applied::Array(_) | Applied::Set(_))
+                        )
+                    })
                 {
                     let source = Expr {kind: ExprKind::Name(queue.clone()), span: queue.span, ty: None};
                     *s = Statement::ForArray(item.clone(), source, body.clone());

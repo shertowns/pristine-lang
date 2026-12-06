@@ -104,9 +104,45 @@ impl Checker {
                     continue;
                 }
             }
+            if let Statement::ForArray(..) = s {
+                let Statement::ForArray(n, mut source, mut body) = std::mem::replace(
+                    s,
+                    Statement::Assert(Expr {
+                        kind: ExprKind::Unit,
+                        span: Span { start: 0, end: 0 },
+                        ty: None,
+                    }),
+                ) else {
+                    unreachable!()
+                };
+                let ty = self.expr(&mut source, &locals, None)?;
+                match Applied::of(ty, &self.applied) {
+                    Some(Applied::Array(item)) => {
+                        self.finite_loop(&n, item, &mut body, &locals)?;
+                        *s = Statement::ForArray(n, source, body);
+                    }
+                    Some(Applied::Set(item)) => {
+                        let paths = if matches!(item, Type::Nominal(_) | Type::Applied(_)) {
+                            Some(self.key_paths(item, source.span)?)
+                        } else {
+                            None
+                        };
+                        self.finite_loop(&n, item, &mut body, &locals)?;
+                        *s = Statement::ForSet(n, source, body, paths);
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0201",
+                            source.span,
+                            "expected an array or set to iterate",
+                        ));
+                    }
+                }
+                continue;
+            }
             let mutable = matches!(s, Statement::Var(..));
             match s {
-                Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
+                Statement::ForArray(..) | Statement::ForSet(..) | Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
                 Statement::ForMap(key, item, source, body) => {
                     let ty = self.expr(source, &locals, None)?;
                     let Some(Applied::Map(key_ty, value_ty)) = Applied::of(ty, &self.applied) else {
@@ -132,13 +168,6 @@ impl Checker {
                     let mut inner = locals.clone();
                     bind(&mut inner, key, key_ty)?;
                     self.finite_loop(item, value_ty, body, &inner)?;
-                }
-                Statement::ForArray(n, source, body) => {
-                    let ty = self.expr(source, &locals, None)?;
-                    let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) else {
-                        return Err(error("E0201", source.span, "expected an array to iterate"));
-                    };
-                    self.finite_loop(n, item, body, &locals)?;
                 }
                 Statement::ForRange(n, first, end, body) => {
                     for bound in [first, end] {

@@ -36,7 +36,9 @@ fn plain_block(block: &Block, allow_exit: bool) -> bool {
             Statement::MapRemove(_, key, _) => plain_value(key),
             Statement::ArraySet(_, idx, val) => plain_value(idx) && plain_value(val),
             // A nested loop owns its body exits. Its bounds still belong to this loop.
-            Statement::ForArray(_, source, _) | Statement::ForMap(_, _, source, _) => plain_value(source),
+            Statement::ForArray(_, source, _)
+            | Statement::ForSet(_, source, _, _)
+            | Statement::ForMap(_, _, source, _) => plain_value(source),
             Statement::ForRange(_, first, end, _) => plain_value(first) && plain_value(end),
             _ => false,
         })
@@ -55,7 +57,7 @@ fn plain_value(e: &Expr) -> bool {
         | ExtractOption(x)
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x) => plain_value(x),
-        Bin(_, a, b) | MapGet(a, b, _) | MapContains(a, b, _) | ArrayGet(a, b) => {
+        Bin(_, a, b) | MapGet(a, b, _) | MapOptionGet(a, b, _) | MapContains(a, b, _) | ArrayGet(a, b) => {
             plain_value(a) && plain_value(b)
         }
         Array(args)
