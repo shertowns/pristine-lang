@@ -93,7 +93,7 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
                         local start = pos
                         local key = visit(s.key,nil,level+1)
                         if i > 1 then
-                            if s.key.kind == "string" then assert(textBefore(prevStart,start),"map key order")
+                            if s.key.kind == "string" or s.key.kind == "bytes" then assert(textBefore(prevStart,start),"map key order")
                             else assert(before(prev,key),"map key order") end
                         end
                         prev,prevStart = key,start
@@ -177,6 +177,134 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
                 else
                     assert(utf8.len(v) ~= nil, "utf8")
                     if data then buffer.writestring(data, at, v) end
+                end
+                return nil
+            elseif k == "bytes" then
+                if not reading then assert(type(v) == "string", "bytes") end
+                local n = length(if reading then 0 else #v)
+                local at = reserve(n)
+                if reading then
+                    if build then return buffer.readstring(data :: buffer, at, n) end
+                elseif data then
+                    buffer.writestring(data, at, v)
+                end
+                return nil
+            elseif k == "vector3" then
+                local at = reserve(24)
+                if reading then
+                    local buf = data :: buffer
+                    local x, y, z = buffer.readf64(buf, at), buffer.readf64(buf, at + 8), buffer.readf64(buf, at + 16)
+                    assert(math.abs(x) < math.huge and math.abs(y) < math.huge and math.abs(z) < math.huge, "vector3")
+                    if build then return wire_spatial.vector(x, y, z) end
+                else
+                    assert(wire_spatial.valid(v, "Vector3"), "vector3")
+                    if data then
+                        buffer.writef64(data, at, v[1])
+                        buffer.writef64(data, at + 8, v[2])
+                        buffer.writef64(data, at + 16, v[3])
+                    end
+                end
+                return nil
+            elseif k == "cframe" then
+                local at = reserve(96)
+                if reading then
+                    local buf = data :: buffer
+                    local c1, c2, c3 = buffer.readf64(buf, at), buffer.readf64(buf, at + 8), buffer.readf64(buf, at + 16)
+                    local x, y, z = buffer.readf64(buf, at + 24), buffer.readf64(buf, at + 32), buffer.readf64(buf, at + 40)
+                    local u, v2, w = buffer.readf64(buf, at + 48), buffer.readf64(buf, at + 56), buffer.readf64(buf, at + 64)
+                    local i, j, k2 = buffer.readf64(buf, at + 72), buffer.readf64(buf, at + 80), buffer.readf64(buf, at + 88)
+                    assert(math.abs(c1) < math.huge and math.abs(c2) < math.huge and math.abs(c3) < math.huge
+                        and math.abs(x) < math.huge and math.abs(y) < math.huge and math.abs(z) < math.huge
+                        and math.abs(u) < math.huge and math.abs(v2) < math.huge and math.abs(w) < math.huge
+                        and math.abs(i) < math.huge and math.abs(j) < math.huge and math.abs(k2) < math.huge, "cframe")
+                    assert(math.abs(x*x+y*y+z*z-1)<=1e-4 and math.abs(u*u+v2*v2+w*w-1)<=1e-4
+                        and math.abs(i*i+j*j+k2*k2-1)<=1e-4
+                        and math.abs(x*u+y*v2+z*w)<=1e-4 and math.abs(x*i+y*j+z*k2)<=1e-4 and math.abs(u*i+v2*j+w*k2)<=1e-4
+                        and math.abs((y*w-z*v2)*i+(z*u-x*w)*j+(x*v2-y*u)*k2-1)<=1e-4, "cframe")
+                    if build then return wire_spatial.literal("CFrame", {c1, c2, c3, x, y, z, u, v2, w, i, j, k2}) end
+                else
+                    assert(wire_spatial.valid(v, "CFrame"), "cframe")
+                    if data then
+                        for idx = 1, 12 do
+                            buffer.writef64(data, at + (idx - 1) * 8, v[idx])
+                        end
+                    end
+                end
+                return nil
+            elseif k == "color3" then
+                local at = reserve(3)
+                if reading then
+                    local buf = data :: buffer
+                    local r, g, b = buffer.readu8(buf, at), buffer.readu8(buf, at + 1), buffer.readu8(buf, at + 2)
+                    if build then return wire_spatial.rgb(r, g, b) end
+                else
+                    assert(wire_spatial.valid(v, "Color3"), "color3")
+                    if data then
+                        buffer.writeu8(data, at, v[1])
+                        buffer.writeu8(data, at + 1, v[2])
+                        buffer.writeu8(data, at + 2, v[3])
+                    end
+                end
+                return nil
+            elseif k == "vector2" then
+                local at = reserve(16)
+                if reading then
+                    local buf = data :: buffer
+                    local x, y = buffer.readf64(buf, at), buffer.readf64(buf, at + 8)
+                    assert(math.abs(x) <= 3.4028234663852886e38 and math.abs(y) <= 3.4028234663852886e38, "vector2")
+                    if build then return wire_spatial.vector2(x, y) end
+                else
+                    assert(wire_spatial.valid(v, "Vector2"), "vector2")
+                    if data then
+                        buffer.writef64(data, at, v[1])
+                        buffer.writef64(data, at + 8, v[2])
+                    end
+                end
+                return nil
+            elseif k == "udim" then
+                local at = reserve(12)
+                if reading then
+                    local buf = data :: buffer
+                    local sc, off = buffer.readf64(buf, at), buffer.readi32(buf, at + 8)
+                    assert(math.abs(sc) <= 3.4028234663852886e38, "udim")
+                    if build then return wire_spatial.udim(sc, off) end
+                else
+                    assert(wire_spatial.valid(v, "UDim"), "udim")
+                    if data then
+                        buffer.writef64(data, at, v[1])
+                        buffer.writei32(data, at + 8, v[2])
+                    end
+                end
+                return nil
+            elseif k == "udim2" then
+                local at = reserve(24)
+                if reading then
+                    local buf = data :: buffer
+                    local xs, xo = buffer.readf64(buf, at), buffer.readi32(buf, at + 8)
+                    local ys, yo = buffer.readf64(buf, at + 12), buffer.readi32(buf, at + 20)
+                    assert(math.abs(xs) <= 3.4028234663852886e38 and math.abs(ys) <= 3.4028234663852886e38, "udim2")
+                    if build then return wire_spatial.udim2(xs, xo, ys, yo) end
+                else
+                    assert(wire_spatial.valid(v, "UDim2"), "udim2")
+                    if data then
+                        buffer.writef64(data, at, v[1])
+                        buffer.writei32(data, at + 8, v[2])
+                        buffer.writef64(data, at + 12, v[3])
+                        buffer.writei32(data, at + 20, v[4])
+                    end
+                end
+                return nil
+            elseif k == "roblox_enum" then
+                local at = reserve(4)
+                if reading then
+                    local code = buffer.readi32(data :: buffer, at)
+                    assert(s.valid[code] == true, "enum")
+                    if build then return wire_spatial.literal(s.family, {code}) end
+                else
+                    assert(wire_spatial.valid(v, s.family), "enum")
+                    local code = v[1]
+                    assert(s.valid[code] == true, "enum")
+                    if data then buffer.writei32(data, at, code) end
                 end
                 return nil
             elseif k == "bool" then

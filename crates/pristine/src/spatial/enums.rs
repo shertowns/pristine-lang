@@ -69,4 +69,12 @@ impl Kind {
             .find(|item| item.family == self)
             .map_or(0, |item| item.code)
     }
+
+    pub(crate) fn enum_codes(self) -> Vec<i32> {
+        items()
+            .iter()
+            .filter(|item| item.family == self)
+            .map(|item| item.code)
+            .collect()
+    }
 }

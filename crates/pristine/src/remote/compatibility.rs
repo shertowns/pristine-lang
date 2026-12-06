@@ -77,6 +77,13 @@ fn equal_types(left: &Module, a: Type, right: &Module, b: Type, visited: &mut Co
                 equal_types(left, *a, right, *c, visited)
                     && equal_types(left, *b, right, *d, visited)
             }
+            (Applied::Tuple(xs), Applied::Tuple(ys)) => {
+                xs.len() == ys.len()
+                    && xs
+                        .iter()
+                        .zip(ys)
+                        .all(|(x, y)| equal_types(left, *x, right, *y, visited))
+            }
             _ => false,
         },
         _ => a == b,

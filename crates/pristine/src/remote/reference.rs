@@ -39,6 +39,7 @@ enum Key<'a> {
     Integer(i64),
     Bool(bool),
     Text(&'a str),
+    Bytes(&'a [u8]),
 }
 
 impl Key<'_> {
@@ -47,6 +48,7 @@ impl Key<'_> {
             Self::Integer(n) => maps::Component::Integer(n),
             Self::Bool(b) => maps::Component::Bool(b),
             Self::Text(s) => maps::Component::Text(s.into()),
+            Self::Bytes(b) => maps::Component::Bytes(b.to_vec()),
         }
     }
 }
@@ -70,6 +72,10 @@ impl<'a> Reader<'a> {
     fn key(&mut self, module: &Module, ty: Type, level: usize) -> WireResult<Key<'a>> {
         if ty == Type::String {
             return self.text().map(Key::Text);
+        }
+        if ty == Type::Bytes {
+            let n = u32::from_le_bytes(self.word()?) as usize;
+            return self.take(n).map(Key::Bytes);
         }
         match self.read(module, ty, level)? {
             Some(Value::Bool(b)) => Ok(Key::Bool(b)),
@@ -109,18 +115,29 @@ impl<'a> Reader<'a> {
                 }
                 Ok(values.map(|fields| module.model_nominal(decl, tag.cloned(), fields)))
             }
-            Type::Applied(id) => match module.applied[id] {
+            Type::Applied(id) => match &module.applied[id] {
                 Applied::Array(child) => {
                     let n = u32::from_le_bytes(self.word()?) as usize;
                     self.budget.children(n, level)?;
                     let mut items = self.build.then(|| Vec::with_capacity(n));
                     for _ in 0..n {
-                        let item = self.read(module, child, level + 1)?;
+                        let item = self.read(module, *child, level + 1)?;
                         if let Some(items) = &mut items {
                             items.push(item.unwrap());
                         }
                     }
                     Ok(items.map(Value::Array))
+                }
+                Applied::Tuple(ts) => {
+                    self.budget.children(ts.len(), level)?;
+                    let mut items = self.build.then(|| Vec::with_capacity(ts.len()));
+                    for child in ts {
+                        let item = self.read(module, *child, level + 1)?;
+                        if let Some(items) = &mut items {
+                            items.push(item.unwrap());
+                        }
+                    }
+                    Ok(items.map(|items| module.tuple_value(ty, items)))
                 }
                 Applied::Map(k, v) => {
                     let n = u32::from_le_bytes(self.word()?) as usize;
@@ -129,12 +146,12 @@ impl<'a> Reader<'a> {
                     let mut entries = self.build.then(std::collections::BTreeMap::new);
                     let mut prev = None;
                     for _ in 0..n {
-                        let key = self.key(module, k, level + 1)?;
+                        let key = self.key(module, *k, level + 1)?;
                         if prev.is_some_and(|p| p >= key) {
                             return Err("map key order");
                         }
                         prev = Some(key);
-                        let item = self.read(module, v, level + 1)?;
+                        let item = self.read(module, *v, level + 1)?;
                         if let Some(entries) = &mut entries {
                             entries.insert(vec![key.owned()], item.unwrap());
                         }
@@ -150,8 +167,8 @@ impl<'a> Reader<'a> {
                 Applied::Option(t) | Applied::Result(t, _) => {
                     let (tag, child) = match (self.word::<1>()?[0], &module.applied[id]) {
                         (0, Applied::Option(_)) => ("None", None),
-                        (1, Applied::Option(_)) => ("Some", Some(t)),
-                        (0, Applied::Result(..)) => ("Ok", Some(t)),
+                        (1, Applied::Option(_)) => ("Some", Some(*t)),
+                        (0, Applied::Result(..)) => ("Ok", Some(*t)),
                         (1, Applied::Result(_, e)) => ("Err", Some(*e)),
                         _ => return Err("variant"),
                     };
@@ -165,6 +182,96 @@ impl<'a> Reader<'a> {
                 }
                 _ => unreachable!(),
             },
+            Type::Spatial(kind) => match kind {
+                spatial::Kind::Vector => {
+                    let x = f64::from_le_bytes(self.word()?);
+                    let y = f64::from_le_bytes(self.word()?);
+                    let z = f64::from_le_bytes(self.word()?);
+                    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                        return Err("vector3");
+                    }
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::Vector([x, y, z]))))
+                }
+                spatial::Kind::Pose => {
+                    let mut c = [0.0f64; 12];
+                    for slot in &mut c {
+                        *slot = f64::from_le_bytes(self.word()?);
+                    }
+                    let pose = spatial::Pose {
+                        position: [c[0], c[1], c[2]],
+                        rotation: [[c[3], c[4], c[5]], [c[6], c[7], c[8]], [c[9], c[10], c[11]]],
+                    };
+                    if !pose.rigid() {
+                        return Err("cframe");
+                    }
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::Pose(Arc::new(pose)))))
+                }
+                spatial::Kind::Color => {
+                    let rgb = self.word::<3>()?;
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::Color(rgb))))
+                }
+                spatial::Kind::Vector2 => {
+                    let x = f64::from_le_bytes(self.word()?);
+                    let y = f64::from_le_bytes(self.word()?);
+                    if !(x.is_finite()
+                        && y.is_finite()
+                        && x.abs() <= f64::from(f32::MAX)
+                        && y.abs() <= f64::from(f32::MAX))
+                    {
+                        return Err("vector2");
+                    }
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::Vector2([x, y]))))
+                }
+                spatial::Kind::UDim => {
+                    let scale = f64::from_le_bytes(self.word()?);
+                    let offset = i32::from_le_bytes(self.word()?);
+                    if !(scale.is_finite() && scale.abs() <= f64::from(f32::MAX)) {
+                        return Err("udim");
+                    }
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::UDim(scale, offset))))
+                }
+                spatial::Kind::UDim2 => {
+                    let xs = f64::from_le_bytes(self.word()?);
+                    let xo = i32::from_le_bytes(self.word()?);
+                    let ys = f64::from_le_bytes(self.word()?);
+                    let yo = i32::from_le_bytes(self.word()?);
+                    if !(xs.is_finite()
+                        && ys.is_finite()
+                        && xs.abs() <= f64::from(f32::MAX)
+                        && ys.abs() <= f64::from(f32::MAX))
+                    {
+                        return Err("udim2");
+                    }
+                    Ok(self.build.then(|| {
+                        Value::Spatial(spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)]))
+                    }))
+                }
+                enum_kind if spatial::Kind::enum_family(enum_kind.name()).is_some() => {
+                    let code = i32::from_le_bytes(self.word()?);
+                    if !enum_kind.has_enum_code(code) {
+                        return Err("enum");
+                    }
+                    Ok(self
+                        .build
+                        .then(|| Value::Spatial(spatial::SpatialValue::Enum(enum_kind, code))))
+                }
+                _ => unreachable!(),
+            },
+            Type::Bytes => {
+                let n = u32::from_le_bytes(self.word()?) as usize;
+                let raw = self.take(n)?;
+                Ok(self.build.then(|| Value::Bytes(raw.to_vec())))
+            }
             Type::Unit => {
                 if self.word::<1>()? != [0] {
                     return Err("unit");
@@ -257,6 +364,14 @@ impl Writer {
                 Ok(())
             }
             (Type::Applied(id), Value::Aggregate(a)) if value.valid(ty, module) => {
+                if let Applied::Tuple(ts) = &module.applied[id] {
+                    self.budget.children(ts.len(), level)?;
+                    for (i, child) in ts.iter().enumerate() {
+                        let (_, v) = a.fields().get(i).ok_or("field")?;
+                        self.write(module, *child, v, level + 1)?;
+                    }
+                    return Ok(());
+                }
                 let (byte, child) = match (a.tag(), &module.applied[id]) {
                     (Some("Some"), Applied::Option(t)) => (1, Some(t)),
                     (Some("None"), Applied::Option(_)) => (0, None),
@@ -290,6 +405,10 @@ impl Writer {
                             self.length(s.len())?;
                             self.put(s.as_bytes())?;
                         }
+                        ([Bytes(b)], Type::Bytes) => {
+                            self.length(b.len())?;
+                            self.put(b)?;
+                        }
                         ([Integer(n)], Type::Int) => {
                             self.write(module, k, &Value::Int(*n), level + 1)?
                         }
@@ -318,6 +437,40 @@ impl Writer {
                 self.length(s.len())?;
                 self.put(s.as_bytes())
             }
+            (Type::Bytes, Value::Bytes(b)) => {
+                self.length(b.len())?;
+                self.put(b)
+            }
+            (Type::Spatial(kind), Value::Spatial(sv)) if value.valid(ty, module) => match (kind, sv) {
+                (spatial::Kind::Vector, spatial::SpatialValue::Vector([x, y, z])) => {
+                    self.put(&x.to_le_bytes())?;
+                    self.put(&y.to_le_bytes())?;
+                    self.put(&z.to_le_bytes())
+                }
+                (spatial::Kind::Pose, spatial::SpatialValue::Pose(p)) => {
+                    for c in p.position.into_iter().chain(p.rotation.into_iter().flatten()) {
+                        self.put(&c.to_le_bytes())?;
+                    }
+                    Ok(())
+                }
+                (spatial::Kind::Color, spatial::SpatialValue::Color(rgb)) => self.put(rgb),
+                (spatial::Kind::Vector2, spatial::SpatialValue::Vector2([x, y])) => {
+                    self.put(&x.to_le_bytes())?;
+                    self.put(&y.to_le_bytes())
+                }
+                (spatial::Kind::UDim, spatial::SpatialValue::UDim(scale, offset)) => {
+                    self.put(&scale.to_le_bytes())?;
+                    self.put(&offset.to_le_bytes())
+                }
+                (spatial::Kind::UDim2, spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)])) => {
+                    self.put(&xs.to_le_bytes())?;
+                    self.put(&xo.to_le_bytes())?;
+                    self.put(&ys.to_le_bytes())?;
+                    self.put(&yo.to_le_bytes())
+                }
+                (_, spatial::SpatialValue::Enum(_, code)) => self.put(&code.to_le_bytes()),
+                _ => Err("type"),
+            },
             (Type::Bool, Value::Bool(v)) => self.put(&[u8::from(*v)]),
             (Type::I32, Value::I32(v)) => self.put(&v.to_le_bytes()),
             (Type::U32, Value::U32(v)) => self.put(&v.to_le_bytes()),

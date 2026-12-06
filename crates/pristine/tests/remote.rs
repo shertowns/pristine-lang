@@ -506,3 +506,267 @@ fn subscriptions_charge_the_callback_and_restrict_realms() {
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(diagnostic),"{source}: {}",String::from_utf8_lossy(&out.stderr));
     }
 }
+
+#[test]
+fn spatial_bytes_enum_and_tuple_remotes_match_between_reference_and_luau() {
+    use pristine::placement::{link_realms, LinkOutput};
+    use pristine::{compile, EmitTarget, Value};
+
+    let source = r#"
+pub remote SyncEntity {
+    request: {
+        pos: Vector3,
+        pose: CFrame,
+        tint: Color3,
+        uv: Vector2,
+        pad: UDim,
+        rect: UDim2,
+        mat: Material,
+        key: KeyCode,
+        blob: bytes,
+        pair: (Vector3, int),
+        tags: Map<bytes, int>,
+    },
+    limits: { depth: 4, elements: 64, bytes: 512, rate: 20 per 1 s }
+}
+
+pub fn sample(raw_a: bytes, raw_b: bytes) -> SyncEntity.Request {
+    var tags: Map<bytes, int> = Map.new()
+    tags[raw_b] = 2
+    tags[raw_a] = 1
+    SyncEntity.Request {
+        pos: Engine.vector(1.5, -2.25, 4.0),
+        pose: Engine.pose(Engine.vector(10.0, 20.0, 30.0), 0.25, 0.5, -0.125),
+        tint: Engine.rgb(12, 180, 255),
+        uv: Engine.vector2(0.5, 0.75),
+        pad: Engine.udim(0.25, 12),
+        rect: Engine.udim2(1.0, -8, 0.5, 16),
+        mat: Enum.Material.Neon,
+        key: Enum.KeyCode.W,
+        blob: raw_a,
+        pair: (Engine.vector(3.0, 4.0, 5.0), 99),
+        tags,
+    }
+}
+
+pub fn same(a: SyncEntity.Request, b: SyncEntity.Request) -> bool {
+    a == b
+}
+"#;
+
+    let module = compile(source).expect("compile rich remote");
+    let raw_a = Value::Bytes(vec![0xff, 0x00, 0xfe, 0x41]);
+    let raw_b = Value::Bytes(vec![0xff, 0x01, 0x02]);
+    let val = module.run("sample", &[raw_a.clone(), raw_b.clone()]).unwrap();
+    let encoded = module.encode_remote("SyncEntity", &val).expect("encode reference");
+    let decoded = module.decode_remote("SyncEntity", &encoded).expect("decode reference");
+    assert_eq!(decoded, val);
+
+    // Corrupt frames must be rejected by reference codec:
+    // 1) NaN in pos (first 8 bytes)
+    let mut bad_vec = encoded.clone();
+    bad_vec[0..8].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_vec).unwrap_err(), "vector3");
+
+    // 2) Non-orthonormal CFrame rotation (offset 24 + 24 = 48..56)
+    let mut bad_cf = encoded.clone();
+    bad_cf[48..56].copy_from_slice(&5.0f64.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_cf).unwrap_err(), "cframe");
+
+    // 3) Out-of-f32-range Vector2 (offset 24 + 96 + 3 = 123..131)
+    let mut bad_v2 = encoded.clone();
+    bad_v2[123..131].copy_from_slice(&1e300f64.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_v2).unwrap_err(), "vector2");
+
+    // 4) Out-of-f32-range UDim scale (offset 123 + 16 = 139..147)
+    let mut bad_udim = encoded.clone();
+    bad_udim[139..147].copy_from_slice(&1e300f64.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_udim).unwrap_err(), "udim");
+
+    // 5) Out-of-f32-range UDim2 scale (offset 139 + 12 = 151..159)
+    let mut bad_udim2 = encoded.clone();
+    bad_udim2[151..159].copy_from_slice(&1e300f64.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_udim2).unwrap_err(), "udim2");
+
+    // 6) Forged invalid Material enum code (offset 151 + 24 = 175..179)
+    let mut bad_enum = encoded.clone();
+    bad_enum[175..179].copy_from_slice(&999_999i32.to_le_bytes());
+    assert_eq!(module.decode_remote("SyncEntity", &bad_enum).unwrap_err(), "enum");
+
+    // 7) Disallowed handle / SpatialHit types still rejected statically with E0252.
+    for bad_field in ["h: Instance", "p: Player", "hit: SpatialHit"] {
+        let bad_src = format!(
+            "pub remote Bad {{ request: {{ {bad_field} }}, limits: {{ depth: 2, elements: 8, bytes: 64, rate: 5 per 1 s }} }}"
+        );
+        let err = compile(&bad_src).err().expect(bad_field);
+        assert_eq!(err.code, "E0252", "{bad_field}: {}", err.message);
+    }
+
+    // Verify Luau strict analysis + exact byte-for-byte parity & adversarial rejection in Lune.
+    let luau = module.emit(EmitTarget::Module, None).unwrap();
+    luau_analyze::check("remote_spatial_types", &luau);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mod_path = dir.path().join("mod.luau");
+    let frame_path = dir.path().join("ref.bin");
+    fs::write(&mod_path, luau).unwrap();
+    fs::write(&frame_path, &encoded).unwrap();
+    let driver = dir.path().join("driver.luau");
+    fs::write(
+        &driver,
+        r#"
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local process = require("@lune/process")
+
+local api = luau.load(fs.readFile(process.args[1]))()
+local refStr = fs.readFile(process.args[2])
+local refBuf = buffer.fromstring(refStr)
+
+local rawA = string.char(0xff, 0x00, 0xfe, 0x41)
+local rawB = string.char(0xff, 0x01, 0x02)
+local val = api.sample(rawA, rawB)
+local ep = api["$remotes"].SyncEntity
+
+local encoded = ep.encode(val)
+assert(buffer.tostring(encoded) == refStr, "Luau wire bytes differ from Rust reference codec")
+
+local decoded = ep.decode(refBuf)
+assert(api.same(decoded, val), "Luau decode did not round-trip equal")
+
+local function cloneBuf(src: buffer): buffer
+    local copy = buffer.create(buffer.len(src))
+    buffer.copy(copy, 0, src, 0)
+    return copy
+end
+
+-- Adversarial corrupt frames must fail Luau decode too
+local badVec = cloneBuf(refBuf)
+buffer.writef64(badVec, 0, 0/0)
+assert(not pcall(ep.decode, badVec), "NaN vector3 must fail")
+
+local badCf = cloneBuf(refBuf)
+buffer.writef64(badCf, 48, 5.0)
+assert(not pcall(ep.decode, badCf), "non-rigid cframe must fail")
+
+local badV2 = cloneBuf(refBuf)
+buffer.writef64(badV2, 123, 1e300)
+assert(not pcall(ep.decode, badV2), "out-of-range vector2 must fail")
+
+local badUdim = cloneBuf(refBuf)
+buffer.writef64(badUdim, 139, 1e300)
+assert(not pcall(ep.decode, badUdim), "out-of-range udim must fail")
+
+local badUdim2 = cloneBuf(refBuf)
+buffer.writef64(badUdim2, 151, 1e300)
+assert(not pcall(ep.decode, badUdim2), "out-of-range udim2 must fail")
+
+local badEnum = cloneBuf(refBuf)
+buffer.writei32(badEnum, 175, 999999)
+assert(not pcall(ep.decode, badEnum), "forged enum code must fail")
+"#,
+    )
+    .unwrap();
+
+    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let run = Command::new(lune)
+        .args(["run", driver.to_str().unwrap(), mod_path.to_str().unwrap(), frame_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "lune remote spatial parity failed:\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Two-realm linked build using spatial + bytes + enum + tuple remote without getfenv().
+    let shared = dir.path().join("shared");
+    let server = dir.path().join("server");
+    let client = dir.path().join("client");
+    package(&shared, "shared", "'remotes'", "", source);
+    package(
+        &server,
+        "server",
+        "'reads', 'writes', 'remotes'",
+        "[dependencies]\nshared = { path = '../shared' }\n",
+        r#"
+use shared::SyncEntity;
+pub fn init(app: AppScope) uses reads, writes, io(remotes) {
+    let sub = SyncEntity.onServer(|p, req| {
+        let _ = Engine.x(req.pos)
+        let _ = Engine.position(req.pose)
+        let _ = bytes_len(req.blob)
+        let (v, _) = req.pair
+        let _ = Engine.y(v)
+        SyncEntity.sendTo(p, req)
+    })
+    app.own(sub)
+}
+"#,
+    );
+    package(
+        &client,
+        "client",
+        "'reads', 'writes', 'remotes'",
+        "[dependencies]\nshared = { path = '../shared' }\n",
+        r#"
+use shared::{SyncEntity, sample};
+pub fn init(app: AppScope) uses reads, writes, io(remotes) {
+    let req = sample(as_bytes("ab"), as_bytes("cd"))
+    SyncEntity.send(req)
+    let sub = SyncEntity.onClient(|msg| {
+        let _ = Engine.z(msg.pos)
+    })
+    app.own(sub)
+}
+"#,
+    );
+    let rojo = dir.path().join("place.project.json");
+    fs::write(
+        &rojo,
+        r#"{
+  "name": "SpatialRemotePlace",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "SharedSrv": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module server/shared" } },
+      "Remotes": { "$className": "Folder", "SyncEntity": { "$className": "RemoteEvent" } }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Server": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module server/server" } },
+      "Boot": { "$className": "Script", "$properties": { "Source": "-- pristine:bootstrap server" } }
+    },
+    "ReplicatedFirst": {
+      "$className": "ReplicatedFirst",
+      "SharedCli": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module client/shared" } },
+      "Client": { "$className": "ModuleScript", "$properties": { "Source": "-- pristine:module client/client" } },
+      "Boot": { "$className": "LocalScript", "$properties": { "Source": "-- pristine:bootstrap client" } }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    let place = dir.path().join("place.rbxlx");
+    if let Err(err) = link_realms(&server, Some(&client), &rojo, LinkOutput::Place(&place), None) {
+        panic!("link spatial remote place failed: {:?}", match err {
+            pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+            pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+            pristine::project::InputError::Load(m) => m,
+        });
+    }
+    let xml = fs::read_to_string(&place).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    for (i, node) in doc
+        .descendants()
+        .filter(|n| n.attribute("name") == Some("Source"))
+        .enumerate()
+    {
+        let src = node.text().unwrap_or("");
+        if src.starts_with("--!strict\n") {
+            luau_analyze::check_roblox(&format!("spatial_remote_linked_{i}"), src);
+        }
+    }
+}

@@ -23,6 +23,12 @@ pub(super) struct Remote {
     pub seconds: u32,
 }
 
+pub(crate) fn is_wire_spatial(kind: spatial::Kind) -> bool {
+    use spatial::Kind::*;
+    matches!(kind, Vector | Pose | Color | Vector2 | UDim | UDim2)
+        || spatial::Kind::enum_family(kind.name()).is_some()
+}
+
 impl Remote {
     pub fn validate(
         &self,
@@ -40,25 +46,33 @@ impl Remote {
             match ty {
                 Type::Bool
                 | Type::String
+                | Type::Bytes
                 | Type::I32
                 | Type::U32
                 | Type::Int
                 | Type::Refined(_)
-                | Type::Number => Ok(()),
-                Type::Unit => Ok(()),
-                Type::Applied(id) => match applied[id] {
+                | Type::Number
+                | Type::Unit => Ok(()),
+                Type::Spatial(kind) if is_wire_spatial(kind) => Ok(()),
+                Type::Applied(id) => match &applied[id] {
                     Applied::Array(t) | Applied::Option(t) => {
-                        visit(t, span, decls, applied, active, done)
+                        visit(*t, span, decls, applied, active, done)
                     }
                     Applied::Result(a, b) => {
-                        visit(a, span, decls, applied, active, done)?;
-                        visit(b, span, decls, applied, active, done)
+                        visit(*a, span, decls, applied, active, done)?;
+                        visit(*b, span, decls, applied, active, done)
+                    }
+                    Applied::Tuple(ts) => {
+                        for t in ts {
+                            visit(*t, span, decls, applied, active, done)?;
+                        }
+                        Ok(())
                     }
                     Applied::Map(
-                        Type::String | Type::Int | Type::Bool | Type::I32 | Type::U32,
+                        Type::String | Type::Bytes | Type::Int | Type::Bool | Type::I32 | Type::U32,
                         v,
                     ) => {
-                        visit(v, span, decls, applied, active, done)
+                        visit(*v, span, decls, applied, active, done)
                     }
                     _ => Err(error(
                         "E0252",
@@ -148,25 +162,58 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                     }
                 }
             }
-            Type::Applied(id) => match m.applied[id] {
+            Type::Applied(id) => match &m.applied[id] {
                 Applied::Array(t) => {
-                    format!("kind='array',item=wire_types[{}]", schema(t, m, out, types))
+                    format!("kind='array',item=wire_types[{}]", schema(*t, m, out, types))
                 }
                 Applied::Option(t) => format!(
                     "kind='option',boxed={},id=-{},item=wire_types[{}]",
                     m.applied[id].boxed(&m.applied),
                     id + 1,
-                    schema(t, m, out, types)
+                    schema(*t, m, out, types)
                 ),
                 Applied::Result(a, b) => {
-                    let a = schema(a, m, out, types);
-                    let b = schema(b, m, out, types);
+                    let a = schema(*a, m, out, types);
+                    let b = schema(*b, m, out, types);
                     format!("kind='result',id=-{},variants={{{{tag='Ok',fields={{{{key='p_0',schema=wire_types[{a}]}}}}}},{{tag='Err',fields={{{{key='p_0',schema=wire_types[{b}]}}}}}}}}",id+1)
                 }
+                Applied::Tuple(ts) => {
+                    let fs = ts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let child = schema(*t, m, out, types);
+                            format!("{{key='f_{i}',schema=wire_types[{child}]}}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("kind='record', id=-{}, fields={{{fs}}}", id + 1)
+                }
                 Applied::Map(k, v) => {
-                    let k = schema(k, m, out, types);
-                    let v = schema(v, m, out, types);
+                    let k = schema(*k, m, out, types);
+                    let v = schema(*v, m, out, types);
                     format!("kind='map',key=wire_types[{k}],item=wire_types[{v}],none=present_none,finish=function(t: any,n: number): any local m=seal(-{},t); map_sizes[m]=n; return m end",id+1)
+                }
+                _ => unreachable!(),
+            },
+            Type::Spatial(kind) => match kind {
+                spatial::Kind::Vector => "kind='vector3'".into(),
+                spatial::Kind::Pose => "kind='cframe'".into(),
+                spatial::Kind::Color => "kind='color3'".into(),
+                spatial::Kind::Vector2 => "kind='vector2'".into(),
+                spatial::Kind::UDim => "kind='udim'".into(),
+                spatial::Kind::UDim2 => "kind='udim2'".into(),
+                enum_kind if spatial::Kind::enum_family(enum_kind.name()).is_some() => {
+                    let valid = enum_kind
+                        .enum_codes()
+                        .into_iter()
+                        .map(|code| format!("[{code}]=true"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(
+                        "kind='roblox_enum',family='{}',valid={{{valid}}}",
+                        enum_kind.name()
+                    )
                 }
                 _ => unreachable!(),
             },
@@ -178,6 +225,7 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             Type::I32 => "kind='i32'".into(),
             Type::Bool => "kind='bool'".into(),
             Type::String => "kind='string'".into(),
+            Type::Bytes => "kind='bytes'".into(),
             _ => unreachable!(),
         };
         types.push(ty);
@@ -189,6 +237,11 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
     if linked {
         out.push_str("state.wireSenders = wire_senders\nstate.wireTransport = wire_transport\n");
     }
+    out.push_str(if m.has_spatial {
+        "local wire_spatial: any = engine.spatial\n"
+    } else {
+        "local wire_spatial: any = nil\n"
+    });
     out.push_str(include_str!("remote.luau"));
     if m.transport_realm == Some(packages::Realm::Client) {
         out.push_str(include_str!("remote_client_events.luau"));

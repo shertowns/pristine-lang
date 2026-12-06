@@ -265,7 +265,7 @@ impl Pose {
             .chain(self.rotation.into_iter().flatten())
             .all(f64::is_finite)
     }
-    fn rigid(self) -> bool {
+    pub(crate) fn rigid(self) -> bool {
         let [a, b, c] = self.rotation;
         let cross = [
             a[1] * b[2] - a[2] * b[1],

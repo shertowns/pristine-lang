@@ -278,6 +278,7 @@ let c = Move.onClient(handler)                       // Connection, receives Mov
 Move.sendTo(player, Move.Request { x: 1.0, y: 2.0 }) // targeted send to one Player
 let c = Move.onServer(|player, req| { ... })          // Connection, receives (Player, Move.Request)
 ```
+Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `number`, `string`, `bytes`, `()`), Roblox datatypes (`Vector3`, `CFrame`, `Color3`, `Vector2`, `UDim`, `UDim2`, all 18 `Enum.*` families), `Option`, `Result`, `Array`, tuples, `Map<string|bytes|int|i32|u32|bool, V>`, and non-recursive plain records/enums (handles and `SpatialHit` are rejected).
 
 ### Content Contracts & Standalone Host Helpers
 - `scene lobby: Folder = "Workspace/Lobby";` → `lobby() -> Option<Folder> uses reads` (any concrete ordinary class: `Folder`, `AudioPlayer`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, lights, `ParticleEmitter`).
