@@ -515,7 +515,7 @@ impl Module {
                 .filter(|(_, io)| **io)
                 .map(|((n, _), _)| n.text.clone())
                 .collect();
-            let cache_inout = emit_local
+            let direct_inout = emit_local
                 && !has_extern_calls
                 && !f.effects.invocation.contains(&Effect::Yields)
                 && !f.effects.invocation.contains(&Effect::Fails)
@@ -524,9 +524,16 @@ impl Module {
                 && f.params
                     .iter()
                     .all(|(_, ty)| !matches!(ty, Type::Owner(_)) && !self.is_owned_record(*ty));
+            if direct_inout {
+                emitter
+                    .direct_inout_fns
+                    .insert(f.name.text.clone(), (f.result == Type::Unit, f.inout.clone()));
+            }
             emitter.inout.clone_from(&inout_set);
             emitter.mutable.clone_from(&inout_set);
             emitter.unfrozen_locals.clear();
+            emitter.frozen_locals.clear();
+            emitter.mutable_arrays.clear();
             let params = f
                 .params
                 .iter()
@@ -540,17 +547,10 @@ impl Module {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let local_params = if cache_inout {
+            let local_params = if direct_inout {
                 f.params
                     .iter()
-                    .map(|(n, t)| {
-                        let t = t.annotation(&self.applied);
-                        if inout_set.contains(&n.text) {
-                            format!("io_{}: {{get: () -> {t}, set: ({t}) -> ()}}", n.text)
-                        } else {
-                            format!("v_{}: {t}", n.text)
-                        }
-                    })
+                    .map(|(n, t)| format!("v_{}: {}", n.text, t.annotation(&self.applied)))
                     .collect::<Vec<_>>()
                     .join(", ")
             } else {
@@ -586,17 +586,19 @@ impl Module {
             emitter.proofs = release_checks::Proofs::for_body(f, &self.applied);
             emitter.stmt_marks = collect_map.then(Vec::new);
             let mut body_prefix_len = 0usize;
-            let mut body = if cache_inout {
+            let mut body = if direct_inout {
                 emitter.inout.clear();
                 let mut prolog = String::new();
                 for ((n, ty), io) in f.params.iter().zip(&f.inout) {
-                    if *io {
-                        let ann = ty.annotation(&self.applied);
-                        writeln!(prolog, "  local v_{}: {ann} = io_{}.get()", n.text, n.text).unwrap();
-                        if matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))) {
-                            writeln!(prolog, "  if table.isfrozen(v_{0}) then v_{0} = table.clone(v_{0}) end", n.text).unwrap();
-                            emitter.unfrozen_locals.insert(n.text.clone());
-                        }
+                    if *io && matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))) {
+                        writeln!(
+                            prolog,
+                            "  if table.isfrozen(v_{0}) then v_{0} = table.clone(v_{0}) end",
+                            n.text
+                        )
+                        .unwrap();
+                        emitter.unfrozen_locals.insert(n.text.clone());
+                        emitter.mutable_arrays.insert(n.text.clone());
                     }
                 }
                 body_prefix_len += prolog.len();
@@ -607,16 +609,16 @@ impl Module {
                     BlockMode::Discard
                 };
                 let mut inner = emitter.scoped_block(&f.body, "  ", mode);
+                let mut ret_vals = Vec::new();
+                if capture_val {
+                    ret_vals.push("__ret".to_owned());
+                }
                 for ((n, _), io) in f.params.iter().zip(&f.inout) {
                     if *io {
-                        writeln!(inner, "  io_{0}.set(v_{0})", n.text).unwrap();
+                        ret_vals.push(format!("v_{}", n.text));
                     }
                 }
-                if capture_val {
-                    inner.push_str("  return __ret\n");
-                } else {
-                    inner.push_str("  return true\n");
-                }
+                writeln!(inner, "  return {}", ret_vals.join(", ")).unwrap();
                 format!("{prolog}{inner}")
             } else {
                 let mut b = emitter.block(&f.body, "  ");
@@ -672,26 +674,81 @@ impl Module {
             } else {
                 String::new()
             };
+            let local_result = if direct_inout {
+                let mut ret_types = Vec::new();
+                if f.result != Type::Unit {
+                    ret_types.push(result.clone());
+                }
+                for ((_, ty), io) in f.params.iter().zip(&f.inout) {
+                    if *io {
+                        ret_types.push(ty.annotation(&self.applied));
+                    }
+                }
+                if ret_types.len() == 1 {
+                    ret_types.pop().unwrap()
+                } else {
+                    format!("({})", ret_types.join(", "))
+                }
+            } else {
+                result.clone()
+            };
             let (raw_fn, body_offset_in_fn, public_wrapper) = if emit_local {
                 let fn_header = format!(
                     "local function f_{}{}({local_params}): {}\n",
                     f.name.text,
                     type_params,
-                    result
+                    local_result
                 );
                 let body_offset = fn_header.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{body}end\n");
                 let wrapper = if f.public {
-                    let arg_names = f
-                        .params
-                        .iter()
-                        .map(|(n, _)| format!("v_{}", n.text))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    Some(format!(
-                        "function functions.f_{}{}({params}): {}\n{guards}    return f_{}({arg_names})\nend\n",
-                        f.name.text, type_params, result, f.name.text
-                    ))
+                    if direct_inout {
+                        let call_args = f
+                            .params
+                            .iter()
+                            .zip(&f.inout)
+                            .map(|((n, _), io)| {
+                                if *io {
+                                    format!("v_{}.get()", n.text)
+                                } else {
+                                    format!("v_{}", n.text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut lhs = Vec::new();
+                        if f.result != Type::Unit {
+                            lhs.push("_r".to_owned());
+                        }
+                        let mut writebacks = String::new();
+                        for (i, ((n, _), io)) in f.params.iter().zip(&f.inout).enumerate() {
+                            if *io {
+                                let tmp = format!("_io_{i}");
+                                lhs.push(tmp.clone());
+                                writeln!(writebacks, "    v_{}.set({tmp})", n.text).unwrap();
+                            }
+                        }
+                        let ret_line = if f.result != Type::Unit {
+                            "    return _r\n"
+                        } else {
+                            "    return true\n"
+                        };
+                        Some(format!(
+                            "function functions.f_{}{}({params}): {}\n{guards}    local {} = f_{}({call_args})\n{writebacks}{ret_line}end\n",
+                            f.name.text, type_params, result, lhs.join(", "), f.name.text
+                        ))
+                    } else {
+                        let arg_names = f
+                            .params
+                            .iter()
+                            .map(|(n, _)| format!("v_{}", n.text))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        Some(format!(
+                            "function functions.f_{}{}({params}): {}\n{guards}    return f_{}({arg_names})\nend\n",
+                            f.name.text, type_params, result, f.name.text
+                        ))
+                    }
                 } else {
                     None
                 };
@@ -926,6 +983,8 @@ impl Module {
                     }
                     emitter.mutable.clear();
                     emitter.unfrozen_locals.clear();
+                    emitter.frozen_locals.clear();
+                    emitter.mutable_arrays.clear();
                     emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_marks = collect_map.then(Vec::new);
                     let code = emitter.block(&t.body, "    ");
@@ -1014,11 +1073,12 @@ impl Module {
                         "engine handles require a native module host",
                     ));
                 }
+                let direct_cli = !f.public && emitter.direct_inout_fns.contains_key(name);
                 let args = args
                     .iter()
                     .zip(&f.inout).zip(&f.params).map(|((v, io), (_, t))| {
                         let literal = v.luau_literal(&self.applied);
-                        if !io { return literal; }
+                        if !io || direct_cli { return literal; }
                         let ty = t.luau();
                         format!("(function() local value: {ty} = {literal}; return {{get = function() return value end, set = function(x: {ty}) value = x end}} end)()")
                     })
@@ -1046,6 +1106,8 @@ impl Module {
                         f.result.annotation(&self.applied)
                     )
                     .unwrap();
+                } else if direct_cli && f.result == Type::Unit {
+                    writeln!(out, "local _ = {callee}({args})\nlocal result: true = true").unwrap();
                 } else {
                     writeln!(
                         out,

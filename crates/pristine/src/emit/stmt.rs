@@ -170,6 +170,7 @@ impl Emitter<'_> {
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if let Type::Nominal(id) = key_ty {
                         writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
@@ -184,6 +185,7 @@ impl Emitter<'_> {
                     let source_s = self.expr(source);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if !self.has_extern_calls {
                         writeln!(out, "{indent}for _, v_{} in {source_s} do", n.text).unwrap();
@@ -203,6 +205,7 @@ impl Emitter<'_> {
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if paths.is_some() {
                         writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
@@ -221,6 +224,7 @@ impl Emitter<'_> {
                     let end = self.expr(end);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     let end_term = if end.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
                         || (end.starts_with("chk_i(") && end.ends_with(')'))
@@ -324,8 +328,22 @@ impl Emitter<'_> {
                     owners.push(None);
                 }
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
-                    let value = if matches!(s, Statement::Var(..)) {
+                    let is_var = matches!(s, Statement::Var(..));
+                    let is_arr = matches!(
+                        e.ty.and_then(|t| Applied::of(t, self.applied)),
+                        Some(Applied::Array(_))
+                    );
+                    if self.emit_direct_inout_let(&mut out, indent, n, e, is_var, is_arr) {
+                        continue;
+                    }
+                    self.frozen_locals.remove(&n.text);
+                    let value = if is_var {
                         self.mutable.insert(n.text.clone());
+                        if is_arr {
+                            self.mutable_arrays.insert(n.text.clone());
+                        } else {
+                            self.mutable_arrays.remove(&n.text);
+                        }
                         let v = self.owned_expr(e);
                         if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
                             self.unfrozen_locals.insert(n.text.clone());
@@ -335,6 +353,7 @@ impl Emitter<'_> {
                         v
                     } else {
                         self.unfrozen_locals.remove(&n.text);
+                        self.mutable_arrays.remove(&n.text);
                         self.expr(e)
                     };
                     writeln!(
@@ -411,6 +430,7 @@ impl Emitter<'_> {
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
+                    self.frozen_locals.remove(&place.root.text);
                     let root = self.raw(place);
                     let idx = self.expr(index);
                     let val = self.expr(value);
@@ -454,6 +474,10 @@ impl Emitter<'_> {
                     );
                 }
                 Statement::Assign(n, e) => {
+                    self.frozen_locals.remove(&n.root.text);
+                    if self.emit_direct_inout_assign(&mut out, indent, n, e) {
+                        continue;
+                    }
                     // Self-push `place = place.push(val)` mutates in-place when uniquely owned.
                     if let ExprKind::Method(base, op, args) = &e.kind {
                         if op.text == "push"
@@ -591,6 +615,9 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        if self.emit_direct_inout_discard(out, indent, e) {
+            return;
+        }
         if let ExprKind::Match(value, arms) = &e.kind {
             if !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
                 && arms.iter().all(|a| iteration::plain_block(&a.body, mode == BlockMode::NativeLoop))
@@ -614,8 +641,11 @@ impl Emitter<'_> {
         writeln!(out, "{indent}    local subject = {}", self.expr(value)).unwrap();
         let before = self.unfrozen_locals.clone();
         let mut surviving = before.clone();
+        let before_frozen = self.frozen_locals.clone();
+        let mut surviving_frozen = before_frozen.clone();
         for (i, a) in arms.iter().enumerate() {
             self.unfrozen_locals.clone_from(&before);
+            self.frozen_locals.clone_from(&before_frozen);
             let condition = match (option, a.variant.text.as_str()) {
                 (true, "Some") => "subject ~= nil".into(),
                 (true, _) => "subject == nil".into(),
@@ -649,8 +679,10 @@ impl Emitter<'_> {
             }
             out.push_str(&self.scoped_block(&a.body, &format!("{indent}  "), arm_mode));
             surviving.retain(|k| self.unfrozen_locals.contains(k));
+            surviving_frozen.retain(|k| self.frozen_locals.contains(k));
         }
         self.unfrozen_locals = surviving;
+        self.frozen_locals = surviving_frozen;
         writeln!(out, "{indent}  end\n{indent}end").unwrap();
     }
 
@@ -672,6 +704,7 @@ impl Emitter<'_> {
             )
             .unwrap();
             let before = self.unfrozen_locals.clone();
+            let before_frozen = self.frozen_locals.clone();
             writeln!(out, "{indent}  if ok then").unwrap();
             writeln!(
                 out,
@@ -682,23 +715,31 @@ impl Emitter<'_> {
             .unwrap();
             out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
             let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+            let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
             if !empty_else {
                 writeln!(out, "{indent}  else").unwrap();
                 out.push_str(&self.scoped_block(b, &format!("{indent}    "), branch_mode));
             }
             self.unfrozen_locals.retain(|k| after_a.contains(k));
+            self.frozen_locals.retain(|k| after_fa.contains(k));
             writeln!(out, "{indent}  end\n{indent}end").unwrap();
         } else {
+            if self.emit_direct_inout_if(out, indent, c, a, b, branch_mode, empty_else) {
+                return;
+            }
             let condition = self.expr(c);
             let before = self.unfrozen_locals.clone();
+            let before_frozen = self.frozen_locals.clone();
             writeln!(out, "{indent}if {condition} then").unwrap();
             out.push_str(&self.scoped_block(a, &format!("{indent}  "), branch_mode));
             let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+            let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
             if !empty_else {
                 writeln!(out, "{indent}else").unwrap();
                 out.push_str(&self.scoped_block(b, &format!("{indent}  "), branch_mode));
             }
             self.unfrozen_locals.retain(|k| after_a.contains(k));
+            self.frozen_locals.retain(|k| after_fa.contains(k));
             writeln!(out, "{indent}end").unwrap();
         }
     }
@@ -763,4 +804,540 @@ impl Emitter<'_> {
         self.expr(e)
     }
 
+    #[inline(never)]
+    fn emit_direct_inout_discard(&mut self, out: &mut String, indent: &str, e: &Expr) -> bool {
+        let ExprKind::Call(cname, cargs) = &e.kind else {
+            return false;
+        };
+        let Some((callee, returns_unit, arg_vals, io_places)) =
+            self.prepare_direct_inout(cname, cargs)
+        else {
+            return false;
+        };
+        let all_simple = io_places
+            .iter()
+            .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
+        if returns_unit && all_simple {
+            let lhs = io_places
+                .iter()
+                .map(|p| format!("v_{}", p.root.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "{indent}{lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
+        } else {
+            let mut tmps = Vec::new();
+            if !returns_unit {
+                tmps.push("_r".to_owned());
+            }
+            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+            let stores: Vec<_> = io_places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                .collect();
+            writeln!(
+                out,
+                "{indent}do local {} = {callee}({}); {} end",
+                tmps.join(", "),
+                arg_vals.join(", "),
+                stores.join("; ")
+            )
+            .unwrap();
+        }
+        true
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn emit_direct_inout_if(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        c: &Expr,
+        a: &Block,
+        b: &Block,
+        branch_mode: BlockMode,
+        empty_else: bool,
+    ) -> bool {
+        let (neg, direct_call) = match &c.kind {
+            ExprKind::Not(inner) => match &inner.kind {
+                ExprKind::Call(cname, cargs)
+                    if self.direct_inout_fns.contains_key(&cname.text) =>
+                {
+                    (true, Some((cname, cargs)))
+                }
+                _ => (false, None),
+            },
+            ExprKind::Call(cname, cargs) if self.direct_inout_fns.contains_key(&cname.text) => {
+                (false, Some((cname, cargs)))
+            }
+            _ => (false, None),
+        };
+        let Some((cname, cargs)) = direct_call else {
+            return false;
+        };
+        let Some((callee, returns_unit, arg_vals, io_places)) =
+            self.prepare_direct_inout(cname, cargs)
+        else {
+            return false;
+        };
+        let all_simple = io_places
+            .iter()
+            .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
+        writeln!(out, "{indent}do").unwrap();
+        if !returns_unit && all_simple {
+            let io_lhs = io_places
+                .iter()
+                .map(|p| format!("v_{}", p.root.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "{indent}  local _c: boolean").unwrap();
+            writeln!(
+                out,
+                "{indent}  _c, {io_lhs} = {callee}({})",
+                arg_vals.join(", ")
+            )
+            .unwrap();
+        } else {
+            let mut tmps = Vec::new();
+            if !returns_unit {
+                tmps.push("_c".to_owned());
+            }
+            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+            let stores: Vec<_> = io_places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                .collect();
+            writeln!(
+                out,
+                "{indent}  local {} = {callee}({})",
+                tmps.join(", "),
+                arg_vals.join(", ")
+            )
+            .unwrap();
+            writeln!(out, "{indent}  {}", stores.join("; ")).unwrap();
+        }
+        let cond_s = if neg { "(not _c)" } else { "_c" };
+        let before = self.unfrozen_locals.clone();
+        let before_frozen = self.frozen_locals.clone();
+        writeln!(out, "{indent}  if {cond_s} then").unwrap();
+        out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
+        let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+        let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
+        if !empty_else {
+            writeln!(out, "{indent}  else").unwrap();
+            out.push_str(&self.scoped_block(b, &format!("{indent}    "), branch_mode));
+        }
+        self.unfrozen_locals.retain(|k| after_a.contains(k));
+        self.frozen_locals.retain(|k| after_fa.contains(k));
+        writeln!(out, "{indent}  end\n{indent}end").unwrap();
+        true
+    }
+
+    #[inline(never)]
+    pub(super) fn emit_direct_inout_expr(&mut self, n: &Name, args: &[Expr], ty: Type) -> Option<String> {
+        let (callee, returns_unit, arg_vals, io_places) = self.prepare_direct_inout(n, args)?;
+        let ann = ty.annotation(self.applied);
+        let mut tmps = Vec::new();
+        if !returns_unit {
+            tmps.push("_r".to_owned());
+        }
+        tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+        let stores: Vec<_> = io_places
+            .iter()
+            .enumerate()
+            .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+            .collect();
+        let ret = if returns_unit { "true" } else { "_r" };
+        Some(format!(
+            "(function(): {ann} local {} = {callee}({}); {}; return {ret} end)()",
+            tmps.join(", "),
+            arg_vals.join(", "),
+            stores.join("; ")
+        ))
+    }
+
+    #[inline(never)]
+    fn emit_direct_inout_let(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        n: &Name,
+        e: &Expr,
+        is_var: bool,
+        is_arr: bool,
+    ) -> bool {
+        let ExprKind::Call(cname, cargs) = &e.kind else {
+            return false;
+        };
+        let Some((callee, returns_unit, arg_vals, io_places)) =
+            self.prepare_direct_inout(cname, cargs)
+        else {
+            return false;
+        };
+        if is_var {
+            self.mutable.insert(n.text.clone());
+            if is_arr {
+                self.mutable_arrays.insert(n.text.clone());
+            } else {
+                self.mutable_arrays.remove(&n.text);
+            }
+        } else {
+            self.mutable_arrays.remove(&n.text);
+        }
+        self.unfrozen_locals.remove(&n.text);
+        self.frozen_locals.remove(&n.text);
+        let ann = e.ty.unwrap().annotation(self.applied);
+        let all_simple = io_places.iter().all(|p| {
+            p.fields.is_empty() && !self.inout.contains(&p.root.text) && p.root.text != n.text
+        });
+        if !returns_unit && all_simple {
+            let io_lhs = io_places
+                .iter()
+                .map(|p| format!("v_{}", p.root.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
+            writeln!(
+                out,
+                "{indent}v_{}, {io_lhs} = {callee}({})",
+                n.text,
+                arg_vals.join(", ")
+            )
+            .unwrap();
+        } else if returns_unit {
+            let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
+            let stores: Vec<_> = io_places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                .collect();
+            writeln!(
+                out,
+                "{indent}do local {} = {callee}({}); {} end",
+                tmps.join(", "),
+                arg_vals.join(", "),
+                stores.join("; ")
+            )
+            .unwrap();
+            writeln!(out, "{indent}local v_{}: {ann} = true", n.text).unwrap();
+        } else {
+            let mut tmps = vec!["_r".to_owned()];
+            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+            let stores: Vec<_> = io_places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                .collect();
+            writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
+            writeln!(
+                out,
+                "{indent}do local {} = {callee}({}); {}; v_{} = _r end",
+                tmps.join(", "),
+                arg_vals.join(", "),
+                stores.join("; "),
+                n.text
+            )
+            .unwrap();
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn emit_direct_inout_assign(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        n: &Place,
+        e: &Expr,
+    ) -> bool {
+        let ExprKind::Call(cname, cargs) = &e.kind else {
+            return false;
+        };
+        let Some((callee, returns_unit, arg_vals, io_places)) =
+            self.prepare_direct_inout(cname, cargs)
+        else {
+            return false;
+        };
+        self.unfrozen_locals.remove(&n.root.text);
+        let dst_simple = n.fields.is_empty() && !self.inout.contains(&n.root.text);
+        let all_simple = dst_simple
+            && io_places.iter().all(|p| {
+                p.fields.is_empty()
+                    && !self.inout.contains(&p.root.text)
+                    && p.root.text != n.root.text
+            });
+        if !returns_unit && all_simple {
+            let io_lhs = io_places
+                .iter()
+                .map(|p| format!("v_{}", p.root.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(
+                out,
+                "{indent}v_{}, {io_lhs} = {callee}({})",
+                n.root.text,
+                arg_vals.join(", ")
+            )
+            .unwrap();
+        } else {
+            let mut tmps = Vec::new();
+            if !returns_unit {
+                tmps.push("_r".to_owned());
+            }
+            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+            let mut stores: Vec<_> = io_places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                .collect();
+            stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+            writeln!(
+                out,
+                "{indent}do local {} = {callee}({}); {} end",
+                tmps.join(", "),
+                arg_vals.join(", "),
+                stores.join("; ")
+            )
+            .unwrap();
+        }
+        true
+    }
+
+    pub(super) fn prepare_direct_inout<'b>(
+        &mut self,
+        name: &Name,
+        args: &'b [Expr],
+    ) -> Option<(String, bool, Vec<String>, Vec<&'b Place>)> {
+        if self.checked_caller && self.checked_returns.contains(&name.text) {
+            return None;
+        }
+        let (returns_unit, inout_flags) = self.direct_inout_fns.get(&name.text)?.clone();
+        let mut arg_vals = Vec::with_capacity(args.len());
+        let mut io_places = Vec::new();
+        for (arg, is_io) in args.iter().zip(inout_flags) {
+            if is_io {
+                let ExprKind::Inout(place) = &arg.kind else {
+                    unreachable!("inout parameter expects Inout argument");
+                };
+                arg_vals.push(self.raw(place));
+                io_places.push(place);
+            } else {
+                arg_vals.push(self.expr(arg));
+            }
+        }
+        for place in &io_places {
+            self.unfrozen_locals.remove(&place.root.text);
+            self.frozen_locals.remove(&place.root.text);
+        }
+        Some((format!("f_{}", name.text), returns_unit, arg_vals, io_places))
+    }
+
+    fn hoist_loop_freezes(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        escaped: &HashSet<String>,
+        body: &Block,
+    ) {
+        if self.mutable_arrays.is_empty() || escaped.is_empty() {
+            return;
+        }
+        let mut mutated = HashSet::new();
+        block_mutates_places(body, &mut mutated);
+        let mut to_freeze: Vec<String> = self
+            .mutable_arrays
+            .iter()
+            .filter(|name| {
+                !self.inout.contains(*name)
+                    && !self.frozen_locals.contains(*name)
+                    && escaped.contains(*name)
+                    && !mutated.contains(*name)
+            })
+            .cloned()
+            .collect();
+        to_freeze.sort();
+        for name in to_freeze {
+            writeln!(
+                out,
+                "{indent}if not table.isfrozen(v_{name}) then table.freeze(v_{name}) end"
+            )
+            .unwrap();
+            self.unfrozen_locals.remove(&name);
+            self.frozen_locals.insert(name);
+        }
+    }
+}
+
+fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
+    for s in &b.statements {
+        match s {
+            Statement::Assign(p, e) => {
+                out.insert(p.root.text.clone());
+                expr_mutates_places(e, out);
+            }
+            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
+                out.insert(p.root.text.clone());
+                expr_mutates_places(i, out);
+                expr_mutates_places(v, out);
+            }
+            Statement::MapSet(p, k, v, _) => {
+                out.insert(p.root.text.clone());
+                expr_mutates_places(k, out);
+                expr_mutates_places(v, out);
+            }
+            Statement::MapRemove(p, k, _) => {
+                out.insert(p.root.text.clone());
+                expr_mutates_places(k, out);
+            }
+            Statement::Var(n, _, e) | Statement::Let(n, _, e) => {
+                out.insert(n.text.clone());
+                expr_mutates_places(e, out);
+            }
+            Statement::LetTuple(names, e) => {
+                for n in names {
+                    out.insert(n.text.clone());
+                }
+                expr_mutates_places(e, out);
+            }
+            Statement::Discard(e) | Statement::Assert(e) | Statement::PayloadLet(_, e) => {
+                expr_mutates_places(e, out);
+            }
+            Statement::If(_, c, a, b) => {
+                expr_mutates_places(c, out);
+                block_mutates_places(a, out);
+                block_mutates_places(b, out);
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => {
+                expr_mutates_places(s, out);
+                block_mutates_places(body, out);
+            }
+            Statement::ForRange(_, a, b, body) => {
+                expr_mutates_places(a, out);
+                expr_mutates_places(b, out);
+                block_mutates_places(body, out);
+            }
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body)
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => block_mutates_places(body, out),
+            Statement::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    block_mutates_places(arm, out);
+                }
+            }
+            Statement::OpenScope(_, _, Some((_, args))) => {
+                for a in args {
+                    expr_mutates_places(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(e) = &b.value {
+        expr_mutates_places(e, out);
+    }
+}
+
+fn expr_mutates_places(e: &Expr, out: &mut HashSet<String>) {
+    use ExprKind::*;
+    match &e.kind {
+        Inout(p) => {
+            out.insert(p.root.text.clone());
+        }
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x)
+        | Transform(_, x) => expr_mutates_places(x, out),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => {
+            expr_mutates_places(a, out);
+            expr_mutates_places(b, out);
+        }
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => {
+            for a in xs {
+                expr_mutates_places(a, out);
+            }
+        }
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_mutates_places(base, out);
+            for a in args {
+                expr_mutates_places(a, out);
+            }
+        }
+        Construct(_, _, fields, base) => {
+            for (_, v) in fields {
+                expr_mutates_places(v, out);
+            }
+            if let Some(b) = base {
+                expr_mutates_places(b, out);
+            }
+        }
+        PackRecord(_, fields) => {
+            for (_, v) in fields {
+                expr_mutates_places(v, out);
+            }
+        }
+        OwnerMapContains(_, k, _) => expr_mutates_places(k, out),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            expr_mutates_places(k, out);
+            if let Some(v) = input {
+                expr_mutates_places(v, out);
+            }
+            if let Some(v) = limit {
+                expr_mutates_places(v, out);
+            }
+        }
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            expr_mutates_places(c, out);
+            block_mutates_places(a, out);
+            block_mutates_places(b, out);
+        }
+        Block(b) | EventHandler(_, b) => block_mutates_places(b, out),
+        Match(v, arms) => {
+            expr_mutates_places(v, out);
+            for arm in arms {
+                block_mutates_places(&arm.body, out);
+            }
+        }
+        _ => {}
+    }
 }

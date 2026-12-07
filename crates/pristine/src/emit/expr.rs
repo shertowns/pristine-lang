@@ -11,7 +11,7 @@ fn wrap_base(s: &str) -> String {
     }
 }
 
-fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
+pub(super) fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
     let Some(rest) = s.strip_prefix(prefix) else { return false };
     if !rest.starts_with('(') {
         return false;
@@ -199,13 +199,17 @@ impl Emitter<'_> {
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
                     return format!("(map_snapshot({raw}) :: {})", e.ty.unwrap().annotation(self.applied));
                 }
-                self.snapshots = true;
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Array(_))) {
+                    if place.fields.is_empty() && self.frozen_locals.contains(&place.root.text) {
+                        return raw;
+                    }
+                    self.snapshots = true;
                     return format!(
                         "(shallow_snapshot({raw}) :: {})",
                         e.ty.unwrap().annotation(self.applied)
                     );
                 }
+                self.snapshots = true;
                 return format!(
                     "(snapshot({raw}) :: {})",
                     e.ty.unwrap().annotation(self.applied)
@@ -465,6 +469,7 @@ impl Emitter<'_> {
             }
             ExprKind::Inout(p) => {
                 self.unfrozen_locals.remove(&p.root.text);
+                self.frozen_locals.remove(&p.root.text);
                 if p.fields.is_empty() && self.inout.contains(&p.root.text) {
                     return format!("v_{}", p.root.text);
                 }
@@ -692,6 +697,8 @@ impl Emitter<'_> {
                 let val_s = self.expr(value);
                 let before = self.unfrozen_locals.clone();
                 let mut surviving = before.clone();
+                let before_frozen = self.frozen_locals.clone();
+                let mut surviving_frozen = before_frozen.clone();
                 let mut out = format!(
                     "(function(): {}\nlocal subject = {}\n",
                     e.ty.unwrap().annotation(self.applied),
@@ -699,6 +706,7 @@ impl Emitter<'_> {
                 );
                 for (i, a) in arms.iter().enumerate() {
                     self.unfrozen_locals.clone_from(&before);
+                    self.frozen_locals.clone_from(&before_frozen);
                     let shape = Applied::of(value.ty.unwrap(), self.applied);
                     let option = matches!(shape, Some(Applied::Option(_)));
                     let condition = match (option, a.variant.text.as_str()) {
@@ -750,8 +758,10 @@ impl Emitter<'_> {
                         out.push_str(&self.block(&a.body, "    "));
                     }
                     surviving.retain(|k| self.unfrozen_locals.contains(k));
+                    surviving_frozen.retain(|k| self.frozen_locals.contains(k));
                 }
                 self.unfrozen_locals = surviving;
+                self.frozen_locals = surviving_frozen;
                 out.push_str("end\nerror('invalid variant')\nend)()");
                 out
             }
@@ -1128,6 +1138,9 @@ impl Emitter<'_> {
                 format!("engine.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Call(n, args) => {
+                if let Some(code) = self.emit_direct_inout_expr(n, args, e.ty.unwrap()) {
+                    return code;
+                }
                 let callee = if self.checked_caller && self.checked_returns.contains(&n.text) {
                     format!("functions.post_{}", n.text)
                 } else if self.local_fns.contains(&n.text) {
@@ -1160,10 +1173,13 @@ impl Emitter<'_> {
             ExprKind::If(c, a, b) => {
                 let cond_s = self.expr(c);
                 let before = self.unfrozen_locals.clone();
+                let before_frozen = self.frozen_locals.clone();
                 let a_s = self.branch(a);
                 let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+                let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
                 let b_s = self.branch(b);
                 self.unfrozen_locals.retain(|k| after_a.contains(k));
+                self.frozen_locals.retain(|k| after_fa.contains(k));
                 format!("(if {cond_s} then {a_s} else {b_s})")
             }
             ExprKind::Bin(op, a, b) => {
