@@ -8,17 +8,17 @@ Dense, authoritative reference for writing, checking, and building Pristine code
 
 | Rule | Do This | Never Do This |
 | --- | --- | --- |
-| No `return` keyword | Block's trailing expression is its return value (`if c { 1 } else { 2 }`). Use `try expr` for early `Result::Err` return. | `return x` |
-| No `while` / `loop` / recursion | Finite loops: `for x in arr`, `for x in set`, `for i in range(a, b)`, `for (k, v) in map`, `for x in rx`, `for (k, v) in om.drain()`. Functions may call later declarations, never recursively. | `while cond {}`, self/mutual recursion |
-| No `%` operator | `mod[a, b] ?? 0` and `div_floor[a, b] ?? 0` (bracket calls handle `fails`). | `a % b` |
-| No implicit numeric casts | `int` (±(2⁵³−1)), `u32`, `i32`, `number` (finite f64) never coerce. Convert `int -> number` with `to_number(n)` (`in frame`, Z3-verified) or `number -> int` with `floor[x] ?? 0`, `round[x] ?? 0`, `trunc[x] ?? 0`. | Passing `int` to `number` param |
-| Explicit `inout` at call sites | `fn inc(x: inout int)` called as `inc(inout count)` on a `var` binding. | `inc(count)` |
+| Early `return` | Trailing expression is default return value, or `return expr` / `return` for early exit (runs `defer`/affine cleanup & `inout` write-back; forbidden in speculative failure blocks or affine return types). | Returning with open `TaskScope` |
+| Bounded loops only | Finite loops: `for x in arr`/`set`/`map`/`rx`, `for i in range(a, b)`, `for (k, v) in om.drain()`, and `while cond max(bound) { ... }`. No recursion. | Unbounded `while`, recursion |
+| No `%` operator | `mod[a, b] ?? 0`, `div_floor[a, b] ?? 0` (bracket calls handle `fails`). | `a % b` |
+| No implicit numeric casts | `int` (±(2⁵³−1)), `u32`, `i32`, `number` (finite f64) never coerce. Use `to_number(n)` (`in frame`, Z3-verified) or `floor[x]`/`round[x]`/`trunc[x]`. | Passing `int` to `number` |
+| Explicit `inout` | `fn inc(x: inout int)` called as `inc(inout count)` on a `var` binding. | `inc(count)` |
 | Roblox property writes | `h.Prop` to read (`uses reads`), `h.setProp(v)` to write (`uses writes`). | `h.Prop = v` |
-| No general lambdas | Inline closures ONLY in `atom.update(\|x\| e)`, `set.filter(\|x\| e)`, `Engine.datastoreUpdate(s, k, \|cur\| e)`, `profile.scope("label", \|\| e)`, `view.on_click(\|\| { ... })` / `on_hover(\|b\| { ... })` / `on_press(\|b\| { ... })` / `on_input(\|\| { ... })` / `on_text_change(\|s\| { ... })` / `on_submit(\|b\| { ... })`, `view.keyed_rows(xs, \|x\| k, \|x\| v)`, `surface.mount_state(a, \|s\| v)`, `Sig.connect(\|...\| { ... })`, `Remote.onClient`/`onServer(\|...\| { ... })`, and `Engine` event subscriptions (`on*`, `playerAdded`, `playerRemoving`, `characterAdded`, `heartbeat`, `renderStep`). Elsewhere pass named functions. | `let f = \|x\| x + 1` |
-| Affine resources | `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, `resource`, `resource record` must be consumed exactly once (`dispose`, `close`, `join`, `scope.own`, `parent_to`, `move`). | Ignoring/copying a resource or `let _ = conn` |
-| Exhaustive `match` | Match every variant of `Option` (`Some(x)`, `None`), `Result` (`Ok(x)`, `Err(e)`), `Outcome` (`Done(x)`, `Cancelled`, `Panicked(p)`), or local `enum` (`E.Var(a)`). No catch-all `_ =>` arm; `_` is only a payload binder (`Ok(_)`). | `_ => default` |
-| Snapshot values | Records, arrays, maps, and sets have value/snapshot semantics. Copying `let old = cur` never aliases later mutations to `cur`. Use `atom<T>` for shared mutable state. | Assuming shared references on records |
-| Trailing semicolons | Optional after statements (including statement-position `match`) and `const`. Required after `use`, `mod`, `type`, `signal`, `scene`, and `asset`. | Forgetting `;` on `use`/`mod`/`type` |
+| Non-escaping inline closures | `\|x\| expr`, `\|a, b\| { ... }`, `\|\| expr` work at any expected `fn(...)` site (`arr.sort_by`, generic HOFs, `Parallel.*`, `atom.update`, `Set.filter`, `UiView`, `Signal.connect`, `Engine` events). Captures immutable `let`s only. | Untyped closure |
+| Affine resources | `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, `resource`, `resource record` must be consumed once (`dispose`, `close`, `join`, `scope.own`, `parent_to`, `move`). | Ignoring/copying or `let _ = conn` |
+| Exhaustive `match` + `_ =>` | Match `Option`, `Result`, `Outcome`, or local `enum`. Last-arm `_ =>` wildcard allowed if uncovered variants hold no affine payloads (`_` also binds payloads like `Ok(_)`). | `_ =>` not last / dropping affine |
+| Snapshot values | Records, arrays, maps, sets have snapshot semantics (never alias later mutations). Use `atom<T>` for shared mutable state. | Assuming shared refs |
+| Trailing semicolons | Optional after statements and `const`. Required after `use`, `mod`, `type`, `signal`, `scene`, `asset`. | Missing `;` on `use`/`mod`/`type` |
 
 ---
 
@@ -29,7 +29,7 @@ Dense, authoritative reference for writing, checking, and building Pristine code
 - Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
 - Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
 - Reserved keywords (cannot be identifiers): `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
-- Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
+- Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
 
 ### Top-Level Declarations
 ```pristine
@@ -70,11 +70,12 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
   - Expression: `if cond { a } else if cond2 { b } else { c }` (all branches same type; `else` required in value position).
   - Statement: `if cond { ... }` or `if cond { ... } else if cond2 { ... }` (trailing `else` optional in statement position).
   - Failure guard: `if let v = failable[x] { use(v) } else { fallback }`.
-- **Match**: `match val { E.A(x) => expr, E.B => { stmts; expr } }` (comma optional after block `{ ... }` arms; multiple `_` binders allowed like `E.Hit(_, _)`). Works without a trailing semicolon in statement position; statement-only `{ ... }` arms implicitly evaluate to `()`.
-- **Record construction & spread**: `Point { x: 1, y }`, leading spread `Point { ..base, x: 2 }`, trailing spread `Point { x: 2, ..base }`.
-- **Enum construction**: `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`.
-- **Tuples & Arrays**: `(a, b)` (≥2 elements; index with `t.0`, `t.1` or destructure with `let (a, b) = t`), `[a, b, c]`.
-- **Loops**: `for x in arr { ... }`, `for x in set { ... }` (deterministic sorted order), `for i in range(start, end) { ... }` (`start..end`, 0 iterations if `start >= end`), `for (k, v) in map { ... }` (scalar, `Player`, or payload-free `enum` keys), `for item in rx { ... }` (channel receiver; requires `yields`), `for (k, item) in owner_map.drain() { ... }`. Supports `break` and `continue`.
+- **Early return**: `return expr` / `return` exits the enclosing function or closure after `defer`/affine cleanup and `inout` write-back; guard clauses (`if d == 0 { return 0 }`) narrow `d != 0`.
+- **Match**: `match val { E.A(x) => expr, _ => { stmts; expr } }` (comma optional after `{ ... }` arms; multiple `_` binders like `E.Hit(_, _)`; last-arm `_ =>` allowed if uncovered variants hold no affine payloads; statement-only arms evaluate to `()`).
+- **Inline closures**: `|x| expr`, `|a, b| { ... }`, `|| expr` at any expected `fn(...)` site (`arr.sort_by`, generic HOFs, `Parallel.*`, callbacks).
+- **Record construction & spread**: `Point { x: 1, y }`, `Point { ..base, x: 2 }`, `Point { x: 2, ..base }`.
+- **Enum / Tuple / Array**: `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `(a, b)` (≥2 elems; `t.0`, `let (a, b) = t`), `[a, b, c]`.
+- **Loops**: `for x in arr`, `for x in set`, `for i in range(start, end)`, `while cond max(bound) { ... }`, `for (k, v) in map`, `for item in rx` (`yields`), `for (k, item) in owner_map.drain()`. Supports `break`, `continue`, `return`.
 - **Operator precedence** (lowest → highest, left-associative):
   1. `??` (fallback for `fails` expression, min prec only)
   2. `||`
@@ -86,7 +87,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
   8. `&` (bitwise AND on `u32`/`i32`)
   9. `<<`, `>>` (shifts on `u32`/`i32`; RHS is `int` in `0..31`; arithmetic `>>` on `i32`, logical on `u32`)
   10. `+`, `-`
-  11. `*`, `/` (note: `int / int -> number`, finite checked; `u32`/`i32` wrap on `+`, `-`, `*`)
+  11. `*`, `/` (note: `int / int -> number`, finite checked; `u32`/`i32` wrap on `+`, `-`, `*`; `/` accepts any dominating nonzero proof such as `x != 0`, `x > 1e-6`, `abs(x) >= 1e-8`, `max(1.0, x)`, `clamp(x, 1.0, 10.0)`, or immutable `let` bindings of nonzero expressions)
   12. Prefix: `!`, `-`, `~` (bitwise NOT on `u32`/`i32`), `try` (propagates `Result::Err`)
   13. Postfix: `.field`, `.method(args)`, `(args)`, `[args]` (bracket call / map lookup / `opt[]` extract)
 
@@ -96,9 +97,9 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 
 - **Scalars**: `bool`, `int` (exact integer in `[-9007199254740991, 9007199254740991]`, overflow raises `R0001`), `u32` (wrapping 0..2³²−1), `i32` (wrapping −2³¹..2³¹−1), `number` (finite binary64, NaN/±Inf raises `R0001`), `string` (UTF-8), `bytes` (raw opaque binary, hex `0x...` in CLI; supports `==`, `!=`, `<`, `<=`, `>`, `>=`), `()` (unit).
 - **Refinements**: `type Health = number where 0 <= self && self <= 1000;` (also inline on record fields and params). Construct/check via bracket call `Health[x] ?? 0` (`uses fails`). Reading a refined value into `number` widens automatically; `inout` stays invariant.
-- **Containers**: `Array<T>` (dense non-nullable elements; no `Array<Option<T>>`), `Map<K, V>` (`K` = `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free `enum`, or tuples/records of key components; `Map` can store `Option<T>` and distinguishes absent key vs present `None`), `Set<T>` (immutable value set over scalar, handle, or composite map-key types), `atom<T>` (shared mutable cell), `OwnerMap<K, V>` (affine map of owned resources).
+- **Containers**: `Array<T>` (dense 0-based arrays including `Array<Option<T>>` with compiler-managed sentinel so `None` never creates Luau table holes), `Map<K, V>` (`K` = `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free `enum`, or tuples/records of key components; `Map` stores `Option<T>` and distinguishes absent key vs present `None`), `Set<T>` (immutable value set over scalar, handle, or composite map-key types), `atom<T>` (shared mutable cell), `OwnerMap<K, V>` (affine map of owned resources).
 - **Callables**: `fn(A, B) -> R uses ... in ... authority(...)`. Cannot declare `uses fails` directly as a first-class callable.
-- **Generics**: Multi-parameter generics up to 8 type parameters on functions (`fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B>`, `fn apply<A, B, F: fn(A) -> B>(x: A, f: F) -> B`) and type aliases (`type Pair<A, B> = (A, B);`, `type Lookup<K, V> = Map<K, Option<V>>;`). Type arguments are inferred from arguments, callable bounds, and expected return type, or supplied explicitly (`map<int, string>(xs, f)`). Parameters used as `Array<T>` elements require dense (non-`Option`) instantiations.
+- **Generics**: Multi-parameter generics up to 8 type parameters on functions (`fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B>`, `fn apply<A, B, F: fn(A) -> B>(x: A, f: F) -> B`) and type aliases (`type Pair<A, B> = (A, B);`, `type Lookup<K, V> = Map<K, Option<V>>;`). Type arguments are inferred from arguments, inline closures, callable bounds, and expected return type, or supplied explicitly (`map<int, string>(xs, f)`).
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).
 - **Roblox handle types**:
@@ -178,6 +179,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
   - `let sp = scope.spawner()`, `match spawn(owner) { ... } { Ok(completion) => ..., Err(work) => dispose(work) }`, `match detach(owner) { ... } { Ok(_) => ..., Err(work) => dispose(work) }`.
   - `completion.await() -> Outcome<T>` (`uses awaits`; variants `Done(v)`, `Cancelled`, `Panicked(p)`).
   - `game.bind_to_close(|| { ... }) -> Result<(), ()>` (registers shutdown hook).
+- **Safe Parallel Workers (`Parallel.*`, `uses yields in serial`)**: `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` -> `Array<R>`. Workers must be strictly pure (`in frame`, zero effects); `T`, `S`, `R` and captured `let`s must be immutable snapshot values (no Engine handles, owners, atoms, sets, channels, or closures). Dispatches via pull-queue Roblox `Actor` pool (`mod["$parallel"].configure(...)`, `pristine::parallel::ACTOR_WORKER_LUAU`) and runs sequentially in Lune/reference.
 - **Signals**: `signal Tick: fn(int) -> () uses reads, writes in no_yield;`, `let c = Tick.connect(handler)` (or `Tick.connect(|n| { ... })`, optional second arg `scope`), `Tick.emit(42)`.
 
 ---
@@ -199,7 +201,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
   - **Imperative instance actions (`writes in no_yield`)**: `Engine.playSound(s: Sound | AudioPlayer)`, `Engine.stopSound(s: Sound | AudioPlayer)`, `Engine.emitParticles(e: ParticleEmitter, count: int)`, `Engine.takeDamage(h: Humanoid, amount: number)`, `Engine.moveTo(h: Humanoid, target: Vector3)`, `Engine.applyImpulse(part: BasePart, impulse: Vector3)`.
   - **Attributes & Tags**: `Engine.getAttrString(h, name) -> Option<string>`, `Engine.getAttrNumber(h, name) -> Option<number>`, `Engine.getAttrBool(h, name) -> Option<bool>` (`reads`); `Engine.setAttrString`/`Number`/`Bool(h, name, v)`, `Engine.clearAttr(h, name)` (`writes`); `Engine.hasTag(h, tag) -> bool` / `Engine.getTagged(tag) -> Array<Instance>` (`reads`), `Engine.addTag(h, tag)` / `Engine.removeTag(h, tag)` (`writes`).
   - **Tweens** (`writes`): `Engine.tweenNumber` / `tweenColor` / `tweenVector3` / `tweenCFrame` / `tweenUDim2(h, prop: string, target, duration: number, EasingStyle, EasingDirection)` (literal `prop` validated at compile time against writable catalog).
-  - **Spatial & World Events**: `Engine.pivot(m: Model) -> CFrame` (`reads`), `Engine.pivotTo(m: Model, cf: CFrame)` (`writes`), `Engine.blockcast(origin: CFrame, size: Vector3, dir: Vector3, ignore: Model) -> Option<SpatialHit>`, `Engine.raycast(origin: Vector3, dir: Vector3, ignore: Model) -> Option<SpatialHit>`, `Engine.raycastAll(origin: Vector3, dir: Vector3) -> Option<SpatialHit>`, `Engine.partsInBox(center: CFrame, size: Vector3) -> Array<Instance>`, `Engine.partsInRadius(center: Vector3, radius: number) -> Array<Instance>` (`reads`). `Engine.onTouched(scope_or_app, part: BasePart, fn(Instance) ...)` (`writes`), `Engine.onPromptTriggered(scope_or_app, prompt: ProximityPrompt, fn(Player) ...)` (`server`, `writes`). All non-yielding event callbacks (`on_click`, `onInputBegan`, `playerAdded`, `onPromptTriggered`, `onTouched`, `onServer`/`onClient`, etc.) may perform any non-yielding effects (`reads`, `writes`, `io(remotes)`, `io(analytics)`, `io(marketplace)`, `io(entropy)`) or submit async `spawn(app)`/`detach(app)` tasks, charging the registering crate's capabilities.
+  - `Engine.pivot(m)` (`reads`), `Engine.pivotTo(m, cf)` (`writes`), `Engine.blockcast(origin, size, dir, ignore)` / `Engine.raycast(origin, dir, ignore)` / `Engine.raycastAll(origin, dir) -> Option<SpatialHit>`, `Engine.partsInBox(center, size)` / `Engine.partsInRadius(center, radius) -> Array<Instance>` (`reads`). `Engine.onTouched(scope, part, fn(Instance) ...)` (`writes`), `Engine.onPromptTriggered(scope, prompt, fn(Player) ...)` (`server`, `writes`). Non-yielding event callbacks may perform non-yielding effects or submit `spawn(app)`/`detach(app)`.
 - **Client World, Camera, GUI Narrowing & Input Events (`client` realm only)**:
   - **Roots (`reads in no_yield`)**: `Engine.localGui() -> Option<Instance>`, `Engine.localUserId() -> Option<int>`, `Engine.localCharacter() -> Option<Model>`, `Engine.localHumanoid() -> Option<Humanoid>`, `Engine.currentCamera() -> Option<Camera>`.
   - **Client narrowing (`reads`)**: `Engine.asCamera` / `asGuiObject` / `asGuiButton` / `asFrame` / `asScreenGui` / `asTextLabel` / `asTextButton` / `asImageLabel` / `asImageButton` / `asTextBox` / `asCanvasGroup` / `asScrollingFrame(h) -> Option<Class>`.
