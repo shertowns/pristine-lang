@@ -248,6 +248,7 @@ impl Parser<'_> {
             ensures: vec![],
             result: Type::Unit,
             propagates: false,
+            early_returns: false,
             guard_arguments: false,
             checked_entry: false,
             checked_return: false,

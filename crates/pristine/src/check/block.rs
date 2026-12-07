@@ -175,6 +175,29 @@ impl Checker {
                     }
                     self.finite_loop(n, Type::Int, body, &locals)?;
                 }
+                Statement::WhileBounded(cond, bound, body) => {
+                    matches_type(self.expr(bound, &locals, Some(Type::Int))?, Type::Int, bound.span)?;
+                    let mut cond_locals = locals.clone();
+                    cond_locals
+                        .nonzero
+                        .retain(|name| !cond_locals.places.contains_key(name));
+                    matches_type(self.expr(cond, &cond_locals, Some(Type::Bool))?, Type::Bool, cond.span)?;
+                    let mut inner = cond_locals.guarded(cond, true);
+                    inner.receiver_outer = Some(
+                        locals
+                            .endpoints
+                            .keys()
+                            .chain(locals.scopes.keys())
+                            .cloned()
+                            .collect(),
+                    );
+                    if let Some(ty) = self.block(body, inner, Some(Type::Unit))? {
+                        matches_type(ty, Type::Unit, body.span)?;
+                    }
+                    if let Some(tail) = body.value.take() {
+                        body.statements.push(Statement::Discard(*tail));
+                    }
+                }
                 Statement::OpenScope(n, kind, cleanup) => {
                     self.acquire_owner(n, *kind, cleanup.as_mut(), &mut locals, &mut owned)?;
                     if matches!(kind, OwnerKind::Task(_)) {
@@ -354,6 +377,9 @@ impl Checker {
                         continue;
                     }
                     bind(&mut locals, name, ty)?;
+                    if !mutable && locals.known_nonzero(e) {
+                        locals.nonzero.insert(name.text.clone());
+                    }
                     if !mutable && matches!(ty, Type::Realm(RealmType::Spawner(_))) {
                         if let Some(origin) = locals.spawner_origin(e) {
                             locals.scope_origins.insert(name.text.clone(), origin);
@@ -409,14 +435,25 @@ impl Checker {
                     let mut right = HashSet::new();
                     self.block_moves(a, yes, None, &available, &mut left)?;
                     self.block_moves(b, no, None, &available, &mut right)?;
-                    let fallthrough = if locals.receiver_outer.is_some() && exits_iteration(a) {
+                    let a_exits = block_always_returns(a)
+                        || (locals.receiver_outer.is_some() && exits_iteration(a));
+                    let b_exits = block_always_returns(b)
+                        || (locals.receiver_outer.is_some() && exits_iteration(b));
+                    let fallthrough = if a_exits {
                         right
-                    } else if left == right || locals.receiver_outer.is_some() && exits_iteration(b) {
+                    } else if left == right || b_exits {
                         left
                     } else {
                         return Err(error("E0230", c.span, "both branches must consume the same endpoints"));
                     };
                     for name in fallthrough { locals.endpoints.get_mut(&name).unwrap().consumed = true; }
+                    if binding.is_none() {
+                        if a_exits && b.statements.is_empty() && b.value.is_none() {
+                            locals.record_guard(c, false);
+                        } else if b_exits && a.statements.is_empty() && a.value.is_none() {
+                            locals.record_guard(c, true);
+                        }
+                    }
                 }
                 Statement::Assign(name, e) => {
                     let ty = self.writable_place(name, &locals)?;
@@ -529,8 +566,12 @@ impl Checker {
     }
 
     pub(super) fn value_block(&mut self, b: &mut Block, locals: Locals, hint: Option<Type>) -> Result<Type> {
-        self.block(b, locals, hint)?
-            .ok_or_else(|| error("E0203", b.span, "expected a block result"))
+        let always_ret = block_always_returns(b);
+        match self.block(b, locals, hint)? {
+            Some(ty) => Ok(ty),
+            None if always_ret => Ok(hint.unwrap_or(Type::Unit)),
+            None => Err(error("E0203", b.span, "expected a block result")),
+        }
     }
     // A literal-only arithmetic tree takes its type from a concrete operand
     // or an annotation. Already-typed bindings and calls keep their own type.

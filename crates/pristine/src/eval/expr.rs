@@ -202,6 +202,13 @@ impl Module {
                 Value::Unit
             }
             ExprKind::LoopExit(stop) => return Err(Exit::Loop(*stop)),
+            ExprKind::Return(arg) => {
+                let val = match arg {
+                    Some(a) => self.eval(a, env).await?,
+                    None => Value::Unit,
+                };
+                return Err(Exit::Return(val));
+            }
             ExprKind::UiBuilder => return Err(error("E0301", e.span, "UI requires the Luau client runtime").into()),
             ExprKind::Unit => Value::Unit,
             ExprKind::FunctionValue(n) => Value::Callable(Arc::new(FunctionValue {
@@ -209,13 +216,17 @@ impl Module {
                 symbol: n.text.clone(),
                 ty: e.ty.unwrap(),
             })),
-            ExprKind::Rebind(base) => {
-                let Value::Callable(mut target) = self.eval(base, env).await? else {
-                    unreachable!()
-                };
-                Arc::make_mut(&mut target).ty = e.ty.unwrap();
-                Value::Callable(target)
-            }
+            ExprKind::Rebind(base) => match self.eval(base, env).await? {
+                Value::Callable(mut target) => {
+                    Arc::make_mut(&mut target).ty = e.ty.unwrap();
+                    Value::Callable(target)
+                }
+                Value::Closure(mut target) => {
+                    Rc::make_mut(&mut target).ty = e.ty.unwrap();
+                    Value::Closure(target)
+                }
+                _ => unreachable!(),
+            },
             ExprKind::InoutTransform(_) => unreachable!(),
             ExprKind::Atom(_, value) => self.atom(e.ty.unwrap(), self.eval(value, env).await?),
             ExprKind::EmptySet => self.empty_set(e.ty.unwrap()),
@@ -490,7 +501,7 @@ impl Module {
                 };
                 let arm = arms
                     .iter()
-                    .find(|a| Some(&a.variant.text) == v.tag.as_ref())
+                    .find(|a| a.variant.text == "_" || Some(&a.variant.text) == v.tag.as_ref())
                     .unwrap();
                 let mut scope = env.clone();
                 for (n, (_, val)) in arm.bindings.iter().zip(&v.fields) {
@@ -599,6 +610,44 @@ impl Module {
                 };
                 Value::Array(vec![v; n.max(0) as usize])
             }
+            ExprKind::Parallel(op, args) => {
+                let first = self.eval(&args[0], env).await?;
+                let shared = if op.has_shared() {
+                    Some(self.eval(&args[1], env).await?)
+                } else {
+                    None
+                };
+                let worker = self.eval(&args[args.len() - 1], env).await?;
+                if op.is_map() {
+                    let Value::Array(items) = first else {
+                        unreachable!()
+                    };
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let call_args = match &shared {
+                            Some(s) => vec![item, s.clone()],
+                            None => vec![item],
+                        };
+                        out.push(self.call_value(worker.clone(), &call_args, env).await?);
+                    }
+                    Value::Array(out)
+                } else {
+                    let Value::Int(count) = first else {
+                        unreachable!()
+                    };
+                    let n = count.max(0) as usize;
+                    let mut out = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let idx = Value::Int(i as i64);
+                        let call_args = match &shared {
+                            Some(s) => vec![idx, s.clone()],
+                            None => vec![idx],
+                        };
+                        out.push(self.call_value(worker.clone(), &call_args, env).await?);
+                    }
+                    Value::Array(out)
+                }
+            }
             ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
                 .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
             ExprKind::RobloxEnum(kind, code) => Value::Spatial(spatial::SpatialValue::Enum(*kind, *code)),
@@ -643,6 +692,20 @@ impl Module {
             }
             ExprKind::Realm(_) => return Err(error("E0301", e.span, "realm operations require a linked place").into()),
             ExprKind::EventHandler(..) => unreachable!("checked only as a Player event handler"),
+            ExprKind::Closure(params, body) => {
+                let captured = env
+                    .slots
+                    .iter()
+                    .map(|(k, slot)| (k.clone(), slot.read()))
+                    .collect();
+                Value::Closure(Rc::new(ClosureValue {
+                    module: self.identity.clone(),
+                    params: params.clone(),
+                    body: body.clone(),
+                    captured,
+                    ty: e.ty.unwrap(),
+                }))
+            }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 if op.is_client() {
                     return Err(error(
@@ -770,7 +833,7 @@ impl Module {
                 Value::Number(n) => Value::Number(-n),
                 Value::U32(n) => Value::U32(numeric::u32_sub(0, n)),
                 Value::I32(n) => Value::I32(numeric::i32_sub(0, n)),
-                Value::SourceTask(_) | Value::Callable(_)
+                Value::SourceTask(_) | Value::Callable(_) | Value::Closure(_)
                 | Value::String(_) | Value::Bytes(_)
                 | Value::Atom(_) | Value::Set(_) | Value::Map(_)
                 | Value::Array(_)

@@ -53,6 +53,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
         | ExprKind::MathOp(_, xs)
         | ExprKind::StringOp(_, xs)
         | ExprKind::Engine(_, xs)
+        | ExprKind::Parallel(_, xs)
         | ExprKind::Signal(_, _, _, xs)
         | ExprKind::ChannelOp(_, _, xs)
         | ExprKind::RemoteEvent(_, _, _, xs) => xs.iter().any(|x| expr_mentions(x, name)),
@@ -84,7 +85,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
                 })
         }
         ExprKind::Transform(param, body) => param.text != name && expr_mentions(body, name),
-        ExprKind::EventHandler(params, body) => {
+        ExprKind::EventHandler(params, body) | ExprKind::Closure(params, body) => {
             !params.iter().any(|p| p.text == name) && block_mentions(body, name)
         }
         ExprKind::ProfileScope(label, body) => expr_mentions(label, name) || expr_mentions(body, name),
@@ -104,7 +105,9 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
         | ExprKind::ChannelArg(n) => n.text == name,
         ExprKind::TransferredToken(a, b) => a.text == name || b.text == name,
         ExprKind::PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_mentions(v, name)),
-        ExprKind::Int(_)
+        ExprKind::Return(Some(a)) => expr_mentions(a, name),
+        ExprKind::Return(None)
+        | ExprKind::Int(_)
         | ExprKind::Number(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
@@ -172,6 +175,9 @@ fn stmt_mentions(stmt: &Statement, name: &str) -> bool {
                 || expr_mentions(hi, name)
                 || (n.text != name && block_mentions(body, name))
         }
+        Statement::WhileBounded(cond, bound, body) => {
+            expr_mentions(cond, name) || expr_mentions(bound, name) || block_mentions(body, name)
+        }
         Statement::ForReceiver(n, src, body) | Statement::ForDrained(n, src, body) => {
             src.text == name || (n.text != name && block_mentions(body, name))
         }
@@ -202,7 +208,7 @@ fn stmt_mentions(stmt: &Statement, name: &str) -> bool {
     }
 }
 
-fn block_mentions(b: &Block, name: &str) -> bool {
+pub(super) fn block_mentions(b: &Block, name: &str) -> bool {
     for stmt in &b.statements {
         if stmt_mentions(stmt, name) {
             return true;
@@ -216,7 +222,7 @@ fn block_mentions(b: &Block, name: &str) -> bool {
 
 fn expr_has_loop_exit(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::LoopExit(_) => true,
+        ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
         ExprKind::Block(b) => block_has_loop_exit(b),
         ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
             expr_has_loop_exit(c) || block_has_loop_exit(yes) || block_has_loop_exit(no)

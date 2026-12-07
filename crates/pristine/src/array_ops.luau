@@ -1,8 +1,9 @@
 local array_ops = {}
 
-function array_ops.get(items: any, index: number, boxed: number?): any
+function array_ops.get(items: any, index: number, boxed: number?, sentinel: any): any
     if index < 0 or index >= #items then return nil end
     local item = items[index + 1]
+    if sentinel ~= nil and item == sentinel then item = nil end
     return if boxed ~= nil then seal(boxed, {p_0 = item}) else item
 end
 
@@ -92,7 +93,12 @@ function array_ops.sort(items: any, isBool: boolean): any
     end)
 end
 
-function array_ops.sortBy(items: any, cmp: (any, any) -> number): any
+function array_ops.sortBy(items: any, cmp: (any, any) -> number, sentinel: any): any
+    if sentinel ~= nil then
+        return mergeSort(items, function(a: any, b: any): boolean
+            return cmp(if a == sentinel then nil else a, if b == sentinel then nil else b) <= 0
+        end)
+    end
     return mergeSort(items, function(a: any, b: any): boolean
         return cmp(a, b) <= 0
     end)

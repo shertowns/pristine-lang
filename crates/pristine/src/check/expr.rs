@@ -19,7 +19,7 @@ impl Checker {
             ExprKind::RemoteEvent(..) => Some(Type::Owner(OwnerKind::Connection)),
             ExprKind::RemoteSend(..) | ExprKind::Sleep(_) | ExprKind::LoopExit(_) | ExprKind::Unit => Some(Type::Unit),
             ExprKind::ProfileScope(_, body) => self.anchor(body, locals),
-            ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Engine(..)
+            ExprKind::UiBuilder | ExprKind::Realm(..) | ExprKind::EventHandler(..) | ExprKind::Closure(..) | ExprKind::Engine(..) | ExprKind::Parallel(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
             | ExprKind::FunctionValue(..)
@@ -28,6 +28,7 @@ impl Checker {
             | ExprKind::Instantiate(..)
             | ExprKind::Array(_)
             | ExprKind::ArrayRepeat(..)
+            | ExprKind::Return(_)
             | ExprKind::Inout(_) => None,
             ExprKind::Try(v) => match Applied::of(self.anchor(v, locals)?, &self.applied)? {
                 Applied::Result(ok, _) => Some(ok),
@@ -150,6 +151,9 @@ impl Checker {
         locals: &Locals,
     ) -> Option<Type> {
         arms.iter().find_map(|arm| {
+            if arm.owner.is_none() && arm.variant.text == "_" {
+                return self.anchor(arm.body.value.as_ref()?, locals);
+            }
             let (_, fields) = variants.iter().find(|(n, _)| n.text == arm.variant.text)?;
             let mut scope = locals.clone();
             for (name, (_, ty)) in arm.bindings.iter().zip(fields) {
@@ -452,6 +456,50 @@ impl Checker {
                 }
                 Type::Unit
             }
+            ExprKind::Return(arg) => {
+                let Some(expected) = self.enclosing_result else {
+                    return Err(error(
+                        "E0201",
+                        e.span,
+                        "return requires an enclosing function",
+                    ));
+                };
+                if locals.failure_depth != 0 {
+                    return Err(error(
+                        "E0210",
+                        e.span,
+                        "failure context cannot return early",
+                    ));
+                }
+                if resource::is_affine(expected, &self.applied, &self.declarations) {
+                    return Err(error(
+                        "E0232",
+                        e.span,
+                        "early return does not support affine return types; return from the tail expression",
+                    ));
+                }
+                if locals.scopes.iter().any(|(n, s)| {
+                    *s == tasks::ScopeState::Open
+                        && locals
+                            .owner_types
+                            .get(n)
+                            .is_some_and(|k| k.close_only())
+                }) {
+                    return Err(error(
+                        "E0230",
+                        e.span,
+                        "close or join TaskScope before returning early",
+                    ));
+                }
+                if let Some(val) = arg {
+                    let actual = self.expr(val, locals, Some(expected))?;
+                    matches_type(actual, expected, val.span)?;
+                } else {
+                    matches_type(Type::Unit, expected, e.span)?;
+                }
+                self.early_returns = true;
+                hint.unwrap_or(Type::Unit)
+            }
             ExprKind::UiBuilder => Type::Ui(UiType::Builder),
             ExprKind::Unit => Type::Unit,
             ExprKind::ProfileScope(label, body) => {
@@ -469,6 +517,81 @@ impl Checker {
             }
             ExprKind::Realm(op) => self.realm_operation(op, locals, e.span)?,
             ExprKind::EventHandler(..) => return Err(error("E0224", e.span, "expected handler in callback position")),
+            ExprKind::Closure(params, body) => {
+                let Some((bound_ty, target)) = hint.and_then(|t| self.callable_type(t)) else {
+                    return Err(error(
+                        "E0224",
+                        e.span,
+                        "inline closure requires an expected function type",
+                    ));
+                };
+                if params.len() != target.params.len() {
+                    return Err(error(
+                        "E0224",
+                        e.span,
+                        format!(
+                            "inline closure expects {} parameter(s), found {}",
+                            target.params.len(),
+                            params.len()
+                        ),
+                    ));
+                }
+                let mut capture = self.callback_capture(locals);
+                capture.nonzero.clear();
+                for (param, param_ty) in params.iter().zip(&target.params) {
+                    if generic::open(*param_ty, &self.applied) {
+                        return Err(error(
+                            "E0224",
+                            param.span,
+                            "closure parameter type could not be inferred; supply a type argument",
+                        ));
+                    }
+                    if param.text != "_" {
+                        bind(&mut capture, param, *param_ty)?;
+                    }
+                }
+                let open_result = generic::open(target.result, &self.applied);
+                let result_hint = (!open_result).then_some(target.result);
+                let saved = std::mem::replace(&mut self.context, target.effects.clone());
+                let saved_res = std::mem::replace(&mut self.enclosing_result, result_hint);
+                let saved_early = std::mem::replace(&mut self.early_returns, false);
+                let outer_auth = std::mem::take(&mut self.authority);
+                let outer_acquires = std::mem::take(&mut self.acquires);
+                let body_res = self.block(body, capture, result_hint);
+                let _acquired = std::mem::replace(&mut self.acquires, outer_acquires);
+                let inner_auth = std::mem::replace(&mut self.authority, outer_auth);
+                self.early_returns = saved_early;
+                self.enclosing_result = saved_res;
+                self.context = saved;
+                let body_opt = body_res?;
+                let body_ty = if !open_result && body_opt.is_none() && block_always_returns(body) {
+                    target.result
+                } else {
+                    body_opt.unwrap_or(Type::Unit)
+                };
+                if !open_result {
+                    matches_type(body_ty, target.result, body.span)?;
+                }
+                if !inner_auth.is_subset(&target.effects.authority) {
+                    return Err(error(
+                        "E0224",
+                        body.span,
+                        "inline closure exceeds permitted callback effects",
+                    ));
+                }
+                if open_result {
+                    Applied::intern(
+                        &mut self.applied,
+                        Applied::Callable(Callable {
+                            params: target.params,
+                            result: body_ty,
+                            effects: target.effects,
+                        }),
+                    )
+                } else {
+                    bound_ty
+                }
+            }
             ExprKind::RemoteEvent(name, request, op, args) => {
                 self.remote_uses.insert(name.text.clone());
                 self.remote_event(*request,*op,args,locals,e.span)?
@@ -495,6 +618,121 @@ impl Checker {
                 Type::Unit
             }
             ExprKind::Engine(op, args) => self.engine(*op, args, locals, e.span, false)?,
+            ExprKind::Parallel(op, args) => {
+                self.charge(&tasks::scope_contract(), locals, e.span)?;
+                if args.len() != op.arity() {
+                    return Err(error(
+                        "E0205",
+                        e.span,
+                        format!(
+                            "Parallel.{} expects {} arguments, found {}",
+                            op.name(),
+                            op.arity(),
+                            args.len()
+                        ),
+                    ));
+                }
+                let mut worker_params = Vec::new();
+                if op.is_map() {
+                    let items_ty = self.expr(&mut args[0], locals, None)?;
+                    let Some(Applied::Array(item_ty)) = Applied::of(items_ty, &self.applied) else {
+                        return Err(error(
+                            "E0201",
+                            args[0].span,
+                            format!("Parallel.{} requires an Array as its first argument", op.name()),
+                        ));
+                    };
+                    parallel::value_safe(item_ty, &self.applied, &self.declarations, args[0].span)?;
+                    worker_params.push(item_ty);
+                } else {
+                    let count_ty = self.expr(&mut args[0], locals, Some(Type::Int))?;
+                    matches_type(count_ty, Type::Int, args[0].span)?;
+                    worker_params.push(Type::Int);
+                }
+                if op.has_shared() {
+                    let shared_ty = self.expr(&mut args[1], locals, None)?;
+                    parallel::value_safe(shared_ty, &self.applied, &self.declarations, args[1].span)?;
+                    worker_params.push(shared_ty);
+                }
+                let worker_idx = args.len() - 1;
+                let res_hint = hint.and_then(|h| match Applied::of(h, &self.applied) {
+                    Some(Applied::Array(r)) if !generic::open(r, &self.applied) => Some(r),
+                    _ => None,
+                });
+                let pure_contract = parallel::worker_contract();
+                let worker_hint = if matches!(args[worker_idx].kind, ExprKind::Closure(..))
+                    || res_hint.is_some()
+                {
+                    let result = res_hint.unwrap_or(Type::Param(0));
+                    Some(Applied::intern(
+                        &mut self.applied,
+                        Applied::Callable(Callable {
+                            params: worker_params.clone(),
+                            result,
+                            effects: pure_contract.clone(),
+                        }),
+                    ))
+                } else {
+                    None
+                };
+                let worker_ty = self.expr(&mut args[worker_idx], locals, worker_hint)?;
+                let (_, callable) = self.callable_type(worker_ty).ok_or_else(|| {
+                    error(
+                        "E0224",
+                        args[worker_idx].span,
+                        format!("Parallel.{} requires a pure worker function", op.name()),
+                    )
+                })?;
+                if callable.params.len() != worker_params.len() {
+                    return Err(error(
+                        "E0224",
+                        args[worker_idx].span,
+                        format!(
+                            "Parallel.{} worker expects {} parameter(s), found {}",
+                            op.name(),
+                            worker_params.len(),
+                            callable.params.len()
+                        ),
+                    ));
+                }
+                for (actual, expected) in callable.params.iter().zip(&worker_params) {
+                    matches_type(*actual, *expected, args[worker_idx].span)?;
+                }
+                callable
+                    .effects
+                    .fits(&pure_contract)
+                    .map_err(|why| {
+                        error(
+                            "E0224",
+                            args[worker_idx].span,
+                            format!(
+                                "Parallel.{} worker must be pure and frame-safe ({why})",
+                                op.name()
+                            ),
+                        )
+                    })?;
+                parallel::value_safe(
+                    callable.result,
+                    &self.applied,
+                    &self.declarations,
+                    args[worker_idx].span,
+                )?;
+                if let ExprKind::Closure(params, body) = &args[worker_idx].kind {
+                    for (name, &cap_ty) in &locals.types {
+                        if !params.iter().any(|p| p.text == *name)
+                            && super::handles::block_mentions(body, name)
+                        {
+                            parallel::value_safe(
+                                cap_ty,
+                                &self.applied,
+                                &self.declarations,
+                                args[worker_idx].span,
+                            )?;
+                        }
+                    }
+                }
+                Applied::intern(&mut self.applied, Applied::Array(callable.result))
+            }
             ExprKind::FunctionValue(n) => self.function_value(n, hint)?,
             ExprKind::Invoke(base, args) => self.indirect(base, args, locals)?,
             ExprKind::Atom(item, value) => self.new_atom(*item, value, locals, hint)?,
@@ -587,11 +825,26 @@ impl Checker {
                                     context: Context::NoYield,
                                 },
                             };
-                            let target_ty = Applied::intern(
-                                &mut self.applied,
-                                Applied::Callable(target.clone()),
-                            );
-                            let actual = self.expr(cmp, locals, Some(target_ty))?;
+                            let cmp_hint = matches!(cmp.kind, ExprKind::Closure(..)).then(|| {
+                                let eff = if self.context.invocation.contains(&Effect::Reads) {
+                                    target.effects.clone()
+                                } else {
+                                    EffectContract {
+                                        invocation: Effects::default(),
+                                        authority: Effects::default(),
+                                        context: Context::Frame,
+                                    }
+                                };
+                                Applied::intern(
+                                    &mut self.applied,
+                                    Applied::Callable(Callable {
+                                        params: vec![item, item],
+                                        result: Type::Int,
+                                        effects: eff,
+                                    }),
+                                )
+                            });
+                            let actual = self.expr(cmp, locals, cmp_hint)?;
                             let (_, callable) = self.callable_type(actual).ok_or_else(|| {
                                 error("E0224", cmp.span, "sort_by requires a fn(T, T) -> int comparator")
                             })?;
@@ -1074,39 +1327,66 @@ impl Checker {
                     .variants(t, value.span)
                     .ok_or_else(|| error("E0201", value.span, "expected enum, Option or Result"))?;
                 let mut seen = HashSet::new();
+                let mut has_wildcard = false;
                 let hint = hint.or_else(|| self.arm_anchor(arms, &vs, locals));
                 let mut result = None;
-                for arm in arms {
+                let total_arms = arms.len();
+                for (arm_idx, arm) in arms.iter_mut().enumerate() {
                     let n = &arm.variant;
-                    if let Some(owner) = arm.owner {
-                        matches_type(owner, t, n.span)?;
-                    }
-                    let fs = &vs
-                        .iter()
-                        .find(|v| v.0.text == n.text)
-                        .ok_or_else(|| error("E0204", n.span, "unknown variant"))?
-                        .1;
-                    if !seen.insert(n.text.clone()) {
-                        return Err(error("E0202", n.span, "duplicate arm"));
-                    }
-                    if fs.len() != arm.bindings.len() {
-                        return Err(error("E0205", n.span, "wrong pattern arity"));
-                    }
+                    let is_wildcard = arm.owner.is_none() && n.text == "_";
                     let mut scope = locals.clone();
-                    for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
-                        if b.text == "_" {
-                            if resource::is_affine(*ty, &self.applied, &self.declarations) {
+                    if is_wildcard {
+                        if arm_idx + 1 != total_arms {
+                            return Err(error("E0204", n.span, "wildcard arm must be last in match"));
+                        }
+                        if !arm.bindings.is_empty() {
+                            return Err(error("E0205", n.span, "wildcard arm cannot bind fields"));
+                        }
+                        for (vname, vfields) in &vs {
+                            if seen.contains(&vname.text) {
+                                continue;
+                            }
+                            if vfields.iter().any(|(_, ty)| resource::is_affine(*ty, &self.applied, &self.declarations)) {
                                 return Err(error(
                                     "E0230",
-                                    b.span,
-                                    "cannot discard affine resource in pattern",
+                                    n.span,
+                                    "wildcard arm cannot discard affine resource payload",
                                 ));
                             }
-                            continue;
                         }
-                        bind(&mut scope, b, *ty)?;
+                        has_wildcard = true;
+                    } else {
+                        if let Some(owner) = arm.owner {
+                            matches_type(owner, t, n.span)?;
+                        }
+                        let fs = &vs
+                            .iter()
+                            .find(|v| v.0.text == n.text)
+                            .ok_or_else(|| error("E0204", n.span, "unknown variant"))?
+                            .1;
+                        if !seen.insert(n.text.clone()) {
+                            return Err(error("E0202", n.span, "duplicate arm"));
+                        }
+                        if fs.len() != arm.bindings.len() {
+                            return Err(error("E0205", n.span, "wrong pattern arity"));
+                        }
+                        for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
+                            if b.text == "_" {
+                                if resource::is_affine(*ty, &self.applied, &self.declarations) {
+                                    return Err(error(
+                                        "E0230",
+                                        b.span,
+                                        "cannot discard affine resource in pattern",
+                                    ));
+                                }
+                                continue;
+                            }
+                            bind(&mut scope, b, *ty)?;
+                        }
                     }
+                    let arm_returns = block_always_returns(&arm.body);
                     if arm.body.value.is_none()
+                        && !arm_returns
                         && result.or(hint).is_none_or(|t| t == Type::Unit)
                     {
                         arm.body.value = Some(Box::new(Expr {
@@ -1116,15 +1396,20 @@ impl Checker {
                         }));
                     }
                     let ty = self.value_block(&mut arm.body, scope, result.or(hint))?;
-                    if let Some(r) = result {
-                        matches_type(ty, r, arm.body.span)?;
+                    if !arm_returns {
+                        if let Some(r) = result {
+                            matches_type(ty, r, arm.body.span)?;
+                        }
+                        result = Some(ty);
                     }
-                    result = Some(ty);
                 }
-                if seen.len() != vs.len() {
+                if !has_wildcard && seen.len() != vs.len() {
                     return Err(error("E0208", e.span, "missing match arm"));
                 }
-                result.ok_or_else(|| error("E0208", e.span, "empty match"))?
+                if total_arms == 0 {
+                    return Err(error("E0208", e.span, "empty match"));
+                }
+                result.or(hint).unwrap_or(Type::Unit)
             }
             ExprKind::NumericUnary(op, arg) => {
                 let (input, result) = op.types();
@@ -1373,11 +1658,23 @@ impl Checker {
             ExprKind::Bin(op, a, b) => self.binary(*op, a, b, locals, hint, e.span)?,
             ExprKind::If(c, a, b) => {
                 let (yes_scope, no_scope) = self.branch_scopes(None, c, locals)?;
-                let branch_hint =
-                    hint.or_else(|| b.value.as_ref().and_then(|v| self.anchor(v, locals)));
-                let yes = self.value_block(a, yes_scope, branch_hint)?;
-                matches_type(self.value_block(b, no_scope, Some(yes))?, yes, b.span)?;
-                yes
+                let a_ret = block_always_returns(a);
+                let b_ret = block_always_returns(b);
+                if a_ret && !b_ret {
+                    let no = self.value_block(b, no_scope, hint)?;
+                    self.value_block(a, yes_scope, Some(no))?;
+                    no
+                } else if !a_ret && b_ret {
+                    let yes = self.value_block(a, yes_scope, hint)?;
+                    self.value_block(b, no_scope, Some(yes))?;
+                    yes
+                } else {
+                    let branch_hint =
+                        hint.or_else(|| b.value.as_ref().and_then(|v| self.anchor(v, locals)));
+                    let yes = self.value_block(a, yes_scope, branch_hint)?;
+                    matches_type(self.value_block(b, no_scope, Some(yes))?, yes, b.span)?;
+                    yes
+                }
             }
         };
         if let Some(kind) = rewrite {
@@ -1400,7 +1697,7 @@ impl Checker {
                 "unsupported open generic representation",
             ));
         }
-        if let Some(want) = hint.filter(|want| *want != ty) {
+        if let Some(want) = hint.filter(|want| *want != ty && !generic::open(*want, &self.applied)) {
             if let (Some((actual_ty, actual)), Some(target)) =
                 (self.callable_type(ty), Callable::of(want, &self.applied))
             {

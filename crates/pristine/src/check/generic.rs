@@ -67,9 +67,27 @@ impl Checker {
                         bindings.iter().map(|b| b.map(|(t, _)| t)).collect();
                     let partial = generic::partial_substitute(*pattern, &known, &mut self.applied);
                     let open = generic::open(partial, &self.applied);
+                    let closure_hint = if matches!(arg.kind, ExprKind::Closure(..)) && open {
+                        let candidate = match partial {
+                            Type::Param(i) => sig
+                                .bounds
+                                .get(i as usize)
+                                .copied()
+                                .flatten()
+                                .map(|b| generic::partial_substitute(b, &known, &mut self.applied)),
+                            _ => Some(partial),
+                        };
+                        candidate.filter(|t| {
+                            Callable::of(*t, &self.applied)
+                                .is_some_and(|c| c.params.iter().all(|p| !generic::open(*p, &self.applied)))
+                        })
+                    } else {
+                        None
+                    };
+                    let arg_hint = if !open { Some(partial) } else { closure_hint };
                     let actual = match arg.ty {
                         Some(t) => t,
-                        None => self.expr(arg, scope, (!open).then_some(partial))?,
+                        None => self.expr(arg, scope, arg_hint)?,
                     };
                     if open {
                         generic::unify(*pattern, actual, &self.applied, &mut bindings, arg.span);

@@ -33,6 +33,7 @@ pub enum Value {
     Engine(ModelInstance),
     Spatial(spatial::SpatialValue),
     Callable(Arc<FunctionValue>),
+    Closure(Rc<ClosureValue>),
     Unit,
     Array(Vec<Value>),
     Map(Rc<maps::MapValue>),
@@ -54,6 +55,19 @@ pub struct FunctionValue {
 impl PartialEq for FunctionValue {
     fn eq(&self, rhs: &Self) -> bool {
         Arc::ptr_eq(&self.module, &rhs.module) && self.symbol == rhs.symbol && self.ty == rhs.ty
+    }
+}
+#[derive(Debug, Clone)]
+pub struct ClosureValue {
+    module: Arc<()>,
+    params: Vec<Name>,
+    body: Block,
+    captured: Vec<(String, Value)>,
+    ty: Type,
+}
+impl PartialEq for ClosureValue {
+    fn eq(&self, _rhs: &Self) -> bool {
+        false
     }
 }
 #[derive(Debug, Clone)]
@@ -87,7 +101,7 @@ impl fmt::Display for Value {
             Self::Spatial(_) => f.write_str("<SpatialValue>"),
             Self::Engine(_) => f.write_str("<Instance>"),
             Self::Unit => f.write_str("()"),
-            Self::Callable(_) => f.write_str("<function>"),
+            Self::Callable(_) | Self::Closure(_) => f.write_str("<function>"),
             Self::Atom(_) => f.write_str("<atom>"),
             Self::Set(v) => write!(f, "Set(len = {})", v.len()),
             Self::Map(v) => write!(f, "Map(len = {})", v.entries.len()),
@@ -193,7 +207,10 @@ impl Value {
                 "{{{}}}",
                 items
                     .iter()
-                    .map(|x| x.luau_literal(types))
+                    .map(|x| {
+                        let s = x.luau_literal(types);
+                        if s == "nil" { "present_none".into() } else { s }
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -264,6 +281,7 @@ impl Value {
             Self::I32(n) => n.into(),
             Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Spatial(_) | Self::Engine(_)
             | Self::Callable(_)
+            | Self::Closure(_)
             | Self::Unit
             | Self::String(_) | Self::Bytes(_)
             | Self::Array(_)
@@ -283,6 +301,12 @@ impl Value {
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
             (Self::Callable(v), _) => {
+                Arc::ptr_eq(&module.identity, &v.module)
+                    && Callable::of(v.ty, &module.applied)
+                        .zip(Callable::of(ty, &module.applied))
+                        .is_some_and(|(actual, target)| actual.compatible(&target).is_ok())
+            }
+            (Self::Closure(v), _) => {
                 Arc::ptr_eq(&module.identity, &v.module)
                     && Callable::of(v.ty, &module.applied)
                         .zip(Callable::of(ty, &module.applied))
@@ -539,6 +563,7 @@ impl FromIterator<(String, Value)> for Env {
 }
 enum Exit {
     Loop(bool),
+    Return(Value),
     Cancelled,
     Failure(Diagnostic),
     Diagnostic(Diagnostic),
@@ -554,6 +579,7 @@ impl Exit {
         match self {
             Self::Diagnostic(d) | Self::Failure(d) => d,
             Self::Loop(_) => unreachable!("loop exit outside its receiver loop"),
+            Self::Return(_) => unreachable!("return outside function"),
             Self::Cancelled => unreachable!("cancellation outside a task"),
             Self::Propagate(_) => unreachable!("checked try outside function"),
         }

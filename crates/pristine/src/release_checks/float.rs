@@ -171,6 +171,20 @@ impl Analysis<'_> {
                     narrow(c, false, locals);
                 }
             }
+            Statement::WhileBounded(cond, bound, body) => {
+                let _ = self.expr(bound, locals);
+                let mut mutated = HashSet::new();
+                collect_expr_mutated_roots(cond, &mut mutated);
+                collect_mutated_roots(body, &mut mutated);
+                let mut loop_locals = locals.clone();
+                for m in &mutated {
+                    loop_locals.remove(m);
+                    locals.remove(m);
+                }
+                let _ = self.expr(cond, &mut loop_locals);
+                narrow(cond, true, &mut loop_locals);
+                let _ = self.block(body, &mut loop_locals);
+            }
             Statement::ForRange(n, first, end, body) => {
                 let _ = self.expr(first, locals);
                 let _ = self.expr(end, locals);
@@ -545,6 +559,11 @@ impl Analysis<'_> {
                 let _ = self.expr(b, locals);
                 default_range_for_type(e.ty)
             }
+            Return(Some(x)) => {
+                let _ = self.expr(x, locals);
+                None
+            }
+            Return(None) => None,
             Not(x)
             | Neg(x)
             | BitNot(x)

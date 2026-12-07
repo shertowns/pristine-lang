@@ -101,6 +101,13 @@ impl Parser<'_> {
             } else {
                 vec![]
             };
+            if owner.is_none() && variant.text == "_" && !bindings.is_empty() {
+                return Err(error(
+                    "E0101",
+                    variant.span,
+                    "wildcard match arm cannot bind fields",
+                ));
+            }
             self.expect("=>")?;
             let mut is_block = false;
             let body = if self.task_operation()

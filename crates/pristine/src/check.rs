@@ -72,19 +72,39 @@ struct Locals {
 fn exits_iteration(block: &Block) -> bool {
     fn exits(expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::LoopExit(_) => true,
+            ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
             ExprKind::CheckedPayload(inner) => exits(inner),
             ExprKind::Block(body) => exits_iteration(body),
             ExprKind::If(_, yes, no) | ExprKind::IfLet(_, _, yes, no) => {
                 exits_iteration(yes) && exits_iteration(no)
             }
-            ExprKind::Match(_, arms) => arms.iter().all(|arm| exits_iteration(&arm.body)),
+            ExprKind::Match(_, arms) => !arms.is_empty() && arms.iter().all(|arm| exits_iteration(&arm.body)),
             _ => false,
         }
     }
     block.value.as_deref().is_some_and(exits) || block.statements.iter().any(|stmt| match stmt {
         Statement::Discard(expr) => exits(expr),
         Statement::If(_, _, yes, no) => exits_iteration(yes) && exits_iteration(no),
+        _ => false,
+    })
+}
+
+pub(crate) fn block_always_returns(block: &Block) -> bool {
+    fn returns(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Return(_) => true,
+            ExprKind::CheckedPayload(inner) => returns(inner),
+            ExprKind::Block(body) => block_always_returns(body),
+            ExprKind::If(_, yes, no) | ExprKind::IfLet(_, _, yes, no) => {
+                block_always_returns(yes) && block_always_returns(no)
+            }
+            ExprKind::Match(_, arms) => !arms.is_empty() && arms.iter().all(|arm| block_always_returns(&arm.body)),
+            _ => false,
+        }
+    }
+    block.value.as_deref().is_some_and(returns) || block.statements.iter().any(|stmt| match stmt {
+        Statement::Discard(expr) => returns(expr),
+        Statement::If(_, _, yes, no) => block_always_returns(yes) && block_always_returns(no),
         _ => false,
     })
 }
@@ -171,6 +191,37 @@ impl Locals {
     }
 
     fn record_guard(&mut self, cond: &Expr, truth: bool) {
+        fn flip(op: Op) -> Op {
+            match op {
+                Op::Lt => Op::Gt,
+                Op::Le => Op::Ge,
+                Op::Gt => Op::Lt,
+                Op::Ge => Op::Le,
+                other => other,
+            }
+        }
+        fn negate(op: Op) -> Op {
+            match op {
+                Op::Eq => Op::Ne,
+                Op::Ne => Op::Eq,
+                Op::Lt => Op::Ge,
+                Op::Le => Op::Gt,
+                Op::Gt => Op::Le,
+                Op::Ge => Op::Lt,
+                other => other,
+            }
+        }
+        fn proves_nonzero(op: Op, c: f64) -> bool {
+            match op {
+                Op::Ne => c == 0.0,
+                Op::Eq => c != 0.0,
+                Op::Gt => c >= 0.0,
+                Op::Ge => c > 0.0,
+                Op::Lt => c <= 0.0,
+                Op::Le => c < 0.0,
+                _ => false,
+            }
+        }
         match &cond.kind {
             ExprKind::Not(c) => self.record_guard(c, !truth),
             ExprKind::Bin(Op::And, a, b) if truth => {
@@ -182,19 +233,23 @@ impl Locals {
                 self.record_guard(b, false);
             }
             ExprKind::Bin(op, a, b) => {
-                let excludes_zero = match op {
-                    Op::Ne | Op::Lt | Op::Gt => truth,
-                    Op::Eq | Op::Le | Op::Ge => !truth,
-                    _ => false,
-                };
-                if excludes_zero {
-                    for (value, zero) in [(a, b), (b, a)] {
-                        if let ExprKind::Name(n) = &value.kind {
-                            if literal_number(zero) == Some(0.0)
-                                && !self.places.contains_key(&n.text)
-                            {
-                                self.nonzero.insert(n.text.clone());
-                            }
+                let eff = if truth { *op } else { negate(*op) };
+                for (value, lit, cmp) in [(a, b, eff), (b, a, flip(eff))] {
+                    let Some(c) = literal_number(lit) else { continue };
+                    if !proves_nonzero(cmp, c) {
+                        continue;
+                    }
+                    let target = match &value.kind {
+                        ExprKind::Name(n) => Some(n),
+                        ExprKind::MathOp(numeric::MathOp::Abs, args) => match args.as_slice() {
+                            [Expr { kind: ExprKind::Name(n), .. }] => Some(n),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(n) = target {
+                        if !self.places.contains_key(&n.text) {
+                            self.nonzero.insert(n.text.clone());
                         }
                     }
                 }
@@ -204,9 +259,28 @@ impl Locals {
     }
 
     fn known_nonzero(&self, e: &Expr) -> bool {
-        literal_number(e).is_some_and(|x| x != 0.0)
+        if literal_number(e).is_some_and(|x| x != 0.0)
             || matches!(e.ty, Some(Type::Refined(bounds)) if !bounds.contains(0.0))
             || matches!(&e.kind, ExprKind::Name(n) if self.nonzero.contains(&n.text))
+        {
+            return true;
+        }
+        match &e.kind {
+            ExprKind::NumericUnary(numeric::Unary::ToNumber, inner) => self.known_nonzero(inner),
+            ExprKind::MathOp(numeric::MathOp::Max, args) if args.len() == 2 => {
+                literal_number(&args[0]).is_some_and(|c| c > 0.0)
+                    || literal_number(&args[1]).is_some_and(|c| c > 0.0)
+            }
+            ExprKind::MathOp(numeric::MathOp::Min, args) if args.len() == 2 => {
+                literal_number(&args[0]).is_some_and(|c| c < 0.0)
+                    || literal_number(&args[1]).is_some_and(|c| c < 0.0)
+            }
+            ExprKind::MathOp(numeric::MathOp::Clamp, args) if args.len() == 3 => {
+                literal_number(&args[1]).is_some_and(|c| c > 0.0)
+                    || literal_number(&args[2]).is_some_and(|c| c < 0.0)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -239,6 +313,7 @@ struct Checker {
     applied: Vec<Applied>,
     enclosing_result: Option<Type>,
     propagates: bool,
+    early_returns: bool,
     first_local_declaration: usize,
     declarations: HashMap<usize, Declaration>,
     functions: HashMap<String, Signature>,
@@ -389,12 +464,15 @@ impl Checker {
         locals.connection_result = f.result == Type::Owner(OwnerKind::Connection);
         let result = self.block(&mut f.body, locals, Some(f.result))?;
         let span = f.body.value.as_ref().map_or(f.body.span, |v| v.span);
-        if result.is_none() && f.result != Type::Unit {
+        if result.is_none() && f.result != Type::Unit && !block_always_returns(&f.body) {
             return Err(error("E0203", span, "expected a block result"));
         }
-        matches_type(result.unwrap_or(Type::Unit), f.result, span)?;
+        if result.is_some() || !block_always_returns(&f.body) {
+            matches_type(result.unwrap_or(Type::Unit), f.result, span)?;
+        }
         f.references = std::mem::take(&mut self.references);
         f.propagates = std::mem::take(&mut self.propagates);
+        f.early_returns = std::mem::take(&mut self.early_returns);
         self.enclosing_result = None;
         f.dense |= std::mem::take(&mut self.dense);
         Ok(())
@@ -619,6 +697,7 @@ pub(super) fn module(
         applied: std::mem::take(&mut m.applied),
         enclosing_result: None,
         propagates: false,
+        early_returns: false,
         first_local_declaration: linked.len(),
         declarations: linked
             .iter()

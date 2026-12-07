@@ -164,7 +164,12 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             }
             Type::Applied(id) => match &m.applied[id] {
                 Applied::Array(t) => {
-                    format!("kind='array',item=wire_types[{}]", schema(*t, m, out, types))
+                    let opt = if crate::emit::array_uses_sentinel(*t, &m.applied) {
+                        ",none=present_none"
+                    } else {
+                        ""
+                    };
+                    format!("kind='array',item=wire_types[{}]{opt}", schema(*t, m, out, types))
                 }
                 Applied::Option(t) => format!(
                     "kind='option',boxed={},id=-{},item=wire_types[{}]",

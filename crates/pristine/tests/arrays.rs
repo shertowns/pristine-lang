@@ -46,23 +46,15 @@ fn checked(dir: &Path) -> pristine::Module {
 }
 
 #[test]
-fn forwarding_checks_hidden_constraints_and_recovers() {
+fn forwarding_checks_dense_optional_arrays_and_recovers() {
     let dir = fixture();
     let file = dir.path().join("src/lib.pr");
     let direct = include_str!("fixtures/arrays/reject-forward.pr");
-    for reject in [None, Some((REJECT, 108)), None, Some((direct, 124)), None] {
-        if let Some((source, start)) = reject {
-            fs::write(&file, source).unwrap();
-            let Err(InputError::Source(d)) = compile_input(dir.path()) else {
-                panic!("expected rejection")
-            };
-            assert_eq!(d.code, "E0214");
-            assert_eq!(d.source.unwrap().path, file.canonicalize().unwrap());
-            assert_eq!((d.span.start, d.span.end), (start, start + 4));
-        } else {
-            fs::write(&file, CONTROL).unwrap();
-            let m = checked(dir.path());
-            m.run_tests().unwrap();
+    for source in [CONTROL, REJECT, direct, CONTROL] {
+        fs::write(&file, source).unwrap();
+        let m = checked(dir.path());
+        m.run_tests().unwrap();
+        if source == CONTROL {
             assert_eq!(
                 m.run("batch", &[Value::Int(7)]).unwrap(),
                 Value::Array(vec![Value::Int(7)])
@@ -111,14 +103,11 @@ assert(not pcall(api.check_nested, {{{{false}}}}))
 }
 
 #[test]
-fn aliases_check_nested_substitution_and_verified_packages_fail_closed() {
+fn aliases_allow_nested_optional_arrays_and_verified_packages_fail_closed() {
     let src =
-        "type Maybe<T>=Option<T>; type Nested<T>=Array<Array<T>>; type Bad=Nested<Maybe<int>>;";
-    let Err(d) = pristine::compile(src) else {
-        panic!("invalid alias accepted")
-    };
-    assert_eq!(d.code, "E0214");
-    assert_eq!(&src[d.span.start..d.span.end], "Maybe<int>");
+        "type Maybe<T>=Option<T>; type Nested<T>=Array<Array<T>>; type Grid=Nested<Maybe<int>>; pub fn cell(g: Grid) -> Option<int> { g[0][0] ?? None }";
+    let m = pristine::compile(src).expect("nested Array<Option<T>> alias should compile");
+    let _ = m.emit(EmitTarget::Module, None).unwrap();
     let dir = fixture();
     let manifest = dir.path().join("base/pristine.toml");
     let text = fs::read_to_string(&manifest)

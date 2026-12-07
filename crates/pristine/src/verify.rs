@@ -334,7 +334,7 @@ pub(super) fn const_int(e: &Expr) -> Option<i64> {
 pub(super) fn has_loop_exit(block: &Block) -> bool {
     fn in_expr(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::LoopExit(_) => true,
+            ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
             ExprKind::Block(b) => has_loop_exit(b),
             ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
             ExprKind::Match(_, arms) => arms.iter().any(|arm| has_loop_exit(&arm.body)),
@@ -346,6 +346,7 @@ pub(super) fn has_loop_exit(block: &Block) -> bool {
             Statement::Discard(e) => in_expr(e),
             Statement::If(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
             Statement::ForRange(_, _, _, b)
+            | Statement::WhileBounded(_, _, b)
             | Statement::ForArray(_, _, b)
             | Statement::ForSet(_, _, b, _) => has_loop_exit(b),
             _ => false,

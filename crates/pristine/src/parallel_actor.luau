@@ -1,0 +1,44 @@
+--!strict
+-- Reusable Roblox Parallel Luau Actor worker script.
+-- Place inside each Actor in a fixed pool (recommended: 4..8 Actors).
+local actor = script:GetActor()
+assert(actor ~= nil, "Pristine parallel worker script must be parented under an Actor")
+
+local moduleCache: {[ModuleScript]: any} = {}
+
+actor:BindToMessageParallel("pristine_parallel_chunk", function(
+    moduleScript: ModuleScript,
+    actorIdx: number,
+    workerId: string,
+    mode: string,
+    items: any,
+    inMask: any,
+    shared: any,
+    startIdx: number,
+    endIdx: number,
+    reply: BindableEvent,
+    jobId: number,
+    hasOutSentinel: boolean
+)
+    local mod = moduleCache[moduleScript]
+    if mod == nil then
+        task.synchronize()
+        mod = require(moduleScript) :: any
+        moduleCache[moduleScript] = mod
+        task.desynchronize()
+    end
+    local par = mod["$parallel"]
+    local ok, chunkOut, outMask = pcall(
+        par.runChunk,
+        workerId,
+        mode,
+        items,
+        inMask,
+        shared,
+        startIdx,
+        endIdx,
+        hasOutSentinel
+    )
+    task.synchronize()
+    reply:Fire(jobId, actorIdx, startIdx, endIdx, ok, chunkOut, outMask)
+end)

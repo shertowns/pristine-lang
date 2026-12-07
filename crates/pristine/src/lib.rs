@@ -32,6 +32,7 @@ mod analytics;
 mod remote;
 mod nominal;
 pub mod numeric;
+pub mod parallel;
 mod quantity;
 pub use quantity::Bounds;
 mod parse;
@@ -272,10 +273,13 @@ enum ExprKind {
     RemoteSend(Name, Type, Box<Expr>),
     RemoteEvent(Name, Type, remote::Op, Vec<Expr>),
     LoopExit(bool),
+    Return(Option<Box<Expr>>),
     Realm(RealmExpr),
     Unit,
     Engine(engine::Operation, Vec<Expr>),
+    Parallel(parallel::Op, Vec<Expr>),
     EventHandler(Vec<Name>, Block),
+    Closure(Vec<Name>, Block),
     TransferredToken(Name, Name),
     ClosePayload(Name),
     CheckedPayload(Box<Expr>),
@@ -394,6 +398,7 @@ enum Statement {
     ForSet(Name, Expr, Block, Option<maps::KeyPaths>),
     ForMap(Name, Name, Expr, Block),
     ForRange(Name, Expr, Expr, Block),
+    WhileBounded(Expr, Expr, Block),
     ForReceiver(Name, Name, Block),
     ForDrained(Name, Name, Block),
     OpenScope(Name, OwnerKind, Option<(Name, Vec<Expr>)>),
@@ -441,6 +446,7 @@ struct Function {
     requires: Vec<Expr>,
     ensures: Vec<Expr>,
     propagates: bool,
+    early_returns: bool,
     guard_arguments: bool,
     checked_entry: bool,
     checked_return: bool,

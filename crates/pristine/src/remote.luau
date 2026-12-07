@@ -161,8 +161,10 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
                     end
                     local result: any = if build then table.create(n) else nil
                     for i = 1, n do
-                        local child = visit(s.item, if reading then nil else rawget(v, i), level+1)
-                        if build then result[i] = child end
+                        local elem = if reading then nil else rawget(v, i)
+                        if not reading and s.none ~= nil and elem == s.none then elem = nil end
+                        local child = visit(s.item, elem, level+1)
+                        if build then result[i] = if child == nil and s.none ~= nil then s.none else child end
                     end
                     if build then return table.freeze(result) end
                 end

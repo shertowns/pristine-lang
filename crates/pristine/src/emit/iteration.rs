@@ -12,6 +12,7 @@ pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
         if allow_exit {
             match &e.kind {
                 ExprKind::LoopExit(_) => return true,
+                ExprKind::Return(arg) => return arg.as_deref().is_none_or(plain_value),
                 ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
                     return plain_value(c) && plain_body(yes) && plain_body(no);
                 }
@@ -44,7 +45,56 @@ pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
             Statement::ForArray(_, source, _)
             | Statement::ForSet(_, source, _, _)
             | Statement::ForMap(_, _, source, _) => plain_value(source),
-            Statement::ForRange(_, first, end, _) => plain_value(first) && plain_value(end),
+            Statement::ForRange(_, first, end, _) | Statement::WhileBounded(first, end, _) => {
+                plain_value(first) && plain_value(end)
+            }
+            _ => false,
+        })
+}
+
+/// True when every `Return` inside `block` (including inside nested loops) can be emitted
+/// as a native Luau `return` statement rather than throwing through `catch_return`.
+pub(super) fn direct_return_block(block: &Block) -> bool {
+    let stmt_expr = |e: &Expr| match &e.kind {
+        ExprKind::LoopExit(_) => true,
+        ExprKind::Return(arg) => arg.as_deref().is_none_or(plain_value),
+        ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
+            plain_value(c) && direct_return_block(yes) && direct_return_block(no)
+        }
+        ExprKind::Match(v, arms)
+            if !matches!(v.kind, ExprKind::Engine(engine::Operation::Clone, _)) =>
+        {
+            plain_value(v) && arms.iter().all(|a| direct_return_block(&a.body))
+        }
+        _ => plain_value(e),
+    };
+    let tail_ok = |e: &Expr| match &e.kind {
+        ExprKind::Return(arg) => arg.as_deref().is_none_or(plain_value),
+        _ => plain_value(e),
+    };
+    block.value.as_deref().is_none_or(tail_ok)
+        && block.statements.iter().all(|s| match s {
+            Statement::Discard(e) => stmt_expr(e),
+            Statement::If(_, c, yes, no) => {
+                plain_value(c) && direct_return_block(yes) && direct_return_block(no)
+            }
+            Statement::Let(_, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => false,
+            Statement::Let(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Var(_, _, e)
+            | Statement::Assign(_, e)
+            | Statement::Assert(e) => plain_value(e),
+            Statement::MapSet(_, key, value, _) => plain_value(key) && plain_value(value),
+            Statement::MapRemove(_, key, _) => plain_value(key),
+            Statement::ArraySet(_, idx, val) => plain_value(idx) && plain_value(val),
+            Statement::ForArray(_, source, body)
+            | Statement::ForSet(_, source, body, _)
+            | Statement::ForMap(_, _, source, body) => {
+                plain_value(source) && plain_body(body) && direct_return_block(body)
+            }
+            Statement::ForRange(_, first, end, body) | Statement::WhileBounded(first, end, body) => {
+                plain_value(first) && plain_value(end) && plain_body(body) && direct_return_block(body)
+            }
             _ => false,
         })
 }
@@ -53,7 +103,8 @@ fn plain_value(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
         Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | Inout(_) | FunctionValue(_)
-        | EmptyMap | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) => true,
+        | EmptyMap | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) | Closure(..)
+        | EventHandler(..) | Transform(..) => true,
         Not(x)
         | Neg(x)
         | BitNot(x)
@@ -79,6 +130,7 @@ fn plain_value(e: &Expr) -> bool {
         | Call(_, args)
         | Bracket(_, args)
         | Engine(_, args)
+        | Parallel(_, args)
         | Variant(_, args)
         | Instantiate(_, _, _, args)
         | Primitive(_, args)
@@ -97,6 +149,98 @@ fn plain_value(e: &Expr) -> bool {
         Match(value, arms) => {
             plain_value(value) && arms.iter().all(|a| plain_block(&a.body, false))
         }
+        _ => false,
+    }
+}
+
+pub(super) fn block_has_return(block: &Block) -> bool {
+    block.value.as_deref().is_some_and(expr_has_return)
+        || block.statements.iter().any(|s| match s {
+            Statement::Discard(e)
+            | Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Assign(_, e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => expr_has_return(e),
+            Statement::If(_, c, a, b) => {
+                expr_has_return(c) || block_has_return(a) || block_has_return(b)
+            }
+            Statement::MapSet(_, k, v, _) => expr_has_return(k) || expr_has_return(v),
+            Statement::MapRemove(_, k, _) => expr_has_return(k),
+            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+                expr_has_return(i) || expr_has_return(v)
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => expr_has_return(s) || block_has_return(body),
+            Statement::ForReceiver(_, _, body) => block_has_return(body),
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                expr_has_return(a) || expr_has_return(b) || block_has_return(body)
+            }
+            Statement::Defer(_, body, _) => block_has_return(body),
+            _ => false,
+        })
+}
+
+fn expr_has_return(e: &Expr) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Return(_) => true,
+        Closure(..) | EventHandler(..) | Transform(..) => false,
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x) => expr_has_return(x),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => expr_has_return(a) || expr_has_return(b),
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Parallel(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => xs.iter().any(expr_has_return),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_has_return(base) || args.iter().any(expr_has_return)
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_has_return(v))
+                || base.as_deref().is_some_and(expr_has_return)
+        }
+        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_return(v)),
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            expr_has_return(c) || block_has_return(a) || block_has_return(b)
+        }
+        Block(b) => block_has_return(b),
+        Match(v, arms) => expr_has_return(v) || arms.iter().any(|a| block_has_return(&a.body)),
         _ => false,
     }
 }

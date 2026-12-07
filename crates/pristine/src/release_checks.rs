@@ -453,6 +453,38 @@ impl Proofs {
                     narrow(env, c, false, "guard-false");
                 }
             }
+            Statement::WhileBounded(cond, bound, body) => {
+                self.expr(bound, env, applied);
+                let mut mutated = HashSet::new();
+                collect_expr_mutated_roots(cond, &mut mutated);
+                collect_mutated_roots(body, &mut mutated);
+                let preserved_lo: Vec<(String, i64)> = mutated
+                    .iter()
+                    .filter_map(|m| {
+                        let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
+                        (!expr_has_inout(cond) && is_monotone_non_decreasing(m, body, env))
+                            .then(|| (m.clone(), lo))
+                    })
+                    .collect();
+                let mut loop_env = env.clone();
+                for m in &mutated {
+                    loop_env.invalidate_var(m);
+                    env.invalidate_var(m);
+                }
+                for (m, lo) in preserved_lo {
+                    loop_env.ranges.insert(
+                        m,
+                        Range {
+                            lo,
+                            hi: MAX_INT,
+                            premises: Vec::new(),
+                        },
+                    );
+                }
+                self.expr(cond, &mut loop_env, applied);
+                narrow(&mut loop_env, cond, true, "guard-true");
+                self.block(body, &mut loop_env, applied);
+            }
             Statement::ForRange(n, first, end, body) => {
                 self.expr(first, env, applied);
                 self.expr(end, env, applied);
@@ -734,6 +766,9 @@ impl Proofs {
                     }
                 }
             }
+            ExprKind::Return(Some(a)) => {
+                self.expr(a, env, applied);
+            }
             Bin(Op::And, a, b) => {
                 self.expr(a, env, applied);
                 let mut rhs_env = env.clone();
@@ -793,7 +828,7 @@ impl Proofs {
                 sub.invalidate_var(&param.text);
                 self.expr(body, &mut sub, applied);
             }
-            EventHandler(params, body) => {
+            EventHandler(params, body) | Closure(params, body) => {
                 let mut sub = env.clone();
                 for p in params {
                     sub.invalidate_var(&p.text);
@@ -805,6 +840,7 @@ impl Proofs {
             | Call(_, xs)
             | Bracket(_, xs)
             | Engine(_, xs)
+            | Parallel(_, xs)
             | Variant(_, xs)
             | Instantiate(_, _, _, xs)
             | Primitive(_, xs)
@@ -1716,6 +1752,7 @@ fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
             | Statement::ForSet(_, _, body, _)
             | Statement::ForMap(_, _, _, body)
             | Statement::ForRange(_, _, _, body)
+            | Statement::WhileBounded(_, _, body)
             | Statement::ForReceiver(_, _, body)
             | Statement::ForDrained(_, _, body)
             | Statement::ForOwnerMap(_, _, _, body)
@@ -1767,7 +1804,7 @@ fn collect_inout_roots(b: &Block, out: &mut HashSet<String>) {
                 collect_expr_inout_roots(s, out);
                 collect_inout_roots(body, out);
             }
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 collect_expr_inout_roots(a, out);
                 collect_expr_inout_roots(b, out);
                 collect_inout_roots(body, out);
@@ -1883,7 +1920,7 @@ fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
             collect_inout_roots(a, out);
             collect_inout_roots(b, out);
         }
-        Block(b) | EventHandler(_, b) => collect_inout_roots(b, out),
+        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_inout_roots(b, out),
         Match(v, arms) => {
             collect_expr_inout_roots(v, out);
             for arm in arms {
@@ -1895,13 +1932,16 @@ fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
 }
 
 fn block_always_exits_loop(b: &Block) -> bool {
-    if matches!(b.value.as_deref().map(|e| &e.kind), Some(ExprKind::LoopExit(_))) {
+    if matches!(
+        b.value.as_deref().map(|e| &e.kind),
+        Some(ExprKind::LoopExit(_) | ExprKind::Return(_))
+    ) {
         return true;
     }
     matches!(
         b.statements.last(),
         Some(Statement::Discard(Expr {
-            kind: ExprKind::LoopExit(_),
+            kind: ExprKind::LoopExit(_) | ExprKind::Return(_),
             ..
         }))
     )
@@ -1950,7 +1990,7 @@ fn collect_mutated_roots(b: &Block, out: &mut HashSet<String>) {
                 collect_expr_mutated_roots(s, out);
                 collect_mutated_roots(body, out);
             }
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 collect_expr_mutated_roots(a, out);
                 collect_expr_mutated_roots(b, out);
                 collect_mutated_roots(body, out);
@@ -2066,7 +2106,7 @@ fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
             collect_mutated_roots(a, out);
             collect_mutated_roots(b, out);
         }
-        Block(b) | EventHandler(_, b) => collect_mutated_roots(b, out),
+        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_mutated_roots(b, out),
         Match(v, arms) => {
             collect_expr_mutated_roots(v, out);
             for arm in arms {

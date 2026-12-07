@@ -79,11 +79,17 @@ struct Emitter<'a> {
     need_arr_set_local: bool,
     need_arr_set_raw: bool,
     need_arr_at_or: bool,
+    need_arr_sentinel: bool,
     need_empty_array: bool,
+    need_parallel: bool,
+    parallel_worker_defs: Vec<String>,
+    parallel_worker_keys: HashSet<String>,
     has_extern_calls: bool,
     release: bool,
     local_fns: HashSet<String>,
     direct_inout_fns: HashMap<String, (bool, Vec<bool>)>,
+    direct_return: bool,
+    direct_inout_ret: Option<(bool, Vec<String>)>,
     unfrozen_locals: HashSet<String>,
     frozen_locals: HashSet<String>,
     mutable_arrays: HashSet<String>,
@@ -137,6 +143,11 @@ pub(super) fn same_place(a: &Place, b: &Place) -> bool {
         && a.fields.iter().zip(&b.fields).all(|(x, y)| x.text == y.text)
 }
 
+pub(crate) fn array_uses_sentinel(item: Type, applied: &[Applied]) -> bool {
+    matches!(item, Type::Param(_))
+        || matches!(Applied::of(item, applied), Some(Applied::Option(_)))
+}
+
 pub(super) fn expr_has_inout(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
@@ -144,7 +155,7 @@ pub(super) fn expr_has_inout(e: &Expr) -> bool {
         Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | FunctionValue(_)
         | EmptyMap | EmptySet | UiBuilder | OwnerMapNew | RobloxEnum(..) | Asset(..)
         | Scene(_) | ReleaseRecord(_) | MoveField(_) | MoveRecord(_) | ChannelArg(_)
-        | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | InoutTransform(_) => false,
+        | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | Return(None) | InoutTransform(_) => false,
         Not(x)
         | Neg(x)
         | BitNot(x)
@@ -154,6 +165,7 @@ pub(super) fn expr_has_inout(e: &Expr) -> bool {
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x)
         | Try(x)
+        | Return(Some(x))
         | Rebind(x)
         | Atom(_, x)
         | Sleep(x)
@@ -175,6 +187,7 @@ pub(super) fn expr_has_inout(e: &Expr) -> bool {
         | Call(_, xs)
         | Bracket(_, xs)
         | Engine(_, xs)
+        | Parallel(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | Primitive(_, xs)
@@ -204,7 +217,7 @@ pub(super) fn expr_has_inout(e: &Expr) -> bool {
         Block(b) => block_has_inout(b),
         Match(v, arms) => expr_has_inout(v) || arms.iter().any(|a| block_has_inout(&a.body)),
         Transform(_, body) => expr_has_inout(body),
-        EventHandler(_, body) => block_has_inout(body),
+        EventHandler(_, body) | Closure(_, body) => block_has_inout(body),
         Realm(_) => true,
     }
 }
@@ -230,7 +243,7 @@ fn block_has_inout(b: &Block) -> bool {
             Statement::ForArray(_, s, body)
             | Statement::ForSet(_, s, body, _)
             | Statement::ForMap(_, _, s, body) => expr_has_inout(s) || block_has_inout(body),
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 expr_has_inout(a) || expr_has_inout(b) || block_has_inout(body)
             }
             _ => true,
@@ -272,7 +285,7 @@ pub(super) fn collect_block_info(
                 collect_expr_info(s, callees, table_only, has_extern);
                 collect_block_info(body, callees, table_only, has_extern);
             }
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 collect_expr_info(a, callees, table_only, has_extern);
                 collect_expr_info(b, callees, table_only, has_extern);
                 collect_block_info(body, callees, table_only, has_extern);
@@ -337,7 +350,7 @@ pub(super) fn collect_expr_info(
                 collect_expr_info(a, callees, table_only, has_extern);
             }
         }
-        Engine(_, args) => {
+        Engine(_, args) | Parallel(_, args) => {
             *has_extern = true;
             for a in args {
                 collect_expr_info(a, callees, table_only, has_extern);
@@ -368,6 +381,7 @@ pub(super) fn collect_expr_info(
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x)
         | Try(x)
+        | Return(Some(x))
         | Rebind(x)
         | Atom(_, x)
         | Sleep(x)
@@ -436,7 +450,7 @@ pub(super) fn collect_expr_info(
             collect_block_info(a, callees, table_only, has_extern);
             collect_block_info(b, callees, table_only, has_extern);
         }
-        Block(b) | EventHandler(_, b) => collect_block_info(b, callees, table_only, has_extern),
+        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_block_info(b, callees, table_only, has_extern),
         Match(v, arms) => {
             collect_expr_info(v, callees, table_only, has_extern);
             for arm in arms {
@@ -496,7 +510,7 @@ pub(super) fn block_escapes_or_rebinds(b: &Block, out: &mut HashSet<String>) {
                 expr_escapes(s, out);
                 block_escapes_or_rebinds(body, out);
             }
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 expr_escapes(a, out);
                 expr_escapes(b, out);
                 block_escapes_or_rebinds(body, out);
@@ -570,6 +584,7 @@ fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x)
         | Try(x)
+        | Return(Some(x))
         | Rebind(x)
         | Atom(_, x)
         | Sleep(x)
@@ -592,6 +607,7 @@ fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
         | Call(_, xs)
         | Bracket(_, xs)
         | Engine(_, xs)
+        | Parallel(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | Primitive(_, xs)
@@ -632,7 +648,7 @@ fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
             block_escapes_or_rebinds(a, out);
             block_escapes_or_rebinds(b, out);
         }
-        Block(b) | EventHandler(_, b) => block_escapes_or_rebinds(b, out),
+        Block(b) | EventHandler(_, b) | Closure(_, b) => block_escapes_or_rebinds(b, out),
         Match(v, arms) => {
             expr_escapes(v, out);
             for arm in arms {
@@ -653,8 +669,8 @@ pub(super) fn expr_can_fail(e: &Expr) -> bool {
         Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | Inout(_)
         | FunctionValue(_) | EmptyMap | EmptySet | UiBuilder | OwnerMapNew | RobloxEnum(..)
         | Asset(..) | Scene(_) | ReleaseRecord(_) | MoveField(_) | MoveRecord(_)
-        | ChannelArg(_) | ClosePayload(_) | TransferredToken(..) | LoopExit(_)
-        | InoutTransform(_) | Transform(..) | EventHandler(..) => false,
+        | ChannelArg(_) | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | Return(None)
+        | InoutTransform(_) | Transform(..) | EventHandler(..) | Closure(..) => false,
         Not(x)
         | Neg(x)
         | BitNot(x)
@@ -663,6 +679,7 @@ pub(super) fn expr_can_fail(e: &Expr) -> bool {
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x)
         | Try(x)
+        | Return(Some(x))
         | Rebind(x)
         | Atom(_, x)
         | Sleep(x)
@@ -679,6 +696,7 @@ pub(super) fn expr_can_fail(e: &Expr) -> bool {
         | Tuple(xs)
         | Call(_, xs)
         | Engine(_, xs)
+        | Parallel(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | MathOp(_, xs)
@@ -729,7 +747,7 @@ fn block_can_fail(b: &Block) -> bool {
             Statement::ForArray(_, s, body)
             | Statement::ForSet(_, s, body, _)
             | Statement::ForMap(_, _, s, body) => expr_can_fail(s) || block_can_fail(body),
-            Statement::ForRange(_, a, b, body) => {
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 expr_can_fail(a) || expr_can_fail(b) || block_can_fail(body)
             }
             _ => true,
@@ -930,6 +948,153 @@ impl Emitter<'_> {
         format!("numeric.{name}({a}, {b})")
     }
 
+    pub(super) fn encode_array_item(&mut self, item: Type, val: String) -> String {
+        if array_uses_sentinel(item, self.applied) {
+            self.need_arr_sentinel = true;
+            format!("arr_enc({val})")
+        } else {
+            val
+        }
+    }
+    pub(super) fn decode_array_item(&mut self, item: Type, val: String) -> String {
+        if array_uses_sentinel(item, self.applied) {
+            self.need_arr_sentinel = true;
+            format!("arr_dec({val})")
+        } else {
+            val
+        }
+    }
+    pub(super) fn needs_restamp(&self, ty: Type) -> bool {
+        match ty {
+            Type::Nominal(_) => true,
+            Type::Applied(id) => match &self.applied[id] {
+                Applied::Tuple(_) | Applied::Result(..) | Applied::Map(..) => true,
+                Applied::Option(inner) => {
+                    self.applied[id].boxed(self.applied) || self.needs_restamp(*inner)
+                }
+                Applied::Array(t) => self.needs_restamp(*t),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    pub(super) fn restamp_expr(&self, ty: Type, val: &str) -> String {
+        if !self.needs_restamp(ty) {
+            return val.to_owned();
+        }
+        match ty {
+            Type::Nominal(id) => {
+                let decl = self
+                    .declarations
+                    .iter()
+                    .find(|d| d.id == Type::Nominal(id))
+                    .expect("nominal declaration");
+                let mut body = format!("local _r = table.clone({val}); ");
+                match &decl.shape {
+                    Shape::Record(fields) => {
+                        for (n, ft) in fields {
+                            if self.needs_restamp(*ft) {
+                                let sub = self.restamp_expr(*ft, &format!("_r.f_{}", n.text));
+                                write!(body, "_r.f_{} = {sub}; ", n.text).unwrap();
+                            }
+                        }
+                    }
+                    Shape::Enum(variants) => {
+                        for (tag, fields) in variants {
+                            let nested: Vec<_> = fields
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (_, ft))| self.needs_restamp(*ft))
+                                .collect();
+                            if !nested.is_empty() {
+                                write!(body, "if _r.tag == '{}' then ", tag.text).unwrap();
+                                for (i, (_, ft)) in nested {
+                                    let sub = self.restamp_expr(*ft, &format!("_r.p_{i}"));
+                                    write!(body, "_r.p_{i} = {sub}; ").unwrap();
+                                }
+                                body.push_str("end; ");
+                            }
+                        }
+                    }
+                }
+                format!("(function(): any {body}return seal({id}, _r) end)()")
+            }
+            Type::Applied(id) => match &self.applied[id] {
+                Applied::Tuple(ts) => {
+                    let mut body = format!("local _r = table.clone({val}); ");
+                    for (i, t) in ts.iter().enumerate() {
+                        if self.needs_restamp(*t) {
+                            let sub = self.restamp_expr(*t, &format!("_r.f_{i}"));
+                            write!(body, "_r.f_{i} = {sub}; ").unwrap();
+                        }
+                    }
+                    format!("(function(): any {body}return seal(-{}, _r) end)()", id + 1)
+                }
+                Applied::Result(ok, err) => {
+                    let mut body = format!("local _r = table.clone({val}); ");
+                    if self.needs_restamp(*ok) {
+                        let sub = self.restamp_expr(*ok, "_r.p_0");
+                        write!(body, "if _r.tag == 'Ok' then _r.p_0 = {sub} end; ").unwrap();
+                    }
+                    if self.needs_restamp(*err) {
+                        let sub = self.restamp_expr(*err, "_r.p_0");
+                        write!(body, "if _r.tag == 'Err' then _r.p_0 = {sub} end; ").unwrap();
+                    }
+                    format!("(function(): any {body}return seal(-{}, _r) end)()", id + 1)
+                }
+                Applied::Option(inner) => {
+                    let boxed = self.applied[id].boxed(self.applied);
+                    if boxed {
+                        let sub = if self.needs_restamp(*inner) {
+                            format!("_r.p_0 = {}; ", self.restamp_expr(*inner, "_r.p_0"))
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "(function(): any local _o = {val}; if _o == nil then return nil end; local _r = table.clone(_o); {sub}return seal(-{}, _r) end)()",
+                            id + 1
+                        )
+                    } else {
+                        let sub = self.restamp_expr(*inner, "_o");
+                        format!(
+                            "(function(): any local _o = {val}; if _o == nil then return nil end; return {sub} end)()"
+                        )
+                    }
+                }
+                Applied::Array(t) => {
+                    let sent = array_uses_sentinel(*t, self.applied);
+                    let sub = self.restamp_expr(*t, "_e");
+                    if sent {
+                        format!(
+                            "(function(): any local _r = table.clone({val}); for _i, _e in _r do if _e ~= present_none then _r[_i] = {sub} end end; return table.freeze(_r) end)()"
+                        )
+                    } else {
+                        format!(
+                            "(function(): any local _r = table.clone({val}); for _i, _e in _r do _r[_i] = {sub} end; return table.freeze(_r) end)()"
+                        )
+                    }
+                }
+                Applied::Map(_, v) => {
+                    let mut body = format!("local _r = table.clone({val}); local _n = 0; for _k, _e in _r do _n += 1; ");
+                    if self.needs_restamp(*v) {
+                        let sub = self.restamp_expr(*v, "_e");
+                        write!(body, "if _e ~= present_none then _r[_k] = {sub} end; ").unwrap();
+                    }
+                    write!(
+                        body,
+                        "end; local _m = seal(-{}, _r); map_sizes[_m] = _n; return _m",
+                        id + 1
+                    )
+                    .unwrap();
+                    format!("(function(): any {body} end)()")
+                }
+                _ => val.to_owned(),
+            },
+            _ => val.to_owned(),
+        }
+    }
+
     fn checked_callable(&mut self, value: &Expr) -> String {
         let Some(Type::Applied(id)) = value.ty else {
             unreachable!()
@@ -965,10 +1130,17 @@ impl Emitter<'_> {
                 Applied::Callable(_) => format!("callable_body({v}, -{}) ~= nil", id + 1),
                 Applied::Array(t) => {
                     self.need_valid_array = true;
-                    format!(
-                        "valid_array({v}, function(item: any): boolean return {} end)",
-                        self.guard(t, "item")
-                    )
+                    if array_uses_sentinel(t, self.applied) {
+                        format!(
+                            "valid_array({v}, function(item: any): boolean local dec = if item == present_none then nil else item; return {} end)",
+                            self.guard(t, "dec")
+                        )
+                    } else {
+                        format!(
+                            "valid_array({v}, function(item: any): boolean return {} end)",
+                            self.guard(t, "item")
+                        )
+                    }
                 }
                 Applied::Option(inner) if !self.applied[id].boxed(self.applied) => {
                     format!("({v} == nil or ({}))", self.guard(inner, v))

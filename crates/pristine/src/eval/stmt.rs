@@ -153,6 +153,7 @@ impl Module {
         let result = match self.eval_block(&f.body, env).await {
             Ok(value) => Ok(value.unwrap_or(Value::Unit)),
             Err(Exit::Propagate(payload)) => Ok(self.variant_value(f.result, "Err", Some(payload))),
+            Err(Exit::Return(val)) => Ok(val),
             Err(Exit::Diagnostic(d)) => Err(d.at(&f.source).into()),
             Err(Exit::Failure(d)) => Err(Exit::Failure(d.at(&f.source))),
             Err(e @ (Exit::Cancelled | Exit::Loop(_))) => Err(e),
@@ -349,6 +350,17 @@ impl Module {
                     let Value::Int(end) = self.eval(end, env).await? else { unreachable!() };
                     for i in first..end {
                         if self.iteration([(n, Value::Int(i))], body, env).await? { break; }
+                    }
+                }
+                Statement::WhileBounded(cond, bound, body) => {
+                    let Value::Int(limit) = self.eval(bound, env).await? else { unreachable!() };
+                    for _ in 0..limit.max(0) {
+                        if self.eval(cond, env).await? != Value::Bool(true) {
+                            break;
+                        }
+                        if self.iteration([], body, env).await? {
+                            break;
+                        }
                     }
                 }
                 Statement::ForReceiver(n, src, body) => {

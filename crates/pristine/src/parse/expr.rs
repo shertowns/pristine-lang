@@ -9,6 +9,17 @@ impl<'a> Parser<'a> {
         } else if matches!(t.s,"break" | "continue") {
             self.at += 1;
             ExprKind::LoopExit(t.s=="break")
+        } else if self.take("return") {
+            let value = if self.peek().newline_before
+                || matches!(self.peek().s, "}" | ";" | "," | ")")
+            {
+                None
+            } else {
+                Some(Box::new(self.expr(0)?))
+            };
+            ExprKind::Return(value)
+        } else if matches!(t.s, "|" | "||") {
+            self.inline_closure()?
         } else if self.take("[") {
             ExprKind::Array(self.list("]", |p| p.expr(0))?)
         } else if self.take("inout") {
@@ -204,6 +215,11 @@ impl<'a> Parser<'a> {
                 let count = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::ArrayRepeat(Box::new(value), Box::new(count))
+            } else if name.text == "Parallel" && self.take(".") {
+                let member = self.name()?;
+                let op = parallel::Op::named(&member)?;
+                self.expect("(")?;
+                ExprKind::Parallel(op, self.list(")", |p| p.expr(0))?)
             } else if name.text == "Set" && self.take(".") {
                 self.expect("new")?;
                 self.expect("(")?;
@@ -449,5 +465,33 @@ impl<'a> Parser<'a> {
             kind: ExprKind::EventHandler(params, body),
             ty: None,
         })
+    }
+
+    fn inline_closure(&mut self) -> Result<ExprKind> {
+        let params = if self.take("||") {
+            Vec::new()
+        } else {
+            self.expect("|")?;
+            let mut params = Vec::new();
+            while !self.take("|") {
+                params.push(self.name()?);
+                if !self.take(",") {
+                    self.expect("|")?;
+                    break;
+                }
+            }
+            params
+        };
+        let body = if self.peek().s == "{" {
+            self.block()?
+        } else {
+            let e = self.expr(0)?;
+            Block {
+                span: e.span,
+                statements: Vec::new(),
+                value: Some(Box::new(e)),
+            }
+        };
+        Ok(ExprKind::Closure(params, body))
     }
 }

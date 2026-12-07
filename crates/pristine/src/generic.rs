@@ -11,16 +11,8 @@ pub(super) struct Alias {
     pub public: bool,
 }
 
-pub(super) fn element(ty: Type, types: &[Applied], span: Span) -> Result<()> {
-    if matches!(Applied::of(ty, types), Some(Applied::Option(_))) {
-        Err(error(
-            "E0214",
-            span,
-            "native array element cannot be optional",
-        ))
-    } else {
-        Ok(())
-    }
+pub(super) fn element(_ty: Type, _types: &[Applied], _span: Span) -> Result<()> {
+    Ok(())
 }
 
 pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
@@ -257,7 +249,13 @@ pub(super) fn callable_matches(actual: &Callable, target: &Callable, types: &[Ap
 impl Type {
     pub(super) fn annotation(self, types: &[Applied]) -> String {
         match Applied::of(self, types) {
-            Some(Applied::Array(t)) => format!("{{{}}}", t.annotation(types)),
+            Some(Applied::Array(t)) => {
+                if crate::emit::array_uses_sentinel(t, types) {
+                    "{any}".into()
+                } else {
+                    format!("{{{}}}", t.annotation(types))
+                }
+            }
             Some(Applied::Callable(c)) if open(self, types) => format!(
                 "{{invoke: ({}) -> {}}}",
                 c.params
@@ -285,22 +283,8 @@ pub(super) fn supported(ty: Type, types: &[Applied]) -> bool {
     }
 }
 
-pub(super) fn dense_mask(ty: Type, types: &[Applied]) -> u8 {
-    match Applied::of(ty, types) {
-        Some(Applied::Array(t)) => {
-            let mut mask = dense_mask(t, types);
-            if let Type::Param(i) = t {
-                mask |= 1u8 << i;
-            }
-            mask
-        }
-        Some(Applied::Callable(c)) => c
-            .params
-            .iter()
-            .chain([&c.result])
-            .fold(0u8, |acc, t| acc | dense_mask(*t, types)),
-        _ => 0,
-    }
+pub(super) fn dense_mask(_ty: Type, _types: &[Applied]) -> u8 {
+    0
 }
 
 /// Split one CLI array argument, leaving nested values to their type parsers.

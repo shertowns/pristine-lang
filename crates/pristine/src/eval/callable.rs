@@ -63,19 +63,37 @@ impl Module {
         args: &[Value],
         caller: &Env,
     ) -> Eval<Value> {
-        let Value::Callable(v) = target else {
-            unreachable!()
-        };
-        let f = self
-            .functions
-            .iter()
-            .find(|f| f.name.text == v.symbol)
-            .unwrap();
-        let mut env = caller.callee();
-        for ((param, _), value) in f.params.iter().zip(args) {
-            env.insert(param.text.clone(), value.clone());
+        match target {
+            Value::Callable(v) => {
+                let f = self
+                    .functions
+                    .iter()
+                    .find(|f| f.name.text == v.symbol)
+                    .unwrap();
+                let mut env = caller.callee();
+                for ((param, _), value) in f.params.iter().zip(args) {
+                    env.insert(param.text.clone(), value.clone());
+                }
+                self.call_env(f, env).await
+            }
+            Value::Closure(c) => {
+                let mut env = caller.callee();
+                for (name, value) in &c.captured {
+                    env.insert(name.clone(), value.clone());
+                }
+                for (param, value) in c.params.iter().zip(args) {
+                    if param.text != "_" {
+                        env.insert(param.text.clone(), value.clone());
+                    }
+                }
+                match self.eval_block(&c.body, env).await {
+                    Ok(v) => Ok(v.unwrap_or(Value::Unit)),
+                    Err(Exit::Return(v)) => Ok(v),
+                    Err(other) => Err(other),
+                }
+            }
+            _ => unreachable!(),
         }
-        self.call_env(f, env).await
     }
     pub(super) async fn signal(
         &self,

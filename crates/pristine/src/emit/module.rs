@@ -25,7 +25,19 @@ impl Module {
             let body = match *shape {
                 Applied::Completion(_) | Applied::Admission(_) | Applied::Outcome(_) | Applied::Endpoint(..) => "return '<endpoint>'".into(),
                 Applied::Callable(_) => "return '<function>'".into(),
-                Applied::Array(t) => format!("local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'", display(t,"item")),
+                Applied::Array(t) => {
+                    if super::array_uses_sentinel(t, &self.applied) {
+                        format!(
+                            "local parts = {{}}; for _, raw_item in v do local item = if raw_item == present_none then nil else raw_item; table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'",
+                            display(t, "item")
+                        )
+                    } else {
+                        format!(
+                            "local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'",
+                            display(t, "item")
+                        )
+                    }
+                }
                 Applied::Set(_) if composite_set(shape).is_some() => "return 'Set(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
                 Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
                 Applied::Atom(_) => "return '<atom>'".into(),
@@ -293,7 +305,13 @@ impl Module {
                             .join(", "),
                         c.result.luau()
                     ),
-                    Applied::Array(t) => format!("{{{}}}", t.luau()),
+                    Applied::Array(t) => {
+                        if super::array_uses_sentinel(*t, &self.applied) {
+                            "{any}".into()
+                        } else {
+                            format!("{{{}}}", t.luau())
+                        }
+                    }
                     Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) => "{[any]: any}".into(),
                     Applied::Tuple(ts) => format!(
                         "{{{}}}",
@@ -314,9 +332,6 @@ impl Module {
                     ),
                 };
                 writeln!(out, "type G_{id} = {body}").unwrap();
-            }
-            if self.functions.iter().any(|f| f.propagates) {
-                out.push_str(include_str!("../try_result.luau"));
             }
             for d in &self.declarations {
                 if part.is_some_and(|part| !part.has_declaration(d.id)) {
@@ -369,6 +384,10 @@ impl Module {
             .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
             .collect::<Vec<_>>();
         let has_maps = !composite_sets.is_empty() || self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
+        let has_opt_array = self.applied.iter().any(|t| {
+            matches!(t, Applied::Array(item) if super::array_uses_sentinel(*item, &self.applied))
+        });
+        let has_present_none = has_maps || has_opt_array;
         let mut maps_offset = None;
         if has_maps {
             out.push_str(if part.is_some() {
@@ -379,6 +398,13 @@ impl Module {
             if options.release {
                 strip_tail_comments(&mut out, header_len);
             }
+            maps_offset = Some(out.len());
+        } else if has_present_none {
+            out.push_str(if part.is_some() {
+                "local present_none = state.present_none\n"
+            } else {
+                "local function present_none() end\n"
+            });
             maps_offset = Some(out.len());
         }
         let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
@@ -515,11 +541,25 @@ impl Module {
                 .filter(|(_, io)| **io)
                 .map(|((n, _), _)| n.text.clone())
                 .collect();
+            let has_owner_wrap = f.params.iter().any(|(_, ty)| {
+                (matches!(ty, Type::Nominal(_)) && self.is_owned_record(*ty))
+                    || matches!(
+                        Applied::of(*ty, &self.applied),
+                        Some(Applied::Endpoint(kind, _, one)) if kind != channels::Kind::Sender || one
+                    )
+            }) || matches!(f.params.first(), Some((_, Type::Owner(_))));
+            let direct_return = f.early_returns
+                && !f.propagates
+                && !f.effects.invocation.contains(&Effect::Fails)
+                && !f.checked_return
+                && !has_owner_wrap
+                && iteration::direct_return_block(&f.body);
             let direct_inout = emit_local
                 && !has_extern_calls
                 && !f.effects.invocation.contains(&Effect::Yields)
                 && !f.effects.invocation.contains(&Effect::Fails)
                 && !f.propagates
+                && (!f.early_returns || direct_return)
                 && !inout_set.is_empty()
                 && f.params
                     .iter()
@@ -585,6 +625,19 @@ impl Module {
             }
             emitter.proofs = release_checks::Proofs::for_body(f, &self.applied);
             emitter.stmt_marks = collect_map.then(Vec::new);
+            emitter.direct_return = direct_return;
+            emitter.direct_inout_ret = if direct_inout {
+                let ios = f
+                    .params
+                    .iter()
+                    .zip(&f.inout)
+                    .filter(|(_, io)| **io)
+                    .map(|((n, _), _)| n.text.clone())
+                    .collect();
+                Some((f.result == Type::Unit, ios))
+            } else {
+                None
+            };
             let mut body_prefix_len = 0usize;
             let mut body = if direct_inout {
                 emitter.inout.clear();
@@ -602,31 +655,39 @@ impl Module {
                     }
                 }
                 body_prefix_len += prolog.len();
-                let capture_val = f.body.value.is_some() && f.result != Type::Unit;
+                let tail_is_return = matches!(
+                    f.body.value.as_deref().map(|e| &e.kind),
+                    Some(ExprKind::Return(_))
+                );
+                let capture_val = f.body.value.is_some() && f.result != Type::Unit && !tail_is_return;
                 let mode = if capture_val {
                     BlockMode::CaptureRet
                 } else {
                     BlockMode::Discard
                 };
                 let mut inner = emitter.scoped_block(&f.body, "  ", mode);
-                let mut ret_vals = Vec::new();
-                if capture_val {
-                    ret_vals.push("__ret".to_owned());
-                }
-                for ((n, _), io) in f.params.iter().zip(&f.inout) {
-                    if *io {
-                        ret_vals.push(format!("v_{}", n.text));
+                if !crate::check::block_always_returns(&f.body) {
+                    let mut ret_vals = Vec::new();
+                    if capture_val {
+                        ret_vals.push("__ret".to_owned());
                     }
+                    for ((n, _), io) in f.params.iter().zip(&f.inout) {
+                        if *io {
+                            ret_vals.push(format!("v_{}", n.text));
+                        }
+                    }
+                    writeln!(inner, "  return {}", ret_vals.join(", ")).unwrap();
                 }
-                writeln!(inner, "  return {}", ret_vals.join(", ")).unwrap();
                 format!("{prolog}{inner}")
             } else {
                 let mut b = emitter.block(&f.body, "  ");
-                if f.result == Type::Unit && f.body.value.is_none() {
+                if f.result == Type::Unit && f.body.value.is_none() && !crate::check::block_always_returns(&f.body) {
                     b.push_str("  return true\n");
                 }
                 b
             };
+            emitter.direct_return = false;
+            emitter.direct_inout_ret = None;
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             for (name, ty) in f.params.iter().rev() {
                 if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
@@ -643,6 +704,11 @@ impl Module {
             }
             if let Some((n, Type::Owner(_))) = f.params.first() {
                 let pre = format!("    return v_{}.withOwner(function()\n", n.text);
+                body_prefix_len += pre.len();
+                body = format!("{pre}{body}    end)\n");
+            }
+            if f.early_returns && !direct_return {
+                let pre = "    return catch_return(function()\n";
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
             }
@@ -900,6 +966,7 @@ impl Module {
         emitter.proofs = Default::default();
         emitter.checked_caller = false;
         emitter.inout.clear();
+        let workers_offset = out.len();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
             writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
         }
@@ -925,9 +992,13 @@ impl Module {
                 if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
+                    out.push_str("    [\"$parallel\"] = (state :: any).parallel_ops,\n");
                 }
                 if emitter.profile_runtime && part.is_none() {
                     out.push_str("    [\"$profileEvents\"] = profile_events,\n    [\"$profileCalls\"] = profile_calls,\n");
+                }
+                if emitter.need_parallel && part.is_none() {
+                    out.push_str("    [\"$parallel\"] = parallel_ops,\n");
                 }
                 if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
                 if self.has_analytics && part.is_none() {
@@ -1138,6 +1209,14 @@ impl Module {
         if task_entry {
             out.push_str("end)\n");
         }
+        if !emitter.parallel_worker_defs.is_empty() {
+            let mut defs = emitter.parallel_worker_defs.concat();
+            if do_mangle {
+                let (mangled, _) = mangle_luau_chunk(&defs, &local_fn_map, false);
+                defs = mangled;
+            }
+            out.insert_str(workers_offset, &defs);
+        }
         let pre_insert_len = out.len();
         let insert_rt = |out: &mut String, at: usize, chunk: &str| {
             if options.release {
@@ -1194,11 +1273,23 @@ impl Module {
                 ),
             );
         }
+        if emitter.need_arr_sentinel {
+            out.insert_str(
+                mutation_offset,
+                "local function arr_enc(v: any): any return if v == nil then present_none else v end\nlocal function arr_dec(v: any): any return if v == present_none then nil else v end\n",
+            );
+        }
         if emitter.need_arr_push_local {
             out.insert_str(
                 mutation_offset,
                 "local function arr_push_local<T>(items: {T}, value: T): {T}\n    if table.isfrozen(items) then items = table.clone(items) end\n    table.insert(items, value)\n    return items\nend\n",
             );
+        }
+        if out.contains("try_result(")
+            || out.contains("catch_return(")
+            || out.contains("early_return(")
+        {
+            insert_rt(&mut out, mutation_offset, include_str!("../try_result.luau"));
         }
         if out.contains("callable_body(") {
             let mut callable = format!("{}\n", include_str!("../callable.luau"));
@@ -1207,6 +1298,20 @@ impl Module {
                     .replace("\"E0301: invalid callable\"", "\"E0301\"");
             }
             out.insert_str(mutation_offset, &callable);
+        }
+        if emitter.need_parallel {
+            let init = if part.is_some() {
+                format!(
+                    "{}local _par_state: any = state\nlocal parallel_workers: {{[string]: (any, any) -> any}} = _par_state.parallel_workers or {{}}\n_par_state.parallel_workers = parallel_workers\nlocal parallel_ops = _par_state.parallel_ops or new_parallel_ops(parallel_workers)\n_par_state.parallel_ops = parallel_ops\n",
+                    parallel::RUNTIME_LUAU
+                )
+            } else {
+                format!(
+                    "{}local parallel_workers: {{[string]: (any, any) -> any}} = {{}}\nlocal parallel_ops = new_parallel_ops(parallel_workers)\n",
+                    parallel::RUNTIME_LUAU
+                )
+            };
+            insert_rt(&mut out, mutation_offset, &init);
         }
         if emitter.need_array_ops {
             let mut ops = array_ops_luau.to_owned();
@@ -1219,7 +1324,7 @@ impl Module {
         if emitter.need_json_codec {
             let seal_arg = if has_seal { "seal" } else { "nil" };
             let map_sizes_arg = if has_maps { "map_sizes" } else { "nil" };
-            let present_none_arg = if has_maps { "present_none" } else { "nil" };
+            let present_none_arg = if has_present_none { "present_none" } else { "nil" };
             let json_luau = format!(
                 "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n",
                 include_str!("../json_codec.luau")
@@ -1302,7 +1407,9 @@ impl Module {
             || emitter.need_succeed
             || emitter.need_propagate
             || emitter.need_attempt;
-        let control = emitter.loop_runtime || need_failure || self.functions.iter().any(|f| f.propagates);
+        let control = emitter.loop_runtime
+            || need_failure
+            || self.functions.iter().any(|f| f.propagates || f.early_returns);
         let task_host = self.has_scopes || self.has_engine;
         out.insert_str(header_len, &emitter.runtime());
         insert_rt(

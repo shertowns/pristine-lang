@@ -84,6 +84,7 @@ impl Parser<'_> {
             requires: vec![],
             ensures: vec![],
             propagates: false,
+            early_returns: false,
             guard_arguments: false,
             checked_entry: false,
             checked_return: false,

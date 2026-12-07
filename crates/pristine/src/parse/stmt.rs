@@ -3,7 +3,7 @@ use super::*;
 impl<'a> Parser<'a> {
     pub(super) fn is_statement_branch(block: &Block) -> bool {
         let may_be_write = |e: &Expr| {
-            matches!(e.kind, ExprKind::LoopExit(_))
+            matches!(e.kind, ExprKind::LoopExit(_) | ExprKind::Return(_))
                 || matches!(&e.kind, ExprKind::Method(_, n, _) if matches!(n.text.as_str(), "set" | "remove"))
         };
         if let Some(e) = &block.value {
@@ -70,7 +70,7 @@ impl<'a> Parser<'a> {
             || yes
                 .value
                 .as_ref()
-                .is_some_and(|e| matches!(e.kind, ExprKind::LoopExit(_)))
+                .is_some_and(|e| matches!(e.kind, ExprKind::LoopExit(_) | ExprKind::Return(_)))
         {
             (
                 Block {
@@ -268,6 +268,14 @@ impl<'a> Parser<'a> {
                 if self.peek().s == "}" { value = Some(Box::new(Self::group_value(&mut stmt, span))); }
                 statements.push(stmt);
             } else if let Some(stmt) = self.owner_operation()? { statements.push(stmt);
+            } else if self.take("while") {
+                let cond = self.expr(0)?;
+                self.expect("max")?;
+                self.expect("(")?;
+                let bound = self.expr(0)?;
+                self.expect(")")?;
+                let body = self.block()?;
+                statements.push(Statement::WhileBounded(cond, bound, body));
             } else if self.take("for") {
                 let (key,item)=if self.take("(") {
                     let key=self.name()?;self.expect(",")?;let item=self.name()?;self.expect(")")?;(Some(key),item)
@@ -354,6 +362,8 @@ impl<'a> Parser<'a> {
                 } else if matches!(
                     e.kind,
                     ExprKind::Match(..)
+                        | ExprKind::Return(..)
+                        | ExprKind::LoopExit(..)
                         | ExprKind::Realm(RealmExpr::Register(_))
                         | ExprKind::Engine(..)
                         | ExprKind::Call(..)

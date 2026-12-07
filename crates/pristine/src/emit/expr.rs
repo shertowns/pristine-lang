@@ -42,6 +42,211 @@ pub(super) fn wrap_term(s: &str) -> String {
     }
 }
 
+fn block_has_free_names(block: &Block, bound: &HashSet<String>) -> bool {
+    let mut scope = bound.clone();
+    for s in &block.statements {
+        match s {
+            Statement::Let(n, _, e) | Statement::Var(n, _, e) | Statement::PayloadLet(n, e) => {
+                if expr_has_free_names(e, &scope) {
+                    return true;
+                }
+                scope.insert(n.text.clone());
+            }
+            Statement::LetTuple(ns, e) => {
+                if expr_has_free_names(e, &scope) {
+                    return true;
+                }
+                for n in ns {
+                    scope.insert(n.text.clone());
+                }
+            }
+            Statement::Assign(p, e) => {
+                if !scope.contains(&p.root.text) || expr_has_free_names(e, &scope) {
+                    return true;
+                }
+            }
+            Statement::Discard(e) | Statement::Assert(e) => {
+                if expr_has_free_names(e, &scope) {
+                    return true;
+                }
+            }
+            Statement::MapSet(p, k, v, _) => {
+                if !scope.contains(&p.root.text)
+                    || expr_has_free_names(k, &scope)
+                    || expr_has_free_names(v, &scope)
+                {
+                    return true;
+                }
+            }
+            Statement::MapRemove(p, k, _) => {
+                if !scope.contains(&p.root.text) || expr_has_free_names(k, &scope) {
+                    return true;
+                }
+            }
+            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
+                if !scope.contains(&p.root.text)
+                    || expr_has_free_names(i, &scope)
+                    || expr_has_free_names(v, &scope)
+                {
+                    return true;
+                }
+            }
+            Statement::If(binding, c, a, b) => {
+                if expr_has_free_names(c, &scope) || block_has_free_names(b, &scope) {
+                    return true;
+                }
+                let mut yes_scope = scope.clone();
+                if let Some(n) = binding {
+                    yes_scope.insert(n.text.clone());
+                }
+                if block_has_free_names(a, &yes_scope) {
+                    return true;
+                }
+            }
+            Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
+                if expr_has_free_names(src, &scope) {
+                    return true;
+                }
+                let mut inner = scope.clone();
+                inner.insert(n.text.clone());
+                if block_has_free_names(body, &inner) {
+                    return true;
+                }
+            }
+            Statement::ForMap(k, v, src, body) => {
+                if expr_has_free_names(src, &scope) {
+                    return true;
+                }
+                let mut inner = scope.clone();
+                inner.insert(k.text.clone());
+                inner.insert(v.text.clone());
+                if block_has_free_names(body, &inner) {
+                    return true;
+                }
+            }
+            Statement::ForRange(n, lo, hi, body) => {
+                if expr_has_free_names(lo, &scope) || expr_has_free_names(hi, &scope) {
+                    return true;
+                }
+                let mut inner = scope.clone();
+                inner.insert(n.text.clone());
+                if block_has_free_names(body, &inner) {
+                    return true;
+                }
+            }
+            Statement::WhileBounded(cond, bound_e, body) => {
+                if expr_has_free_names(cond, &scope)
+                    || expr_has_free_names(bound_e, &scope)
+                    || block_has_free_names(body, &scope)
+                {
+                    return true;
+                }
+            }
+            Statement::Defer(_, body, _) => {
+                if block_has_free_names(body, &scope) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    block
+        .value
+        .as_deref()
+        .is_some_and(|e| expr_has_free_names(e, &scope))
+}
+
+fn expr_has_free_names(e: &Expr, bound: &HashSet<String>) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Name(n) => !bound.contains(&n.text),
+        Inout(p) => !bound.contains(&p.root.text),
+        Int(_) | Number(_) | Bool(_) | String(_) | Unit | FunctionValue(_) | EmptyMap
+        | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) | LoopExit(_) | Return(None) => false,
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Return(Some(x))
+        | Rebind(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | OptionBlock(x) => expr_has_free_names(x, bound),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b) => expr_has_free_names(a, bound) || expr_has_free_names(b, bound),
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs) => xs.iter().any(|x| expr_has_free_names(x, bound)),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_has_free_names(base, bound) || args.iter().any(|a| expr_has_free_names(a, bound))
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_has_free_names(v, bound))
+                || base
+                    .as_deref()
+                    .is_some_and(|b| expr_has_free_names(b, bound))
+        }
+        Block(b) => block_has_free_names(b, bound),
+        If(c, a, b) => {
+            expr_has_free_names(c, bound)
+                || block_has_free_names(a, bound)
+                || block_has_free_names(b, bound)
+        }
+        IfLet(n, c, a, b) => {
+            if expr_has_free_names(c, bound) || block_has_free_names(b, bound) {
+                return true;
+            }
+            let mut yes = bound.clone();
+            yes.insert(n.text.clone());
+            block_has_free_names(a, &yes)
+        }
+        Match(v, arms) => {
+            if expr_has_free_names(v, bound) {
+                return true;
+            }
+            for arm in arms {
+                let mut inner = bound.clone();
+                for b in &arm.bindings {
+                    inner.insert(b.text.clone());
+                }
+                if block_has_free_names(&arm.body, &inner) {
+                    return true;
+                }
+            }
+            false
+        }
+        Closure(ps, b) | EventHandler(ps, b) => {
+            let mut inner = bound.clone();
+            for p in ps {
+                inner.insert(p.text.clone());
+            }
+            block_has_free_names(b, &inner)
+        }
+        Transform(p, body) => {
+            let mut inner = bound.clone();
+            inner.insert(p.text.clone());
+            expr_has_free_names(body, &inner)
+        }
+        _ => true,
+    }
+}
+
 impl Emitter<'_> {
     fn is_pure_index(&self, e: &Expr) -> bool {
         use ExprKind::*;
@@ -323,6 +528,13 @@ impl Emitter<'_> {
                 format!("finite_exit({stop})")
             }
             ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
+            ExprKind::Return(arg) => {
+                let val = match arg {
+                    Some(a) => self.expr(a),
+                    None => "true".into(),
+                };
+                format!("early_return({val})")
+            }
             ExprKind::UiBuilder => "ui_runtime.builder".into(),
             ExprKind::Unit => "true".into(),
             ExprKind::FunctionValue(n) => {
@@ -360,18 +572,43 @@ impl Emitter<'_> {
                 format!("{runtime}.{}({values})", op.text)
             }
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Array(_))) => {
+                let Some(Applied::Array(item_ty)) = Applied::of(base.ty.unwrap(), self.applied) else {
+                    unreachable!()
+                };
                 match op.text.as_str() {
                     "len" => format!("(#({}))", self.raw_read(base)),
                     "get" => {
                         self.need_array_ops = true;
                         let base_s = if !expr_has_inout(&args[0]) { self.raw_read(base) } else { self.expr(base) };
                         let mut values = vec![base_s, self.expr(&args[0])];
-                        if self.applied[applied_id(e) - 1].boxed(self.applied) {
+                        let boxed = self.applied[applied_id(e) - 1].boxed(self.applied);
+                        let sent = array_uses_sentinel(item_ty, self.applied);
+                        if boxed {
                             values.push(format!("-{}", applied_id(e)));
+                        } else if sent {
+                            values.push("nil".into());
+                        }
+                        if sent {
+                            values.push("present_none".into());
                         }
                         format!("(array_ops.get({}) :: {})", values.join(", "), e.ty.unwrap().annotation(self.applied))
                     }
-                    "push" | "concat" | "slice" | "set" => {
+                    "push" => {
+                        self.need_array_ops = true;
+                        let b = self.expr(base);
+                        let raw_v = self.expr(&args[0]);
+                        let v = self.encode_array_item(item_ty, raw_v);
+                        format!("(array_ops.push({b}, {v}) :: {})", e.ty.unwrap().annotation(self.applied))
+                    }
+                    "set" => {
+                        self.need_array_ops = true;
+                        let b = self.expr(base);
+                        let idx = self.expr(&args[0]);
+                        let raw_v = self.expr(&args[1]);
+                        let v = self.encode_array_item(item_ty, raw_v);
+                        format!("(array_ops.set({b}, {idx}, {v}) :: {})", e.ty.unwrap().annotation(self.applied))
+                    }
+                    "concat" | "slice" => {
                         self.need_array_ops = true;
                         let values = std::iter::once(base.as_ref())
                             .chain(args.iter())
@@ -382,10 +619,7 @@ impl Emitter<'_> {
                     }
                     "sort" => {
                         self.need_array_ops = true;
-                        let Some(Applied::Array(item)) = Applied::of(base.ty.unwrap(), self.applied) else {
-                            unreachable!()
-                        };
-                        let is_bool = item == Type::Bool;
+                        let is_bool = item_ty == Type::Bool;
                         format!(
                             "(array_ops.sort({}, {is_bool}) :: {})",
                             self.expr(base),
@@ -395,8 +629,13 @@ impl Emitter<'_> {
                     "sort_by" => {
                         self.need_array_ops = true;
                         let cmp = self.checked_callable(&args[0]);
+                        let sent = if array_uses_sentinel(item_ty, self.applied) {
+                            ", present_none"
+                        } else {
+                            ""
+                        };
                         format!(
-                            "(array_ops.sortBy({}, {cmp}) :: {})",
+                            "(array_ops.sortBy({}, {cmp}{sent}) :: {})",
                             self.expr(base),
                             e.ty.unwrap().annotation(self.applied)
                         )
@@ -559,28 +798,21 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::ArrayGet(base, index) => {
-                if !matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Option(_)))
-                    && !expr_has_inout(index)
-                    && self.proofs.is_get_in_bounds(e)
-                {
+                let item_ty = e.ty.unwrap();
+                let sent = array_uses_sentinel(item_ty, self.applied);
+                if !expr_has_inout(index) && self.proofs.is_get_in_bounds(e) {
                     let base_s = self.raw_read(base);
                     let idx_s = self.expr(index);
-                    return format!(
-                        "({}[{} + 1] :: {})",
-                        wrap_base(&base_s),
-                        wrap_term(&idx_s),
-                        e.ty.unwrap().annotation(self.applied)
-                    );
+                    let raw = format!("{}[{} + 1]", wrap_base(&base_s), wrap_term(&idx_s));
+                    let val = self.decode_array_item(item_ty, raw);
+                    return format!("({val} :: {})", item_ty.annotation(self.applied));
                 }
                 self.need_array_at = true;
                 self.need_failure_token = true;
                 let base_s = if !expr_has_inout(index) { self.raw_read(base) } else { self.expr(base) };
-                format!(
-                    "(array_at({}, {}) :: {})",
-                    base_s,
-                    self.expr(index),
-                    e.ty.unwrap().annotation(self.applied)
-                )
+                let raw = format!("array_at({}, {})", base_s, self.expr(index));
+                let val = if sent { self.decode_array_item(item_ty, raw) } else { raw };
+                format!("({val} :: {})", item_ty.annotation(self.applied))
             }
             ExprKind::Tuple(fields) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
@@ -709,17 +941,25 @@ impl Emitter<'_> {
                     self.frozen_locals.clone_from(&before_frozen);
                     let shape = Applied::of(value.ty.unwrap(), self.applied);
                     let option = matches!(shape, Some(Applied::Option(_)));
-                    let condition = match (option, a.variant.text.as_str()) {
-                        (true, "Some") => "subject ~= nil".into(),
-                        (true, _) => "subject == nil".into(),
-                        _ => format!("subject.tag == '{}'", a.variant.text),
-                    };
-                    writeln!(
-                        out,
-                        "{} {condition} then",
-                        if i == 0 { "if" } else { "elseif" }
-                    )
-                    .unwrap();
+                    if a.variant.text == "_" {
+                        if i == 0 {
+                            writeln!(out, "if true then").unwrap();
+                        } else {
+                            writeln!(out, "else").unwrap();
+                        }
+                    } else {
+                        let condition = match (option, a.variant.text.as_str()) {
+                            (true, "Some") => "subject ~= nil".into(),
+                            (true, _) => "subject == nil".into(),
+                            _ => format!("subject.tag == '{}'", a.variant.text),
+                        };
+                        writeln!(
+                            out,
+                            "{} {condition} then",
+                            if i == 0 { "if" } else { "elseif" }
+                        )
+                        .unwrap();
+                    }
                     for (i, n) in a.bindings.iter().enumerate() {
                         if n.text == "_" {
                             continue;
@@ -762,7 +1002,11 @@ impl Emitter<'_> {
                 }
                 self.unfrozen_locals = surviving;
                 self.frozen_locals = surviving_frozen;
-                out.push_str("end\nerror('invalid variant')\nend)()");
+                if arms.last().is_some_and(|a| a.variant.text == "_") {
+                    out.push_str("end\nend)()");
+                } else {
+                    out.push_str("end\nerror('invalid variant')\nend)()");
+                }
                 out
             }
             ExprKind::Block(b) => self.branch(b),
@@ -795,14 +1039,15 @@ impl Emitter<'_> {
                         };
                         let idx_s = self.expr(index);
                         let access = format!("{}[{} + 1]", wrap_base(&base_s), wrap_term(&idx_s));
-                        let is_opt = matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
-                        if !is_opt && self.proofs.is_get_in_bounds(a) {
+                        let sent = array_uses_sentinel(ty, self.applied);
+                        if !sent && self.proofs.is_get_in_bounds(a) {
                             return access;
                         }
-                        if is_opt {
+                        if sent {
+                            self.need_arr_sentinel = true;
                             let fb = self.expr(b);
                             return format!(
-                                "(function(): {ann} local _a, _i = {base_s}, {idx_s}; if _i >= 0 and _i < #_a then return _a[_i + 1] end; return {fb} end)()"
+                                "(function(): {ann} local _a, _i = {base_s}, {idx_s}; if _i >= 0 and _i < #_a then return arr_dec(_a[_i + 1]) end; return {fb} end)()"
                             );
                         } else if ty == Type::Bool {
                             match b.kind {
@@ -1048,21 +1293,35 @@ impl Emitter<'_> {
                 self.need_empty_array = true;
                 format!("(empty_array :: {})", e.ty.unwrap().annotation(self.applied))
             }
-            ExprKind::Array(items) => format!(
-                "table.freeze({{{}}} :: {})",
-                items
+            ExprKind::Array(items) => {
+                let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
+                    unreachable!()
+                };
+                let elems = items
                     .iter()
-                    .map(|x| self.expr(x))
+                    .map(|x| {
+                        let s = self.expr(x);
+                        self.encode_array_item(item_ty, s)
+                    })
                     .collect::<Vec<_>>()
-                    .join(", "),
-                e.ty.unwrap().annotation(self.applied)
-            ),
-            ExprKind::ArrayRepeat(val, count) => format!(
-                "table.freeze(table.create(math.max(0, {}), {}) :: {})",
-                self.expr(count),
-                self.expr(val),
-                e.ty.unwrap().annotation(self.applied)
-            ),
+                    .join(", ");
+                format!(
+                    "table.freeze({{{elems}}} :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
+            ExprKind::ArrayRepeat(val, count) => {
+                let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
+                    unreachable!()
+                };
+                let count_s = self.expr(count);
+                let val_s = self.expr(val);
+                let val_enc = self.encode_array_item(item_ty, val_s);
+                format!(
+                    "table.freeze(table.create(math.max(0, {count_s}), {val_enc}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                )
+            }
             ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
             ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
             ExprKind::Scene(scene) => scene.emit(),
@@ -1090,6 +1349,54 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("function({sig})\n{emitted}end")
+            }
+            ExprKind::Closure(params, body) => {
+                let Type::Applied(id) = e.ty.unwrap() else {
+                    unreachable!()
+                };
+                let callable = Callable::of(e.ty.unwrap(), self.applied).unwrap();
+                let sig = params
+                    .iter()
+                    .zip(&callable.params)
+                    .map(|(p, ty)| {
+                        let name = if p.text == "_" {
+                            "_".to_owned()
+                        } else {
+                            format!("v_{}", p.text)
+                        };
+                        format!("{name}: {}", ty.annotation(self.applied))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret_ann = callable.result.annotation(self.applied);
+                let has_ret = super::iteration::block_has_return(body);
+                let direct_ret = has_ret && super::iteration::direct_return_block(body);
+                let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
+                let saved_frozen = std::mem::take(&mut self.frozen_locals);
+                let saved_inout = std::mem::take(&mut self.inout);
+                let saved_direct = std::mem::replace(&mut self.direct_return, direct_ret);
+                let saved_io_ret = self.direct_inout_ret.take();
+                let saved_finite = self.finite_loop.take();
+                let mut emitted = self.block(body, "    ");
+                if callable.result == Type::Unit
+                    && body.value.is_none()
+                    && !crate::check::block_always_returns(body)
+                {
+                    emitted.push_str("    return true\n");
+                }
+                self.finite_loop = saved_finite;
+                self.direct_inout_ret = saved_io_ret;
+                self.direct_return = saved_direct;
+                self.inout = saved_inout;
+                self.frozen_locals = saved_frozen;
+                self.unfrozen_locals = saved_unfrozen;
+                if has_ret && !direct_ret {
+                    emitted = format!("    return catch_return(function(): {ret_ann}\n{emitted}    end)\n");
+                }
+                format!(
+                    "seal(-{}, {{invoke = function({sig}): {ret_ann}\n{emitted}end}})",
+                    id + 1
+                )
             }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
@@ -1136,6 +1443,134 @@ impl Emitter<'_> {
                     values.push("seal".into());
                 }
                 format!("engine.{}({})", op.name(), values.join(", "))
+            }
+            ExprKind::Parallel(op, args) => {
+                self.need_parallel = true;
+                let first_s = self.expr(&args[0]);
+                let shared_s = if op.has_shared() {
+                    self.expr(&args[1])
+                } else {
+                    "nil".into()
+                };
+                let worker = &args[args.len() - 1];
+                let Some(Applied::Array(res_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
+                    unreachable!()
+                };
+                let in_sentinel = if op.is_map() {
+                    let Some(Applied::Array(item_ty)) = Applied::of(args[0].ty.unwrap(), self.applied) else {
+                        unreachable!()
+                    };
+                    if array_uses_sentinel(item_ty, self.applied) {
+                        "present_none"
+                    } else {
+                        "nil"
+                    }
+                } else {
+                    "nil"
+                };
+                let out_sentinel = if array_uses_sentinel(res_ty, self.applied) {
+                    "present_none"
+                } else {
+                    "nil"
+                };
+                let restamp = if self.needs_restamp(res_ty) {
+                    format!("function(_v: any): any return {} end", self.restamp_expr(res_ty, "_v"))
+                } else {
+                    "nil".into()
+                };
+                let (worker_id, worker_fn) = match &worker.kind {
+                    ExprKind::FunctionValue(n) => {
+                        let key = format!("f_{}_{}", n.text, if op.has_shared() { 2 } else { 1 });
+                        if self.parallel_worker_keys.insert(key.clone()) {
+                            let call_args = if op.has_shared() { "_a, _s" } else { "_a" };
+                            self.parallel_worker_defs.push(format!(
+                                "parallel_workers[\"{key}\"] = function(_a: any, _s: any): any return functions.f_{}({call_args}) end\n",
+                                n.text
+                            ));
+                        }
+                        (format!("\"{key}\""), format!("parallel_workers[\"{key}\"]"))
+                    }
+                    ExprKind::Closure(params, body) => {
+                        let callable = Callable::of(worker.ty.unwrap(), self.applied).unwrap();
+                        let mut sig_parts: Vec<String> = params
+                            .iter()
+                            .zip(&callable.params)
+                            .map(|(p, ty)| {
+                                let name = if p.text == "_" {
+                                    "_".to_owned()
+                                } else {
+                                    format!("v_{}", p.text)
+                                };
+                                format!("{name}: {}", ty.annotation(self.applied))
+                            })
+                            .collect();
+                        if !op.has_shared() {
+                            sig_parts.push("_: any".into());
+                        }
+                        let sig = sig_parts.join(", ");
+                        let ret_ann = callable.result.annotation(self.applied);
+                        let has_ret = super::iteration::block_has_return(body);
+                        let direct_ret = has_ret && super::iteration::direct_return_block(body);
+                        let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
+                        let saved_frozen = std::mem::take(&mut self.frozen_locals);
+                        let saved_inout = std::mem::take(&mut self.inout);
+                        let saved_direct = std::mem::replace(&mut self.direct_return, direct_ret);
+                        let saved_io_ret = self.direct_inout_ret.take();
+                        let saved_finite = self.finite_loop.take();
+                        let mut emitted = self.block(body, "    ");
+                        if callable.result == Type::Unit
+                            && body.value.is_none()
+                            && !crate::check::block_always_returns(body)
+                        {
+                            emitted.push_str("    return true\n");
+                        }
+                        self.finite_loop = saved_finite;
+                        self.direct_inout_ret = saved_io_ret;
+                        self.direct_return = saved_direct;
+                        self.inout = saved_inout;
+                        self.frozen_locals = saved_frozen;
+                        self.unfrozen_locals = saved_unfrozen;
+                        if has_ret && !direct_ret {
+                            emitted = format!(
+                                "    return catch_return(function(): {ret_ann}\n{emitted}    end)\n"
+                            );
+                        }
+                        let bound: HashSet<String> =
+                            params.iter().map(|p| p.text.clone()).collect();
+                        if !block_has_free_names(body, &bound) {
+                            let key = format!("__pw_{}", self.parallel_worker_defs.len());
+                            self.parallel_worker_defs.push(format!(
+                                "parallel_workers[\"{key}\"] = function({sig}): {ret_ann}\n{emitted}end\n"
+                            ));
+                            (format!("\"{key}\""), format!("parallel_workers[\"{key}\"]"))
+                        } else {
+                            (
+                                "nil".into(),
+                                format!("function({sig}): {ret_ann}\n{emitted}end"),
+                            )
+                        }
+                    }
+                    _ => {
+                        let checked = self.checked_callable(worker);
+                        let call_args = if op.has_shared() { "_a, _s" } else { "_a" };
+                        (
+                            "nil".into(),
+                            format!(
+                                "(function(_f: any) return function(_a: any, _s: any): any return _f({call_args}) end end)({checked})"
+                            ),
+                        )
+                    }
+                };
+                let ret_ann = e.ty.unwrap().annotation(self.applied);
+                if op.is_map() {
+                    format!(
+                        "(parallel_ops.map({worker_id}, {worker_fn}, {first_s}, {shared_s}, {in_sentinel}, {out_sentinel}, {restamp}) :: {ret_ann})"
+                    )
+                } else {
+                    format!(
+                        "(parallel_ops.range({worker_id}, {worker_fn}, {first_s}, {shared_s}, {out_sentinel}, {restamp}) :: {ret_ann})"
+                    )
+                }
             }
             ExprKind::Call(n, args) => {
                 if let Some(code) = self.emit_direct_inout_expr(n, args, e.ty.unwrap()) {

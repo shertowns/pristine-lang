@@ -399,12 +399,18 @@ test "multi-param generics" {
         assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    // Error cases: wrong alias arity, dense array element Option<T>, wrong explicit call arity.
+    // Dense optional arrays via aliases and generic higher-order functions now compile and run.
+    for ok in [
+        "type DensePair<A, B> = (Array<A>, Array<B>); pub fn f(p: DensePair<Option<int>, int>) -> int { p.0.len() + p.1.len() }",
+        "fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> { var o: Array<B> = [] for x in xs { o = o.push(f(x)) } o } fn opt(x: int) -> Option<int> { if x > 0 { Some(x) } else { None } } pub fn f() -> Array<Option<int>> { map([1, 0, 2], opt) }",
+    ] {
+        compile(ok).expect(ok);
+    }
+
+    // Error cases: wrong alias arity, wrong explicit call arity.
     for (bad, code) in [
         ("type Pair<A, B> = (A, B); fn f(p: Pair<int>) {}", "E0201"),
-        ("type DensePair<A, B> = (Array<A>, Array<B>); fn f(p: DensePair<Option<int>, int>) {}", "E0214"),
         ("fn id2<A, B>(a: A, b: B) -> A { a } fn f() -> int { id2<int>(1, 2) }", "E0201"),
-        ("fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> { var o: Array<B> = [] for x in xs { o = o.push(f(x)) } o } fn opt(x: int) -> Option<int> { Some(x) } fn f() -> Array<Option<int>> { map([1], opt) }", "E0214"),
     ] {
         let err = compile(bad).err().expect(bad);
         assert_eq!(err.code, code, "{bad}: {}", err.message);

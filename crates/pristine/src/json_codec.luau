@@ -51,7 +51,9 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         elseif k == "arr" then
             local parts: {string} = {}
             for i = 1, #val do
-                parts[i] = encode(val[i], schema.item)
+                local v = val[i]
+                if presentNone ~= nil and v == presentNone then v = nil end
+                parts[i] = encode(v, schema.item)
             end
             return "[" .. table.concat(parts, ",") .. "]"
         elseif k == "map" then
@@ -358,7 +360,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             for i, item in raw.items do
                 local ok, v = coerce(item, schema.item)
                 if not ok then return false, v end
-                out[i] = v
+                out[i] = if v == nil and presentNone ~= nil then presentNone else v
             end
             return true, table.freeze(out)
         elseif k == "map" then
