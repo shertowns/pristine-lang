@@ -323,9 +323,9 @@ In any Rojo `.project.json` script or mapped `.luau` file:
 pristine init DIR [--realm shared|server|client|dual]
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx
-pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--optimize 0|1|2]
+pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--release]
+pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--release]
+pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
 pristine verify FILE_OR_PROJECT [--json]

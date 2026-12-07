@@ -175,7 +175,7 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "stroke_name", ".rim(", "text_input", "image_button", "image_url", "canvas",
         "align_h", "align_v", "scale_type", "group_transparency", "clear_on_focus",
         // CLI
-        "pristine init", "bindings props", "--filter", "--sourcemap",
+        "pristine init", "bindings props", "--filter", "--sourcemap", "--release",
     ] {
         assert!(
             DOC.contains(token),

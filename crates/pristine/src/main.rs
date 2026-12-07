@@ -14,11 +14,11 @@ pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 pristine bindings props [CLASS] [--json]
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N]
-pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N]
+pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
+pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine verify FILE_OR_PROJECT [--json]
 pristine check-report FILE_OR_PROJECT [--json]
-pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--optimize 0|1|2]
+pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
 
@@ -275,6 +275,9 @@ fn execute() -> std::result::Result<(), String> {
     let mut filter = None;
     let mut backend = None;
     let mut optimize = None;
+    let mut release = false;
+    let mut no_native = false;
+    let mut no_mangle = false;
     let mut copy_report = false;
     let mut sourcemap_out = None;
     let mut output = None;
@@ -312,6 +315,15 @@ fn execute() -> std::result::Result<(), String> {
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
                     )?);
             }
+            "--release" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !release => {
+                release = true;
+            }
+            "--no-native" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_native => {
+                no_native = true;
+            }
+            "--no-mangle" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_mangle => {
+                no_mangle = true;
+            }
             "--copy-report" if command == "emit" => copy_report = true,
             "--sourcemap" if command == "emit" && sourcemap_out.is_none() => {
                 sourcemap_out = Some(args.next().ok_or("--sourcemap requires an output file")?);
@@ -332,8 +344,22 @@ fn execute() -> std::result::Result<(), String> {
         }
     }
     let use_lune = backend.as_deref() == Some("lune");
-    if optimize.is_some() && command != "emit" && !use_lune {
+    if optimize.is_some() && !matches!(command.as_str(), "emit" | "build" | "emit-tree") && !use_lune {
         return Err("--optimize requires emitted Luau (use --backend lune)".into());
+    }
+    let mut emit_options = if release {
+        pristine::EmitOptions::release()
+    } else {
+        pristine::EmitOptions::dev(optimize)
+    };
+    if let Some(level) = optimize {
+        emit_options.optimize = Some(level);
+    }
+    if no_native {
+        emit_options.native = false;
+    }
+    if no_mangle {
+        emit_options.mangle = false;
     }
     let diag = |d| diagnostic(&path, d, json);
     let input_error = |e| match e {
@@ -358,12 +384,13 @@ fn execute() -> std::result::Result<(), String> {
             "build" => LinkOutput::Place(Path::new(output.as_deref().ok_or("build requires -o PLACE.rbxlx")?)),
             _ => LinkOutput::Check,
         };
-        return pristine::placement::link_realms(
+        return pristine::placement::link_realms_with_options(
             &path,
             client_root.as_deref(),
             &tree,
             destination,
             dev_blocked_wait_ms,
+            emit_options,
         )
         .map_err(input_error);
     }
@@ -428,21 +455,32 @@ fn execute() -> std::result::Result<(), String> {
             }
         }
         "emit" => {
-            let (code, copies) = m
-                .emit_with_copy_report(EmitTarget::Module, optimize)
-                .map_err(diag)?;
-            if copy_report {
-                for site in copies {
-                    eprintln!("{site}");
+            let code = if let Some(map_path) = sourcemap_out {
+                if copy_report {
+                    let (_, copies) = m
+                        .emit_with_copy_report_options(EmitTarget::Module, emit_options)
+                        .map_err(diag)?;
+                    for site in copies {
+                        eprintln!("{site}");
+                    }
                 }
-            }
-            if let Some(map_path) = sourcemap_out {
-                let (_, map) = m
-                    .emit_with_sourcemap(EmitTarget::Module, optimize)
+                let (code, map) = m
+                    .emit_with_sourcemap_options(EmitTarget::Module, emit_options)
                     .map_err(diag)?;
                 let encoded = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
                 fs::write(&map_path, encoded).map_err(|e| format!("{map_path}: {e}"))?;
-            }
+                code
+            } else {
+                let (code, copies) = m
+                    .emit_with_copy_report_options(EmitTarget::Module, emit_options)
+                    .map_err(diag)?;
+                if copy_report {
+                    for site in copies {
+                        eprintln!("{site}");
+                    }
+                }
+                code
+            };
             if let Some(p) = output {
                 fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
             } else {
