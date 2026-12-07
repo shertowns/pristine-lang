@@ -3,7 +3,13 @@ use std::path::Path;
 use std::process::Command;
 
 pub fn analyze(name: &str, source: &str) -> (bool, String) {
-    assert!(source.starts_with("--!strict\n"), "{name} lost strict mode");
+    assert!(
+        source
+            .lines()
+            .take_while(|l| l.starts_with("--!"))
+            .any(|l| l == "--!strict"),
+        "{name} lost strict mode"
+    );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(format!("{name}.luau"));
     fs::write(&path, source).unwrap();

@@ -38,9 +38,11 @@ function array_ops.setInPlace(items: any, index: number, value: any): any
     if index < 0 or index >= #items then
         error("R0001: array index out of bounds", 0)
     end
-    local copy = table.clone(items)
-    copy[index + 1] = value
-    return table.freeze(copy)
+    if table.isfrozen(items) then
+        items = table.clone(items)
+    end
+    items[index + 1] = value
+    return items
 end
 
 local function mergeSort(items: {any}, le: (any, any) -> boolean): {any}

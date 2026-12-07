@@ -10,58 +10,89 @@ local HALF = 65536
 
 --@helper finite
 function numeric.finite(x: number): number?
-    if x > -math.huge and x < math.huge then return x end
+    if x - x == 0 then return x end
     return nil
 end
 
---@helper pow finite
-function numeric.pow(x: number, y: number): number?
-    return numeric.finite(x ^ y)
+--@helper chk_f
+local function chk_f(x: number): number
+    if x - x == 0 then return x end
+    error("R0001: non-finite numeric result", 0)
 end
 
---@helper log10 finite
-function numeric.log10(x: number): number?
-    return numeric.finite(math.log10(x))
+--@helper chk_div
+local function chk_div(a: number, b: number): number
+    if b ~= 0 then
+        local r = a / b
+        if r - r == 0 then return r end
+    end
+    error("R0001: non-finite numeric result", 0)
 end
 
---@helper ln finite
-function numeric.ln(x: number): number?
-    return numeric.finite(math.log(x))
+--@helper chk_i MAX_INT
+local function chk_i(n: number): number
+    if n >= -MAX_INT and n <= MAX_INT then return n + 0 end
+    error("R0001: integer overflow", 0)
 end
 
---@helper exp finite
-function numeric.exp(x: number): number?
-    return numeric.finite(math.exp(x))
+--@helper pow
+local function n_pow(x: number, y: number): number?
+    local r = math.pow(x, y)
+    return if r - r == 0 then r else nil
 end
 
---@helper sqrt finite
-function numeric.sqrt(x: number): number?
-    return numeric.finite(math.sqrt(x))
+--@helper log10
+local function n_log10(x: number): number?
+    local r = math.log10(x)
+    return if r - r == 0 then r else nil
 end
 
---@helper asin finite
-function numeric.asin(x: number): number?
-    return numeric.finite(math.asin(x))
+--@helper ln
+local function n_ln(x: number): number?
+    local r = math.log(x)
+    return if r - r == 0 then r else nil
 end
 
---@helper acos finite
-function numeric.acos(x: number): number?
-    return numeric.finite(math.acos(x))
+--@helper exp
+local function n_exp(x: number): number?
+    local r = math.exp(x)
+    return if r - r == 0 then r else nil
 end
 
---@helper tan finite
-function numeric.tan(x: number): number?
-    return numeric.finite(math.tan(x))
+--@helper sqrt
+local function n_sqrt(x: number): number?
+    local r = math.sqrt(x)
+    return if r - r == 0 then r else nil
 end
 
---@helper deg finite
-function numeric.deg(x: number): number?
-    return numeric.finite(math.deg(x))
+--@helper asin
+local function n_asin(x: number): number?
+    local r = math.asin(x)
+    return if r - r == 0 then r else nil
 end
 
---@helper lerp finite
-function numeric.lerp(a: number, b: number, t: number): number?
-    return numeric.finite(a + (b - a) * t)
+--@helper acos
+local function n_acos(x: number): number?
+    local r = math.acos(x)
+    return if r - r == 0 then r else nil
+end
+
+--@helper tan
+local function n_tan(x: number): number?
+    local r = math.tan(x)
+    return if r - r == 0 then r else nil
+end
+
+--@helper deg
+local function n_deg(x: number): number?
+    local r = math.deg(x)
+    return if r - r == 0 then r else nil
+end
+
+--@helper lerp
+local function n_lerp(a: number, b: number, t: number): number?
+    local r = a + (b - a) * t
+    return if r - r == 0 then r else nil
 end
 
 --@helper clamp
@@ -69,8 +100,8 @@ function numeric.clamp(x: number, lo: number, hi: number): number
     return math.min(math.max(x, lo), hi)
 end
 
---@helper parse_number finite
-function numeric.parse_number(text: string): number?
+--@helper parse_number
+local function n_parse_number(text: string): number?
     local exponent = string.find(text, "[eE]")
     local mantissa = text
     if exponent then
@@ -81,23 +112,23 @@ function numeric.parse_number(text: string): number?
         or string.match(mantissa, "^[+-]?%d+%.%d*$")
         or string.match(mantissa, "^[+-]?%.%d+$")) then return nil end
     local x = tonumber(text)
-    return if x ~= nil then numeric.finite(x) else nil
+    return if x ~= nil and x - x == 0 then x else nil
 end
 
 --@helper format_fixed
-function numeric.format_fixed(x: number, digits: number): string?
+local function n_format_fixed(x: number, digits: number): string?
     if digits < 0 or digits > 17 then return nil end
     return string.format("%." .. tostring(digits) .. "f", x)
 end
 
 --@helper number_text
-function numeric.number_text(x: number): string
+local function n_number_text(x: number): string
     local mantissa, exponent = string.match(string.format("%.16e", x), "^(.-)e([+-]?%d+)$")
     return assert(mantissa) .. "e" .. tostring(assert(tonumber(exponent)))
 end
 
 --@helper refine
-function numeric.refine(x: number, lower: number, upper: number): number?
+local function n_refine(x: number, lower: number, upper: number): number?
     return if lower <= x and x <= upper then x else nil
 end
 
@@ -111,9 +142,10 @@ function numeric.number_sub(a: number, b: number): number?
     return numeric.finite(a - b)
 end
 
---@helper number_mul finite
-function numeric.number_mul(a: number, b: number): number?
-    return numeric.finite(a * b)
+--@helper number_mul
+local function n_number_mul(a: number, b: number): number?
+    local r = a * b
+    return if r - r == 0 then r else nil
 end
 
 --@helper number_div finite
@@ -130,19 +162,22 @@ local function checkedInt(n: number): number?
     return nil
 end
 
---@helper floor checkedInt
-function numeric.floor(x: number): number?
-    return checkedInt(math.floor(x))
+--@helper floor MAX_INT
+local function n_floor(x: number): number?
+    local n = math.floor(x)
+    return if n >= -MAX_INT and n <= MAX_INT then n + 0 else nil
 end
 
---@helper round checkedInt
-function numeric.round(x: number): number?
-    return checkedInt(math.round(x))
+--@helper round MAX_INT
+local function n_round(x: number): number?
+    local n = math.round(x)
+    return if n >= -MAX_INT and n <= MAX_INT then n + 0 else nil
 end
 
---@helper trunc checkedInt
-function numeric.trunc(x: number): number?
-    return checkedInt(if x < 0 then math.ceil(x) else math.floor(x))
+--@helper trunc MAX_INT
+local function n_trunc(x: number): number?
+    local n = if x < 0 then math.ceil(x) else math.floor(x)
+    return if n >= -MAX_INT and n <= MAX_INT then n + 0 else nil
 end
 
 --@helper int_add checkedInt
@@ -163,7 +198,7 @@ end
 --@helper div_floor
 -- Subtracting the truncating remainder before division makes the quotient
 -- exactly representable, including at the safe-integer limits.
-function numeric.div_floor(a: number, b: number): number?
+local function n_div_floor(a: number, b: number): number?
     if b == 0 then return nil end
     local r = math.fmod(a, b)
     local q = (a - r) / b
@@ -172,7 +207,7 @@ function numeric.div_floor(a: number, b: number): number?
 end
 
 --@helper modulo
-function numeric.modulo(a: number, b: number): number?
+local function n_modulo(a: number, b: number): number?
     if b == 0 then return nil end
     local r = math.fmod(a, b)
     if r == 0 then return 0 end
@@ -223,4 +258,24 @@ function numeric.i32_mul(a: number, b: number): number
 end
 
 --@end
+numeric.pow = n_pow
+numeric.log10 = n_log10
+numeric.ln = n_ln
+numeric.exp = n_exp
+numeric.sqrt = n_sqrt
+numeric.asin = n_asin
+numeric.acos = n_acos
+numeric.tan = n_tan
+numeric.deg = n_deg
+numeric.lerp = n_lerp
+numeric.parse_number = n_parse_number
+numeric.format_fixed = n_format_fixed
+numeric.number_text = n_number_text
+numeric.refine = n_refine
+numeric.number_mul = n_number_mul
+numeric.floor = n_floor
+numeric.round = n_round
+numeric.trunc = n_trunc
+numeric.div_floor = n_div_floor
+numeric.modulo = n_modulo
 return numeric

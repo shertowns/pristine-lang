@@ -168,6 +168,9 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let source = self.expr(source);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if let Type::Nominal(id) = key_ty {
                         writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
                         writeln!(out, "{indent}    local v_{}: {} = seal({id}, {{tag = raw_k}})", key.text, key_ty.annotation(self.applied)).unwrap();
@@ -178,11 +181,18 @@ impl Emitter<'_> {
                     out.push_str(&self.iteration(body, indent));
                 }
                 Statement::ForArray(n, source, body) => {
-                    self.need_array_snapshot = true;
-                    let levels = self.array_levels(source.ty.unwrap());
-                    self.copies.push(format!("{}: snapshot mutable native arrays before iteration",self.location(source.span.start)));
-                    let source = self.expr(source);
-                    writeln!(out, "{indent}for _, v_{} in array_snapshot({source}, {levels}) do", n.text).unwrap();
+                    let source_s = self.expr(source);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    if !self.has_extern_calls {
+                        writeln!(out, "{indent}for _, v_{} in {source_s} do", n.text).unwrap();
+                    } else {
+                        self.need_array_snapshot = true;
+                        let levels = self.array_levels(source.ty.unwrap());
+                        self.copies.push(format!("{}: snapshot mutable native arrays before iteration",self.location(source.span.start)));
+                        writeln!(out, "{indent}for _, v_{} in array_snapshot({source_s}, {levels}) do", n.text).unwrap();
+                    }
                     out.push_str(&self.iteration(body, indent));
                 }
                 Statement::ForSet(n, source, body, paths) => {
@@ -191,6 +201,9 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let source = self.expr(source);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if paths.is_some() {
                         writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
                     } else {
@@ -206,7 +219,17 @@ impl Emitter<'_> {
                 Statement::ForRange(n, first, end, body) => {
                     let first = self.expr(first);
                     let end = self.expr(end);
-                    writeln!(out, "{indent}for v_{} = {first}, ({end}) - 1 do", n.text).unwrap();
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    let end_term = if end.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                        || (end.starts_with("chk_i(") && end.ends_with(')'))
+                    {
+                        end
+                    } else {
+                        format!("({end})")
+                    };
+                    writeln!(out, "{indent}for v_{} = {first}, {end_term} - 1 do", n.text).unwrap();
                     out.push_str(&self.iteration(body, indent));
                 }
                 Statement::ForReceiver(n, src, body) => {
@@ -269,7 +292,11 @@ impl Emitter<'_> {
                 }
                 Statement::Branch(n, task, moved) | Statement::Spawn(n, task, moved) => {
                     let work = self.work(task,moved,indent);
-                    writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}\")", n.text, self.location(n.span.start)).unwrap();
+                    if self.release {
+                        writeln!(out, "{indent}v_{}.spawn({work}, \"R0002\")", n.text).unwrap();
+                    } else {
+                        writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}\")", n.text, self.location(n.span.start)).unwrap();
+                    }
                 }
                 Statement::Drain(n, cancel) => {
                     writeln!(
@@ -299,8 +326,15 @@ impl Emitter<'_> {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let value = if matches!(s, Statement::Var(..)) {
                         self.mutable.insert(n.text.clone());
-                        self.owned_expr(e)
+                        let v = self.owned_expr(e);
+                        if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
+                            self.unfrozen_locals.insert(n.text.clone());
+                        } else {
+                            self.unfrozen_locals.remove(&n.text);
+                        }
+                        v
                     } else {
+                        self.unfrozen_locals.remove(&n.text);
                         self.expr(e)
                     };
                     writeln!(
@@ -334,13 +368,15 @@ impl Emitter<'_> {
                 }
                 Statement::MapSet(place, key, value, paths) => {
                     let root = self.raw(place);
-                    if place.fields.is_empty() && !self.inout.contains(&place.root.text)
-                        && matches!(key.ty, Some(Type::String | Type::Bytes))
-                    {
-                        let key = self.expr(key);
-                        let value = self.expr(value);
-                        let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
-                        writeln!(out, "{indent}do local key = {key}; local assigned = {value}; {store} end").unwrap();
+                    if place.fields.is_empty() && is_flat_map_key(key.ty) {
+                        let key_s = self.expr(key);
+                        let value_s = self.expr(value);
+                        if !self.inout.contains(&place.root.text) && !expr_has_inout(key) && !expr_has_inout(value) {
+                            writeln!(out, "{indent}v_{} = map_set_local({root}, {key_s}, {value_s})", place.root.text).unwrap();
+                        } else {
+                            let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
+                            writeln!(out, "{indent}do local key = {key_s}; local assigned = {value_s}; {store} end").unwrap();
+                        }
                         self.copies.push(format!("{} {}: map set clones a published root on first write", self.location(place.root.span.start), place.root.text));
                         continue;
                     }
@@ -359,15 +395,14 @@ impl Emitter<'_> {
                 }
                 Statement::MapRemove(place, key, paths) => {
                     let root = self.raw(place);
-                    if place.fields.is_empty() && !self.inout.contains(&place.root.text)
-                        && matches!(
-                            key.ty,
-                            Some(Type::String | Type::Bytes | Type::Int | Type::I32 | Type::U32 | Type::Bool)
-                        )
-                    {
-                        let key = self.expr(key);
-                        let store = self.store(place, &format!("map_remove_local({root}, key)"));
-                        writeln!(out, "{indent}do local key = {key}; {store} end").unwrap();
+                    if place.fields.is_empty() && is_flat_map_key(key.ty) {
+                        let key_s = self.expr(key);
+                        if !self.inout.contains(&place.root.text) && !expr_has_inout(key) {
+                            writeln!(out, "{indent}v_{} = map_remove_local({root}, {key_s})", place.root.text).unwrap();
+                        } else {
+                            let store = self.store(place, &format!("map_remove_local({root}, key)"));
+                            writeln!(out, "{indent}do local key = {key_s}; {store} end").unwrap();
+                        }
                         continue;
                     }
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
@@ -376,16 +411,39 @@ impl Emitter<'_> {
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
-                    self.need_array_ops = true;
                     let root = self.raw(place);
                     let idx = self.expr(index);
                     let val = self.expr(value);
-                    let store = self.store(place, &format!("array_ops.setInPlace({root}, idx, assigned)"));
-                    writeln!(
-                        out,
-                        "{indent}do local idx = {idx}; local assigned = {val}; {store} end"
-                    )
-                    .unwrap();
+                    if place.fields.is_empty()
+                        && !self.inout.contains(&place.root.text)
+                        && !expr_has_inout(index)
+                        && !expr_has_inout(value)
+                    {
+                        if self.unfrozen_locals.contains(&place.root.text) {
+                            if self.proofs.is_set_in_bounds(s) {
+                                writeln!(
+                                    out,
+                                    "{indent}{root}[{} + 1] = {val}",
+                                    expr::wrap_term(&idx)
+                                )
+                                .unwrap();
+                            } else {
+                                self.need_arr_set_raw = true;
+                                writeln!(out, "{indent}arr_set_raw({root}, {idx}, {val})").unwrap();
+                            }
+                        } else {
+                            self.need_arr_set_local = true;
+                            writeln!(out, "{indent}v_{} = arr_set_local({root}, {idx}, {val})", place.root.text).unwrap();
+                        }
+                    } else {
+                        self.need_arr_set_local = true;
+                        let store = self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
+                        writeln!(
+                            out,
+                            "{indent}do local idx = {idx}; local assigned = {val}; {store} end"
+                        )
+                        .unwrap();
+                    }
                 }
                 Statement::If(binding, c, a, b) => {
                     self.write_if(
@@ -396,25 +454,67 @@ impl Emitter<'_> {
                     );
                 }
                 Statement::Assign(n, e) => {
+                    // Self-push `place = place.push(val)` mutates in-place when uniquely owned.
+                    if let ExprKind::Method(base, op, args) = &e.kind {
+                        if op.text == "push"
+                            && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Array(_)))
+                            && Place::from_expr(base).as_ref().is_some_and(|p| same_place(p, n))
+                            && !expr_has_inout(&args[0])
+                        {
+                            let val = self.expr(&args[0]);
+                            let root = self.raw(n);
+                            if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
+                                if self.unfrozen_locals.contains(&n.root.text) {
+                                    writeln!(out, "{indent}table.insert({root}, {val})").unwrap();
+                                } else {
+                                    self.need_arr_push_local = true;
+                                    writeln!(out, "{indent}v_{} = arr_push_local({root}, {val})", n.root.text).unwrap();
+                                }
+                            } else {
+                                self.need_arr_push_local = true;
+                                let store = self.store(n, &format!("arr_push_local({root}, assigned)"));
+                                writeln!(out, "{indent}do local assigned = {val}; {store} end").unwrap();
+                            }
+                            continue;
+                        }
+                    }
                     let rhs = self.owned_expr(e);
-                    // Evaluate the value before loading the root: the RHS may replace it.
-                    writeln!(
-                        out,
-                        "{indent}do local assigned = {rhs}; {} end",
-                        self.store(n, "assigned")
-                    )
-                    .unwrap()
+                    if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
+                        if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
+                            self.unfrozen_locals.insert(n.root.text.clone());
+                        } else {
+                            self.unfrozen_locals.remove(&n.root.text);
+                        }
+                        writeln!(out, "{indent}v_{} = {rhs}", n.root.text).unwrap();
+                    } else if n.fields.is_empty() && !expr_has_inout(e) {
+                        self.unfrozen_locals.remove(&n.root.text);
+                        writeln!(out, "{indent}v_{}.set({rhs})", n.root.text).unwrap();
+                    } else {
+                        self.unfrozen_locals.remove(&n.root.text);
+                        writeln!(
+                            out,
+                            "{indent}do local assigned = {rhs}; {} end",
+                            self.store(n, "assigned")
+                        )
+                        .unwrap();
+                    }
                 }
                 Statement::Discard(e) => {
                     self.discard(&mut out, indent, e, mode);
                 }
-                Statement::Assert(e) => writeln!(
-                    out,
-                    "{indent}assert({}, \"R0002: assertion failed at {}\")",
-                    self.expr(e),
-                    self.location(e.span.start)
-                )
-                .unwrap(),
+                Statement::Assert(e) => {
+                    let cond = self.expr(e);
+                    if self.release {
+                        writeln!(out, "{indent}assert({cond}, \"R0002\")").unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            "{indent}assert({cond}, \"R0002: assertion failed at {}\")",
+                            self.location(e.span.start)
+                        )
+                        .unwrap();
+                    }
+                }
             }
             if let Some(m) = &mut marks {
                 if let Some(span) = statement_span(s) {
@@ -426,10 +526,22 @@ impl Emitter<'_> {
         }
         if let Some(e) = &b.value {
             let tail_start = out.len();
-            if mode == BlockMode::NativeLoop {
-                self.discard(&mut out, indent, e, mode);
-            } else {
-                writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+            match mode {
+                BlockMode::NativeLoop | BlockMode::Discard => {
+                    self.discard(&mut out, indent, e, mode);
+                }
+                BlockMode::CaptureRet => {
+                    writeln!(
+                        out,
+                        "{indent}local __ret: {} = {}",
+                        e.ty.unwrap().annotation(self.applied),
+                        self.expr(e)
+                    )
+                    .unwrap();
+                }
+                BlockMode::Ordinary | BlockMode::Task => {
+                    writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+                }
             }
             if let Some(m) = &mut marks {
                 if out.len() > tail_start {
@@ -479,7 +591,67 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        if let ExprKind::Match(value, arms) = &e.kind {
+            if !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
+                && arms.iter().all(|a| iteration::plain_block(&a.body, mode == BlockMode::NativeLoop))
+            {
+                self.write_match(out, indent, value, arms, mode);
+                return;
+            }
+        }
         writeln!(out, "{indent}do local _ = {} end", self.expr(e)).unwrap();
+    }
+
+    pub(super) fn write_match(&mut self, out: &mut String, indent: &str, value: &Expr, arms: &[Arm], mode: BlockMode) {
+        let arm_mode = if mode == BlockMode::NativeLoop {
+            BlockMode::NativeLoop
+        } else {
+            BlockMode::Discard
+        };
+        let shape = Applied::of(value.ty.unwrap(), self.applied);
+        let option = matches!(shape, Some(Applied::Option(_)));
+        writeln!(out, "{indent}do").unwrap();
+        writeln!(out, "{indent}    local subject = {}", self.expr(value)).unwrap();
+        let before = self.unfrozen_locals.clone();
+        let mut surviving = before.clone();
+        for (i, a) in arms.iter().enumerate() {
+            self.unfrozen_locals.clone_from(&before);
+            let condition = match (option, a.variant.text.as_str()) {
+                (true, "Some") => "subject ~= nil".into(),
+                (true, _) => "subject == nil".into(),
+                _ => format!("subject.tag == '{}'", a.variant.text),
+            };
+            writeln!(
+                out,
+                "{indent}    {} {condition} then",
+                if i == 0 { "if" } else { "elseif" }
+            )
+            .unwrap();
+            for (bi, n) in a.bindings.iter().enumerate() {
+                if n.text == "_" {
+                    continue;
+                }
+                let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
+                    match a.variant.text.as_str() {
+                        "Done" => "subject.value",
+                        "Panicked" => "subject.panic",
+                        "Ok" => "subject.completion",
+                        "Err" => "subject.work",
+                        _ => unreachable!(),
+                    }
+                    .into()
+                } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
+                    "subject".into()
+                } else {
+                    format!("subject.p_{bi}")
+                };
+                writeln!(out, "{indent}  local v_{} = {payload}", n.text).unwrap();
+            }
+            out.push_str(&self.scoped_block(&a.body, &format!("{indent}  "), arm_mode));
+            surviving.retain(|k| self.unfrozen_locals.contains(k));
+        }
+        self.unfrozen_locals = surviving;
+        writeln!(out, "{indent}  end\n{indent}end").unwrap();
     }
 
     pub(super) fn write_if(&mut self, out: &mut String, indent: &str, branch: IfBranch<'_>, mode: BlockMode) {
@@ -489,33 +661,46 @@ impl Emitter<'_> {
         } else {
             BlockMode::Ordinary
         };
-        writeln!(out, "{indent}do").unwrap();
-        let condition = if binding.is_some() {
+        let empty_else = b.statements.is_empty() && b.value.is_none();
+        if let Some(n) = binding {
             self.need_attempt = true;
+            writeln!(out, "{indent}do").unwrap();
             writeln!(
                 out,
-                "{indent}    local ok, value = attempt(function() return {} end)",
+                "{indent}  local ok, value = attempt(function() return {} end)",
                 self.expr(c)
             )
             .unwrap();
-            "ok".to_owned()
-        } else {
-            self.expr(c)
-        };
-        writeln!(out, "{indent}    if {condition} then").unwrap();
-        if let Some(n) = binding {
+            let before = self.unfrozen_locals.clone();
+            writeln!(out, "{indent}  if ok then").unwrap();
             writeln!(
                 out,
-                "{indent}        local v_{} = value :: {}",
+                "{indent}    local v_{} = value :: {}",
                 n.text,
                 c.ty.unwrap().annotation(self.applied)
             )
             .unwrap();
+            out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
+            let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+            if !empty_else {
+                writeln!(out, "{indent}  else").unwrap();
+                out.push_str(&self.scoped_block(b, &format!("{indent}    "), branch_mode));
+            }
+            self.unfrozen_locals.retain(|k| after_a.contains(k));
+            writeln!(out, "{indent}  end\n{indent}end").unwrap();
+        } else {
+            let condition = self.expr(c);
+            let before = self.unfrozen_locals.clone();
+            writeln!(out, "{indent}if {condition} then").unwrap();
+            out.push_str(&self.scoped_block(a, &format!("{indent}  "), branch_mode));
+            let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+            if !empty_else {
+                writeln!(out, "{indent}else").unwrap();
+                out.push_str(&self.scoped_block(b, &format!("{indent}  "), branch_mode));
+            }
+            self.unfrozen_locals.retain(|k| after_a.contains(k));
+            writeln!(out, "{indent}end").unwrap();
         }
-        out.push_str(&self.scoped_block(a, &format!("{indent}        "), branch_mode));
-        writeln!(out, "{indent}    else").unwrap();
-        out.push_str(&self.scoped_block(b, &format!("{indent}        "), branch_mode));
-        writeln!(out, "{indent}    end\n{indent}end").unwrap();
     }
 
     pub(super) fn iteration(&mut self, body: &Block, indent: &str) -> String {
@@ -525,11 +710,11 @@ impl Emitter<'_> {
         } else {
             BlockMode::Ordinary
         };
-        let code = self.scoped_block(body, &format!("{indent}    "), mode);
+        let code = self.scoped_block(body, &format!("{indent}  "), mode);
         let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
         if exits {
             self.loop_runtime = true;
-            format!("{indent}    if finite_iteration(function()\n{code}{indent}    end) then break end\n{indent}end\n")
+            format!("{indent}  if finite_iteration(function()\n{code}{indent}  end) then break end\n{indent}end\n")
         } else {
             format!("{code}{indent}end\n")
         }
@@ -555,6 +740,25 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             return format!("owned({id}, {{{fields}}})");
+        }
+        if let ExprKind::Array(items) = &e.kind {
+            if items.is_empty() {
+                return "{}".into();
+            }
+            let elems = items
+                .iter()
+                .map(|x| self.expr(x))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("({{{elems}}} :: {})", e.ty.unwrap().annotation(self.applied));
+        }
+        if let ExprKind::ArrayRepeat(val, count) = &e.kind {
+            return format!(
+                "(table.create(math.max(0, {}), {}) :: {})",
+                self.expr(count),
+                self.expr(val),
+                e.ty.unwrap().annotation(self.applied)
+            );
         }
         self.expr(e)
     }

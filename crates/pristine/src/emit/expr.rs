@@ -1,6 +1,191 @@
 use super::*;
 
+fn wrap_base(s: &str) -> String {
+    let simple = !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+    if simple {
+        s.to_owned()
+    } else {
+        format!("({s})")
+    }
+}
+
+fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
+    let Some(rest) = s.strip_prefix(prefix) else { return false };
+    if !rest.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (i, b) in rest.bytes().enumerate() {
+        if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1 == rest.len();
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn wrap_term(s: &str) -> String {
+    let simple = !s.is_empty()
+        && (s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            || is_single_call_or_grouped(s, "chk_i")
+            || is_single_call_or_grouped(s, ""));
+    if simple {
+        s.to_owned()
+    } else {
+        format!("({s})")
+    }
+}
+
 impl Emitter<'_> {
+    fn is_pure_index(&self, e: &Expr) -> bool {
+        use ExprKind::*;
+        match &e.kind {
+            Int(_) => true,
+            Name(n) => !self.inout.contains(&n.text),
+            Field(base, _) => self.is_pure_index(base),
+            Neg(x) => self.is_pure_index(x),
+            Bin(Op::Add | Op::Sub | Op::Mul, a, b) => {
+                self.is_pure_index(a) && self.is_pure_index(b)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_float_tree_pure(&self, e: &Expr) -> bool {
+        use ExprKind::*;
+        match &e.kind {
+            Number(_) | Int(_) => true,
+            Name(n) => !self.inout.contains(&n.text),
+            Field(base, _) => self.is_float_tree_pure(base),
+            Neg(x) => self.is_float_tree_pure(x),
+            NumericUnary(op, x) => {
+                matches!(
+                    op,
+                    numeric::Unary::ToNumber
+                        | numeric::Unary::U32ToInt
+                        | numeric::Unary::I32ToInt
+                        | numeric::Unary::Sin
+                        | numeric::Unary::Cos
+                        | numeric::Unary::Atan
+                        | numeric::Unary::Rad
+                ) && self.is_float_tree_pure(x)
+            }
+            MathOp(op, args) => {
+                matches!(
+                    op,
+                    numeric::MathOp::Pi
+                        | numeric::MathOp::Abs
+                        | numeric::MathOp::Sign
+                        | numeric::MathOp::Min
+                        | numeric::MathOp::Max
+                        | numeric::MathOp::Clamp
+                        | numeric::MathOp::Atan2
+                        | numeric::MathOp::Noise
+                ) && args.iter().all(|a| self.is_float_tree_pure(a))
+            }
+            Bin(Op::Add | Op::Sub | Op::Mul, a, b)
+                if e.ty.is_some_and(|t| t.is_number()) =>
+            {
+                self.is_float_tree_pure(a) && self.is_float_tree_pure(b)
+            }
+            Default(a, b) => match &a.kind {
+                ArrayGet(base, index) => {
+                    self.is_float_tree_pure(base)
+                        && self.is_pure_index(index)
+                        && self.is_float_tree_pure(b)
+                }
+                MapGet(base, key, _) if is_flat_map_key(key.ty) => {
+                    self.is_float_tree_pure(base)
+                        && (self.is_float_tree_pure(key) || self.is_pure_index(key))
+                        && self.is_float_tree_pure(b)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn emit_float_tree(&mut self, e: &Expr) -> String {
+        if e.ty.is_some_and(|t| t.is_number()) {
+            match &e.kind {
+                ExprKind::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => {
+                    let (operation, sym) = match op {
+                        Op::Add => ("number_add", "+"),
+                        Op::Sub => ("number_sub", "-"),
+                        Op::Mul => ("number_mul", "*"),
+                        _ => unreachable!(),
+                    };
+                    if let Some(sites) = &mut self.check_sites {
+                        let proof = self.float_proofs.get(e);
+                        sites.push(release_checks::CheckSite {
+                            file: self.file.clone(),
+                            function: self.function.clone(),
+                            span: e.span,
+                            operation,
+                            status: if proof.is_some() { "elided" } else { "retained" },
+                            proof: None,
+                            float_proof: proof,
+                        });
+                    }
+                    let lhs = self.emit_float_tree(a);
+                    let rhs = self.emit_float_tree(b);
+                    return format!("({lhs} {sym} {rhs})");
+                }
+                ExprKind::Neg(x) => return format!("(-({}))", self.emit_float_tree(x)),
+                ExprKind::MathOp(numeric::MathOp::Abs, args) => {
+                    return format!("math.abs({})", self.emit_float_tree(&args[0]));
+                }
+                _ => {}
+            }
+        }
+        self.expr(e)
+    }
+
+    fn is_cheap_pure(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Number(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_)
+            | ExprKind::Unit
+            | ExprKind::RobloxEnum(..)
+            | ExprKind::Asset(..) => true,
+            ExprKind::Array(items) => items.is_empty(),
+            ExprKind::Neg(x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Number(_)),
+            ExprKind::Name(n) => {
+                !self.inout.contains(&n.text)
+                    && (!self.mutable.contains(&n.text)
+                        || matches!(
+                            e.ty,
+                            Some(
+                                Type::Int
+                                    | Type::Number
+                                    | Type::Refined(_)
+                                    | Type::Bool
+                                    | Type::String
+                                    | Type::Bytes
+                                    | Type::U32
+                                    | Type::I32
+                            )
+                        ))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn raw_read(&mut self, e: &Expr) -> String {
+        if let Some(place) = Place::from_expr(e) {
+            return self.raw(&place);
+        }
+        self.expr(e)
+    }
+
     pub(super) fn expr(&mut self, e: &Expr) -> String {
         if let Some(place) = Place::from_expr(e) {
             let raw = self.raw(&place);
@@ -10,10 +195,17 @@ impl Emitter<'_> {
                     Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_))
                 )
             {
+                self.unfrozen_locals.remove(&place.root.text);
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
                     return format!("(map_snapshot({raw}) :: {})", e.ty.unwrap().annotation(self.applied));
                 }
                 self.snapshots = true;
+                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Array(_))) {
+                    return format!(
+                        "(shallow_snapshot({raw}) :: {})",
+                        e.ty.unwrap().annotation(self.applied)
+                    );
+                }
                 return format!(
                     "(snapshot({raw}) :: {})",
                     e.ty.unwrap().annotation(self.applied)
@@ -115,7 +307,13 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
-            ExprKind::Sleep(seconds) => format!("task_state.sleep({}, 'R0002: negative sleep at {}')", self.expr(seconds), self.location(e.span.start)),
+            ExprKind::Sleep(seconds) => {
+                if self.release {
+                    format!("task_state.sleep({}, 'R0002')", self.expr(seconds))
+                } else {
+                    format!("task_state.sleep({}, 'R0002: negative sleep at {}')", self.expr(seconds), self.location(e.span.start))
+                }
+            }
             ExprKind::LoopExit(stop) if self.finite_loop.is_some() => {
                 self.finite_loop = Some(true);
                 format!("finite_exit({stop})")
@@ -159,10 +357,11 @@ impl Emitter<'_> {
             }
             ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Array(_))) => {
                 match op.text.as_str() {
-                    "len" => format!("(#({}))", self.expr(base)),
+                    "len" => format!("(#({}))", self.raw_read(base)),
                     "get" => {
                         self.need_array_ops = true;
-                        let mut values = vec![self.expr(base), self.expr(&args[0])];
+                        let base_s = if !expr_has_inout(&args[0]) { self.raw_read(base) } else { self.expr(base) };
+                        let mut values = vec![base_s, self.expr(&args[0])];
                         if self.applied[applied_id(e) - 1].boxed(self.applied) {
                             values.push(format!("-{}", applied_id(e)));
                         }
@@ -202,7 +401,7 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Method(base, op, _) if op.text == "len" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Map(..))) => {
-                format!("map_sizes[{}]", self.expr(base))
+                format!("map_sizes[{}]", self.raw_read(base))
             }
             ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
                 if op.text == "rim" {
@@ -265,14 +464,12 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Inout(p) => {
+                self.unfrozen_locals.remove(&p.root.text);
                 if p.fields.is_empty() && self.inout.contains(&p.root.text) {
                     return format!("v_{}", p.root.text);
                 }
                 let ty = e.ty.unwrap().annotation(self.applied);
-                let mut get = self.raw(p);
-                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
-                    get = format!("map_snapshot({get})");
-                }
+                let get = self.raw(p);
                 let set = self.store(p, "value");
                 self.copies.push(format!(
                     "{} {}: inout accessor (immediate write-back)",
@@ -299,25 +496,38 @@ impl Emitter<'_> {
                 format!("map_new(-{})", id + 1)
             }
             ExprKind::MapGet(base, key, paths) => {
-                // A plain local or literal key cannot write the base while evaluating the key.
-                // More complex expressions must capture the ordinary snapshot first.
-                let simple_key = match &key.kind {
-                    ExprKind::Name(k) => !self.inout.contains(&k.text),
-                    ExprKind::String(_) => true,
-                    _ => false,
-                };
-                let base = match &base.kind {
-                    ExprKind::Name(n) if simple_key && matches!(key.ty, Some(Type::String | Type::Bytes)) => self.root(n),
-                    _ => self.expr(base),
-                };
+                let no_mut = !expr_has_inout(key);
+                if is_flat_map_key(key.ty) {
+                    let base_s = if no_mut { self.raw_read(base) } else { self.expr(base) };
+                    return format!(
+                        "(map_get_scalar({}, {}) :: {})",
+                        base_s,
+                        self.expr(key),
+                        e.ty.unwrap().annotation(self.applied)
+                    );
+                }
+                let base_s = self.expr(base);
                 format!(
                     "(map_get({}, {}) :: {})",
-                    base,
+                    base_s,
                     paths.luau(&self.expr(key), key.ty.unwrap()),
                     e.ty.unwrap().annotation(self.applied)
                 )
             }
             ExprKind::MapOptionGet(base, key, paths) => {
+                let no_mut = !expr_has_inout(key);
+                if is_flat_map_key(key.ty) {
+                    let base_s = if no_mut { self.raw_read(base) } else { self.expr(base) };
+                    let mut call_args = vec![base_s, self.expr(key)];
+                    if self.applied[applied_id(e) - 1].boxed(self.applied) {
+                        call_args.push(format!("-{}", applied_id(e)));
+                    }
+                    return format!(
+                        "(map_option_get_scalar({}) :: {})",
+                        call_args.join(", "),
+                        e.ty.unwrap().annotation(self.applied)
+                    );
+                }
                 let mut call_args = vec![
                     self.expr(base),
                     paths.luau(&self.expr(key), key.ty.unwrap()),
@@ -332,6 +542,11 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::MapContains(base, key, paths) => {
+                let no_mut = !expr_has_inout(key);
+                if is_flat_map_key(key.ty) {
+                    let base_s = if no_mut { self.raw_read(base) } else { self.expr(base) };
+                    return format!("(({})[{}] ~= nil)", base_s, self.expr(key));
+                }
                 format!(
                     "map_contains({}, {})",
                     self.expr(base),
@@ -339,11 +554,25 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::ArrayGet(base, index) => {
+                if !matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Option(_)))
+                    && !expr_has_inout(index)
+                    && self.proofs.is_get_in_bounds(e)
+                {
+                    let base_s = self.raw_read(base);
+                    let idx_s = self.expr(index);
+                    return format!(
+                        "({}[{} + 1] :: {})",
+                        wrap_base(&base_s),
+                        wrap_term(&idx_s),
+                        e.ty.unwrap().annotation(self.applied)
+                    );
+                }
                 self.need_array_at = true;
                 self.need_failure_token = true;
+                let base_s = if !expr_has_inout(index) { self.raw_read(base) } else { self.expr(base) };
                 format!(
                     "(array_at({}, {}) :: {})",
-                    self.expr(base),
+                    base_s,
                     self.expr(index),
                     e.ty.unwrap().annotation(self.applied)
                 )
@@ -380,9 +609,20 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
-            ExprKind::ConstructionBound(bounds, field, arg) => format!(
-                "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}\"); return x end)({})",
-                bounds.lower(), bounds.upper(), self.location(e.span.start), self.expr(arg)),
+            ExprKind::ConstructionBound(bounds, field, arg) => {
+                let arg_s = self.expr(arg);
+                if self.release {
+                    format!(
+                        "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002\"); return x end)({arg_s})",
+                        bounds.lower(), bounds.upper()
+                    )
+                } else {
+                    format!(
+                        "(function(x: number): number assert(x >= {:e} and x <= {:e}, \"R0002 constructor field {field} outside refinement interval at {}\"); return x end)({arg_s})",
+                        bounds.lower(), bounds.upper(), self.location(e.span.start)
+                    )
+                }
+            }
             ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
                 let mut fields = Vec::new();
                 if let Some(tag) = tag {
@@ -449,12 +689,16 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::Match(value, arms) => {
+                let val_s = self.expr(value);
+                let before = self.unfrozen_locals.clone();
+                let mut surviving = before.clone();
                 let mut out = format!(
                     "(function(): {}\nlocal subject = {}\n",
                     e.ty.unwrap().annotation(self.applied),
-                    self.expr(value)
+                    val_s
                 );
                 for (i, a) in arms.iter().enumerate() {
+                    self.unfrozen_locals.clone_from(&before);
                     let shape = Applied::of(value.ty.unwrap(), self.applied);
                     let option = matches!(shape, Some(Applied::Option(_)));
                     let condition = match (option, a.variant.text.as_str()) {
@@ -505,7 +749,9 @@ impl Emitter<'_> {
                     } else {
                         out.push_str(&self.block(&a.body, "    "));
                     }
+                    surviving.retain(|k| self.unfrozen_locals.contains(k));
                 }
+                self.unfrozen_locals = surviving;
                 out.push_str("end\nerror('invalid variant')\nend)()");
                 out
             }
@@ -524,27 +770,151 @@ impl Emitter<'_> {
                 format!("(function() local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
             }
             ExprKind::Default(a, b) => {
-                // Plain scalar operands cannot propagate bracket failure. The
-                // checked helper returns nil on failure; every number, including
-                // either signed zero, is truthy in Luau.
-                if let ExprKind::Primitive(failure::Primitive::Pow, args) = &a.kind {
-                    if args.iter().all(|arg| match &arg.kind {
-                        ExprKind::Number(_) | ExprKind::Int(_) => true,
-                        ExprKind::Name(n) => !self.inout.contains(&n.text),
-                        _ => false,
-                    }) {
-                        self.helpers.insert("pow".into());
-                        return format!("(numeric.pow({}, {}) or {})", self.expr(&args[0]), self.expr(&args[1]), self.expr(b));
+                let ty = a.ty.unwrap();
+                let ann = ty.annotation(self.applied);
+                let cheap_b = self.is_cheap_pure(b);
+                // Fast non-pcall lowering for single-step failable operations.
+                match &a.kind {
+                    ExprKind::ArrayGet(base, index)
+                        if !expr_can_fail(base) && !expr_can_fail(index) =>
+                    {
+                        let base_s = if !expr_has_inout(index) {
+                            self.raw_read(base)
+                        } else {
+                            self.expr(base)
+                        };
+                        let idx_s = self.expr(index);
+                        let access = format!("{}[{} + 1]", wrap_base(&base_s), wrap_term(&idx_s));
+                        let is_opt = matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
+                        if !is_opt && self.proofs.is_get_in_bounds(a) {
+                            return access;
+                        }
+                        if is_opt {
+                            let fb = self.expr(b);
+                            return format!(
+                                "(function(): {ann} local _a, _i = {base_s}, {idx_s}; if _i >= 0 and _i < #_a then return _a[_i + 1] end; return {fb} end)()"
+                            );
+                        } else if ty == Type::Bool {
+                            match b.kind {
+                                ExprKind::Bool(false) => {
+                                    return format!("({access} == true)");
+                                }
+                                ExprKind::Bool(true) => {
+                                    return format!("({access} ~= false)");
+                                }
+                                _ => {}
+                            }
+                        }
+                        let fb = self.expr(b);
+                        if cheap_b && ty != Type::Bool {
+                            return format!("({access} or {fb})");
+                        } else if cheap_b {
+                            self.need_arr_at_or = true;
+                            return format!("(arr_at_or({base_s}, {idx_s}, {fb}) :: {ann})");
+                        } else {
+                            return format!(
+                                "(function(): {ann} local _v = {access}; if _v ~= nil then return _v end; return {fb} end)()"
+                            );
+                        }
                     }
+                    ExprKind::MapGet(base, key, _)
+                        if is_flat_map_key(key.ty)
+                            && !expr_can_fail(base)
+                            && !expr_can_fail(key) =>
+                    {
+                        let base_s = if !expr_has_inout(key) {
+                            self.raw_read(base)
+                        } else {
+                            self.expr(base)
+                        };
+                        let key_s = self.expr(key);
+                        let access = format!("{}[{key_s}]", wrap_base(&base_s));
+                        if ty == Type::Bool {
+                            match b.kind {
+                                ExprKind::Bool(false) => {
+                                    return format!("({access} == true)");
+                                }
+                                ExprKind::Bool(true) => {
+                                    return format!("({access} ~= false)");
+                                }
+                                _ => {}
+                            }
+                        }
+                        let fb = self.expr(b);
+                        let is_opt = matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
+                        if cheap_b && ty != Type::Bool && !is_opt {
+                            return format!("(({access} or {fb}) :: {ann})");
+                        } else if cheap_b {
+                            return format!("(map_get_scalar_or({base_s}, {key_s}, {fb}) :: {ann})");
+                        } else {
+                            return format!(
+                                "(function(): {ann} local _v = {access}; if _v == nil then return {fb} end; if _v == present_none then return nil :: any end; return _v end)()"
+                            );
+                        }
+                    }
+                    ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
+                        self.helpers.insert(op.luau().into());
+                        let call = if let failure::Primitive::Refine(bounds) = op {
+                            format!(
+                                "n_refine({}, {:e}, {:e})",
+                                self.expr(&args[0]),
+                                bounds.lower(),
+                                bounds.upper()
+                            )
+                        } else {
+                            let arg_s = args
+                                .iter()
+                                .map(|arg| self.expr(arg))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("n_{}({arg_s})", op.luau())
+                        };
+                        let fb = self.expr(b);
+                        if cheap_b {
+                            return format!("({call} or {fb})");
+                        } else {
+                            return format!(
+                                "(function(): {ann} local _v = {call}; if _v ~= nil then return _v end; return {fb} end)()"
+                            );
+                        }
+                    }
+                    ExprKind::ExtractOption(base) if !expr_can_fail(base) => {
+                        let Type::Applied(id) = base.ty.unwrap() else {
+                            unreachable!()
+                        };
+                        let boxed = self.applied[id].boxed(self.applied);
+                        let base_s = self.expr(base);
+                        if !boxed && ty == Type::Bool {
+                            match b.kind {
+                                ExprKind::Bool(false) => return format!("(({base_s}) == true)"),
+                                ExprKind::Bool(true) => return format!("(({base_s}) ~= false)"),
+                                _ => {}
+                            }
+                        }
+                        let fb = self.expr(b);
+                        if !boxed && cheap_b && ty != Type::Bool {
+                            return format!("(({base_s}) or {fb})");
+                        } else {
+                            let unwrap = if boxed { "_v.p_0" } else { "_v" };
+                            return format!(
+                                "(function(): {ann} local _v = {base_s}; if _v ~= nil then return {unwrap} end; return {fb} end)()"
+                            );
+                        }
+                    }
+                    _ => {}
                 }
                 self.need_attempt = true;
-                format!("(function() local ok, value = attempt(function() return {} end); return if ok then (value :: {}) else {} end)()",self.expr(a),a.ty.unwrap().annotation(self.applied),self.expr(b))
+                format!("(function() local ok, value = attempt(function() return {} end); return if ok then (value :: {ann}) else {} end)()",self.expr(a),self.expr(b))
             }
             ExprKind::Bracket(n, args) => {
                 self.need_propagate = true;
+                let callee = if self.local_fns.contains(&n.text) {
+                    format!("f_{}", n.text)
+                } else {
+                    format!("functions.f_{}", n.text)
+                };
                 format!(
-                    "(propagate(functions.f_{}({})) :: {})",
-                    n.text,
+                    "(propagate({callee}({})) :: {})",
                     args.iter()
                         .map(|a| self.expr(a))
                         .collect::<Vec<_>>()
@@ -555,11 +925,12 @@ impl Emitter<'_> {
             ExprKind::Primitive(op, args) => {
                 self.need_succeed = true;
                 self.helpers.insert(op.luau().into());
+                let ann = e.ty.unwrap().annotation(self.applied);
                 if let failure::Primitive::Refine(bounds) = op {
-                    return format!("succeed(numeric.refine({}, {:e}, {:e}))", self.expr(&args[0]), bounds.lower(), bounds.upper());
+                    return format!("(succeed(n_refine({}, {:e}, {:e})) :: {ann})", self.expr(&args[0]), bounds.lower(), bounds.upper());
                 }
                 format!(
-                    "succeed(numeric.{}({}))",
+                    "(succeed(n_{}({})) :: {ann})",
                     op.luau(),
                     args.iter()
                         .map(|a| self.expr(a))
@@ -647,22 +1018,24 @@ impl Emitter<'_> {
                     numeric::MathOp::Max => format!("math.max({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Atan2 => format!("math.atan2({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Noise => format!("math.noise({}, {}, {})", vals[0], vals[1], vals[2]),
-                    numeric::MathOp::Clamp => {
-                        self.helpers.insert("clamp".into());
-                        format!("numeric.clamp({}, {}, {})", vals[0], vals[1], vals[2])
-                    }
+                    numeric::MathOp::Clamp => format!("math.min(math.max({}, {}), {})", vals[0], vals[1], vals[2]),
                 }
             }
             ExprKind::Number(n) => format!("{n:e}"),
             ExprKind::Int(n) => n.to_string(),
             ExprKind::Instantiate(..) => unreachable!(),
+            ExprKind::Array(items) if items.is_empty() => {
+                self.need_empty_array = true;
+                format!("(empty_array :: {})", e.ty.unwrap().annotation(self.applied))
+            }
             ExprKind::Array(items) => format!(
-                "{{{}}}",
+                "table.freeze({{{}}} :: {})",
                 items
                     .iter()
                     .map(|x| self.expr(x))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                e.ty.unwrap().annotation(self.applied)
             ),
             ExprKind::ArrayRepeat(val, count) => format!(
                 "table.freeze(table.create(math.max(0, {}), {}) :: {})",
@@ -744,15 +1117,22 @@ impl Emitter<'_> {
                 }
                 format!("engine.{}({})", op.name(), values.join(", "))
             }
-            ExprKind::Call(n, args) => format!(
-                "functions.{}_{}({})",
-                if self.checked_caller && self.checked_returns.contains(&n.text) { "post" } else { "f" },
-                n.text,
-                args.iter()
-                    .map(|arg| self.expr(arg))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            ExprKind::Call(n, args) => {
+                let callee = if self.checked_caller && self.checked_returns.contains(&n.text) {
+                    format!("functions.post_{}", n.text)
+                } else if self.local_fns.contains(&n.text) {
+                    format!("f_{}", n.text)
+                } else {
+                    format!("functions.f_{}", n.text)
+                };
+                format!(
+                    "{callee}({})",
+                    args.iter()
+                        .map(|arg| self.expr(arg))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
             ExprKind::Neg(a) => {
                 let a = self.expr(a);
                 let ty = e.ty.unwrap();
@@ -767,12 +1147,15 @@ impl Emitter<'_> {
                 self.word_result(e.ty.unwrap(), bits)
             }
             ExprKind::Not(a) => format!("(not {})", self.expr(a)),
-            ExprKind::If(c, a, b) => format!(
-                "(if {} then {} else {})",
-                self.expr(c),
-                self.branch(a),
-                self.branch(b)
-            ),
+            ExprKind::If(c, a, b) => {
+                let cond_s = self.expr(c);
+                let before = self.unfrozen_locals.clone();
+                let a_s = self.branch(a);
+                let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
+                let b_s = self.branch(b);
+                self.unfrozen_locals.retain(|k| after_a.contains(k));
+                format!("(if {cond_s} then {a_s} else {b_s})")
+            }
             ExprKind::Bin(op, a, b) => {
                 if matches!(op, Op::Eq | Op::Ne)
                     && matches!(
@@ -788,8 +1171,18 @@ impl Emitter<'_> {
                         self.expr(b)
                     );
                 }
-                let a = self.expr(a);
-                let b = self.expr(b);
+                if matches!(op, Op::Add | Op::Sub | Op::Mul)
+                    && e.ty.is_some_and(|t| t.is_number())
+                    && self.float_proofs.get(e).is_none()
+                    && self.is_float_tree_pure(a)
+                    && self.is_float_tree_pure(b)
+                {
+                    let inner = self.emit_float_tree(e);
+                    self.helpers.insert("chk_f".into());
+                    return format!("chk_f({inner})");
+                }
+                let a_s = self.expr(a);
+                let b_s = self.expr(b);
                 let symbol = match op {
                     Op::Word(op) => {
                         let ty = e.ty.unwrap();
@@ -802,11 +1195,11 @@ impl Emitter<'_> {
                             WordOp::Shr => "rshift",
                         };
                         let rhs = if matches!(op, WordOp::Shl | WordOp::Shr) {
-                            format!("math.clamp({b}, -32, 32)")
+                            format!("math.clamp({b_s}, -32, 32)")
                         } else {
-                            b
+                            b_s
                         };
-                        return self.word_result(ty, format!("bit32.{name}({a}, {rhs})"));
+                        return self.word_result(ty, format!("bit32.{name}({a_s}, {rhs})"));
                     }
                     Op::Add | Op::Sub | Op::Mul | Op::Div => {
                         let name = match op {
@@ -815,7 +1208,7 @@ impl Emitter<'_> {
                             Op::Mul => "mul",
                             _ => "div",
                         };
-                        return self.arithmetic(e.ty.unwrap(), name, &a, &b, e);
+                        return self.arithmetic(e.ty.unwrap(), name, &a_s, &b_s, e);
                     }
                     Op::Eq => "==",
                     Op::Ne => "~=",
@@ -826,7 +1219,7 @@ impl Emitter<'_> {
                     Op::And => "and",
                     Op::Or => "or",
                 };
-                format!("({a} {symbol} {b})")
+                format!("({a_s} {symbol} {b_s})")
             }
         }
     }

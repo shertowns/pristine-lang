@@ -7,13 +7,18 @@ pub(super) fn plain_body(block: &Block) -> bool {
     plain_block(block, true)
 }
 
-fn plain_block(block: &Block, allow_exit: bool) -> bool {
+pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
     let discarded = |e: &Expr| {
         if allow_exit {
             match &e.kind {
                 ExprKind::LoopExit(_) => return true,
                 ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
                     return plain_value(c) && plain_body(yes) && plain_body(no);
+                }
+                ExprKind::Match(v, arms)
+                    if !matches!(v.kind, ExprKind::Engine(engine::Operation::Clone, _)) =>
+                {
+                    return plain_value(v) && arms.iter().all(|a| plain_block(&a.body, true));
                 }
                 _ => {}
             }
@@ -48,7 +53,7 @@ fn plain_value(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
         Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | Inout(_) | FunctionValue(_)
-        | EmptyMap | EmptySet => true,
+        | EmptyMap | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) => true,
         Not(x)
         | Neg(x)
         | BitNot(x)
@@ -56,18 +61,23 @@ fn plain_value(e: &Expr) -> bool {
         | CheckedPayload(x)
         | ExtractOption(x)
         | NumericUnary(_, x)
-        | ConstructionBound(_, _, x) => plain_value(x),
+        | ConstructionBound(_, _, x)
+        | OptionBlock(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..) => plain_value(x),
         Bin(_, a, b)
+        | ArrayRepeat(a, b)
         | MapGet(a, b, _)
         | MapOptionGet(a, b, _)
         | MapContains(a, b, _)
         | ArrayGet(a, b)
-        | ArrayRepeat(a, b) => {
-            plain_value(a) && plain_value(b)
-        }
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b) => plain_value(a) && plain_value(b),
         Array(args)
         | Tuple(args)
         | Call(_, args)
+        | Bracket(_, args)
         | Engine(_, args)
         | Variant(_, args)
         | Instantiate(_, _, _, args)

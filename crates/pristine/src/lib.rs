@@ -530,5 +530,5 @@ fn compile_source(source: &str) -> Result<Module> {
     module.proof_inputs.add(source.as_bytes());
     Ok(module)
 }
-pub use emit::EmitTarget;
+pub use emit::{EmitOptions, EmitTarget};
 pub use pristine_packages as packages;

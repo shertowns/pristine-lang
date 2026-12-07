@@ -37,7 +37,7 @@ fn report_matches_release_bodies() {
     let bounded = body(&code, "bounded");
     assert!(bounded.contains("v_x >= 0e0 and v_x <= 1e0"));
     let square = body(&code, "zeroTimesSquare");
-    assert_eq!(square.matches("numeric.number_mul").count(), 1);
+    assert_eq!(square.matches("chk_f(").count(), 1);
     assert!(square.contains("0e0 * "));
     for (name, op, raw) in [
         ("bounded", "number_add", "v_x + v_a"),
@@ -57,14 +57,19 @@ fn report_matches_release_bodies() {
             .collect();
         assert_eq!(found.len(), 1, "{name}/{op}: {rows:?}");
         let row = found[0];
-        let helper = format!("numeric.{op}(");
+        let helper = if op == "number_div" { "chk_div(" } else { "chk_f(" };
         let body = body(&code, name);
         if raw.is_empty() {
             assert_eq!(row["status"], "retained", "{row}");
-            assert!(body.contains(&helper), "{body}");
+            assert!(body.contains(helper), "{body}");
         } else {
             assert_eq!(row["status"], "elided", "{row}");
-            assert!(body.contains(raw) && !body.contains(&helper), "{body}");
+            assert!(body.contains(raw), "{body}");
+            if name != "lerp" {
+                assert!(!body.contains(helper), "{body}");
+            } else {
+                assert_eq!(body.matches("chk_f(").count(), 1, "{body}");
+            }
             for key in ["left_range", "right_range", "result_range"] {
                 let range = row["float_proof"][key]
                     .as_array()

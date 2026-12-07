@@ -146,7 +146,7 @@ fn finite_loop_exit_lowering() {
         "plain loops emitted the exit sentinel"
     );
     let weighted = plain
-        .split_once("function functions.f_weighted_index(")
+        .split_once("local function f_weighted_index(")
         .unwrap()
         .1;
     let weighted = weighted.split_once("\nend\n").unwrap().0;

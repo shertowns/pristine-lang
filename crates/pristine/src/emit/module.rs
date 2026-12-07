@@ -104,7 +104,11 @@ impl Module {
     }
 
     pub fn emit(&self, target: Target<'_>, optimize: Option<u8>) -> Result<String> {
-        self.emit_with_copy_report(target, optimize)
+        self.emit_with_options(target, EmitOptions::dev(optimize))
+    }
+
+    pub fn emit_with_options(&self, target: Target<'_>, options: EmitOptions) -> Result<String> {
+        self.emit_with_copy_report_options(target, options)
             .map(|(code, _)| code)
     }
 
@@ -113,7 +117,15 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_linked(target, optimize, None)
+        self.emit_with_copy_report_options(target, EmitOptions::dev(optimize))
+    }
+
+    pub fn emit_with_copy_report_options(
+        &self,
+        target: Target<'_>,
+        options: EmitOptions,
+    ) -> Result<(String, Vec<String>)> {
+        self.emit_linked_options(target, options, None)
     }
 
     /// Emit Luau along with a Luau-line -> Pristine file:line:col source map.
@@ -122,32 +134,43 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, sourcemap::SourceMap)> {
-        self.emit_reported(target, optimize, None, false, true)
+        self.emit_with_sourcemap_options(target, EmitOptions::dev(optimize))
+    }
+
+    pub fn emit_with_sourcemap_options(
+        &self,
+        target: Target<'_>,
+        options: EmitOptions,
+    ) -> Result<(String, sourcemap::SourceMap)> {
+        self.emit_reported(target, options, None, false, true)
             .map(|(code, _, _, map)| (code, map))
     }
 
-    pub(crate) fn emit_linked(
+    pub(crate) fn emit_linked_options(
         &self,
         target: Target<'_>,
-        optimize: Option<u8>,
+        options: EmitOptions,
         part: Option<&placement::Part<'_>>,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_reported(target, optimize, part, false, false)
+        self.emit_reported(target, options, part, false, false)
             .map(|(code, copies, _, _)| (code, copies))
     }
 
     /// Arithmetic check decisions from the same pass that emits each operation.
     pub fn emit_with_check_report(&self, target: Target<'_>, optimize: Option<u8>)
         -> Result<(String, Vec<release_checks::CheckSite>)> {
-        self.emit_reported(target, optimize, None, true, false)
+        self.emit_reported(target, EmitOptions::dev(optimize), None, true, false)
             .map(|(code, _, checks, _)| (code, checks))
     }
 
-    pub(crate) fn emit_reported(&self, target: Target<'_>, optimize: Option<u8>,
+    pub(crate) fn emit_reported(&self, target: Target<'_>, options: EmitOptions,
         part: Option<&placement::Part<'_>>, report: bool, collect_map: bool)
         -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>, sourcemap::SourceMap)> {
         let mut out = String::new();
-        if let Some(level) = optimize {
+        if options.native {
+            out.push_str("--!native\n");
+        }
+        if let Some(level) = options.optimize {
             if level > 2 {
                 return Err(error(
                     "E0302",
@@ -208,6 +231,9 @@ impl Module {
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });
             out.push_str(include_str!("../scene.luau"));
+        }
+        if options.release {
+            strip_tail_comments(&mut out, 0);
         }
         let header_len = out.len();
         let has_seal = self.has_spatial
@@ -319,27 +345,41 @@ impl Module {
                         .collect::<Vec<_>>()
                         .join(" | "),
                 };
-                writeln!(
-                    out,
-                    "-- {}\ntype {} = {}",
-                    d.name.text,
-                    d.id.luau(),
-                    if body.is_empty() { "never" } else { &body }
-                )
-                .unwrap();
+                if options.release {
+                    writeln!(
+                        out,
+                        "type {} = {}",
+                        d.id.luau(),
+                        if body.is_empty() { "never" } else { &body }
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        out,
+                        "-- {}\ntype {} = {}",
+                        d.name.text,
+                        d.id.luau(),
+                        if body.is_empty() { "never" } else { &body }
+                    )
+                    .unwrap();
+                }
             }
         }
         let composite_sets = self.applied.iter().enumerate()
             .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
             .collect::<Vec<_>>();
         let has_maps = !composite_sets.is_empty() || self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
+        let mut maps_offset = None;
         if has_maps {
             out.push_str(if part.is_some() {
                 "local present_none = state.present_none\nlocal map_sizes = state.map_sizes\n"
             } else {
                 include_str!("../maps_state.luau")
             });
-            out.push_str(include_str!("../maps.luau"));
+            if options.release {
+                strip_tail_comments(&mut out, header_len);
+            }
+            maps_offset = Some(out.len());
         }
         let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
         if emit_remotes {
@@ -381,26 +421,85 @@ impl Module {
                 writeln!(out, "value_set.paths[-{}] = {}", id + 1, paths.luau_function(key)).unwrap();
             }
         }
+        if options.release {
+            strip_tail_comments(&mut out, maps_offset.unwrap_or(header_len));
+        }
         let mutation_offset = out.len();
         out.push_str(if part.is_some() {
             "local functions = state.functions\n"
         } else {
             "local functions = {}\n"
         });
+        let mut called_internally = HashSet::new();
+        let mut forward_called = HashSet::new();
+        let mut table_only = HashSet::new();
+        let mut has_extern_calls = self.has_engine || self.has_ui || self.has_scopes || !self.remotes.is_empty();
+        let mut seen_fns = HashSet::new();
+        for &idx in &self.order {
+            let f = &self.functions[idx];
+            let mut body_callees = HashSet::new();
+            collect_block_info(&f.body, &mut body_callees, &mut table_only, &mut has_extern_calls);
+            for pre in &f.requires {
+                collect_expr_info(pre, &mut body_callees, &mut table_only, &mut has_extern_calls);
+            }
+            for post in &f.ensures {
+                collect_expr_info(post, &mut body_callees, &mut table_only, &mut has_extern_calls);
+            }
+            for c in &body_callees {
+                if c != &f.name.text && !seen_fns.contains(c) {
+                    forward_called.insert(c.clone());
+                }
+            }
+            called_internally.extend(body_callees);
+            seen_fns.insert(f.name.text.clone());
+        }
+        if matches!(target, Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)) {
+            for t in &self.tests {
+                collect_block_info(&t.body, &mut called_internally, &mut table_only, &mut has_extern_calls);
+            }
+        }
+        for init in self.initializers.values() {
+            table_only.insert(init.clone());
+        }
         let mut emitter = Emitter {
             applied: &self.applied,
             declarations: &self.declarations,
             float_proofs: release_checks::FloatProofs::for_module(self),
             need_failure_token: has_maps,
+            has_extern_calls,
+            release: options.release,
             check_sites: report.then(Vec::new),
             ..Default::default()
         };
+        let do_mangle = options.mangle
+            && !matches!(
+                target,
+                Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
+            );
+        let mut local_fn_map: HashMap<String, String> = HashMap::new();
+        let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
         emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
             if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
                 continue;
+            }
+            let emit_local = part.is_none()
+                && !table_only.contains("$profile_scope")
+                && !forward_called.contains(&f.name.text)
+                && !f.checked_entry
+                && !f.checked_return
+                && !f.effects.invocation.contains(&Effect::Awaits)
+                && (f.public && called_internally.contains(&f.name.text)
+                    || (!f.public && !table_only.contains(&f.name.text)));
+            if emit_local {
+                // Allow direct self-recursion inside `local function fn_<name>`.
+                emitter.local_fns.insert(f.name.text.clone());
+                if do_mangle {
+                    local_fn_map.insert(f.name.text.clone(), format!("F{next_fn_id}"));
+                    next_fn_id += 1;
+                }
             }
             emitter.proofs = Default::default();
             if report {
@@ -409,20 +508,31 @@ impl Module {
             }
             emitter.source = f.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
             emitter.checked_caller = f.checked_entry;
-            emitter.inout = f
+            let inout_set: HashSet<String> = f
                 .params
                 .iter()
                 .zip(&f.inout)
                 .filter(|(_, io)| **io)
                 .map(|((n, _), _)| n.text.clone())
                 .collect();
-            emitter.mutable.clone_from(&emitter.inout);
+            let cache_inout = emit_local
+                && !has_extern_calls
+                && !f.effects.invocation.contains(&Effect::Yields)
+                && !f.effects.invocation.contains(&Effect::Fails)
+                && !f.propagates
+                && !inout_set.is_empty()
+                && f.params
+                    .iter()
+                    .all(|(_, ty)| !matches!(ty, Type::Owner(_)) && !self.is_owned_record(*ty));
+            emitter.inout.clone_from(&inout_set);
+            emitter.mutable.clone_from(&inout_set);
+            emitter.unfrozen_locals.clear();
             let params = f
                 .params
                 .iter()
                 .map(|(n, t)| {
                     let t = t.annotation(&self.applied);
-                    if emitter.inout.contains(&n.text) {
+                    if inout_set.contains(&n.text) {
                         format!("v_{}: {{get: () -> {t}, set: ({t}) -> ()}}", n.text)
                     } else {
                         format!("v_{}: {t}", n.text)
@@ -430,33 +540,92 @@ impl Module {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
+            let local_params = if cache_inout {
+                f.params
+                    .iter()
+                    .map(|(n, t)| {
+                        let t = t.annotation(&self.applied);
+                        if inout_set.contains(&n.text) {
+                            format!("io_{}: {{get: () -> {t}, set: ({t}) -> ()}}", n.text)
+                        } else {
+                            format!("v_{}: {t}", n.text)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                params.clone()
+            };
             let mut guards = if f.guard_arguments {
                 emitter.entry_guards(f)
             } else {
                 String::new()
             };
             if f.effects.invocation.contains(&Effect::Awaits) && part.is_some() {
-                guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222: awaits requires a BindToClose handler')\n");
+                if options.release {
+                    guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222')\n");
+                } else {
+                    guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222: awaits requires a BindToClose handler')\n");
+                }
             }
             if f.checked_entry {
                 for pre in &f.requires {
-                    writeln!(
-                        guards,
-                        "    assert({}, \"R0003: precondition false at {}\")",
-                        emitter.expr(pre),
-                        emitter.location(pre.span.start)
-                    )
-                    .unwrap();
+                    let cond = emitter.expr(pre);
+                    if options.release {
+                        writeln!(guards, "    assert({cond}, \"R0003\")").unwrap();
+                    } else {
+                        writeln!(
+                            guards,
+                            "    assert({cond}, \"R0003: precondition false at {}\")",
+                            emitter.location(pre.span.start)
+                        )
+                        .unwrap();
+                    }
                 }
             }
             emitter.proofs = release_checks::Proofs::for_body(f, &self.applied);
             emitter.stmt_marks = collect_map.then(Vec::new);
-            let mut body = emitter.block(&f.body, "    ");
-            let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             let mut body_prefix_len = 0usize;
-            if f.result == Type::Unit && f.body.value.is_none() {
-                body.push_str("    return true\n");
-            }
+            let mut body = if cache_inout {
+                emitter.inout.clear();
+                let mut prolog = String::new();
+                for ((n, ty), io) in f.params.iter().zip(&f.inout) {
+                    if *io {
+                        let ann = ty.annotation(&self.applied);
+                        writeln!(prolog, "  local v_{}: {ann} = io_{}.get()", n.text, n.text).unwrap();
+                        if matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))) {
+                            writeln!(prolog, "  if table.isfrozen(v_{0}) then v_{0} = table.clone(v_{0}) end", n.text).unwrap();
+                            emitter.unfrozen_locals.insert(n.text.clone());
+                        }
+                    }
+                }
+                body_prefix_len += prolog.len();
+                let capture_val = f.body.value.is_some() && f.result != Type::Unit;
+                let mode = if capture_val {
+                    BlockMode::CaptureRet
+                } else {
+                    BlockMode::Discard
+                };
+                let mut inner = emitter.scoped_block(&f.body, "  ", mode);
+                for ((n, _), io) in f.params.iter().zip(&f.inout) {
+                    if *io {
+                        writeln!(inner, "  io_{0}.set(v_{0})", n.text).unwrap();
+                    }
+                }
+                if capture_val {
+                    inner.push_str("  return __ret\n");
+                } else {
+                    inner.push_str("  return true\n");
+                }
+                format!("{prolog}{inner}")
+            } else {
+                let mut b = emitter.block(&f.body, "  ");
+                if f.result == Type::Unit && f.body.value.is_none() {
+                    b.push_str("  return true\n");
+                }
+                b
+            };
+            let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             for (name, ty) in f.params.iter().rev() {
                 if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
                     let pre = format!("    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n", name.text);
@@ -503,20 +672,59 @@ impl Module {
             } else {
                 String::new()
             };
-            let fn_header = format!(
-                "function functions.f_{}{}({params}): {}\n",
-                f.name.text,
-                type_params,
-                result
-            );
-            out.push_str(&fn_header);
-            out.push_str(&guards);
-            let body_start = out.len() + body_prefix_len;
-            out.push_str(&body);
-            out.push_str("end\n");
+            let (raw_fn, body_offset_in_fn, public_wrapper) = if emit_local {
+                let fn_header = format!(
+                    "local function f_{}{}({local_params}): {}\n",
+                    f.name.text,
+                    type_params,
+                    result
+                );
+                let body_offset = fn_header.len() + body_prefix_len;
+                let chunk = format!("{fn_header}{body}end\n");
+                let wrapper = if f.public {
+                    let arg_names = f
+                        .params
+                        .iter()
+                        .map(|(n, _)| format!("v_{}", n.text))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Some(format!(
+                        "function functions.f_{}{}({params}): {}\n{guards}    return f_{}({arg_names})\nend\n",
+                        f.name.text, type_params, result, f.name.text
+                    ))
+                } else {
+                    None
+                };
+                (chunk, body_offset, wrapper)
+            } else {
+                let fn_header = format!(
+                    "function functions.f_{}{}({params}): {}\n",
+                    f.name.text,
+                    type_params,
+                    result
+                );
+                let body_offset = fn_header.len() + guards.len() + body_prefix_len;
+                let chunk = format!("{fn_header}{guards}{body}end\n");
+                (chunk, body_offset, None)
+            };
+            let (emitted_fn, offset_map) = if do_mangle {
+                mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
+            } else {
+                (raw_fn, Vec::new())
+            };
+            out.push_str(&emitted_fn);
             let fn_end = out.len();
+            if let Some(wrapper) = public_wrapper {
+                if do_mangle {
+                    let (mangled_wrap, _) = mangle_luau_chunk(&wrapper, &local_fn_map, false);
+                    out.push_str(&mangled_wrap);
+                } else {
+                    out.push_str(&wrapper);
+                }
+            }
             if collect_map {
-                let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
+                let (file, pr_line, pr_col) =
+                    sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
                 raw_map.push(sourcemap::RawEntry {
                     start_byte: fn_start,
                     end_byte: fn_end,
@@ -526,10 +734,21 @@ impl Module {
                     symbol: f.name.text.clone(),
                 });
                 for (rel_start, rel_end, span) in fn_marks {
-                    let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, emitter.source, span);
+                    let (file, pr_line, pr_col) =
+                        sourcemap::resolve_location(&f.source, emitter.source, span);
+                    let raw_start = body_offset_in_fn + rel_start;
+                    let raw_end = body_offset_in_fn + rel_end;
+                    let (mapped_start, mapped_end) = if do_mangle {
+                        (
+                            fn_start + offset_map[raw_start],
+                            fn_start + offset_map[raw_end],
+                        )
+                    } else {
+                        (fn_start + raw_start, fn_start + raw_end)
+                    };
                     raw_map.push(sourcemap::RawEntry {
-                        start_byte: body_start + rel_start,
-                        end_byte: body_start + rel_end,
+                        start_byte: mapped_start,
+                        end_byte: mapped_end,
                         file,
                         pr_line,
                         pr_col,
@@ -541,12 +760,6 @@ impl Module {
                 let mut wrapper = String::new();
                 emitter.proofs = Default::default();
                 for (index, place) in f.snapshots.iter().enumerate() {
-                    writeln!(
-                        wrapper,
-                        "    local contract_old_{index} = {}",
-                        emitter.raw(place)
-                    )
-                    .unwrap();
                     let ty = f.params.iter().find(|(n, _)| n.text == place.root.text)
                         .and_then(|(_, t)| match t {
                             Type::Nominal(id) => match &self.declarations[*id].shape {
@@ -555,6 +768,22 @@ impl Module {
                             },
                             _ => None,
                         });
+                    let raw_old = emitter.raw(place);
+                    let captured = match ty {
+                        Some(t) if matches!(Applied::of(t, &self.applied), Some(Applied::Map(..))) => {
+                            format!("map_snapshot({raw_old})")
+                        }
+                        Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_)) => {
+                            emitter.snapshots = true;
+                            format!("snapshot({raw_old})")
+                        }
+                        _ => raw_old,
+                    };
+                    writeln!(
+                        wrapper,
+                        "    local contract_old_{index} = {captured}"
+                    )
+                    .unwrap();
                     let kind = if matches!(ty, Some(Type::Applied(_))) { "collection" } else { "scalar" };
                     emitter.copies.push(format!(
                         "{} {}.{}: capture one {kind} at contract entry",
@@ -587,15 +816,28 @@ impl Module {
                             float_proof: None,
                         });
                     }
-                    writeln!(
-                        wrapper,
-                        "    assert({}, \"R0006: postcondition false at {}\")",
-                        emitter.expr(post),
-                        emitter.location(post.span.start)
-                    )
-                    .unwrap();
+                    let cond = emitter.expr(post);
+                    if options.release {
+                        writeln!(wrapper, "    assert({cond}, \"R0006\")").unwrap();
+                    } else {
+                        writeln!(
+                            wrapper,
+                            "    assert({cond}, \"R0006: postcondition false at {}\")",
+                            emitter.location(post.span.start)
+                        )
+                        .unwrap();
+                    }
                 }
-                writeln!(out,"function functions.post_{}({params}): {result}\n{wrapper}    return v_result\nend",f.name.text).unwrap();
+                let post_fn = format!(
+                    "function functions.post_{}({params}): {result}\n{wrapper}    return v_result\nend\n",
+                    f.name.text
+                );
+                if do_mangle {
+                    let (mangled_post, _) = mangle_luau_chunk(&post_fn, &local_fn_map, false);
+                    out.push_str(&mangled_post);
+                } else {
+                    out.push_str(&post_fn);
+                }
             }
         }
         emitter.proofs = Default::default();
@@ -683,6 +925,7 @@ impl Module {
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
                     }
                     emitter.mutable.clear();
+                    emitter.unfrozen_locals.clear();
                     emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_marks = collect_map.then(Vec::new);
                     let code = emitter.block(&t.body, "    ");
@@ -733,7 +976,8 @@ impl Module {
                     let test_end = out.len();
                     if collect_map {
                         let label = format!("test \"{}\"", t.name.text);
-                        let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, emitter.source, t.name.span);
+                        let (file, pr_line, pr_col) =
+                            sourcemap::resolve_location(&t.source, emitter.source, t.name.span);
                         raw_map.push(sourcemap::RawEntry {
                             start_byte: test_start,
                             end_byte: test_end,
@@ -744,7 +988,8 @@ impl Module {
                         });
                         if let Some(body_start) = body_start {
                             for (rel_start, rel_end, span) in test_marks {
-                                let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, emitter.source, span);
+                                let (file, pr_line, pr_col) =
+                                    sourcemap::resolve_location(&t.source, emitter.source, span);
                                 raw_map.push(sourcemap::RawEntry {
                                     start_byte: body_start + rel_start,
                                     end_byte: body_start + rel_end,
@@ -779,9 +1024,22 @@ impl Module {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                let callee = if !f.public && emitter.local_fns.contains(name) {
+                    if let Some(mangled) = local_fn_map.get(name) {
+                        mangled.clone()
+                    } else {
+                        format!("f_{name}")
+                    }
+                } else {
+                    format!("functions.f_{name}")
+                };
                 if f.effects.invocation.contains(&Effect::Fails) {
-                    writeln!(out, "local ok, payload = functions.f_{name}({args})").unwrap();
-                    out.push_str("assert(ok, 'R0004: operation failed')\n");
+                    writeln!(out, "local ok, payload = {callee}({args})").unwrap();
+                    if options.release {
+                        out.push_str("assert(ok, 'R0004')\n");
+                    } else {
+                        out.push_str("assert(ok, 'R0004: operation failed')\n");
+                    }
                     writeln!(
                         out,
                         "local result = payload :: {}",
@@ -791,7 +1049,7 @@ impl Module {
                 } else {
                     writeln!(
                         out,
-                        "local result: {} = functions.f_{name}({args})",
+                        "local result: {} = {callee}({args})",
                         f.result.annotation(&self.applied)
                     )
                     .unwrap();
@@ -819,14 +1077,21 @@ impl Module {
             out.push_str("end)\n");
         }
         let pre_insert_len = out.len();
+        let insert_rt = |out: &mut String, at: usize, chunk: &str| {
+            if options.release {
+                out.insert_str(at, &strip_luau_comments(chunk));
+            } else {
+                out.insert_str(at, chunk);
+            }
+        };
         if emitter.snapshots {
-            out.insert_str(mutation_offset, include_str!("../snapshot.luau"));
+            insert_rt(&mut out, mutation_offset, include_str!("../snapshot.luau"));
         }
         if emitter.mutation_runtime {
-            out.insert_str(mutation_offset, include_str!("../mutation.luau"));
+            insert_rt(&mut out, mutation_offset, include_str!("../mutation.luau"));
         }
         if emitter.need_signal {
-            out.insert_str(mutation_offset, include_str!("../signals.luau"));
+            insert_rt(&mut out, mutation_offset, include_str!("../signals.luau"));
         }
         let (valid_array_luau, array_snapshot_luau) = include_str!("../array.luau")
             .split_once("-- Snapshot")
@@ -835,13 +1100,59 @@ impl Module {
             .split_once("-- ArrayAt\n")
             .unwrap();
         if emitter.need_array_at {
-            out.insert_str(mutation_offset, array_at_luau);
+            insert_rt(&mut out, mutation_offset, array_at_luau);
+        }
+        if emitter.need_arr_at_or {
+            out.insert_str(
+                mutation_offset,
+                "local function arr_at_or(items: any, index: number, fallback: any): any\n    local item = items[index + 1]\n    if item ~= nil then return item end\n    return fallback\nend\n",
+            );
+        }
+        if emitter.need_empty_array {
+            out.insert_str(mutation_offset, "local empty_array: any = table.freeze({})\n");
+        }
+        let oob_msg = if options.release {
+            "R0001"
+        } else {
+            "R0001: array index out of bounds"
+        };
+        if emitter.need_arr_set_raw {
+            out.insert_str(
+                mutation_offset,
+                &format!(
+                    "local function arr_set_raw<T>(items: {{T}}, index: number, value: T)\n    if items[index + 1] == nil then error(\"{oob_msg}\", 0) end\n    items[index + 1] = value\nend\n"
+                ),
+            );
+        }
+        if emitter.need_arr_set_local {
+            out.insert_str(
+                mutation_offset,
+                &format!(
+                    "local function arr_set_local<T>(items: {{T}}, index: number, value: T): {{T}}\n    if items[index + 1] == nil then error(\"{oob_msg}\", 0) end\n    if table.isfrozen(items) then items = table.clone(items) end\n    items[index + 1] = value\n    return items\nend\n"
+                ),
+            );
+        }
+        if emitter.need_arr_push_local {
+            out.insert_str(
+                mutation_offset,
+                "local function arr_push_local<T>(items: {T}, value: T): {T}\n    if table.isfrozen(items) then items = table.clone(items) end\n    table.insert(items, value)\n    return items\nend\n",
+            );
         }
         if out.contains("callable_body(") {
-            out.insert_str(mutation_offset, &format!("{}\n", include_str!("../callable.luau")));
+            let mut callable = format!("{}\n", include_str!("../callable.luau"));
+            if options.release {
+                callable = strip_luau_comments(&callable)
+                    .replace("\"E0301: invalid callable\"", "\"E0301\"");
+            }
+            out.insert_str(mutation_offset, &callable);
         }
         if emitter.need_array_ops {
-            out.insert_str(mutation_offset, array_ops_luau);
+            let mut ops = array_ops_luau.to_owned();
+            if options.release {
+                ops = strip_luau_comments(&ops)
+                    .replace("\"R0001: array index out of bounds\"", "\"R0001\"");
+            }
+            out.insert_str(mutation_offset, &ops);
         }
         if emitter.need_json_codec {
             let seal_arg = if has_seal { "seal" } else { "nil" };
@@ -851,19 +1162,57 @@ impl Module {
                 "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n",
                 include_str!("../json_codec.luau")
             );
-            out.insert_str(mutation_offset, &json_luau);
+            insert_rt(&mut out, mutation_offset, &json_luau);
         }
         if emitter.need_array_snapshot {
-            out.insert_str(mutation_offset, &format!("-- Snapshot{array_snapshot_luau}"));
+            insert_rt(
+                &mut out,
+                mutation_offset,
+                &format!("-- Snapshot{array_snapshot_luau}"),
+            );
         }
         if emitter.need_valid_array {
-            out.insert_str(mutation_offset, valid_array_luau);
+            insert_rt(&mut out, mutation_offset, valid_array_luau);
         }
         if emitter.need_same_value {
             let (_, same_value_luau) = include_str!("../nominal.luau")
                 .split_once("\nlocal function same_value")
                 .unwrap();
-            out.insert_str(mutation_offset, &format!("local function same_value{same_value_luau}"));
+            insert_rt(
+                &mut out,
+                mutation_offset,
+                &format!("local function same_value{same_value_luau}"),
+            );
+        }
+        if let Some(m_offset) = maps_offset {
+            let mut needed_maps = HashSet::new();
+            let sections: Vec<_> = include_str!("../maps.luau")
+                .split("--@helper ")
+                .skip(1)
+                .collect();
+            for section in &sections {
+                let (header, _) = section.split_once('\n').unwrap();
+                let name = header.split_whitespace().next().unwrap();
+                if out.contains(&format!("{name}(")) {
+                    needed_maps.insert(name.to_owned());
+                }
+            }
+            let mut selected = Vec::new();
+            for section in sections.into_iter().rev() {
+                let (header, body) = section.split_once('\n').unwrap();
+                let mut names = header.split_whitespace();
+                if needed_maps.contains(names.next().unwrap()) {
+                    needed_maps.extend(names.map(str::to_owned));
+                    selected.push(body);
+                }
+            }
+            let mut map_code = String::new();
+            for body in selected.into_iter().rev() {
+                map_code.push_str(body);
+            }
+            if !map_code.is_empty() {
+                insert_rt(&mut out, m_offset, &map_code);
+            }
         }
         if emitter.need_realm_host {
             out.insert_str(
@@ -876,11 +1225,17 @@ impl Module {
             );
         }
         if emitter.property_runtime {
-            out.insert_str(header_len, include_str!("../roblox_props.luau"));
+            insert_rt(&mut out, header_len, include_str!("../roblox_props.luau"));
         }
-        if emitter.string_runtime { out.insert_str(header_len, include_str!("../string_ops.luau")); }
-        if emitter.byte_runtime { out.insert_str(header_len, include_str!("../byte_ops.luau")); }
-        if emitter.loop_runtime { out.insert_str(header_len, include_str!("../finite_iteration.luau")); }
+        if emitter.string_runtime {
+            insert_rt(&mut out, header_len, include_str!("../string_ops.luau"));
+        }
+        if emitter.byte_runtime {
+            insert_rt(&mut out, header_len, include_str!("../byte_ops.luau"));
+        }
+        if emitter.loop_runtime {
+            insert_rt(&mut out, header_len, include_str!("../finite_iteration.luau"));
+        }
         let need_failure = emitter.need_failure_token
             || emitter.need_succeed
             || emitter.need_propagate
@@ -888,8 +1243,14 @@ impl Module {
         let control = emitter.loop_runtime || need_failure || self.functions.iter().any(|f| f.propagates);
         let task_host = self.has_scopes || self.has_engine;
         out.insert_str(header_len, &emitter.runtime());
-        out.insert_str(header_len, &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control));
-        if self.has_asset_types { out.insert_str(header_len, &self.assets.luau()); }
+        insert_rt(
+            &mut out,
+            header_len,
+            &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control),
+        );
+        if self.has_asset_types {
+            insert_rt(&mut out, header_len, &self.assets.luau());
+        }
         let map = if collect_map {
             let shift = out.len() - pre_insert_len;
             sourcemap::SourceMap::from_raw(&out, shift, raw_map)

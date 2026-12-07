@@ -2,7 +2,7 @@
 //! never their realm, location, ClassName, or execution context.
 use crate::packages::{self, Realm};
 use crate::project::{compile_graph, InputError};
-use crate::{strings::luau_literal, EmitTarget, Type};
+use crate::{strings::luau_literal, EmitOptions, EmitTarget, Type};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -506,6 +506,7 @@ fn link_realm(
     document: &Document<'_>,
     namespace: Option<&str>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+    options: EmitOptions,
 ) -> std::result::Result<Vec<LinkedScript>, InputError> {
     let CompiledRealm {
         graph,
@@ -563,8 +564,12 @@ fn link_realm(
             requires,
             declarations: deps.into_iter().map(|d| ranges[d].clone()).collect(),
         };
+        let mut part_opts = options;
+        if root.realm == Realm::Client {
+            part_opts.native = false;
+        }
         let (source, _) = module
-            .emit_linked(EmitTarget::Module, None, Some(&part))
+            .emit_linked_options(EmitTarget::Module, part_opts, Some(&part))
             .map_err(InputError::Source)?;
         replacements.push(slot.linked(source));
     }
@@ -648,6 +653,24 @@ pub fn link_realms(
     output: LinkOutput<'_>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
 ) -> std::result::Result<(), InputError> {
+    link_realms_with_options(
+        first,
+        client,
+        rojo_project,
+        output,
+        dev_blocked_wait_ms,
+        EmitOptions::default(),
+    )
+}
+
+pub fn link_realms_with_options(
+    first: &Path,
+    client: Option<&Path>,
+    rojo_project: &Path,
+    output: LinkOutput<'_>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+    options: EmitOptions,
+) -> std::result::Result<(), InputError> {
     let err = InputError::Load;
     let primary = compile_realm(first, client.map(|_| Realm::Server))?;
     let secondary = client
@@ -679,9 +702,10 @@ pub fn link_realms(
         &document,
         client.map(|_| "server"),
         dev_blocked_wait_ms,
+        options,
     )?;
     if let Some(other) = secondary {
-        replacements.extend(link_realm(&other, &document, Some("client"), None)?);
+        replacements.extend(link_realm(&other, &document, Some("client"), None, options)?);
     }
     drop(document);
     let path = match output {

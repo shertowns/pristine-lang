@@ -59,7 +59,7 @@ fn report_matches_lowered_operations_and_premises() {
     assert_eq!(expression(&src, &p[1]), "x < 9007199254740991");
     let code = success(cli(&increment(), "emit", &["--optimize", "2"]));
     assert!(code.contains("then (v_x + 1) else v_x"));
-    assert_eq!(code.matches("assert(numeric.int_add(v_x, 1)").count(), 1);
+    assert_eq!(code.matches("chk_i(v_x + 1)").count(), 1);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stale.pr");
     stale(&path);
@@ -67,7 +67,7 @@ fn report_matches_lowered_operations_and_premises() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["function"], "stale");
     assert_eq!(rows[0]["status"], "retained");
-    assert!(success(cli(&path, "emit", &[])).contains("assert(numeric.int_add(v_x.get(), 1)"));
+    assert!(success(cli(&path, "emit", &[])).contains("chk_i(v_x.get() + 1)"));
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn same_operation_in_opposite_arms_uses_only_its_own_facts() {
     assert_eq!(rows[1]["span"]["start"], source.rfind("x + 1").unwrap());
     assert_eq!(rows[1]["proof"]["premises"][1]["kind"], "guard-false");
     let code = success(cli(&path, "emit", &[]));
-    assert!(code.contains("then (assert(numeric.int_add(v_x, 1)"));
+    assert!(code.contains("then chk_i(v_x + 1)"));
     assert!(code.contains("else (v_x + 1)"));
 }
 
