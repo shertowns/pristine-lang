@@ -356,13 +356,23 @@ impl Emitter<'_> {
                         self.mutable_arrays.remove(&n.text);
                         self.expr(e)
                     };
-                    writeln!(
-                        out,
-                        "{indent}local v_{}: {} = {value}",
-                        n.text,
-                        e.ty.unwrap().annotation(self.applied)
-                    )
-                    .unwrap();
+                    if !self.release
+                        || !self.emit_inline_checked_let(
+                            &mut out,
+                            indent,
+                            &n.text,
+                            &e.ty.unwrap().annotation(self.applied),
+                            &value,
+                        )
+                    {
+                        writeln!(
+                            out,
+                            "{indent}local v_{}: {} = {value}",
+                            n.text,
+                            e.ty.unwrap().annotation(self.applied)
+                        )
+                        .unwrap();
+                    }
                 }
                 Statement::LetTuple(names, e) => {
                     let Type::Applied(id) = e.ty.unwrap() else {
@@ -447,6 +457,22 @@ impl Emitter<'_> {
                                     expr::wrap_term(&idx)
                                 )
                                 .unwrap();
+                            } else if self.release {
+                                if !idx.is_empty()
+                                    && idx.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                {
+                                    writeln!(
+                                        out,
+                                        "{indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}"
+                                    )
+                                    .unwrap();
+                                } else {
+                                    writeln!(
+                                        out,
+                                        "{indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end"
+                                    )
+                                    .unwrap();
+                                }
                             } else {
                                 self.need_arr_set_raw = true;
                                 writeln!(out, "{indent}arr_set_raw({root}, {idx}, {val})").unwrap();
@@ -509,7 +535,11 @@ impl Emitter<'_> {
                         } else {
                             self.unfrozen_locals.remove(&n.root.text);
                         }
-                        writeln!(out, "{indent}v_{} = {rhs}", n.root.text).unwrap();
+                        if !self.release
+                            || !self.emit_inline_checked_assign(&mut out, indent, &n.root.text, &rhs)
+                        {
+                            writeln!(out, "{indent}v_{} = {rhs}", n.root.text).unwrap();
+                        }
                     } else if n.fields.is_empty() && !expr_has_inout(e) {
                         self.unfrozen_locals.remove(&n.root.text);
                         writeln!(out, "{indent}v_{}.set({rhs})", n.root.text).unwrap();
@@ -802,6 +832,79 @@ impl Emitter<'_> {
             );
         }
         self.expr(e)
+    }
+
+    #[inline(never)]
+    fn emit_inline_checked_let(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+        ann: &str,
+        value: &str,
+    ) -> bool {
+        if expr::is_single_call_or_grouped(value, "chk_f") {
+            let inner = &value[6..value.len() - 1];
+            writeln!(
+                out,
+                "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end"
+            )
+            .unwrap();
+            return true;
+        }
+        if expr::is_single_call_or_grouped(value, "chk_i") {
+            let inner = &value[6..value.len() - 1];
+            self.helpers.insert("MAX_INT".into());
+            writeln!(
+                out,
+                "{indent}local v_{name}: {ann} = ({inner}) + 0; if v_{name} < -MAX_INT or v_{name} > MAX_INT then error(\"R0001\", 0) end"
+            )
+            .unwrap();
+            return true;
+        }
+        if value.starts_with("math.max(0e0, chk_f(")
+            && value.ends_with("))")
+            && expr::is_single_call_or_grouped(&value[14..value.len() - 1], "chk_f")
+        {
+            let inner = &value[20..value.len() - 2];
+            writeln!(
+                out,
+                "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end; if v_{name} <= 0e0 then v_{name} = 0e0 end"
+            )
+            .unwrap();
+            return true;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn emit_inline_checked_assign(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+        rhs: &str,
+    ) -> bool {
+        if expr::is_single_call_or_grouped(rhs, "chk_f") {
+            let inner = &rhs[6..rhs.len() - 1];
+            writeln!(
+                out,
+                "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; v_{name} = _v end"
+            )
+            .unwrap();
+            return true;
+        }
+        if expr::is_single_call_or_grouped(rhs, "chk_i") {
+            let inner = &rhs[6..rhs.len() - 1];
+            self.helpers.insert("MAX_INT".into());
+            writeln!(
+                out,
+                "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; v_{name} = _v end"
+            )
+            .unwrap();
+            return true;
+        }
+        false
     }
 
     #[inline(never)]

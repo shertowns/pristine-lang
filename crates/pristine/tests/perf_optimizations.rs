@@ -552,3 +552,110 @@ end
     );
     run_lune(&script);
 }
+
+#[test]
+fn direct_inout_hoisted_freeze_and_float_proofs() {
+    let source = r#"
+fn step_pair(x: int, acc: inout int, buf: inout Array<int>) -> bool {
+    acc = acc + x
+    buf = buf.push(acc)
+    acc > 5
+}
+
+fn read_first(arr: Array<int>) -> int {
+    arr[0] ?? 0
+}
+
+pub fn run_direct(n: int) -> int {
+    var acc = 0
+    var buf: Array<int> = []
+    for i in range(0, n) {
+        if step_pair(i, inout acc, inout buf) {
+            break
+        }
+    }
+    var sum = 0
+    for _ in range(0, n) {
+        sum = sum + read_first(buf)
+    }
+    sum + acc + buf.len()
+}
+
+pub fn float_bounds(n: int, x: number) -> number {
+    let nf = to_number(n)
+    let sq = nf * nf
+    let t = clamp(x, 0.0, 1.0)
+    let half = x * 0.5
+    let scaled = half * t
+    sq + scaled
+}
+
+pub fn float_unbounded(x: number) -> number {
+    x + x
+}
+"#;
+    let module = compile(source).expect("compile direct_inout & float_bounds");
+    let dev = module.emit(EmitTarget::Module, Some(2)).unwrap();
+    let rel = module
+        .emit_with_options(EmitTarget::Module, EmitOptions::release())
+        .unwrap();
+    luau_analyze::check("direct-inout-dev", &dev);
+    luau_analyze::check("direct-inout-rel", &rel);
+
+    // Multi-return inout ABI: zero `{get = function` closure tables in run_direct!
+    let rd = dev
+        .split_once("function functions.f_run_direct(")
+        .unwrap()
+        .1
+        .split("\nend\n")
+        .next()
+        .unwrap();
+    assert!(!rd.contains("get = function"), "run_direct still allocated inout cell:\n{rd}");
+    assert!(rd.contains("table.freeze(v_buf)"), "hoisted loop freeze missing:\n{rd}");
+    assert!(!rd.contains("shallow_snapshot(v_buf)"), "shallow_snapshot not hoisted:\n{rd}");
+
+    // Float bounds: all ops in float_bounds are proven finite (0 chk_f), while x + x retains chk_f.
+    let fb = dev
+        .split_once("function functions.f_float_bounds(")
+        .unwrap()
+        .1
+        .split("\nend\n")
+        .next()
+        .unwrap();
+    assert!(!fb.contains("chk_f("), "proven finite float_bounds kept chk_f:\n{fb}");
+    let fu = dev
+        .split_once("function functions.f_float_unbounded(")
+        .unwrap()
+        .1
+        .split("\nend\n")
+        .next()
+        .unwrap();
+    assert!(fu.contains("chk_f("), "unbounded sum lost chk_f:\n{fu}");
+    assert_eq!(
+        module.run("float_unbounded", &[Value::Number(f64::MAX)]).unwrap_err().code,
+        "R0001"
+    );
+
+    let Value::Int(ref_rd) = module.run("run_direct", &[Value::Int(6)]).unwrap() else {
+        panic!("expected int");
+    };
+    let Value::Number(ref_fb) = module
+        .run("float_bounds", &[Value::Int(10), Value::Number(0.5)])
+        .unwrap()
+    else {
+        panic!("expected number");
+    };
+    let script = format!(
+        r#"
+local luau = require("@lune/luau")
+for _, src in {{ [==[{dev}]==], [==[{rel}]==] }} do
+    for level = 0, 2 do
+        local m = luau.load(luau.compile(src, {{ optimizationLevel = level }}))()
+        assert(m.run_direct(6) == {ref_rd})
+        assert(m.float_bounds(10, 0.5) == {ref_fb:?})
+    end
+end
+"#
+    );
+    run_lune(&script);
+}
