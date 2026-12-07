@@ -449,7 +449,7 @@ impl Module {
                     .unwrap();
                 }
             }
-            emitter.proofs = release_checks::Proofs::for_body(f);
+            emitter.proofs = release_checks::Proofs::for_body(f, &self.applied);
             emitter.stmt_marks = collect_map.then(Vec::new);
             let mut body = emitter.block(&f.body, "    ");
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();

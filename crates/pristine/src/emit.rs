@@ -81,6 +81,107 @@ fn applied_id(e: &Expr) -> usize {
     let Some(Type::Applied(id)) = e.ty else { unreachable!() };
     id + 1
 }
+
+pub(super) fn expr_has_inout(e: &Expr) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Inout(_) => true,
+        Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | FunctionValue(_)
+        | EmptyMap | EmptySet | UiBuilder | OwnerMapNew | RobloxEnum(..) | Asset(..)
+        | Scene(_) | ReleaseRecord(_) | MoveField(_) | MoveRecord(_) | ChannelArg(_)
+        | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | InoutTransform(_) => false,
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x) => expr_has_inout(x),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b) => expr_has_inout(a) || expr_has_inout(b),
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => xs.iter().any(expr_has_inout),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_has_inout(base) || args.iter().any(expr_has_inout)
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_has_inout(v))
+                || base.as_deref().is_some_and(expr_has_inout)
+        }
+        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_inout(v)),
+        OwnerMapContains(_, k, _) => expr_has_inout(k),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            expr_has_inout(k)
+                || input.as_deref().is_some_and(expr_has_inout)
+                || limit.as_deref().is_some_and(expr_has_inout)
+        }
+        ProfileScope(label, body) => expr_has_inout(label) || expr_has_inout(body),
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            expr_has_inout(c) || block_has_inout(a) || block_has_inout(b)
+        }
+        Block(b) => block_has_inout(b),
+        Match(v, arms) => expr_has_inout(v) || arms.iter().any(|a| block_has_inout(&a.body)),
+        Transform(_, body) => expr_has_inout(body),
+        EventHandler(_, body) => block_has_inout(body),
+        Realm(_) => true,
+    }
+}
+
+fn block_has_inout(b: &Block) -> bool {
+    b.value.as_deref().is_some_and(expr_has_inout)
+        || b.statements.iter().any(|s| match s {
+            Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => expr_has_inout(e),
+            Statement::MapSet(_, k, v, _) => expr_has_inout(k) || expr_has_inout(v),
+            Statement::MapRemove(_, k, _) => expr_has_inout(k),
+            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+                expr_has_inout(i) || expr_has_inout(v)
+            }
+            Statement::If(_, c, a, b) => {
+                expr_has_inout(c) || block_has_inout(a) || block_has_inout(b)
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => expr_has_inout(s) || block_has_inout(body),
+            Statement::ForRange(_, a, b, body) => {
+                expr_has_inout(a) || expr_has_inout(b) || block_has_inout(body)
+            }
+            _ => true,
+        })
+}
+
 impl Emitter<'_> {
     fn root(&self, n: &Name) -> String {
         if let Some(index) = n.text.strip_prefix("$old") { return format!("contract_old_{index}"); }
