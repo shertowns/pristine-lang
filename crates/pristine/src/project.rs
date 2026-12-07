@@ -258,6 +258,30 @@ impl GeneratedSource {
         }
     }
 
+    pub(super) fn location_parts(&self, byte: usize) -> (String, usize, usize) {
+        let (path, text, line_starts, offset) = if !self.segments.is_empty() {
+            let idx = self.segments.partition_point(|seg| seg.end <= byte);
+            if let Some(seg) = self.segments.get(idx) {
+                if byte >= seg.start && byte <= seg.end {
+                    let real = seg.file_offset + (byte - seg.start);
+                    (seg.path.as_str(), seg.source.text.as_str(), seg.line_starts.as_slice(), real)
+                } else {
+                    (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
+                }
+            } else {
+                (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
+            }
+        } else {
+            (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
+        };
+        let clamped = offset.min(text.len());
+        let line = line_starts.partition_point(|&start| start <= clamped).max(1);
+        let col = text
+            .get(line_starts[line - 1]..clamped)
+            .map_or(1, |prefix| prefix.chars().count() + 1);
+        (path.to_owned(), line, col)
+    }
+
     pub(super) fn location(&self, byte: usize) -> String {
         if !self.segments.is_empty() {
             let idx = self.segments.partition_point(|seg| seg.end <= byte);

@@ -516,7 +516,7 @@ impl Module {
             out.push_str("end\n");
             let fn_end = out.len();
             if collect_map {
-                let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, f.name.span);
+                let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
                 raw_map.push(sourcemap::RawEntry {
                     start_byte: fn_start,
                     end_byte: fn_end,
@@ -526,7 +526,7 @@ impl Module {
                     symbol: f.name.text.clone(),
                 });
                 for (rel_start, rel_end, span) in fn_marks {
-                    let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, span);
+                    let (file, pr_line, pr_col) = sourcemap::resolve_location(&f.source, emitter.source, span);
                     raw_map.push(sourcemap::RawEntry {
                         start_byte: body_start + rel_start,
                         end_byte: body_start + rel_end,
@@ -733,7 +733,7 @@ impl Module {
                     let test_end = out.len();
                     if collect_map {
                         let label = format!("test \"{}\"", t.name.text);
-                        let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, t.name.span);
+                        let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, emitter.source, t.name.span);
                         raw_map.push(sourcemap::RawEntry {
                             start_byte: test_start,
                             end_byte: test_end,
@@ -744,7 +744,7 @@ impl Module {
                         });
                         if let Some(body_start) = body_start {
                             for (rel_start, rel_end, span) in test_marks {
-                                let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, span);
+                                let (file, pr_line, pr_col) = sourcemap::resolve_location(&t.source, emitter.source, span);
                                 raw_map.push(sourcemap::RawEntry {
                                     start_byte: body_start + rel_start,
                                     end_byte: body_start + rel_end,

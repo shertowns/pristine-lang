@@ -32,8 +32,12 @@ pub(crate) struct RawEntry {
 
 pub(crate) fn resolve_location(
     source: &Option<Arc<SourceFile>>,
+    generated: Option<&crate::project::GeneratedSource>,
     span: Span,
 ) -> (String, usize, usize) {
+    if let Some(gen) = generated {
+        return gen.location_parts(span.start);
+    }
     let Some(file) = source else {
         return ("<source>".into(), 1, 1);
     };
@@ -44,7 +48,12 @@ pub(crate) fn resolve_location(
     let before = &actual.text[..offset];
     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
     let col = before.rsplit('\n').next().map_or(1, |s| s.chars().count() + 1);
-    (actual.path.to_string_lossy().into_owned(), line, col)
+    let display = actual
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| actual.path.to_string_lossy().into_owned());
+    (display, line, col)
 }
 
 impl SourceMap {
