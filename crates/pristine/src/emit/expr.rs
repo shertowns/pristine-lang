@@ -853,6 +853,11 @@ impl Emitter<'_> {
                         }
                     }
                     ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
+                        if matches!(op, failure::Primitive::Sqrt)
+                            && self.float_proofs.is_non_negative(&args[0])
+                        {
+                            return format!("math.sqrt({})", self.expr(&args[0]));
+                        }
                         self.helpers.insert(op.luau().into());
                         let call = if let failure::Primitive::Refine(bounds) = op {
                             format!(
@@ -923,6 +928,11 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::Primitive(op, args) => {
+                if matches!(op, failure::Primitive::Sqrt)
+                    && self.float_proofs.is_non_negative(&args[0])
+                {
+                    return format!("math.sqrt({})", self.expr(&args[0]));
+                }
                 self.need_succeed = true;
                 self.helpers.insert(op.luau().into());
                 let ann = e.ty.unwrap().annotation(self.applied);

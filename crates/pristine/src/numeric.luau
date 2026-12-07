@@ -22,10 +22,8 @@ end
 
 --@helper chk_div
 local function chk_div(a: number, b: number): number
-    if b ~= 0 then
-        local r = a / b
-        if r - r == 0 then return r end
-    end
+    local r = a / b
+    if r - r == 0 then return r end
     error("R0001: non-finite numeric result", 0)
 end
 

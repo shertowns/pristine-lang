@@ -458,10 +458,27 @@ impl Proofs {
                 self.expr(end, env, applied);
                 let mut mutated = HashSet::new();
                 collect_mutated_roots(body, &mut mutated);
+                let preserved_lo: Vec<(String, i64)> = mutated
+                    .iter()
+                    .filter_map(|m| {
+                        let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
+                        is_monotone_non_decreasing(m, body, env).then(|| (m.clone(), lo))
+                    })
+                    .collect();
                 let mut loop_env = env.clone();
                 for m in &mutated {
                     loop_env.invalidate_var(m);
                     env.invalidate_var(m);
+                }
+                for (m, lo) in preserved_lo {
+                    loop_env.ranges.insert(
+                        m,
+                        Range {
+                            lo,
+                            hi: MAX_INT,
+                            premises: Vec::new(),
+                        },
+                    );
                 }
                 let first_r = eval_range(first, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
                 let end_r = eval_range(end, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
@@ -1617,6 +1634,260 @@ fn narrow(env: &mut Env, c: &Expr, truth: bool, kind: &'static str) {
                     }
                     _ => {}
                 }
+                return;
+            }
+            if matches!((op, truth), (Op::Lt, true) | (Op::Ge, false)) {
+                if let (ExprKind::Bin(Op::Add, x, y), ExprKind::Name(u)) = (&a.kind, &b.kind) {
+                    if let (ExprKind::Name(xn), ExprKind::Name(yn)) = (&x.kind, &y.kind) {
+                        if let (Some(xr), Some(yr), Some(ur)) = (
+                            env.ranges.get(&xn.text).cloned(),
+                            env.ranges.get(&yn.text).cloned(),
+                            env.ranges.get(&u.text).cloned(),
+                        ) {
+                            if xr.is_non_empty()
+                                && yr.is_non_empty()
+                                && ur.is_non_empty()
+                                && xr.lo >= 0
+                                && yr.lo >= 0
+                            {
+                                let max_x = (ur.hi as i128 - 1 - yr.lo as i128)
+                                    .clamp(-MAX_INT as i128, MAX_INT as i128)
+                                    as i64;
+                                let max_y = (ur.hi as i128 - 1 - xr.lo as i128)
+                                    .clamp(-MAX_INT as i128, MAX_INT as i128)
+                                    as i64;
+                                if let Some(r) = env.ranges.get_mut(&xn.text) {
+                                    r.hi = r.hi.min(max_x);
+                                    r.premises.push(Premise { kind, span: c.span });
+                                }
+                                if let Some(r) = env.ranges.get_mut(&yn.text) {
+                                    r.hi = r.hi.min(max_y);
+                                    r.premises.push(Premise { kind, span: c.span });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_monotone_non_decreasing(var: &str, b: &Block, env: &Env) -> bool {
+    let mut inout_roots = HashSet::new();
+    collect_inout_roots(b, &mut inout_roots);
+    if inout_roots.contains(var) {
+        return false;
+    }
+    block_assigns_monotone(var, b, env)
+}
+
+fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
+    for s in &b.statements {
+        match s {
+            Statement::Assign(p, e) if p.root.text == var => {
+                if !p.fields.is_empty() {
+                    return false;
+                }
+                let ok = match &e.kind {
+                    ExprKind::Bin(Op::Add, a, rhs) => {
+                        matches!(&a.kind, ExprKind::Name(n) if n.text == var)
+                            && match &rhs.kind {
+                                ExprKind::Int(k) => *k >= 0,
+                                ExprKind::Name(rn) => env.is_immutable(&rn.text)
+                                    && env.ranges.get(&rn.text).is_some_and(|r| r.lo >= 0),
+                                _ => false,
+                            }
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            Statement::Var(n, _, _) | Statement::Let(n, _, _) if n.text == var => return false,
+            Statement::If(_, _, yes, no) => {
+                if !block_assigns_monotone(var, yes, env) || !block_assigns_monotone(var, no, env) {
+                    return false;
+                }
+            }
+            Statement::ForArray(_, _, body)
+            | Statement::ForSet(_, _, body, _)
+            | Statement::ForMap(_, _, _, body)
+            | Statement::ForRange(_, _, _, body)
+            | Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body)
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => {
+                if !block_assigns_monotone(var, body, env) {
+                    return false;
+                }
+            }
+            Statement::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    if !block_assigns_monotone(var, arm, env) {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn collect_inout_roots(b: &Block, out: &mut HashSet<String>) {
+    for s in &b.statements {
+        match s {
+            Statement::Assign(_, e)
+            | Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => collect_expr_inout_roots(e, out),
+            Statement::MapSet(_, k, v, _)
+            | Statement::ArraySet(_, k, v)
+            | Statement::IndexSet(_, k, v) => {
+                collect_expr_inout_roots(k, out);
+                collect_expr_inout_roots(v, out);
+            }
+            Statement::MapRemove(_, k, _) => collect_expr_inout_roots(k, out),
+            Statement::If(_, c, a, b) => {
+                collect_expr_inout_roots(c, out);
+                collect_inout_roots(a, out);
+                collect_inout_roots(b, out);
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => {
+                collect_expr_inout_roots(s, out);
+                collect_inout_roots(body, out);
+            }
+            Statement::ForRange(_, a, b, body) => {
+                collect_expr_inout_roots(a, out);
+                collect_expr_inout_roots(b, out);
+                collect_inout_roots(body, out);
+            }
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body)
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => collect_inout_roots(body, out),
+            Statement::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    collect_inout_roots(arm, out);
+                }
+            }
+            Statement::OpenScope(_, _, Some((_, args))) => {
+                for a in args {
+                    collect_expr_inout_roots(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(e) = &b.value {
+        collect_expr_inout_roots(e, out);
+    }
+}
+
+fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
+    use ExprKind::*;
+    match &e.kind {
+        Inout(p) => {
+            out.insert(p.root.text.clone());
+        }
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x)
+        | Transform(_, x) => collect_expr_inout_roots(x, out),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => {
+            collect_expr_inout_roots(a, out);
+            collect_expr_inout_roots(b, out);
+        }
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => {
+            for a in xs {
+                collect_expr_inout_roots(a, out);
+            }
+        }
+        Method(base, _, args) | Invoke(base, args) => {
+            collect_expr_inout_roots(base, out);
+            for a in args {
+                collect_expr_inout_roots(a, out);
+            }
+        }
+        Construct(_, _, fields, base) => {
+            for (_, v) in fields {
+                collect_expr_inout_roots(v, out);
+            }
+            if let Some(b) = base {
+                collect_expr_inout_roots(b, out);
+            }
+        }
+        PackRecord(_, fields) => {
+            for (_, v) in fields {
+                collect_expr_inout_roots(v, out);
+            }
+        }
+        OwnerMapContains(_, k, _) => collect_expr_inout_roots(k, out),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            collect_expr_inout_roots(k, out);
+            if let Some(v) = input {
+                collect_expr_inout_roots(v, out);
+            }
+            if let Some(v) = limit {
+                collect_expr_inout_roots(v, out);
+            }
+        }
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            collect_expr_inout_roots(c, out);
+            collect_inout_roots(a, out);
+            collect_inout_roots(b, out);
+        }
+        Block(b) | EventHandler(_, b) => collect_inout_roots(b, out),
+        Match(v, arms) => {
+            collect_expr_inout_roots(v, out);
+            for arm in arms {
+                collect_inout_roots(&arm.body, out);
             }
         }
         _ => {}
