@@ -57,7 +57,12 @@ fn plain_value(e: &Expr) -> bool {
         | ExtractOption(x)
         | NumericUnary(_, x)
         | ConstructionBound(_, _, x) => plain_value(x),
-        Bin(_, a, b) | MapGet(a, b, _) | MapOptionGet(a, b, _) | MapContains(a, b, _) | ArrayGet(a, b) => {
+        Bin(_, a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | ArrayRepeat(a, b) => {
             plain_value(a) && plain_value(b)
         }
         Array(args)

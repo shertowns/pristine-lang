@@ -45,6 +45,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
         ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
             expr_mentions(base, name) || args.iter().any(|a| expr_mentions(a, name))
         }
+        ExprKind::ArrayRepeat(a, b) => expr_mentions(a, name) || expr_mentions(b, name),
         ExprKind::Array(xs)
         | ExprKind::Tuple(xs)
         | ExprKind::Variant(_, xs)

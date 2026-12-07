@@ -582,12 +582,23 @@ impl Module {
                     (numeric::MathOp::Atan2, [Value::Number(y), Value::Number(x)]) => {
                         Value::Number(y.atan2(*x))
                     }
+                    (
+                        numeric::MathOp::Noise,
+                        [Value::Number(x), Value::Number(y), Value::Number(z)],
+                    ) => Value::Number(numeric::perlin_noise(*x, *y, *z)),
                     _ => unreachable!("checked math operation"),
                 }
             }
             ExprKind::Number(n) => Value::Number(*n),
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => Value::Array(self.eval_args(items, env).await?),
+            ExprKind::ArrayRepeat(val, count) => {
+                let v = self.eval(val, env).await?;
+                let Value::Int(n) = self.eval(count, env).await? else {
+                    unreachable!()
+                };
+                Value::Array(vec![v; n.max(0) as usize])
+            }
             ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
                 .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
             ExprKind::RobloxEnum(kind, code) => Value::Spatial(spatial::SpatialValue::Enum(*kind, *code)),

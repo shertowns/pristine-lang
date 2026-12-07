@@ -115,12 +115,12 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "div_floor", "mod[", "checked_mul", "pow[", "sqrt[", "ln[", "log10", "exp[",
         "asin[", "acos[", "tan[", "deg[", "lerp[", "floor[", "round[", "trunc[",
         "parse_number", "format_fixed", "number_text",
-        "to_number(", "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()",
+        "to_number(", "abs(", "sign(", "min(", "max(", "clamp(", "sin(", "cos(", "atan(", "atan2(", "rad(", "pi()", "noise(",
         "low_u32", "u32_to_int", "low_i32", "i32_to_int",
         // Ergonomics & generics
         "let (a, _, b) =", "use dep::{", "fn map<A, B>", "type Pair<A, B>", "profile.scope(\"label\", ||",
         // Array, Map & Set ops
-        "arr.len()", "arr.get(", "arr.set(", "arr[i] = v", "arr.push(", "arr.concat(", "arr.slice(", "arr.sort()", "arr.sort_by(", "arr[i]",
+        "Array.repeat(", "arr.len()", "arr.get(", "arr.set(", "arr[i] = v", "arr.push(", "arr.concat(", "arr.slice(", "arr.sort()", "arr.sort_by(", "arr[i]",
         "m.len()", "m.get(", "m.contains(", "m.remove(",
         "s.len()", "s.contains(", "s.insert(", "s.remove(", "for x in s",
         // String, bytes & JSON builtins

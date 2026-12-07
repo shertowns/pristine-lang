@@ -258,6 +258,10 @@ impl Checker {
                     self.consume_unconditional_endpoints(b, locals, owners)?;
                 }
             }
+            ExprKind::ArrayRepeat(val, count) => {
+                self.consume_unconditional_endpoints(val, locals, owners)?;
+                self.consume_unconditional_endpoints(count, locals, owners)?;
+            }
             ExprKind::Tuple(xs)
             | ExprKind::Array(xs)
             | ExprKind::Variant(_, xs)

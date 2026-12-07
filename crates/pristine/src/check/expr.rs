@@ -27,6 +27,7 @@ impl Checker {
             | ExprKind::Method(..)
             | ExprKind::Instantiate(..)
             | ExprKind::Array(_)
+            | ExprKind::ArrayRepeat(..)
             | ExprKind::Inout(_) => None,
             ExprKind::Try(v) => match Applied::of(self.anchor(v, locals)?, &self.applied)? {
                 Applied::Result(ok, _) => Some(ok),
@@ -52,7 +53,7 @@ impl Checker {
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
             ExprKind::MathOp(op, args) => match op {
-                numeric::MathOp::Atan2 | numeric::MathOp::Pi => Some(Type::Number),
+                numeric::MathOp::Atan2 | numeric::MathOp::Pi | numeric::MathOp::Noise => Some(Type::Number),
                 _ => args
                     .iter()
                     .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
@@ -94,7 +95,7 @@ impl Checker {
                         .map(|op| op.types().1)
                         .or_else(|| {
                             numeric::MathOp::named(&n.text).and_then(|op| match op {
-                                numeric::MathOp::Atan2 | numeric::MathOp::Pi => Some(Type::Number),
+                                numeric::MathOp::Atan2 | numeric::MathOp::Pi | numeric::MathOp::Noise => Some(Type::Number),
                                 _ => None,
                             })
                         })
@@ -743,6 +744,22 @@ impl Checker {
                 }
                 Applied::intern(&mut self.applied, Applied::Array(t))
             }
+            ExprKind::ArrayRepeat(value, count) => {
+                let element = match hint.and_then(|t| Applied::of(t, &self.applied)) {
+                    Some(Applied::Array(t)) => Some(t),
+                    _ => None,
+                };
+                let actual = self.expr(value, locals, element)?;
+                generic::element(actual, &self.applied, value.span)?;
+                if let Some(t) = element {
+                    matches_type(actual, t, value.span)?;
+                }
+                matches_type(self.expr(count, locals, Some(Type::Int))?, Type::Int, count.span)?;
+                if let Type::Param(i) = actual {
+                    self.dense |= 1u8 << i;
+                }
+                Applied::intern(&mut self.applied, Applied::Array(actual))
+            }
             ExprKind::ExtractOption(base) => {
                 if locals.failure_depth == 0 {
                     return Err(error(
@@ -1125,7 +1142,7 @@ impl Checker {
                 }
                 match op {
                     numeric::MathOp::Pi => Type::Number,
-                    numeric::MathOp::Atan2 => {
+                    numeric::MathOp::Atan2 | numeric::MathOp::Noise => {
                         for arg in args.iter_mut() {
                             matches_type(self.expr(arg, locals, Some(Type::Number))?, Type::Number, arg.span)?;
                         }
@@ -1257,7 +1274,7 @@ impl Checker {
                         "str_contains", "starts_with", "ends_with", "str_trim", "str_slice",
                         "str_split", "str_replace", "str_join", "as_bytes", "bytes_len",
                         "bytes_concat", "bytes_slice", "json_encode", "json_decode",
-                        "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2",
+                        "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2", "noise",
                         "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int", "to_number",
                         "div_floor", "mod", "checked_mul", "pow", "sqrt", "ln", "log10", "exp",
                         "asin", "acos", "tan", "deg", "lerp", "floor", "round", "trunc",

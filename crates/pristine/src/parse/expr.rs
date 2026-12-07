@@ -196,6 +196,14 @@ impl<'a> Parser<'a> {
                 let value = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::Atom(item, Box::new(value))
+            } else if name.text == "Array" && self.take(".") {
+                self.expect("repeat")?;
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(",")?;
+                let count = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::ArrayRepeat(Box::new(value), Box::new(count))
             } else if name.text == "Set" && self.take(".") {
                 self.expect("new")?;
                 self.expect("(")?;

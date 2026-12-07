@@ -646,6 +646,7 @@ impl Emitter<'_> {
                     numeric::MathOp::Min => format!("math.min({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Max => format!("math.max({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Atan2 => format!("math.atan2({}, {})", vals[0], vals[1]),
+                    numeric::MathOp::Noise => format!("math.noise({}, {}, {})", vals[0], vals[1], vals[2]),
                     numeric::MathOp::Clamp => {
                         self.helpers.insert("clamp".into());
                         format!("numeric.clamp({}, {}, {})", vals[0], vals[1], vals[2])
@@ -662,6 +663,12 @@ impl Emitter<'_> {
                     .map(|x| self.expr(x))
                     .collect::<Vec<_>>()
                     .join(", ")
+            ),
+            ExprKind::ArrayRepeat(val, count) => format!(
+                "table.freeze(table.create(math.max(0, {}), {}) :: {})",
+                self.expr(count),
+                self.expr(val),
+                e.ty.unwrap().annotation(self.applied)
             ),
             ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
             ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),

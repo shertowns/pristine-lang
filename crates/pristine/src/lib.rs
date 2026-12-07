@@ -301,6 +301,7 @@ enum ExprKind {
     Method(Box<Expr>, Name, Vec<Expr>),
     Signal(Name, SignalOp, Type, Vec<Expr>),
     Array(Vec<Expr>),
+    ArrayRepeat(Box<Expr>, Box<Expr>),
     Instantiate(Name, Vec<(Type, Span)>, Span, Vec<Expr>),
     ExtractOption(Box<Expr>),
     Atom(Option<Type>, Box<Expr>),
