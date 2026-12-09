@@ -5,6 +5,17 @@ local actor = script:GetActor()
 assert(actor ~= nil, "Pristine parallel worker script must be parented under an Actor")
 
 local moduleCache: {[ModuleScript]: any} = {}
+local jobShared: {[ModuleScript]: {[number]: any}} = {}
+
+actor:BindToMessage("pristine_parallel_release", function(moduleScript: ModuleScript, jobId: number)
+    local byMod = jobShared[moduleScript]
+    if byMod ~= nil then
+        byMod[jobId] = nil
+        if next(byMod) == nil then
+            jobShared[moduleScript] = nil
+        end
+    end
+end)
 
 actor:BindToMessageParallel("pristine_parallel_chunk", function(
     moduleScript: ModuleScript,
@@ -18,7 +29,8 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
     endIdx: number,
     reply: BindableEvent,
     jobId: number,
-    hasOutSentinel: boolean
+    hasOutSentinel: boolean,
+    hasShared: boolean?
 )
     local mod = moduleCache[moduleScript]
     if mod == nil then
@@ -27,6 +39,20 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
         moduleCache[moduleScript] = mod
         task.desynchronize()
     end
+    local effectiveShared = shared
+    if hasShared then
+        local byMod = jobShared[moduleScript]
+        if byMod == nil then
+            byMod = {}
+            jobShared[moduleScript] = byMod
+        end
+        byMod[jobId] = shared
+    elseif effectiveShared == nil then
+        local byMod = jobShared[moduleScript]
+        if byMod ~= nil then
+            effectiveShared = byMod[jobId]
+        end
+    end
     local par = mod["$parallel"]
     local ok, chunkOut, outMask = pcall(
         par.runChunk,
@@ -34,7 +60,7 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
         mode,
         items,
         inMask,
-        shared,
+        effectiveShared,
         startIdx,
         endIdx,
         hasOutSentinel

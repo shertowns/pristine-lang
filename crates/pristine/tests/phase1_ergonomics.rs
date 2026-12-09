@@ -660,24 +660,41 @@ local function makeBindable()
 end
 
 local dispatched = 0
+local sharedTransfers = 0
+local releases = 0
 local usedActors = {{}}
+local actorSharedCache = {{}}
 local actors = {{}}
 for w = 1, 4 do
+    actorSharedCache[w] = {{}}
     actors[w] = {{
-        SendMessage = function(_self, msg, _modScript, actorIdx, workerId, mode, items, inMask, shared, s, e, reply, jobId, hasOutSentinel)
-            assert(msg == "pristine_parallel_chunk")
+        SendMessage = function(_self, msg, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13)
+            if msg == "pristine_parallel_release" then
+                local jobId = a2
+                releases += 1
+                actorSharedCache[w][jobId] = nil
+                return
+            end
+            assert(msg == "pristine_parallel_chunk", "unexpected actor message: " .. tostring(msg))
+            local actorIdx, workerId, mode, items, inMask, shared, s, e, reply, jobId, hasOutSentinel, hasShared =
+                a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13
             dispatched += 1
             usedActors[actorIdx] = true
+            if hasShared then
+                sharedTransfers += 1
+                actorSharedCache[w][jobId] = deepClone(shared)
+            end
             -- Complete asynchronously (staggered defer/wait to force out-of-order multi-actor execution).
             task.defer(function()
                 if actorIdx % 2 == 1 then task.wait(0) end
+                local effectiveShared = if hasShared then actorSharedCache[w][jobId] elseif shared == nil then actorSharedCache[w][jobId] else deepClone(shared)
                 local ok, out, outMask = pcall(
                     api["$parallel"].runChunk,
                     workerId,
                     mode,
                     deepClone(items),
                     deepClone(inMask),
-                    deepClone(shared),
+                    effectiveShared,
                     s,
                     e,
                     hasOutSentinel
@@ -709,8 +726,19 @@ local actorCount = 0
 for _ in usedActors do actorCount += 1 end
 assert(actorCount == 4, "expected all 4 actors used, got " .. tostring(actorCount))
 
--- Test Nominal record restamping across cloned Actor tables (same_value checks nominal_types!).
-assert(api.samples_match(24), "expected restamped Sample records to match via same_value")
+-- Test per-job shared caching: across 64 items (~16 chunks on 4 actors), `shared` must be
+-- transferred at most once per actor (<= 4 times) and released cleanly after job completion.
+local prevDispatched = dispatched
+sharedTransfers = 0
+releases = 0
+assert(api.samples_match(64), "expected restamped Sample records to match via same_value")
+local sampleChunks = dispatched - prevDispatched
+assert(sampleChunks > 8, "expected >8 chunks for 64 items, got " .. tostring(sampleChunks))
+assert(sharedTransfers >= 1 and sharedTransfers <= 4, "expected shared transferred <= 4 times, got " .. tostring(sharedTransfers))
+assert(releases == sharedTransfers, "expected release for every cached actor, got " .. tostring(releases) .. " vs " .. tostring(sharedTransfers))
+for w = 1, 4 do
+    assert(next(actorSharedCache[w]) == nil, "expected actor " .. tostring(w) .. " shared cache to be empty")
+end
 
 -- Test dense Option<int> sentinel masking (both inMask and outMask) across Actor boundaries.
 assert(api.opt_roundtrip(20), "expected Option<int> parallel roundtrip across 4 actors")

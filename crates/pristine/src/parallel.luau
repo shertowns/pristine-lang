@@ -98,6 +98,7 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         local yielded = false
         local hasInSentinel = inSentinel ~= nil
         local hasOutSentinel = outSentinel ~= nil
+        local sentShared: {[number]: boolean} = {}
 
         local function send_next(actorIdx: number)
             if firstErrIdx ~= nil or nextStart > n then return end
@@ -128,6 +129,13 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
                     end
                 end
             end
+            local hasShared = false
+            local sharedPayload: any = nil
+            if shared ~= nil and not sentShared[actorIdx] then
+                sentShared[actorIdx] = true
+                hasShared = true
+                sharedPayload = shared
+            end
             actors[actorIdx]:SendMessage(
                 "pristine_parallel_chunk",
                 moduleScript,
@@ -136,12 +144,13 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
                 mode,
                 sliceItems,
                 inMask,
-                shared,
+                sharedPayload,
                 s,
                 e,
                 reply,
                 jobId,
-                hasOutSentinel
+                hasOutSentinel,
+                hasShared
             )
         end
 
@@ -191,6 +200,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         conn:Disconnect()
         if type(reply.Destroy) == "function" then
             reply:Destroy()
+        end
+        for actorIdx in sentShared do
+            actors[actorIdx]:SendMessage("pristine_parallel_release", moduleScript, jobId)
         end
         if firstErrIdx ~= nil then
             error(firstErrMsg, 0)
