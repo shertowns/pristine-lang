@@ -581,6 +581,7 @@ impl Module {
             sealed_applied,
             seal_all,
             has_spatial: self.has_spatial,
+            sroa_enabled: self.has_spatial && options.release && part.is_none() && !report,
             ..Default::default()
         });
         let do_mangle = options.mangle
@@ -642,8 +643,6 @@ impl Module {
                 && !has_owner_wrap
                 && iteration::direct_return_block(&f.body);
             let direct_inout = emit_local
-                && !f.public
-                && !receives_pub_inout.contains(&f.name.text)
                 && !emitter.extern_fns.contains(&f.name.text)
                 && !f.effects.invocation.contains(&Effect::Yields)
                 && !f.effects.invocation.contains(&Effect::Fails)
@@ -653,16 +652,56 @@ impl Module {
                 && f.params
                     .iter()
                     .all(|(_, ty)| !matches!(ty, Type::Owner(_)) && !self.is_owned_record(*ty));
+            let dual_inout =
+                direct_inout && (f.public || receives_pub_inout.contains(&f.name.text));
             if direct_inout {
                 emitter
                     .direct_inout_fns
                     .insert(f.name.text.clone(), (f.result == Type::Unit, f.inout.clone()));
             }
+            if dual_inout {
+                emitter.dual_inout_fns.insert(f.name.text.clone());
+            }
+            let scalar_sig = if emitter.sroa_enabled
+                && emit_local
+                && (f.public || external_entry != Some(f.name.text.as_str()))
+                && f.type_params == 0
+                && !has_owner_wrap
+                && !f.effects.invocation.contains(&Effect::Fails)
+                && !f.propagates
+            {
+                let param_vec3: Vec<bool> = f
+                    .params
+                    .iter()
+                    .zip(&f.inout)
+                    .map(|((_, ty), io)| *ty == Type::Spatial(spatial::Kind::Vector) && !*io)
+                    .collect();
+                let v3_count = param_vec3.iter().filter(|&&b| b).count();
+                let return_vec3 = f.result == Type::Spatial(spatial::Kind::Vector)
+                    && !direct_inout
+                    && (!f.early_returns || direct_return);
+                if (v3_count > 0 || return_vec3) && f.params.len() + 2 * v3_count <= 100 {
+                    let sig = ScalarVec3Sig {
+                        param_vec3,
+                        return_vec3,
+                    };
+                    emitter.scalar_vec3_fns.insert(f.name.text.clone(), sig.clone());
+                    Some(sig)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             emitter.inout.clone_from(&inout_set);
             emitter.mutable.clone_from(&inout_set);
             emitter.unfrozen_locals.clear();
             emitter.frozen_locals.clear();
             emitter.mutable_arrays.clear();
+            emitter.vec3_locals.clear();
+            emitter.non_sroa_vec3.clear();
+            emitter.vec3_pre = None;
+            emitter.return_vec3 = scalar_sig.as_ref().is_some_and(|s| s.return_vec3);
             let params = f
                 .params
                 .iter()
@@ -676,7 +715,30 @@ impl Module {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let local_params = if direct_inout {
+            let local_params = if let Some(sig) = &scalar_sig {
+                let mut parts = Vec::with_capacity(f.params.len() + 6);
+                for ((n, t), &is_v3) in f.params.iter().zip(&sig.param_vec3) {
+                    if is_v3 {
+                        let names = emitter.alloc_vec3_names();
+                        parts.push(format!(
+                            "{}: number, {}: number, {}: number",
+                            names[0], names[1], names[2]
+                        ));
+                        emitter.vec3_locals.insert(n.text.clone(), names);
+                    } else if direct_inout {
+                        parts.push(format!("v_{}: {}", n.text, t.annotation(&self.applied)));
+                    } else if inout_set.contains(&n.text) {
+                        let ann = t.annotation(&self.applied);
+                        parts.push(format!(
+                            "v_{}: {{get: () -> {ann}, set: ({ann}) -> ()}}",
+                            n.text
+                        ));
+                    } else {
+                        parts.push(format!("v_{}: {}", n.text, t.annotation(&self.applied)));
+                    }
+                }
+                parts.join(", ")
+            } else if direct_inout {
                 f.params
                     .iter()
                     .map(|(n, t)| format!("v_{}: {}", n.text, t.annotation(&self.applied)))
@@ -685,6 +747,14 @@ impl Module {
             } else {
                 params.clone()
             };
+            if emitter.sroa_enabled {
+                emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
+                    &f.body,
+                    &emitter.scalar_vec3_fns,
+                    &emitter.inline_fns,
+                    emitter.return_vec3,
+                );
+            }
             let mut guards = if f.guard_arguments {
                 emitter.entry_guards(f)
             } else {
@@ -777,6 +847,10 @@ impl Module {
             };
             emitter.direct_return = false;
             emitter.direct_inout_ret = None;
+            emitter.return_vec3 = false;
+            emitter.vec3_locals.clear();
+            emitter.non_sroa_vec3.clear();
+            emitter.vec3_pre = None;
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
             for (name, ty) in f.params.iter().rev() {
                 if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
@@ -831,7 +905,9 @@ impl Module {
             } else {
                 String::new()
             };
-            let local_result = if direct_inout {
+            let local_result = if scalar_sig.as_ref().is_some_and(|s| s.return_vec3) {
+                "(number, number, number)".to_owned()
+            } else if direct_inout {
                 let mut ret_types = Vec::new();
                 if f.result != Type::Unit {
                     ret_types.push(result.clone());
@@ -863,53 +939,81 @@ impl Module {
                 } else {
                     None
                 };
-                let wrapper = if f.public {
-                    if direct_inout {
-                        let call_args = f
-                            .params
-                            .iter()
-                            .zip(&f.inout)
-                            .map(|((n, _), io)| {
-                                if *io {
-                                    format!("v_{}.get()", n.text)
-                                } else {
-                                    format!("v_{}", n.text)
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        let mut lhs = Vec::new();
-                        if f.result != Type::Unit {
-                            lhs.push("_r".to_owned());
-                        }
-                        let mut writebacks = String::new();
-                        for (i, ((n, _), io)) in f.params.iter().zip(&f.inout).enumerate() {
-                            if *io {
-                                let tmp = format!("_io_{i}");
-                                lhs.push(tmp.clone());
-                                writeln!(writebacks, "    v_{}.set({tmp})", n.text).unwrap();
+                let wrapper = if dual_inout {
+                    // Emit standalone `{get, set}` body for external / forwarded inout callers
+                    // to preserve eager write-back on panic and zero spurious `.set()` calls.
+                    emitter.inout.clone_from(&inout_set);
+                    emitter.mutable.clone_from(&inout_set);
+                    emitter.unfrozen_locals.clear();
+                    emitter.frozen_locals.clear();
+                    emitter.mutable_arrays.clear();
+                    emitter.vec3_locals.clear();
+                    emitter.non_sroa_vec3.clear();
+                    emitter.vec3_pre = None;
+                    emitter.return_vec3 = false;
+                    emitter.direct_return = direct_return;
+                    emitter.direct_inout_ret = None;
+                    if emitter.sroa_enabled {
+                        emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
+                            &f.body,
+                            &emitter.scalar_vec3_fns,
+                            &emitter.inline_fns,
+                            false,
+                        );
+                    }
+                    let mut pub_body = emitter.block(&f.body, "  ");
+                    if f.result == Type::Unit
+                        && f.body.value.is_none()
+                        && !crate::check::block_always_returns(&f.body)
+                    {
+                        pub_body.push_str("  return true\n");
+                    }
+                    emitter.direct_return = false;
+                    emitter.vec3_locals.clear();
+                    emitter.non_sroa_vec3.clear();
+                    emitter.vec3_pre = None;
+                    if f.early_returns && !direct_return {
+                        emitter.need_early_return = true;
+                        pub_body = format!("    return catch_return(function()\n{pub_body}    end)\n");
+                    }
+                    let wrap_guards = if f.public { guards.as_str() } else { "" };
+                    let fn_body = match sp_wrap {
+                        Some(kind) => format!(
+                            "    local _r = (function(): {result}\n{pub_body}    end)()\n    return {}\n",
+                            wrap_spatial_value("_r", kind)
+                        ),
+                        None => pub_body,
+                    };
+                    Some(format!(
+                        "function functions.f_{}{}({params}): {}\n{wrap_guards}{fn_body}end\n",
+                        f.name.text, type_params, result
+                    ))
+                } else if f.public {
+                    let arg_names = if let Some(sig) = &scalar_sig {
+                        let mut parts = Vec::with_capacity(f.params.len() + 6);
+                        for ((n, _), &is_v3) in f.params.iter().zip(&sig.param_vec3) {
+                            if is_v3 {
+                                parts.push(format!("v_{0}[1], v_{0}[2], v_{0}[3]", n.text));
+                            } else {
+                                parts.push(format!("v_{}", n.text));
                             }
                         }
-                        let ret_line = if f.result != Type::Unit {
-                            match sp_wrap {
-                                Some(kind) => format!("    return {}\n", wrap_spatial_value("_r", kind)),
-                                None => "    return _r\n".to_owned(),
-                            }
-                        } else {
-                            "    return true\n".to_owned()
-                        };
-                        Some(format!(
-                            "function functions.f_{}{}({params}): {}\n{guards}    local {} = f_{}({call_args})\n{writebacks}{ret_line}end\n",
-                            f.name.text, type_params, result, lhs.join(", "), f.name.text
-                        ))
+                        parts.join(", ")
                     } else {
-                        let arg_names = f
-                            .params
+                        f.params
                             .iter()
                             .map(|(n, _)| format!("v_{}", n.text))
                             .collect::<Vec<_>>()
-                            .join(", ");
-                        let call = format!("f_{}({arg_names})", f.name.text);
+                            .join(", ")
+                    };
+                    let call = format!("f_{}({arg_names})", f.name.text);
+                    if scalar_sig.as_ref().is_some_and(|s| s.return_vec3) {
+                        emitter.need_spatial_helpers.insert("sp_vec_raw");
+                        Some(format!(
+                            "function functions.f_{}{}({params}): {}\n{guards}    local _rx, _ry, _rz = {call}\n    return table.freeze(sp_vec_raw(_rx, _ry, _rz))\nend\n",
+                            f.name.text, type_params, result
+                        ))
+                    } else {
                         let ret_body = match sp_wrap {
                             Some(kind) if f.effects.invocation.contains(&Effect::Fails) => format!(
                                 "    local _ok, _r = {call}\n    if _ok then _r = {} end\n    return _ok, _r\n",
@@ -1440,6 +1544,12 @@ impl Module {
         if emitter.need_empty_array {
             out.insert_str(mutation_offset, "local empty_array: any = table.freeze({})\n");
         }
+        if emitter.need_int_text {
+            out.insert_str(
+                mutation_offset,
+                "local function n_int_text(v: number): string\n    if v == 0 then return \"0\" end\n    if v >= -9999999999999 and v <= 9999999999999 then return tostring(v) end\n    return string.format(\"%.0f\", v)\nend\n",
+            );
+        }
         let oob_msg = if options.release {
             "R0001"
         } else {
@@ -1521,6 +1631,18 @@ impl Module {
                     .replace("\"R0001: array index out of bounds\"", "\"R0001\"");
             }
             out.insert_str(mutation_offset, &ops);
+        }
+        let json_aot_code = json_aot::emit_aot_codecs(
+            &emitter.json_enc_order,
+            &emitter.json_dec_order,
+            &self.applied,
+            &self.declarations,
+            &emitter.sealed_nominals,
+            emitter.seal_all,
+            has_present_none,
+        );
+        if !json_aot_code.is_empty() {
+            out.insert_str(mutation_offset, &json_aot_code);
         }
         if emitter.need_json_codec {
             let seal_arg = if has_seal { "seal" } else { "nil" };
@@ -2451,6 +2573,9 @@ fn is_trivial_inline_expr(e: &Expr, count: &mut usize) -> bool {
         }
         Bin(_, a, b) => is_trivial_inline_expr(a, count) && is_trivial_inline_expr(b, count),
         MathOp(_, xs) | Tuple(xs) => xs.iter().all(|x| is_trivial_inline_expr(x, count)),
+        Engine(engine::Operation::Spatial(sp), xs) if sp.binding().is_none() => {
+            xs.iter().all(|x| is_trivial_inline_expr(x, count))
+        }
         Construct(Type::Nominal(_), _, fields, None) => {
             fields.iter().all(|(_, v)| is_trivial_inline_expr(v, count))
         }
@@ -2596,6 +2721,7 @@ fn emit_spatial_helpers(used: &HashSet<&'static str>, release: bool) -> String {
     let err = if release { "\"R0001\"" } else { "\"R0001: nonfinite spatial component\"" };
     let needs_mt = [
         "sp_vec",
+        "sp_vec_raw",
         "sp_add",
         "sp_delta",
         "sp_scale",
@@ -2614,6 +2740,9 @@ fn emit_spatial_helpers(used: &HashSet<&'static str>, release: bool) -> String {
     .any(|k| used.contains(k));
     if needs_mt {
         out.push_str("local sp_mt_v3: any = engine.spatial.mtVec3\n");
+    }
+    if used.contains("sp_vec_raw") {
+        out.push_str("local function sp_vec_raw(x: number, y: number, z: number): {number}\n    return setmetatable({x, y, z}, sp_mt_v3) :: any\nend\n");
     }
     if used.contains("sp_vec") {
         writeln!(
@@ -2657,6 +2786,13 @@ fn emit_spatial_helpers(used: &HashSet<&'static str>, release: bool) -> String {
         )
         .unwrap();
     }
+    if used.contains("sp_dot3") {
+        writeln!(
+            out,
+            "local function sp_dot3(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number\n    local r = ax * bx + ay * by + az * bz\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
+        )
+        .unwrap();
+    }
     if used.contains("sp_mag") {
         writeln!(
             out,
@@ -2664,10 +2800,24 @@ fn emit_spatial_helpers(used: &HashSet<&'static str>, release: bool) -> String {
         )
         .unwrap();
     }
+    if used.contains("sp_mag3") {
+        writeln!(
+            out,
+            "local function sp_mag3(x: number, y: number, z: number): number\n    local r = math.sqrt(x * x + y * y + z * z)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
+        )
+        .unwrap();
+    }
     if used.contains("sp_dist") {
         writeln!(
             out,
             "local function sp_dist(a: {{number}}, b: {{number}}): number\n    local dx, dy, dz = a[1] - b[1], a[2] - b[2], a[3] - b[3]\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
+        )
+        .unwrap();
+    }
+    if used.contains("sp_dist3") {
+        writeln!(
+            out,
+            "local function sp_dist3(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number\n    local dx, dy, dz = ax - bx, ay - by, az - bz\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
         )
         .unwrap();
     }

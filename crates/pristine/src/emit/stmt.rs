@@ -45,6 +45,14 @@ pub(super) enum ValueTarget<'a> {
     Assign(&'a str),
 }
 
+pub(super) struct PreparedDirectInout<'b> {
+    pub callee: String,
+    pub returns_unit: bool,
+    pub pre: String,
+    pub arg_vals: Vec<String>,
+    pub io_places: Vec<&'b Place>,
+}
+
 impl Emitter<'_> {
     fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_counter;
@@ -59,7 +67,11 @@ impl Emitter<'_> {
     pub(super) fn work(&mut self, task: &Block, moved: &[Name], indent: &str) -> String {
         let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
         let saved_frozen = std::mem::take(&mut self.frozen_locals);
+        let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+        let saved_pre = self.vec3_pre.take();
         let mut body = self.scoped_block(task, &format!("{indent}    "), BlockMode::Task);
+        self.vec3_pre = saved_pre;
+        self.return_vec3 = saved_ret_v3;
         self.unfrozen_locals = saved_unfrozen;
         self.frozen_locals = saved_frozen;
         if task.value.is_none() {
@@ -90,6 +102,7 @@ impl Emitter<'_> {
         let mut out = String::new();
         let mut owners = Vec::new();
         let mut block_declared: HashSet<String> = HashSet::new();
+        let saved_vec3 = self.vec3_locals.clone();
         let mut deferred_mutated: HashSet<String> = HashSet::new();
         let mut deferred_escaped: HashSet<String> = HashSet::new();
         let mut marks = self.stmt_marks.take();
@@ -140,11 +153,14 @@ impl Emitter<'_> {
                     let mut mutated = HashSet::new();
                     block_mutates_places(body, &mut mutated);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k) && !mutated.contains(k));
                     self.frozen_locals.retain(|k| !mutated.contains(k));
                     let before_unfrozen = self.unfrozen_locals.clone();
                     let before_frozen = self.frozen_locals.clone();
+                    let before_vec3 = self.vec3_locals.clone();
+                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                    let saved_pre = self.vec3_pre.take();
                     writeln!(
                         out,
                         "{indent}task_state.withPayload(v_{}.drain(), function(queue: any)",
@@ -153,12 +169,17 @@ impl Emitter<'_> {
                     .unwrap();
                     writeln!(out, "{indent}for index = 1, queue.n do").unwrap();
                     if let Some(key) = key {
+                        self.vec3_locals.remove(&key.text);
                         writeln!(out, "{indent}local v_{} = queue.keys[index]", key.text).unwrap();
                     }
+                    self.vec3_locals.remove(&item.text);
                     writeln!(out, "{indent}local v_{} = queue[index]", item.text).unwrap();
                     // A unit-valued tail belongs to the iteration, not the loop closure.
                     writeln!(out, "{indent}local function iteration()").unwrap();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
+                    self.vec3_pre = saved_pre;
+                    self.return_vec3 = saved_ret_v3;
+                    self.vec3_locals = before_vec3;
                     self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
                     self.frozen_locals.retain(|k| before_frozen.contains(k));
                     writeln!(
@@ -218,9 +239,12 @@ impl Emitter<'_> {
                     };
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    let before_vec3 = self.vec3_locals.clone();
+                    self.vec3_locals.remove(&key.text);
+                    self.vec3_locals.remove(&item.text);
                     if let Type::Nominal(id) = key_ty {
                         writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
                         writeln!(out, "{indent}    local v_{}: {} = seal({id}, {{tag = raw_k}})", key.text, key_ty.annotation(self.applied)).unwrap();
@@ -229,6 +253,7 @@ impl Emitter<'_> {
                     }
                     writeln!(out, "{indent}    local v_{} = if stored == present_none then nil else stored", item.text).unwrap();
                     out.push_str(&self.iteration(body, indent));
+                    self.vec3_locals = before_vec3;
                 }
                 Statement::ForArray(n, source, body) => {
                     let Some(Applied::Array(item_ty)) = Applied::of(source.ty.unwrap(), self.applied) else {
@@ -249,9 +274,11 @@ impl Emitter<'_> {
                         self.expr(source)
                     };
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    let before_vec3 = self.vec3_locals.clone();
+                    self.vec3_locals.remove(&n.text);
                     let iter_src = if !body_has_extern {
                         source_s
                     } else {
@@ -280,6 +307,7 @@ impl Emitter<'_> {
                         writeln!(out, "{indent}for _, v_{} in {iter_src} do", n.text).unwrap();
                     }
                     out.push_str(&self.iteration(body, indent));
+                    self.vec3_locals = before_vec3;
                 }
                 Statement::ForSet(n, source, body, paths) => {
                     let item_ty = match Applied::of(source.ty.unwrap(), self.applied) {
@@ -288,9 +316,11 @@ impl Emitter<'_> {
                     };
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    let before_vec3 = self.vec3_locals.clone();
+                    self.vec3_locals.remove(&n.text);
                     if paths.is_some() {
                         writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
                     } else {
@@ -302,14 +332,17 @@ impl Emitter<'_> {
                         writeln!(out, "{indent}for _, v_{} in shared.items({source}, {order}) do", n.text).unwrap();
                     }
                     out.push_str(&self.iteration(body, indent));
+                    self.vec3_locals = before_vec3;
                 }
                 Statement::ForRange(n, first, end, body) => {
                     let first = self.expr(first);
                     let end = self.expr(end);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    let before_vec3 = self.vec3_locals.clone();
+                    self.vec3_locals.remove(&n.text);
                     let end_term = if end.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
                         || (end.starts_with("chk_i(") && end.ends_with(')'))
                     {
@@ -319,12 +352,13 @@ impl Emitter<'_> {
                     };
                     writeln!(out, "{indent}for v_{} = {first}, {end_term} - 1 do", n.text).unwrap();
                     out.push_str(&self.iteration(body, indent));
+                    self.vec3_locals = before_vec3;
                 }
                 Statement::WhileBounded(cond, bound, body) => {
                     let bound_s = self.expr(bound);
                     let mut escaped = HashSet::new();
-                    expr_escapes(cond, &mut escaped);
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.expr_escapes(cond, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     let mut cond_mutated = HashSet::new();
                     expr_mutates_places(cond, &mut cond_mutated);
                     self.frozen_locals.retain(|k| !cond_mutated.contains(k));
@@ -340,7 +374,9 @@ impl Emitter<'_> {
                     };
                     let before_cond_u = self.unfrozen_locals.clone();
                     let before_cond_f = self.frozen_locals.clone();
+                    let saved_pre = self.vec3_pre.take();
                     let cond_s = self.expr(cond);
+                    self.vec3_pre = saved_pre;
                     writeln!(out, "{indent}for _w = 0, {end_term} - 1 do").unwrap();
                     writeln!(out, "{indent}  if not ({cond_s}) then break end").unwrap();
                     out.push_str(&self.iteration(body, indent));
@@ -351,16 +387,23 @@ impl Emitter<'_> {
                     let mut mutated = HashSet::new();
                     block_mutates_places(body, &mut mutated);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.unfrozen_locals
                         .retain(|k| !escaped.contains(k) && !mutated.contains(k));
                     self.frozen_locals.retain(|k| !mutated.contains(k));
                     let before_unfrozen = self.unfrozen_locals.clone();
                     let before_frozen = self.frozen_locals.clone();
+                    let before_vec3 = self.vec3_locals.clone();
+                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                    let saved_pre = self.vec3_pre.take();
+                    self.vec3_locals.remove(&n.text);
                     writeln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text).unwrap();
                     let parent = self.finite_loop.take();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
                     self.finite_loop = parent;
+                    self.vec3_pre = saved_pre;
+                    self.return_vec3 = saved_ret_v3;
+                    self.vec3_locals = before_vec3;
                     self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
                     self.frozen_locals.retain(|k| before_frozen.contains(k));
                     if body.value.is_none() {
@@ -372,12 +415,14 @@ impl Emitter<'_> {
                     let mut mutated = HashSet::new();
                     block_mutates_places(body, &mut mutated);
                     let mut escaped = HashSet::new();
-                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.block_escapes_or_rebinds(body, &mut escaped);
                     self.unfrozen_locals
                         .retain(|k| !escaped.contains(k) && !mutated.contains(k));
                     self.frozen_locals.retain(|k| !mutated.contains(k));
                     let before_unfrozen = self.unfrozen_locals.clone();
                     let before_frozen = self.frozen_locals.clone();
+                    let before_vec3 = self.vec3_locals.clone();
+                    self.vec3_locals.remove(&n.text);
                     writeln!(out, "{indent}for index = 1, v_{}.n do", src.text).unwrap();
                     writeln!(
                         out,
@@ -386,6 +431,7 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
+                    self.vec3_locals = before_vec3;
                     self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
                     self.frozen_locals.retain(|k| before_frozen.contains(k));
                     writeln!(out, "{indent}    v_{}[index] = nil", src.text).unwrap();
@@ -446,10 +492,14 @@ impl Emitter<'_> {
                 }
                 Statement::Defer(_, cleanup, true) => {
                     block_mutates_places(cleanup, &mut deferred_mutated);
-                    block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
+                    self.block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
                     let saved_u = std::mem::take(&mut self.unfrozen_locals);
                     let saved_f = std::mem::take(&mut self.frozen_locals);
+                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                    let saved_pre = self.vec3_pre.take();
                     let body = self.block(cleanup, &format!("{indent}    "));
+                    self.vec3_pre = saved_pre;
+                    self.return_vec3 = saved_ret_v3;
                     self.unfrozen_locals = saved_u;
                     self.frozen_locals = saved_f;
                     self.frozen_locals.retain(|k| !deferred_mutated.contains(k));
@@ -459,11 +509,15 @@ impl Emitter<'_> {
                 }
                 Statement::Defer(_, cleanup, false) => {
                     block_mutates_places(cleanup, &mut deferred_mutated);
-                    block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
+                    self.block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
                     let prefix = if tail_returns { "return " } else { "" };
                     let saved_u = std::mem::take(&mut self.unfrozen_locals);
                     let saved_f = std::mem::take(&mut self.frozen_locals);
+                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                    let saved_pre = self.vec3_pre.take();
                     let body = self.block(cleanup, &format!("{indent}    "));
+                    self.vec3_pre = saved_pre;
+                    self.return_vec3 = saved_ret_v3;
                     self.unfrozen_locals = saved_u;
                     self.frozen_locals = saved_f;
                     writeln!(out, "{indent}{prefix}task_state.owned(function(guard: any)").unwrap();
@@ -473,6 +527,7 @@ impl Emitter<'_> {
                 Statement::Let(n, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => {
                     let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",self.expr(e),n.text).unwrap();
+                    self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
@@ -483,6 +538,10 @@ impl Emitter<'_> {
                         Some(Applied::Array(_))
                     );
                     if self.emit_direct_inout_let(&mut out, indent, n, e, is_var, is_arr) {
+                        self.vec3_locals.remove(&n.text);
+                        continue;
+                    }
+                    if self.emit_vec3_let(&mut out, indent, n, e, is_var) {
                         continue;
                     }
                     if self.is_liftable_value(e, false) {
@@ -491,6 +550,7 @@ impl Emitter<'_> {
                             let tmp = self.fresh_tmp();
                             writeln!(out, "{indent}local {tmp}: {ann}").unwrap();
                             self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
+                            self.vec3_locals.remove(&n.text);
                             self.frozen_locals.remove(&n.text);
                             self.unfrozen_locals.remove(&n.text);
                             if is_var {
@@ -508,6 +568,7 @@ impl Emitter<'_> {
                             let dst = format!("v_{}", n.text);
                             writeln!(out, "{indent}local {dst}: {ann}").unwrap();
                             self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&dst));
+                            self.vec3_locals.remove(&n.text);
                             self.frozen_locals.remove(&n.text);
                             self.unfrozen_locals.remove(&n.text);
                             if is_var {
@@ -524,25 +585,30 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.frozen_locals.remove(&n.text);
-                    let value = if is_var {
-                        self.mutable.insert(n.text.clone());
-                        if is_arr {
-                            self.mutable_arrays.insert(n.text.clone());
+                    let (pre, value) = self.with_vec3_pre(indent, |this| {
+                        if is_var {
+                            let v = this.owned_expr(e);
+                            this.mutable.insert(n.text.clone());
+                            if is_arr {
+                                this.mutable_arrays.insert(n.text.clone());
+                            } else {
+                                this.mutable_arrays.remove(&n.text);
+                            }
+                            if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
+                                this.unfrozen_locals.insert(n.text.clone());
+                            } else {
+                                this.unfrozen_locals.remove(&n.text);
+                            }
+                            v
                         } else {
-                            self.mutable_arrays.remove(&n.text);
+                            let v = this.expr(e);
+                            this.unfrozen_locals.remove(&n.text);
+                            this.mutable_arrays.remove(&n.text);
+                            v
                         }
-                        let v = self.owned_expr(e);
-                        if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
-                            self.unfrozen_locals.insert(n.text.clone());
-                        } else {
-                            self.unfrozen_locals.remove(&n.text);
-                        }
-                        v
-                    } else {
-                        self.unfrozen_locals.remove(&n.text);
-                        self.mutable_arrays.remove(&n.text);
-                        self.expr(e)
-                    };
+                    });
+                    self.vec3_locals.remove(&n.text);
+                    out.push_str(&pre);
                     if !self.release
                         || !self.emit_inline_checked_let(
                             &mut out,
@@ -578,11 +644,14 @@ impl Emitter<'_> {
                         .unwrap();
                         self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
                     } else {
-                        writeln!(out, "{indent}local {tmp} = {}", self.expr(e)).unwrap();
+                        let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
+                        out.push_str(&pre);
+                        writeln!(out, "{indent}local {tmp} = {val}").unwrap();
                     }
                     for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
                         if n.text != "_" {
                             block_declared.insert(n.text.clone());
+                            self.vec3_locals.remove(&n.text);
                             self.mutable.remove(&n.text);
                             self.mutable_arrays.remove(&n.text);
                             self.unfrozen_locals.remove(&n.text);
@@ -761,6 +830,9 @@ impl Emitter<'_> {
                         self.frozen_locals.remove(&n.root.text);
                         continue;
                     }
+                    if self.emit_vec3_assign(&mut out, indent, n, e, stmt_mode) {
+                        continue;
+                    }
                     // Self-push `place = place.push(val)` mutates in-place when uniquely owned.
                     if let ExprKind::Method(base, op, args) = &e.kind {
                         if op.text == "push"
@@ -861,7 +933,15 @@ impl Emitter<'_> {
                         self.unfrozen_locals.remove(&n.root.text);
                         continue;
                     }
-                    let rhs = self.owned_expr(e);
+                    let inner_pre_indent = format!("{indent}  ");
+                    let (pre, rhs) = self.with_vec3_pre(&inner_pre_indent, |this| this.owned_expr(e));
+                    let assign_indent = if pre.is_empty() {
+                        indent
+                    } else {
+                        writeln!(out, "{indent}do").unwrap();
+                        out.push_str(&pre);
+                        inner_pre_indent.as_str()
+                    };
                     self.frozen_locals.remove(&n.root.text);
                     if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
                         if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
@@ -870,21 +950,24 @@ impl Emitter<'_> {
                             self.unfrozen_locals.remove(&n.root.text);
                         }
                         if !self.release
-                            || !self.emit_inline_checked_assign(&mut out, indent, &n.root.text, &rhs)
+                            || !self.emit_inline_checked_assign(&mut out, assign_indent, &n.root.text, &rhs)
                         {
-                            writeln!(out, "{indent}v_{} = {rhs}", n.root.text).unwrap();
+                            writeln!(out, "{assign_indent}v_{} = {rhs}", n.root.text).unwrap();
                         }
                     } else if n.fields.is_empty() && !expr_has_inout(e) {
                         self.unfrozen_locals.remove(&n.root.text);
-                        writeln!(out, "{indent}v_{}.set({rhs})", n.root.text).unwrap();
+                        writeln!(out, "{assign_indent}v_{}.set({rhs})", n.root.text).unwrap();
                     } else {
                         self.unfrozen_locals.remove(&n.root.text);
                         writeln!(
                             out,
-                            "{indent}do local assigned = {rhs}; {} end",
+                            "{assign_indent}do local assigned = {rhs}; {} end",
                             self.store(n, "assigned")
                         )
                         .unwrap();
+                    }
+                    if !pre.is_empty() {
+                        writeln!(out, "{indent}end").unwrap();
                     }
                 }
                 Statement::Discard(e) => {
@@ -978,10 +1061,11 @@ impl Emitter<'_> {
             self.unfrozen_locals
                 .retain(|k| !deferred_escaped.contains(k) && !deferred_mutated.contains(k));
         }
+        self.vec3_locals = saved_vec3;
         out
     }
 
-    fn is_liftable_value(&self, e: &Expr, allow_owners: bool) -> bool {
+    pub(super) fn is_liftable_value(&self, e: &Expr, allow_owners: bool) -> bool {
         match &e.kind {
             ExprKind::Return(_) => self.direct_return,
             ExprKind::If(_, yes, no) => {
@@ -1065,9 +1149,13 @@ impl Emitter<'_> {
                     _ => true,
                 }
             }
-            ExprKind::Call(cname, _) => {
+            ExprKind::Call(cname, cargs) => {
                 !(self.checked_caller && self.checked_returns.contains(&cname.text))
                     && self.direct_inout_fns.contains_key(&cname.text)
+                    && !(self.dual_inout_fns.contains(&cname.text)
+                        && cargs.iter().any(|a| {
+                            matches!(&a.kind, ExprKind::Inout(p) if self.inout.contains(&p.root.text))
+                        }))
             }
             _ => false,
         }
@@ -1081,7 +1169,17 @@ impl Emitter<'_> {
         target: ValueTarget<'_>,
     ) {
         match target {
-            ValueTarget::Return => writeln!(out, "{indent}return {val}").unwrap(),
+            ValueTarget::Return => {
+                if self.return_vec3 {
+                    writeln!(
+                        out,
+                        "{indent}do local _rv = {val}; return _rv[1], _rv[2], _rv[3] end"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(out, "{indent}return {val}").unwrap();
+                }
+            }
             ValueTarget::Assign(dst) => {
                 if !self.release || !self.emit_inline_checked_lhs(out, indent, dst, val) {
                     writeln!(out, "{indent}{dst} = {val}").unwrap();
@@ -1090,7 +1188,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_value_to(
+    pub(super) fn emit_value_to(
         &mut self,
         out: &mut String,
         indent: &str,
@@ -1113,7 +1211,12 @@ impl Emitter<'_> {
             }
         }
         if !self.is_liftable_value(e, allow_owners) {
-            let val = self.expr(e);
+            if self.return_vec3 && matches!(target, ValueTarget::Return) {
+                self.emit_vec3_return(out, indent, e, false);
+                return;
+            }
+            let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
+            out.push_str(&pre);
             self.emit_leaf_to(out, indent, &val, target);
             return;
         }
@@ -1138,11 +1241,15 @@ impl Emitter<'_> {
                 writeln!(out, "{indent}do").unwrap();
                 let saved_direct = std::mem::replace(&mut self.direct_return, false);
                 let saved_io_ret = self.direct_inout_ret.take();
+                let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                let saved_pre = self.vec3_pre.take();
                 let before_init_u = self.unfrozen_locals.clone();
                 let before_init_f = self.frozen_locals.clone();
                 let init_s = self.expr(init);
                 self.unfrozen_locals.retain(|k| before_init_u.contains(k));
                 self.frozen_locals.retain(|k| before_init_f.contains(k));
+                self.vec3_pre = saved_pre;
+                self.return_vec3 = saved_ret_v3;
                 self.direct_return = saved_direct;
                 self.direct_inout_ret = saved_io_ret;
                 writeln!(
@@ -1152,8 +1259,10 @@ impl Emitter<'_> {
                 .unwrap();
                 let before_u = self.unfrozen_locals.clone();
                 let before_f = self.frozen_locals.clone();
+                let before_vec3 = self.vec3_locals.clone();
                 let branch_indent = format!("{inner}  ");
                 writeln!(out, "{inner}if ok then").unwrap();
+                self.vec3_locals.remove(&n.text);
                 writeln!(
                     out,
                     "{branch_indent}local v_{} = value :: {}",
@@ -1162,6 +1271,7 @@ impl Emitter<'_> {
                 )
                 .unwrap();
                 out.push_str(&self.scoped_block_to(yes, &branch_indent, mode, Some(target)));
+                self.vec3_locals = before_vec3;
                 let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
                 let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
                 writeln!(out, "{inner}else").unwrap();
@@ -1226,10 +1336,12 @@ impl Emitter<'_> {
                         )
                         .unwrap();
                     }
+                    let before_vec3 = self.vec3_locals.clone();
                     for (bi, n) in a.bindings.iter().enumerate() {
                         if n.text == "_" {
                             continue;
                         }
+                        self.vec3_locals.remove(&n.text);
                         let payload =
                             if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
                                 match a.variant.text.as_str() {
@@ -1247,6 +1359,7 @@ impl Emitter<'_> {
                         writeln!(out, "{branch_indent}local v_{} = {payload}", n.text).unwrap();
                     }
                     out.push_str(&self.scoped_block_to(&a.body, &branch_indent, mode, Some(target)));
+                    self.vec3_locals = before_vec3;
                     surviving_u.retain(|k| self.unfrozen_locals.contains(k));
                     surviving_f.retain(|k| self.frozen_locals.contains(k));
                 }
@@ -1448,8 +1561,8 @@ impl Emitter<'_> {
                 writeln!(out, "{indent}end").unwrap();
             }
             ExprKind::Call(cname, cargs) => {
-                if let Some((callee, returns_unit, arg_vals, io_places)) =
-                    self.prepare_direct_inout(cname, cargs)
+                if let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
+                    self.prepare_direct_inout(&inner, cname, cargs)
                 {
                     let mut tmps = Vec::new();
                     if !returns_unit {
@@ -1463,6 +1576,7 @@ impl Emitter<'_> {
                         .collect();
                     let ret = if returns_unit { "true" } else { "_r" };
                     writeln!(out, "{indent}do").unwrap();
+                    out.push_str(&pre);
                     writeln!(
                         out,
                         "{inner}local {} = {callee}({})",
@@ -1476,7 +1590,8 @@ impl Emitter<'_> {
                     self.emit_leaf_to(out, &inner, ret, target);
                     writeln!(out, "{indent}end").unwrap();
                 } else {
-                    let val = self.expr(e);
+                    let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
+                    out.push_str(&pre);
                     self.emit_leaf_to(out, indent, &val, target);
                 }
             }
@@ -1488,23 +1603,34 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_direct_return(&mut self, out: &mut String, indent: &str, arg: Option<&Expr>) {
-        if let Some((returns_unit, ios)) = self.direct_inout_ret.clone() {
-            let mut vals = Vec::new();
-            if !returns_unit {
-                vals.push(match arg {
-                    Some(a) => self.expr(a),
-                    None => "true".into(),
-                });
+        if self.return_vec3 {
+            if let Some(a) = arg {
+                self.emit_vec3_return(out, indent, a, true);
+                return;
             }
+        }
+        if let Some((returns_unit, ios)) = self.direct_inout_ret.clone() {
+            let (pre, mut vals) = self.with_vec3_pre(indent, |this| {
+                let mut vals = Vec::new();
+                if !returns_unit {
+                    vals.push(match arg {
+                        Some(a) => this.expr(a),
+                        None => "true".into(),
+                    });
+                }
+                vals
+            });
+            out.push_str(&pre);
             for io in ios {
                 vals.push(format!("v_{io}"));
             }
             writeln!(out, "{indent}do return {} end", vals.join(", ")).unwrap();
         } else {
-            let val = match arg {
-                Some(a) => self.expr(a),
+            let (pre, val) = self.with_vec3_pre(indent, |this| match arg {
+                Some(a) => this.expr(a),
                 None => "true".into(),
-            };
+            });
+            out.push_str(&pre);
             writeln!(out, "{indent}do return {val} end").unwrap();
         }
     }
@@ -1567,7 +1693,13 @@ impl Emitter<'_> {
                 return;
             }
         }
-        writeln!(out, "{indent}do local _ = {} end", self.expr(e)).unwrap();
+        let inner_pre = format!("{indent}  ");
+        let (pre, val) = self.with_vec3_pre(&inner_pre, |this| this.expr(e));
+        if pre.is_empty() {
+            writeln!(out, "{indent}do local _ = {val} end").unwrap();
+        } else {
+            writeln!(out, "{indent}do\n{pre}{inner_pre}local _ = {val}\n{indent}end").unwrap();
+        }
     }
 
     pub(super) fn write_match(&mut self, out: &mut String, indent: &str, value: &Expr, arms: &[Arm], mode: BlockMode) {
@@ -1618,10 +1750,12 @@ impl Emitter<'_> {
                 )
                 .unwrap();
             }
+            let before_vec3 = self.vec3_locals.clone();
             for (bi, n) in a.bindings.iter().enumerate() {
                 if n.text == "_" {
                     continue;
                 }
+                self.vec3_locals.remove(&n.text);
                 let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
                     match a.variant.text.as_str() {
                         "Done" => format!("{subj}.value"),
@@ -1638,6 +1772,7 @@ impl Emitter<'_> {
                 writeln!(out, "{indent}  local v_{} = {payload}", n.text).unwrap();
             }
             out.push_str(&self.scoped_block(&a.body, &format!("{indent}  "), arm_mode));
+            self.vec3_locals = before_vec3;
             surviving.retain(|k| self.unfrozen_locals.contains(k));
             surviving_frozen.retain(|k| self.frozen_locals.contains(k));
         }
@@ -1669,7 +1804,9 @@ impl Emitter<'_> {
             .unwrap();
             let before = self.unfrozen_locals.clone();
             let before_frozen = self.frozen_locals.clone();
+            let before_vec3 = self.vec3_locals.clone();
             writeln!(out, "{indent}  if ok then").unwrap();
+            self.vec3_locals.remove(&n.text);
             writeln!(
                 out,
                 "{indent}    local v_{} = value :: {}",
@@ -1678,6 +1815,7 @@ impl Emitter<'_> {
             )
             .unwrap();
             out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
+            self.vec3_locals = before_vec3;
             let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
             let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
             if !empty_else {
@@ -1691,20 +1829,31 @@ impl Emitter<'_> {
             if self.emit_direct_inout_if(out, indent, c, a, b, branch_mode, empty_else) {
                 return;
             }
-            let condition = self.expr(c);
+            let inner_indent = format!("{indent}  ");
+            let (pre, condition) = self.with_vec3_pre(&inner_indent, |this| this.expr(c));
+            let if_indent = if pre.is_empty() {
+                indent
+            } else {
+                writeln!(out, "{indent}do").unwrap();
+                out.push_str(&pre);
+                inner_indent.as_str()
+            };
             let before = self.unfrozen_locals.clone();
             let before_frozen = self.frozen_locals.clone();
-            writeln!(out, "{indent}if {condition} then").unwrap();
-            out.push_str(&self.scoped_block(a, &format!("{indent}  "), branch_mode));
+            writeln!(out, "{if_indent}if {condition} then").unwrap();
+            out.push_str(&self.scoped_block(a, &format!("{if_indent}  "), branch_mode));
             let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
             let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
             if !empty_else {
-                writeln!(out, "{indent}else").unwrap();
-                out.push_str(&self.scoped_block(b, &format!("{indent}  "), branch_mode));
+                writeln!(out, "{if_indent}else").unwrap();
+                out.push_str(&self.scoped_block(b, &format!("{if_indent}  "), branch_mode));
             }
             self.unfrozen_locals.retain(|k| after_a.contains(k));
             self.frozen_locals.retain(|k| after_fa.contains(k));
-            writeln!(out, "{indent}end").unwrap();
+            writeln!(out, "{if_indent}end").unwrap();
+            if !pre.is_empty() {
+                writeln!(out, "{indent}end").unwrap();
+            }
         }
     }
 
@@ -1733,17 +1882,28 @@ impl Emitter<'_> {
         let Some(tail) = b.value.as_ref() else {
             let saved_direct = std::mem::replace(&mut self.direct_return, false);
             let saved_io_ret = self.direct_inout_ret.take();
+            let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+            let saved_pre = self.vec3_pre.take();
             let body = self.scoped_block(b, "    ", BlockMode::Discard);
+            self.vec3_pre = saved_pre;
+            self.return_vec3 = saved_ret_v3;
             self.direct_return = saved_direct;
             self.direct_inout_ret = saved_io_ret;
             return format!("(function(): any\n{body}end)()");
         };
         if b.statements.is_empty() {
-            return self.expr(tail);
+            let saved_pre = self.vec3_pre.take();
+            let out = self.expr(tail);
+            self.vec3_pre = saved_pre;
+            return out;
         }
         let saved_direct = std::mem::replace(&mut self.direct_return, false);
         let saved_io_ret = self.direct_inout_ret.take();
+        let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+        let saved_pre = self.vec3_pre.take();
         let body = self.block(b, "    ");
+        self.vec3_pre = saved_pre;
+        self.return_vec3 = saved_ret_v3;
         self.direct_return = saved_direct;
         self.direct_inout_ret = saved_io_ret;
         format!(
@@ -1899,11 +2059,12 @@ impl Emitter<'_> {
         let Some((cname, cargs)) = inner_call else {
             return false;
         };
-        let Some((callee, returns_unit, arg_vals, io_places)) =
-            self.prepare_direct_inout(cname, cargs)
+        let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
+            self.prepare_direct_inout(indent, cname, cargs)
         else {
             return false;
         };
+        out.push_str(&pre);
         let all_simple = io_places
             .iter()
             .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
@@ -1966,8 +2127,9 @@ impl Emitter<'_> {
         let Some((cname, cargs)) = direct_call else {
             return false;
         };
-        let Some((callee, returns_unit, arg_vals, io_places)) =
-            self.prepare_direct_inout(cname, cargs)
+        let inner = format!("{indent}  ");
+        let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
+            self.prepare_direct_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -1975,6 +2137,7 @@ impl Emitter<'_> {
             .iter()
             .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
         writeln!(out, "{indent}do").unwrap();
+        out.push_str(&pre);
         if !returns_unit && all_simple {
             let io_lhs = io_places
                 .iter()
@@ -2027,7 +2190,8 @@ impl Emitter<'_> {
 
     #[inline(never)]
     pub(super) fn emit_direct_inout_expr(&mut self, n: &Name, args: &[Expr], ty: Type) -> Option<String> {
-        let (callee, returns_unit, arg_vals, io_places) = self.prepare_direct_inout(n, args)?;
+        let PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places } =
+            self.prepare_direct_inout(" ", n, args)?;
         let ann = ty.annotation(self.applied);
         let mut tmps = Vec::new();
         if !returns_unit {
@@ -2040,8 +2204,13 @@ impl Emitter<'_> {
             .map(|(i, p)| self.store(p, &format!("_io_{i}")))
             .collect();
         let ret = if returns_unit { "true" } else { "_r" };
+        let pre_inline = if pre.is_empty() {
+            String::new()
+        } else {
+            format!("\n{pre} ")
+        };
         Some(format!(
-            "(function(): {ann} local {} = {callee}({}); {}; return {ret} end)()",
+            "(function(): {ann}{pre_inline} local {} = {callee}({}); {}; return {ret} end)()",
             tmps.join(", "),
             arg_vals.join(", "),
             stores.join("; ")
@@ -2072,11 +2241,12 @@ impl Emitter<'_> {
         let Some((cname, cargs)) = inner_call else {
             return false;
         };
-        let Some((callee, returns_unit, arg_vals, io_places)) =
-            self.prepare_direct_inout(cname, cargs)
+        let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
+            self.prepare_direct_inout(indent, cname, cargs)
         else {
             return false;
         };
+        out.push_str(&pre);
         if is_var {
             self.mutable.insert(n.text.clone());
             if is_arr {
@@ -2167,13 +2337,20 @@ impl Emitter<'_> {
         let Some((cname, cargs)) = inner_call else {
             return false;
         };
-        let Some((callee, returns_unit, arg_vals, io_places)) =
-            self.prepare_direct_inout(cname, cargs)
+        let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
+            self.prepare_direct_inout(indent, cname, cargs)
         else {
             return false;
         };
+        out.push_str(&pre);
         self.unfrozen_locals.remove(&n.root.text);
-        let dst_simple = n.fields.is_empty() && !self.inout.contains(&n.root.text);
+        let vec3_dst = if n.fields.is_empty() {
+            self.vec3_locals.get(&n.root.text).cloned()
+        } else {
+            None
+        };
+        let dst_simple =
+            n.fields.is_empty() && !self.inout.contains(&n.root.text) && vec3_dst.is_none();
         let all_simple = dst_simple
             && io_places.iter().all(|p| {
                 p.fields.is_empty()
@@ -2204,7 +2381,11 @@ impl Emitter<'_> {
                 .enumerate()
                 .map(|(i, p)| self.store(p, &format!("_io_{i}")))
                 .collect();
-            stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+            if let Some([bx, by, bz]) = vec3_dst {
+                stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
+            } else {
+                stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+            }
             writeln!(
                 out,
                 "{indent}do local {} = {callee}({}); {} end",
@@ -2219,24 +2400,42 @@ impl Emitter<'_> {
 
     pub(super) fn prepare_direct_inout<'b>(
         &mut self,
+        indent: &str,
         name: &Name,
         args: &'b [Expr],
-    ) -> Option<(String, bool, Vec<String>, Vec<&'b Place>)> {
+    ) -> Option<PreparedDirectInout<'b>> {
         if self.checked_caller && self.checked_returns.contains(&name.text) {
             return None;
         }
         let (returns_unit, inout_flags) = self.direct_inout_fns.get(&name.text)?.clone();
-        let mut arg_vals = Vec::with_capacity(args.len());
+        if self.dual_inout_fns.contains(&name.text)
+            && args.iter().zip(&inout_flags).any(|(arg, is_io)| {
+                *is_io
+                    && matches!(&arg.kind, ExprKind::Inout(p) if self.inout.contains(&p.root.text))
+            })
+        {
+            return None;
+        }
+        let scalar_sig = self.scalar_vec3_fns.get(&name.text).cloned();
+        let mut pre = String::new();
+        let mut arg_vals = Vec::with_capacity(args.len() + 6);
         let mut io_places = Vec::new();
-        for (arg, is_io) in args.iter().zip(inout_flags) {
+        for (i, (arg, is_io)) in args.iter().zip(inout_flags).enumerate() {
             if is_io {
                 let ExprKind::Inout(place) = &arg.kind else {
                     unreachable!("inout parameter expects Inout argument");
                 };
                 arg_vals.push(self.raw(place));
                 io_places.push(place);
+            } else if scalar_sig.as_ref().is_some_and(|s| s.param_vec3[i]) {
+                let [x, y, z] = self.emit_vec3_components_any(&mut pre, indent, arg);
+                arg_vals.push(x);
+                arg_vals.push(y);
+                arg_vals.push(z);
             } else {
-                arg_vals.push(self.expr(arg));
+                let (p, val) = self.with_vec3_pre(indent, |this| this.expr(arg));
+                pre.push_str(&p);
+                arg_vals.push(val);
             }
         }
         for place in &io_places {
@@ -2244,7 +2443,13 @@ impl Emitter<'_> {
             self.frozen_locals.remove(&place.root.text);
         }
         self.used_local_fns.insert(name.text.clone());
-        Some((format!("f_{}", name.text), returns_unit, arg_vals, io_places))
+        Some(PreparedDirectInout {
+            callee: format!("f_{}", name.text),
+            returns_unit,
+            pre,
+            arg_vals,
+            io_places,
+        })
     }
 
     fn hoist_loop_freezes(
@@ -2288,7 +2493,7 @@ impl Emitter<'_> {
     }
 }
 
-fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
+pub(super) fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
     for s in &b.statements {
         match s {
             Statement::Assign(p, e) => {

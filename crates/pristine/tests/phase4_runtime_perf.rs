@@ -174,7 +174,14 @@ test "phase 4.1 spatial math and parallel vector return" {
     assert!(!hot.contains("sp_right("), "Engine.x(Engine.rightVector(cf)) still allocated:\n{hot}");
     assert!(!hot.contains("sp_up("), "Engine.y(Engine.upVector(cf)) still allocated:\n{hot}");
     assert!(!hot.contains("sp_look("), "Engine.z(Engine.lookVector(cf)) still allocated:\n{hot}");
-    assert!(hot.contains("sp_dist("), "magnitude(delta(a,b)) not fused to sp_dist:\n{hot}");
+    assert!(
+        hot.contains("sp_dist(") || hot.contains("math.sqrt("),
+        "magnitude(delta(a,b)) not fused:\n{hot}"
+    );
+    assert!(!hot.contains("sp_delta("), "delta still allocated:\n{hot}");
+    assert!(!hot.contains("sp_scale("), "scale still allocated:\n{hot}");
+    assert!(!hot.contains("sp_add("), "add still allocated:\n{hot}");
+    assert!(!hot.contains("sp_pt_world("), "pointToWorld still allocated:\n{hot}");
 
     // Verify pub fn returns are frozen and cross-module / raw tables are rejected.
     let driver = format!(
@@ -444,4 +451,273 @@ test "phase 4.4 per-function extern analysis preserves direct_inout and avoids a
     let res_loop = fn_body(&luau, "run_with_resource_in_loop");
     assert!(res_loop.contains("array_snapshot_1("), "resource loop missing array_snapshot_1:\n{res_loop}");
     assert!(!luau.contains("local function array_snapshot<"), "1D-only module emitted unused recursive array_snapshot");
+}
+
+#[test]
+fn phase4_string_concat_flatten_and_fast_int_text() {
+    let source = r#"
+pub fn fmt_label(prefix: string, a: int, b: int, suffix: string) -> string {
+    concat(prefix, concat("|", concat(int_text(a), concat(":", concat(int_text(b), suffix)))))
+}
+
+test "flat concat and int_text edge values" {
+    assert fmt_label("k", 0, -0, "!") == "k|0:0!"
+    assert fmt_label("k", 42, -99, "!") == "k|42:-99!"
+    assert fmt_label("m", 9999999999999, -9999999999999, "") == "m|9999999999999:-9999999999999"
+    assert fmt_label("b", 10000000000000, -10000000000000, "") == "b|10000000000000:-10000000000000"
+    assert fmt_label("x", 9007199254740991, -9007199254740991, "") == "x|9007199254740991:-9007199254740991"
+}
+"#;
+    let luau = run_both_backends("phase4_flat_concat", source);
+    let body = fn_body(&luau, "fmt_label");
+    assert!(body.contains("n_int_text("), "int_text should lower to local n_int_text:\n{body}");
+    assert!(!body.contains("text_ops.int_text"), "int_text should not call text_ops.int_text:\n{body}");
+    assert!(!body.contains(".. ("), "nested concat was not flattened:\n{body}");
+}
+
+#[test]
+fn phase4_vector3_sroa_dual_inout_and_r0001_parity() {
+    let source = r#"
+pub record Counter {
+    val: int,
+}
+
+fn abs_vec(v: Vector3) -> Vector3 {
+    Engine.vector(abs(Engine.x(v)), abs(Engine.y(v)), abs(Engine.z(v)))
+}
+
+pub fn rot_box(size: Vector3, cf: CFrame) -> Vector3 {
+    let r = Engine.scale(abs_vec(Engine.rightVector(cf)), Engine.x(size))
+    let u = Engine.scale(abs_vec(Engine.upVector(cf)), Engine.y(size))
+    let l = Engine.scale(abs_vec(Engine.lookVector(cf)), Engine.z(size))
+    Engine.add(Engine.add(r, u), l)
+}
+
+fn sat_axis(axis: Vector3, delta: Vector3, h0: Vector3) -> bool {
+    if Engine.magnitude(axis) < 0.000001 { return false }
+    let bound = abs(Engine.dot(axis, h0)) * 1.0 + abs(Engine.x(axis)) * 1.0
+    abs(Engine.dot(delta, axis)) > bound
+}
+
+pub fn check_sat(cf: CFrame, center: Vector3) -> bool {
+    let h0 = Engine.rightVector(cf)
+    let w0 = Engine.vector(1.0, 0.0, 0.0)
+    let delta = Engine.delta(center, Engine.position(cf))
+    if sat_axis(Engine.cross(h0, w0), delta, h0) { return false }
+    true
+}
+
+pub fn bump_counter(c: inout Counter, step: int) -> int {
+    c = Counter { val: c.val + step }
+    if step < 0 {
+        assert false
+    }
+    c.val
+}
+
+pub fn gather_points(origin: Vector3, count: int, c: inout Counter) -> Array<Vector3> {
+    var pts: Array<Vector3> = []
+    for i in range(0, count) {
+        var best = origin
+        for j in range(0, 3) {
+            let n = bump_counter(inout c, 1)
+            let cand = Engine.add(origin, Engine.vector(to_number(n), to_number(j), to_number(i)))
+            var min_d = 1e300
+            for other in pts {
+                min_d = min(min_d, Engine.magnitude(Engine.delta(cand, other)))
+            }
+            if min_d > 0.0 {
+                best = cand
+            }
+        }
+        pts = pts.push(best)
+    }
+    pts
+}
+
+pub fn drive_internal(origin: Vector3, cf: CFrame) -> number {
+    var c = Counter { val: 0 }
+    let pts = gather_points(origin, 3, inout c)
+    let rb = rot_box(origin, cf)
+    let ok = check_sat(cf, rb)
+    let mut_bonus = if ok { 1.0 } else { 0.0 }
+    to_number(pts.len() + c.val) + Engine.x(rb) + mut_bonus
+}
+
+pub fn overflow_unused_y(a: Vector3, b: Vector3) -> number {
+    let sum = Engine.add(a, b)
+    Engine.x(sum)
+}
+
+pub fn reassign_vec3(flag: bool) -> number {
+    var v = Engine.vector(1.0, 2.0, 3.0)
+    if flag {
+        v = Engine.add(v, Engine.vector(10.0, 20.0, 30.0))
+    }
+    Engine.x(v) + Engine.y(v) + Engine.z(v)
+}
+
+test "sroa geometry, var reassignment, and dual direct_inout parity" {
+    let cf = Engine.pose(Engine.vector(1.0, 2.0, 3.0), 0.1, 0.2, 0.3)
+    let rb = rot_box(Engine.vector(2.0, 3.0, 4.0), cf)
+    assert Engine.x(rb) > 0.0 && Engine.y(rb) > 0.0 && Engine.z(rb) > 0.0
+    let d = drive_internal(Engine.vector(2.0, 3.0, 4.0), cf)
+    assert d > 10.0
+    assert abs(reassign_vec3(true) - 66.0) < 1e-12
+    assert abs(reassign_vec3(false) - 6.0) < 1e-12
+}
+"#;
+    let luau = run_both_backends("phase4_vector3_sroa", source);
+
+    // `rot_box` local body must have zero spatial table allocations (`sp_add`/`sp_scale`/`sp_right`/`sp_vec`).
+    let rot = fn_body(&luau, "rot_box");
+    assert!(!rot.contains("sp_right("), "rot_box still allocates rightVector:\n{rot}");
+    assert!(!rot.contains("sp_scale("), "rot_box still allocates scale:\n{rot}");
+    assert!(!rot.contains("sp_add("), "rot_box still allocates add:\n{rot}");
+    assert!(!rot.contains("sp_vec("), "rot_box still allocates vec:\n{rot}");
+
+    // `check_sat` local body must pass cross product as 3 scalar registers with zero `sp_cross`.
+    let sat = fn_body(&luau, "check_sat");
+    assert!(!sat.contains("sp_cross("), "check_sat still allocates sp_cross:\n{sat}");
+    assert!(!sat.contains("sp_pos("), "check_sat still allocates sp_pos:\n{sat}");
+
+    // `gather_points` local body must use direct_inout (no `.get()`/`.set()`), no `snapshot(`, no `arr_push_local(`.
+    let gather = fn_body(&luau, "gather_points");
+    assert!(!gather.contains(".get()"), "gather_points local lost direct_inout:\n{gather}");
+    assert!(!gather.contains("snapshot("), "gather_points snapshotted immutable Vector3:\n{gather}");
+    assert!(!gather.contains("arr_push_local("), "gather_points froze read-only ForArray target:\n{gather}");
+    assert!(gather.contains("table.insert("), "gather_points should push in-place:\n{gather}");
+
+    // Verify shadowing and unused overflowed component in Vector3 SROA traps R0001 in BOTH Reference and Lune,
+    // and external pub fn inout wrapper preserves eager write-back on panic (B3.4).
+    let driver = format!(
+        r#"
+local luau = require("@lune/luau")
+local src = [==[{luau}]==]
+local m = luau.load(luau.compile(src, {{ optimizationLevel = 2 }}))()
+assert(math.abs(m.reassign_vec3(true) - 66) < 1e-12)
+assert(math.abs(m.reassign_vec3(false) - 6) < 1e-12)
+"#
+    );
+    run_lune(&driver);
+
+    // Verify unused overflowed component in Vector3 SROA traps R0001 in BOTH Reference and Lune!
+    let overflow_src = r#"
+pub fn trigger_overflow() -> number {
+    let a = Engine.vector(1.0, 1e308, 0.0)
+    let b = Engine.vector(2.0, 1e308, 0.0)
+    let c = Engine.add(a, b)
+    Engine.x(c)
+}
+
+pub fn pub_inout_panic(x: inout int) -> int {
+    x = x + 5
+    assert false
+    x
+}
+
+pub fn call_internal_inout() -> int {
+    var v = 10
+    if false {
+        let _ = pub_inout_panic(inout v)
+    }
+    v
+}
+"#;
+    let checked = compile(overflow_src).expect("check overflow_src");
+    let ref_err = checked.run("trigger_overflow", &[]);
+    assert!(ref_err.is_err(), "reference must trap on unused Vector3 y overflow");
+    let rel_luau = checked
+        .emit_with_options(EmitTarget::Module, EmitOptions::release())
+        .expect("emit release");
+    let driver3 = format!(
+        r#"
+local luau = require("@lune/luau")
+local src = [==[{rel_luau}]==]
+local m = luau.load(luau.compile(src, {{ optimizationLevel = 2 }}))()
+local ok, err = pcall(m.trigger_overflow)
+assert(not ok and string.find(tostring(err), "R0001", 1, true), "SROA must trap R0001 on unused y overflow, got: " .. tostring(err))
+
+local seen = 10
+local cell = {{
+    get = function() return seen end,
+    set = function(v) seen = v end,
+}}
+local ok2, _ = pcall(m.pub_inout_panic, cell)
+assert(not ok2, "pub_inout_panic must panic on 1/0")
+assert(seen == 15, "external pub fn inout wrapper must preserve eager write-back on panic, got: " .. tostring(seen))
+"#
+    );
+    run_lune(&driver3);
+}
+
+#[test]
+fn phase4_aot_json_codec_canonical_and_edge_cases() {
+    let source = r#"
+pub enum Mode {
+    Off,
+    On(level: u32, tag: string),
+}
+
+pub record Item {
+    name: string,
+    qty: int,
+    delta: i32,
+    note: Option<string>,
+    mode: Mode,
+}
+
+pub record Bag {
+    items: Map<string, Item>,
+    tags: Array<string>,
+    scores: Map<string, int>,
+    limit: u32,
+    active: bool,
+}
+
+pub fn enc_bag(b: Bag) -> string { json_encode(b) }
+pub fn dec_bag(s: string) -> Result<Bag, string> { json_decode<Bag>(s) }
+
+test "aot json codec roundtrip, canonical and non-canonical edge cases" {
+    var items: Map<string, Item> = Map.new()
+    items["k_b"] = Item { name: "plain", qty: 0, delta: -42, note: None, mode: Mode.Off }
+    items["k_a"] = Item { name: "esc\"\\\n\t", qty: 9007199254740991, delta: 2147483647, note: Some("hi😀"), mode: Mode.On(7, "fast") }
+    var scores: Map<string, int> = Map.new()
+    scores["z"] = -9007199254740991
+    scores["a"] = 123
+    let bag = Bag { items: items, tags: ["x", "y\"z"], scores: scores, limit: 4294967295, active: true }
+    let encoded = enc_bag(bag)
+    match dec_bag(encoded) {
+        Ok(d) => { assert d == bag },
+        Err(_) => { assert false },
+    }
+    // Non-canonical key order + whitespace + extra unknown key + duplicate key overriding invalid earlier value
+    let messy = " { \"extra\": [1, 2], \"active\": true, \"limit\": 5, \"scores\": { \"a\": \"bad\", \"a\": 9 }, \"tags\": [\"t\"], \"items\": {} } "
+    match dec_bag(messy) {
+        Ok(d) => {
+            assert d.limit == 5 && d.active && d.tags == ["t"] && (d.scores["a"] ?? 0) == 9
+        },
+        Err(_) => { assert false },
+    }
+    // Leading zero must be rejected!
+    match dec_bag("{\"items\":{},\"tags\":[],\"scores\":{},\"limit\":01,\"active\":true}") {
+        Ok(_) => { assert false },
+        Err(_) => { assert true },
+    }
+    // Out-of-range u32 must be rejected!
+    match dec_bag("{\"items\":{},\"tags\":[],\"scores\":{},\"limit\":-1,\"active\":true}") {
+        Ok(_) => { assert false },
+        Err(_) => { assert true },
+    }
+    // Trailing garbage must be rejected!
+    match dec_bag("{\"items\":{},\"tags\":[],\"scores\":{},\"limit\":1,\"active\":true} trailing") {
+        Ok(_) => { assert false },
+        Err(_) => { assert true },
+    }
+}
+"#;
+    let luau = run_both_backends("phase4_aot_json", source);
+    assert!(luau.contains("_je.r0("), "release json_encode must use AOT _je.r0");
+    assert!(luau.contains("_jd.r0("), "release json_decode must use AOT _jd.r0");
+    assert!(luau.contains("buffer.readu32("), "AOT json_decode must emit buffer.readu32 fast path");
 }

@@ -9,7 +9,9 @@ function text_ops.truncate_bytes(value: string, limit: number): string
 end
 
 function text_ops.int_text(value: number): string
-    return if value == 0 then "0" else string.format("%.0f", value)
+    if value == 0 then return "0" end
+    if value >= -9999999999999 and value <= 9999999999999 then return tostring(value) end
+    return string.format("%.0f", value)
 end
 
 function text_ops.starts_with(value: string, prefix: string): boolean

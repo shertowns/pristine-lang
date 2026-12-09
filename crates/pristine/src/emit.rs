@@ -1,7 +1,10 @@
 mod stmt;
 mod expr;
 mod module;
+mod spatial_sroa;
+mod json_aot;
 use super::*;
+use spatial_sroa::ScalarVec3Sig;
 mod realm;
 mod iteration;
 mod profile;
@@ -85,6 +88,7 @@ struct Emitter<'a> {
     need_arr_enc: bool,
     need_arr_dec: bool,
     need_empty_array: bool,
+    need_int_text: bool,
     unit_enum_singletons: BTreeSet<(usize, String)>,
     need_parallel: bool,
     need_spatial_helpers: HashSet<&'static str>,
@@ -104,12 +108,21 @@ struct Emitter<'a> {
     release: bool,
     local_fns: HashSet<String>,
     direct_inout_fns: HashMap<String, (bool, Vec<bool>)>,
+    dual_inout_fns: HashSet<String>,
+    sroa_enabled: bool,
+    scalar_vec3_fns: HashMap<String, ScalarVec3Sig>,
+    vec3_locals: HashMap<String, [String; 3]>,
+    non_sroa_vec3: HashSet<String>,
+    return_vec3: bool,
+    vec3_pre: Option<(String, String)>,
     direct_return: bool,
     direct_inout_ret: Option<(bool, Vec<String>)>,
     unfrozen_locals: HashSet<String>,
     frozen_locals: HashSet<String>,
     mutable_arrays: HashSet<String>,
     need_json_codec: bool,
+    json_enc_order: Vec<Type>,
+    json_dec_order: Vec<Type>,
     need_same_value: bool,
     need_realm_host: bool,
     profile_runtime: bool,
@@ -665,205 +678,222 @@ pub(super) fn expr_has_extern(
     }
 }
 
-pub(super) fn block_escapes_or_rebinds(b: &Block, out: &mut HashSet<String>) {
-    for s in &b.statements {
-        match s {
-            Statement::Let(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => expr_escapes(e, out),
-            Statement::Var(n, _, e) => {
-                expr_escapes(e, out);
-                out.insert(n.text.clone());
-            }
-            Statement::Assign(place, e) => {
-                if let ExprKind::Method(base, op, args) = &e.kind {
-                    if op.text == "push"
-                        && Place::from_expr(base).as_ref().is_some_and(|p| same_place(p, place))
-                        && !expr_has_inout(&args[0])
-                    {
-                        expr_escapes(&args[0], out);
-                        continue;
+impl Emitter<'_> {
+    pub(super) fn block_escapes_or_rebinds(&self, b: &Block, out: &mut HashSet<String>) {
+        for s in &b.statements {
+            match s {
+                Statement::Let(_, _, e)
+                | Statement::LetTuple(_, e)
+                | Statement::Discard(e)
+                | Statement::Assert(e)
+                | Statement::PayloadLet(_, e) => self.expr_escapes(e, out),
+                Statement::Var(n, _, e) => {
+                    self.expr_escapes(e, out);
+                    out.insert(n.text.clone());
+                }
+                Statement::Assign(place, e) => {
+                    if let ExprKind::Method(base, op, args) = &e.kind {
+                        if op.text == "push"
+                            && Place::from_expr(base).as_ref().is_some_and(|p| same_place(p, place))
+                            && !expr_has_inout(&args[0])
+                        {
+                            self.expr_escapes(&args[0], out);
+                            continue;
+                        }
+                    }
+                    out.insert(place.root.text.clone());
+                    self.expr_escapes(e, out);
+                }
+                Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+                    self.expr_escapes(i, out);
+                    self.expr_escapes(v, out);
+                }
+                Statement::MapSet(place, k, v, _) => {
+                    out.insert(place.root.text.clone());
+                    self.expr_escapes(k, out);
+                    self.expr_escapes(v, out);
+                }
+                Statement::MapRemove(place, k, _) => {
+                    out.insert(place.root.text.clone());
+                    self.expr_escapes(k, out);
+                }
+                Statement::If(_, c, a, b) => {
+                    self.expr_escapes(c, out);
+                    self.block_escapes_or_rebinds(a, out);
+                    self.block_escapes_or_rebinds(b, out);
+                }
+                Statement::ForArray(_, s, body) => {
+                    let mut mutated_in_body = HashSet::new();
+                    stmt::block_mutates_places(body, &mut mutated_in_body);
+                    let direct_read = !block_has_extern(
+                        body,
+                        &self.extern_fns,
+                        self.applied,
+                        self.declarations,
+                    ) && Place::from_expr(s).as_ref().is_some_and(|p| {
+                        !self.inout.contains(&p.root.text)
+                            && !mutated_in_body.contains(&p.root.text)
+                    });
+                    if !direct_read {
+                        self.expr_escapes(s, out);
+                    }
+                    self.block_escapes_or_rebinds(body, out);
+                }
+                Statement::ForSet(_, s, body, _) | Statement::ForMap(_, _, s, body) => {
+                    self.expr_escapes(s, out);
+                    self.block_escapes_or_rebinds(body, out);
+                }
+                Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                    self.expr_escapes(a, out);
+                    self.expr_escapes(b, out);
+                    self.block_escapes_or_rebinds(body, out);
+                }
+                Statement::ForReceiver(_, _, body)
+                | Statement::ForDrained(_, _, body)
+                | Statement::ForOwnerMap(_, _, _, body)
+                | Statement::Defer(_, body, _)
+                | Statement::Spawn(_, body, _)
+                | Statement::Branch(_, body, _) => self.block_escapes_or_rebinds(body, out),
+                Statement::Group { arms, .. } => {
+                    for (arm, _) in arms {
+                        self.block_escapes_or_rebinds(arm, out);
                     }
                 }
+                Statement::OpenScope(_, _, Some((_, args))) => {
+                    for arg in args {
+                        self.expr_escapes(arg, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(e) = &b.value {
+            self.expr_escapes(e, out);
+        }
+    }
+
+    pub(super) fn expr_escapes(&self, e: &Expr, out: &mut HashSet<String>) {
+        use ExprKind::*;
+        if let Some(place) = Place::from_expr(e) {
+            out.insert(place.root.text);
+            return;
+        }
+        match &e.kind {
+            Inout(place) => {
                 out.insert(place.root.text.clone());
-                expr_escapes(e, out);
             }
-            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                expr_escapes(i, out);
-                expr_escapes(v, out);
+            ArrayGet(base, index) => {
+                if Place::from_expr(base).is_none() || expr_has_inout(index) {
+                    self.expr_escapes(base, out);
+                }
+                self.expr_escapes(index, out);
             }
-            Statement::MapSet(place, k, v, _) => {
-                out.insert(place.root.text.clone());
-                expr_escapes(k, out);
-                expr_escapes(v, out);
+            MapGet(base, key, _) | MapOptionGet(base, key, _) | MapContains(base, key, _) => {
+                if Place::from_expr(base).is_none() || expr_has_inout(key) {
+                    self.expr_escapes(base, out);
+                }
+                self.expr_escapes(key, out);
             }
-            Statement::MapRemove(place, k, _) => {
-                out.insert(place.root.text.clone());
-                expr_escapes(k, out);
-            }
-            Statement::If(_, c, a, b) => {
-                expr_escapes(c, out);
-                block_escapes_or_rebinds(a, out);
-                block_escapes_or_rebinds(b, out);
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
-                expr_escapes(s, out);
-                block_escapes_or_rebinds(body, out);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                expr_escapes(a, out);
-                expr_escapes(b, out);
-                block_escapes_or_rebinds(body, out);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => block_escapes_or_rebinds(body, out),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    block_escapes_or_rebinds(arm, out);
+            Method(base, op, args) if matches!(op.text.as_str(), "len" | "get") => {
+                if Place::from_expr(base).is_none() || args.iter().any(expr_has_inout) {
+                    self.expr_escapes(base, out);
+                }
+                for a in args {
+                    self.expr_escapes(a, out);
                 }
             }
-            Statement::OpenScope(_, _, Some((_, args))) => {
-                for arg in args {
-                    expr_escapes(arg, out);
+            Method(base, _, args) | Invoke(base, args) => {
+                self.expr_escapes(base, out);
+                for a in args {
+                    self.expr_escapes(a, out);
                 }
             }
+            Not(x)
+            | Neg(x)
+            | BitNot(x)
+            | Field(x, _)
+            | CheckedPayload(x)
+            | ExtractOption(x)
+            | NumericUnary(_, x)
+            | ConstructionBound(_, _, x)
+            | Try(x)
+            | Return(Some(x))
+            | Rebind(x)
+            | Atom(_, x)
+            | Sleep(x)
+            | JsonEncode(x)
+            | JsonDecode(_, _, x)
+            | RobloxPropertyRead(x, ..)
+            | RemoteSend(_, _, x)
+            | OptionBlock(x)
+            | Transform(_, x) => self.expr_escapes(x, out),
+            Bin(_, a, b)
+            | ArrayRepeat(a, b)
+            | Default(a, b)
+            | RobloxPropertyWrite(a, _, _, b)
+            | ProfileScope(a, b) => {
+                self.expr_escapes(a, out);
+                self.expr_escapes(b, out);
+            }
+            Array(xs)
+            | Tuple(xs)
+            | Call(_, xs)
+            | Bracket(_, xs)
+            | Engine(_, xs)
+            | Parallel(_, xs)
+            | Variant(_, xs)
+            | Instantiate(_, _, _, xs)
+            | Primitive(_, xs)
+            | MathOp(_, xs)
+            | StringOp(_, xs)
+            | ChannelOp(_, _, xs)
+            | RemoteEvent(_, _, _, xs)
+            | Signal(_, _, _, xs) => {
+                for a in xs {
+                    self.expr_escapes(a, out);
+                }
+            }
+            Construct(_, _, fields, base) => {
+                for (_, v) in fields {
+                    self.expr_escapes(v, out);
+                }
+                if let Some(b) = base {
+                    self.expr_escapes(b, out);
+                }
+            }
+            PackRecord(_, fields) => {
+                for (_, v) in fields {
+                    self.expr_escapes(v, out);
+                }
+            }
+            OwnerMapContains(_, k, _) => self.expr_escapes(k, out),
+            OwnerMapOp(_, _, k, _, input, limit) => {
+                self.expr_escapes(k, out);
+                if let Some(v) = input {
+                    self.expr_escapes(v, out);
+                }
+                if let Some(v) = limit {
+                    self.expr_escapes(v, out);
+                }
+            }
+            If(c, a, b) | IfLet(_, c, a, b) => {
+                self.expr_escapes(c, out);
+                self.block_escapes_or_rebinds(a, out);
+                self.block_escapes_or_rebinds(b, out);
+            }
+            Block(b) | EventHandler(_, b) | Closure(_, b) => self.block_escapes_or_rebinds(b, out),
+            Match(v, arms) => {
+                self.expr_escapes(v, out);
+                for arm in arms {
+                    self.block_escapes_or_rebinds(&arm.body, out);
+                }
+            }
+            Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+                self.block_escapes_or_rebinds(body, out);
+            }
+            Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => self.expr_escapes(x, out),
             _ => {}
         }
-    }
-    if let Some(e) = &b.value {
-        expr_escapes(e, out);
-    }
-}
-
-fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
-    use ExprKind::*;
-    if let Some(place) = Place::from_expr(e) {
-        out.insert(place.root.text);
-        return;
-    }
-    match &e.kind {
-        Inout(place) => {
-            out.insert(place.root.text.clone());
-        }
-        ArrayGet(base, index) => {
-            if Place::from_expr(base).is_none() || expr_has_inout(index) {
-                expr_escapes(base, out);
-            }
-            expr_escapes(index, out);
-        }
-        MapGet(base, key, _) | MapOptionGet(base, key, _) | MapContains(base, key, _) => {
-            if Place::from_expr(base).is_none() || expr_has_inout(key) {
-                expr_escapes(base, out);
-            }
-            expr_escapes(key, out);
-        }
-        Method(base, op, args) if matches!(op.text.as_str(), "len" | "get") => {
-            if Place::from_expr(base).is_none() || args.iter().any(expr_has_inout) {
-                expr_escapes(base, out);
-            }
-            for a in args {
-                expr_escapes(a, out);
-            }
-        }
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_escapes(base, out);
-            for a in args {
-                expr_escapes(a, out);
-            }
-        }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Return(Some(x))
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => expr_escapes(x, out),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            expr_escapes(a, out);
-            expr_escapes(b, out);
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => {
-            for a in xs {
-                expr_escapes(a, out);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                expr_escapes(v, out);
-            }
-            if let Some(b) = base {
-                expr_escapes(b, out);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                expr_escapes(v, out);
-            }
-        }
-        OwnerMapContains(_, k, _) => expr_escapes(k, out),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            expr_escapes(k, out);
-            if let Some(v) = input {
-                expr_escapes(v, out);
-            }
-            if let Some(v) = limit {
-                expr_escapes(v, out);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            expr_escapes(c, out);
-            block_escapes_or_rebinds(a, out);
-            block_escapes_or_rebinds(b, out);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => block_escapes_or_rebinds(b, out),
-        Match(v, arms) => {
-            expr_escapes(v, out);
-            for arm in arms {
-                block_escapes_or_rebinds(&arm.body, out);
-            }
-        }
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            block_escapes_or_rebinds(body, out);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_escapes(x, out),
-        _ => {}
     }
 }
 
@@ -1855,7 +1885,8 @@ fn is_local_mangle_target(tok: &str, after_dot_or_colon: bool) -> bool {
             || tok.starts_with("io_")
             || tok.starts_with("guard_")
             || tok.starts_with("set_")
-            || tok.starts_with("_tup_"))
+            || tok.starts_with("_tup_")
+            || tok.starts_with("_v3"))
 }
 
 fn next_short_name(counter: &mut usize, forbidden: &HashSet<&str>) -> String {
