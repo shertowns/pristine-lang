@@ -179,7 +179,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
   - `let sp = scope.spawner()`, `match spawn(owner) { ... } { Ok(completion) => ..., Err(work) => dispose(work) }`, `match detach(owner) { ... } { Ok(_) => ..., Err(work) => dispose(work) }`.
   - `completion.await() -> Outcome<T>` (`uses awaits`; variants `Done(v)`, `Cancelled`, `Panicked(p)`).
   - `game.bind_to_close(|| { ... }) -> Result<(), ()>` (registers shutdown hook).
-- **Safe Parallel Workers (`Parallel.*`, `uses yields in serial`)**: `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` -> `Array<R>`. Workers must be strictly pure (`in frame`, zero effects); `T`, `S`, `R` and captured `let`s must be immutable snapshot values (no Engine handles, owners, atoms, sets, channels, or closures). Dispatches via pull-queue Roblox `Actor` pool (`mod["$parallel"].configure(...)`, `pristine::parallel::ACTOR_WORKER_LUAU`) and runs sequentially in Lune/reference.
+- **Safe Parallel Workers (`Parallel.*`, `uses yields in serial`)**: `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` -> `Array<R>`. Workers must be direct pure functions/closures (`in frame`, zero effects); `T`, `S`, `R`, and captures must be non-recursive snapshots (no handles, `SpatialHit`, owners, atoms, sets, channels, or closures). Dispatches via pull-queue Roblox `Actor` pool (`mod["$parallel"].configure(...)`, `pristine::parallel::ACTOR_WORKER_LUAU`) and runs sequentially in Lune/reference.
 - **Signals**: `signal Tick: fn(int) -> () uses reads, writes in no_yield;`, `let c = Tick.connect(handler)` (or `Tick.connect(|n| { ... })`, optional second arg `scope`), `Tick.emit(42)`.
 
 ---
@@ -189,7 +189,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 ### Pure Datatype, UI Layout & 3D Geometry Constructors (`Engine.*`, pure / `in frame`)
 - **UI & Color**: `Engine.rgb(r: int, g: int, b: int) -> Color3` (`0..=255`), `Engine.vector2(x: number, y: number) -> Vector2`, `Engine.center() -> Vector2` (`(0.5, 0.5)`), `Engine.udim(scale: number, offset: int) -> UDim`, `Engine.radius(px: int) -> UDim` (`(0, px)`), `Engine.udim2(xs: number, xo: int, ys: number, yo: int) -> UDim2`, `Engine.px(w: int, h: int) -> UDim2` (`(0, w, 0, h)`), `Engine.fill() -> UDim2` (`(1, 0, 1, 0)`), `Engine.font(family: string, weight: FontWeight, style: FontStyle) -> Font`.
 - **Particles**: `Engine.numberKeypoint(time: number, value: number, envelope: number) -> NumberSequenceKeypoint`, `Engine.numberSequence(points: Array<NumberSequenceKeypoint>) -> NumberSequence` (2..20 keypoints, times `0..=1`, nondecreasing, starts at 0, ends at 1).
-- **3D Spatial**: `Engine.vector(x, y, z) -> Vector3`, `Engine.pose(pos: Vector3, rx, ry, rz) -> CFrame`, `Engine.position(cf) -> Vector3`, `Engine.delta(a, b)` / `Engine.add(a, b)` / `Engine.cross(a, b) -> Vector3`, `Engine.scale(v, s) -> Vector3`, `Engine.dot(a, b)` / `Engine.magnitude(v)` / `Engine.distance(a, b) -> number`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a, b, t) -> Vector3`, `Engine.lookAt(pos, target) -> Option<CFrame>`, `Engine.lerpPose(a, b, t) -> CFrame`, `Engine.rightVector(cf)` / `Engine.upVector(cf)` / `Engine.lookVector(cf) -> Vector3`, `Engine.x(v)` / `Engine.y(v)` / `Engine.z(v) -> number`, `Engine.toWorld(base, local)` / `Engine.toLocal(base, world) -> CFrame`, `Engine.pointToWorld(cf, v)` / `Engine.directionToWorld(cf, v)` / `Engine.pointToLocal(cf, v)` / `Engine.nativePointToLocal(cf, v)` / `Engine.directionToLocal(cf, v) -> Vector3`, `Engine.hitDistance(h: SpatialHit) -> number`, `Engine.hitPosition(h)` / `Engine.hitNormal(h) -> Vector3`, `Engine.hitInstance(h: SpatialHit) -> Option<Instance>`.
+- **3D Spatial**: `Engine.vector(x, y, z) -> Vector3`, `Engine.pose(pos: Vector3, rx, ry, rz) -> CFrame`, `Engine.position(cf) -> Vector3`, `Engine.delta(a, b)` / `Engine.add(a, b)` / `Engine.cross(a, b) -> Vector3`, `Engine.scale(v, s) -> Vector3`, `Engine.dot(a, b)` / `Engine.magnitude(v)` / `Engine.distance(a, b) -> number`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a, b, t) -> Vector3`, `Engine.lookAt(pos, target) -> Option<CFrame>`, `Engine.lerpPose(a, b, t) -> CFrame`, `Engine.rightVector(cf)` / `Engine.upVector(cf)` / `Engine.lookVector(cf) -> Vector3`, `Engine.x(v)` / `Engine.y(v)` / `Engine.z(v) -> number`, `Engine.toWorld(base, local)` / `Engine.toLocal(base, world) -> CFrame`, `Engine.pointToWorld(cf, v)` / `Engine.directionToWorld(cf, v)` / `Engine.pointToLocal(cf, v)` / `Engine.directionToLocal(cf, v) -> Vector3`, `Engine.hitDistance(h: SpatialHit) -> number`, `Engine.hitPosition(h)` / `Engine.hitNormal(h) -> Vector3`, `Engine.hitInstance(h: SpatialHit) -> Option<Instance>`.
 
 ### Engine World, Instance, Player, Client, Frame & Service Operations (`Engine.*`)
 - **Instance / Hierarchy / Time / Creation** (cross-realm):
@@ -294,7 +294,7 @@ Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `n
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn`.
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
 - `pristine verify` encodes arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, `var` + assignments, `if`/`else if`, bounded constant `for i in range(a, b)` (≤32 iters), records, enums, maps, and binary64 contracts to Z3 (`V0000` proved, `V0001` refuted with counterexample, `V0002` unchecked dependency, `V0003` unknown/timeout).
-- Set `verify = true` in `pristine.toml` to fail compilation if any contract is unproved; set `release = true` to elide proved integer/float overflow checks (inspect with `pristine check-report`).
+- Set `verify = true` in `pristine.toml` to require Z3 proof on build. Proved overflow checks are elided automatically (`pristine check-report`); pass `--release` to `emit`/`build`/`emit-tree` for `--!native`, `--!optimize 2`, mangling, inline guards, and compact errors.
 
 ---
 
@@ -308,7 +308,7 @@ version = "0.1.0"
 realm = "client"                          # "shared" (default) | "server" | "client" | "plugin"
 capabilities = ["reads", "writes"]        # subset of the 12 capabilities; omitted => ["fails"]
 verify = false                            # true => Z3 must prove all contracts on build
-release = false                           # true => elide proved numeric checks
+release = false                           # reserved manifest flag; use CLI `--release` for release Luau codegen
 
 [dependencies]
 random = { path = "../../std/random" }
@@ -325,8 +325,8 @@ In any Rojo `.project.json` script or mapped `.luau` file:
 pristine init DIR [--realm shared|server|client|dual]
 pristine check FILE_OR_PROJECT [--json]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--release]
-pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--release]
+pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
+pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]

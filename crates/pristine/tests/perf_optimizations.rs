@@ -34,9 +34,18 @@ fn noise_builtin_matches_luau_math_noise() {
 pub fn sample(x: number, y: number, z: number) -> number {
     noise(x, y, z)
 }
+
+pub fn sample_bounded(x: number, y: number, z: number) -> number {
+    if x >= -1000.0 && x <= 1000.0 && y >= -1000.0 && y <= 1000.0 && z >= -1000.0 && z <= 1000.0 {
+        noise(x, y, z)
+    } else {
+        0.0
+    }
+}
 "#;
     let module = compile(source).expect("compile noise");
     let luau = module.emit(EmitTarget::Module, None).expect("emit noise");
+    assert!(luau.contains("n_noise(v_x, v_y, v_z)"), "{luau}");
     assert!(luau.contains("math.noise(v_x, v_y, v_z)"), "{luau}");
     luau_analyze::check("noise-module", &luau);
 
@@ -49,6 +58,8 @@ pub fn sample(x: number, y: number, z: number) -> number {
         (1000.2, -500.8, 0.0),
         (0.1, 0.2, 0.3),
         (-0.001, -0.999, 255.5),
+        (1.0e40, 0.25, 0.75),
+        (-1.0e308, 3.0e9, 1.0e15 + 0.5),
     ];
 
     let mut checks = String::new();
