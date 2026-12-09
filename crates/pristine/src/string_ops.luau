@@ -1,13 +1,5 @@
 local text_ops = {}
 
-local function upper_letter(c: string): string
-    return string.char(string.byte(c) - 32)
-end
-
-function text_ops.ascii_upper(value: string): string
-    return (string.gsub(value, "[a-z]", upper_letter))
-end
-
 function text_ops.truncate_bytes(value: string, limit: number): string
     if limit <= 0 then return "" end
     if limit >= #value then return value end

@@ -949,6 +949,18 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Construct(Type::Nominal(id), tag, args, base) => {
+                if let Some(tag) = tag {
+                    if args.is_empty()
+                        && base.is_none()
+                        && !self
+                            .declarations
+                            .iter()
+                            .any(|d| d.id == Type::Nominal(*id) && d.resource)
+                    {
+                        self.unit_enum_singletons.insert((*id, tag.text.clone()));
+                        return format!("UE_{id}_{}", tag.text);
+                    }
+                }
                 let mut fields = Vec::new();
                 if let Some(tag) = tag {
                     fields.push(format!("tag = '{0}' :: '{0}'", tag.text));
@@ -1402,16 +1414,20 @@ impl Emitter<'_> {
                     strings::Op::StrJoin => {
                         return format!("table.concat({}, {})", self.expr(&args[0]), self.expr(&args[1]));
                     }
-                    strings::Op::AsciiLower | strings::Op::AsciiLowerStr | strings::Op::BytesTrim | strings::Op::StrTrim => {
+                    strings::Op::AsciiLower | strings::Op::AsciiLowerStr => {
+                        return format!("string.lower({})", self.expr(&args[0]));
+                    }
+                    strings::Op::AsciiUpper => {
+                        return format!("string.upper({})", self.expr(&args[0]));
+                    }
+                    strings::Op::BytesTrim | strings::Op::StrTrim => {
                         self.byte_runtime = true;
-                        let method = if matches!(op, strings::Op::AsciiLower | strings::Op::AsciiLowerStr) { "lower" } else { "trim" };
-                        return format!("byte_ops.{method}({})", self.expr(&args[0]));
+                        return format!("byte_ops.trim({})", self.expr(&args[0]));
                     }
                     // Parentheses discard gsub's second result, the number of replacements.
                     strings::Op::AsciiAlnum => {
                         return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
                     }
-                    strings::Op::AsciiUpper => "ascii_upper",
                     strings::Op::TruncateBytes => "truncate_bytes",
                     strings::Op::IntText => "int_text",
                     strings::Op::StartsWith => "starts_with",
@@ -1542,7 +1558,9 @@ impl Emitter<'_> {
                 };
                 format!("{path}.{}({})", op.name(), values.join(", "))
             }
-            ExprKind::Engine(engine::Operation::Spatial(op), args) => format!("engine.spatial.{}({})",op.name(),args.iter().map(|arg|self.expr(arg)).collect::<Vec<_>>().join(", ")),
+            ExprKind::Engine(engine::Operation::Spatial(op), args) => {
+                self.emit_spatial_op(*op, args)
+            }
             ExprKind::Engine(engine::Operation::Narrow(class), args) => {
                 format!("engine.narrow({}, {:?})", self.expr(&args[0]), class.name())
             }
@@ -1871,6 +1889,123 @@ impl Emitter<'_> {
                 xs.iter().all(|x| self.is_inline_safe_arg(x))
             }
             _ => false,
+        }
+    }
+
+    fn emit_spatial_op(&mut self, op: spatial::Op, args: &[Expr]) -> String {
+        use spatial::Op as S;
+        match (op, args) {
+            (S::X | S::Y | S::Z, [v]) => {
+                let comp = match op {
+                    S::X => 0,
+                    S::Y => 1,
+                    _ => 2,
+                };
+                if let ExprKind::Engine(engine::Operation::Spatial(inner), inner_args) = &v.kind {
+                    if let [cf] = inner_args.as_slice() {
+                        match inner {
+                            S::Position => {
+                                let idx = comp + 1;
+                                return format!("({})[{idx}]", self.expr(cf));
+                            }
+                            S::RightVector => {
+                                let idx = [4, 7, 10][comp];
+                                return format!("({})[{idx}]", self.expr(cf));
+                            }
+                            S::UpVector => {
+                                let idx = [5, 8, 11][comp];
+                                return format!("({})[{idx}]", self.expr(cf));
+                            }
+                            S::LookVector => {
+                                let idx = [6, 9, 12][comp];
+                                return format!("(-({})[{idx}])", self.expr(cf));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let idx = comp + 1;
+                format!("({})[{idx}]", self.expr(v))
+            }
+            (S::Magnitude, [v]) => {
+                if let ExprKind::Engine(engine::Operation::Spatial(S::Delta), d_args) = &v.kind {
+                    if let [a, b] = d_args.as_slice() {
+                        self.need_spatial_helpers.insert("sp_dist");
+                        return format!("sp_dist({}, {})", self.expr(a), self.expr(b));
+                    }
+                }
+                self.need_spatial_helpers.insert("sp_mag");
+                format!("sp_mag({})", self.expr(v))
+            }
+            (S::Dot, [a, b]) => {
+                self.need_spatial_helpers.insert("sp_dot");
+                format!("sp_dot({}, {})", self.expr(a), self.expr(b))
+            }
+            (S::Distance, [a, b]) => {
+                self.need_spatial_helpers.insert("sp_dist");
+                format!("sp_dist({}, {})", self.expr(a), self.expr(b))
+            }
+            (S::Vector, [x, y, z]) => {
+                self.need_spatial_helpers.insert("sp_vec");
+                format!("sp_vec({}, {}, {})", self.expr(x), self.expr(y), self.expr(z))
+            }
+            (S::Add, [a, b]) => {
+                self.need_spatial_helpers.insert("sp_add");
+                format!("sp_add({}, {})", self.expr(a), self.expr(b))
+            }
+            (S::Delta, [a, b]) => {
+                self.need_spatial_helpers.insert("sp_delta");
+                format!("sp_delta({}, {})", self.expr(a), self.expr(b))
+            }
+            (S::Scale, [v, s]) => {
+                self.need_spatial_helpers.insert("sp_scale");
+                format!("sp_scale({}, {})", self.expr(v), self.expr(s))
+            }
+            (S::Cross, [a, b]) => {
+                self.need_spatial_helpers.insert("sp_cross");
+                format!("sp_cross({}, {})", self.expr(a), self.expr(b))
+            }
+            (S::RightVector, [cf]) => {
+                self.need_spatial_helpers.insert("sp_right");
+                format!("sp_right({})", self.expr(cf))
+            }
+            (S::UpVector, [cf]) => {
+                self.need_spatial_helpers.insert("sp_up");
+                format!("sp_up({})", self.expr(cf))
+            }
+            (S::LookVector, [cf]) => {
+                self.need_spatial_helpers.insert("sp_look");
+                format!("sp_look({})", self.expr(cf))
+            }
+            (S::Position, [cf]) => {
+                self.need_spatial_helpers.insert("sp_pos");
+                format!("sp_pos({})", self.expr(cf))
+            }
+            (S::LerpVector, [a, b, t]) => {
+                self.need_spatial_helpers.insert("sp_lerp_vec");
+                format!("sp_lerp_vec({}, {}, {})", self.expr(a), self.expr(b), self.expr(t))
+            }
+            (S::DirectionToLocal, [cf, v]) => {
+                self.need_spatial_helpers.insert("sp_dir_local");
+                format!("sp_dir_local({}, {})", self.expr(cf), self.expr(v))
+            }
+            (S::DirectionToWorld, [cf, v]) => {
+                self.need_spatial_helpers.insert("sp_dir_world");
+                format!("sp_dir_world({}, {})", self.expr(cf), self.expr(v))
+            }
+            (S::PointToLocal, [cf, v]) => {
+                self.need_spatial_helpers.insert("sp_pt_local");
+                format!("sp_pt_local({}, {})", self.expr(cf), self.expr(v))
+            }
+            (S::PointToWorld, [cf, v]) => {
+                self.need_spatial_helpers.insert("sp_pt_world");
+                format!("sp_pt_world({}, {})", self.expr(cf), self.expr(v))
+            }
+            _ => format!(
+                "engine.spatial.{}({})",
+                op.name(),
+                args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 

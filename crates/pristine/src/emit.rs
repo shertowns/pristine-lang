@@ -5,7 +5,7 @@ use super::*;
 mod realm;
 mod iteration;
 mod profile;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,6 +73,7 @@ struct Emitter<'a> {
     need_signal: bool,
     need_valid_array: bool,
     need_array_snapshot: bool,
+    need_array_snapshot_1: bool,
     need_array_ops: bool,
     need_array_at: bool,
     need_arr_push_local: bool,
@@ -82,7 +83,9 @@ struct Emitter<'a> {
     need_arr_enc: bool,
     need_arr_dec: bool,
     need_empty_array: bool,
+    unit_enum_singletons: BTreeSet<(usize, String)>,
     need_parallel: bool,
+    need_spatial_helpers: HashSet<&'static str>,
     parallel_worker_prefix: String,
     parallel_worker_defs: Vec<String>,
     parallel_worker_keys: HashSet<String>,
@@ -94,7 +97,7 @@ struct Emitter<'a> {
     sealed_nominals: HashSet<usize>,
     sealed_applied: HashSet<usize>,
     seal_all: bool,
-    has_extern_calls: bool,
+    extern_fns: HashSet<String>,
     release: bool,
     local_fns: HashSet<String>,
     direct_inout_fns: HashMap<String, (bool, Vec<bool>)>,
@@ -265,7 +268,6 @@ pub(super) fn collect_block_info(
     b: &Block,
     callees: &mut HashSet<String>,
     table_only: &mut HashSet<String>,
-    has_extern: &mut bool,
 ) {
     for s in &b.statements {
         match s {
@@ -275,44 +277,41 @@ pub(super) fn collect_block_info(
             | Statement::Assign(_, e)
             | Statement::Discard(e)
             | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => collect_expr_info(e, callees, table_only, has_extern),
+            | Statement::PayloadLet(_, e) => collect_expr_info(e, callees, table_only),
             Statement::MapSet(_, k, v, _) => {
-                collect_expr_info(k, callees, table_only, has_extern);
-                collect_expr_info(v, callees, table_only, has_extern);
+                collect_expr_info(k, callees, table_only);
+                collect_expr_info(v, callees, table_only);
             }
-            Statement::MapRemove(_, k, _) => collect_expr_info(k, callees, table_only, has_extern),
+            Statement::MapRemove(_, k, _) => collect_expr_info(k, callees, table_only),
             Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                collect_expr_info(i, callees, table_only, has_extern);
-                collect_expr_info(v, callees, table_only, has_extern);
+                collect_expr_info(i, callees, table_only);
+                collect_expr_info(v, callees, table_only);
             }
             Statement::If(_, c, a, b) => {
-                collect_expr_info(c, callees, table_only, has_extern);
-                collect_block_info(a, callees, table_only, has_extern);
-                collect_block_info(b, callees, table_only, has_extern);
+                collect_expr_info(c, callees, table_only);
+                collect_block_info(a, callees, table_only);
+                collect_block_info(b, callees, table_only);
             }
             Statement::ForArray(_, s, body)
             | Statement::ForSet(_, s, body, _)
             | Statement::ForMap(_, _, s, body) => {
-                collect_expr_info(s, callees, table_only, has_extern);
-                collect_block_info(body, callees, table_only, has_extern);
+                collect_expr_info(s, callees, table_only);
+                collect_block_info(body, callees, table_only);
             }
             Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                collect_expr_info(a, callees, table_only, has_extern);
-                collect_expr_info(b, callees, table_only, has_extern);
-                collect_block_info(body, callees, table_only, has_extern);
+                collect_expr_info(a, callees, table_only);
+                collect_expr_info(b, callees, table_only);
+                collect_block_info(body, callees, table_only);
             }
             Statement::ForReceiver(_, _, body)
             | Statement::ForDrained(_, _, body)
             | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _) => collect_block_info(body, callees, table_only, has_extern),
-            Statement::Spawn(_, body, _) | Statement::Branch(_, body, _) => {
-                *has_extern = true;
-                collect_block_info(body, callees, table_only, has_extern);
-            }
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => collect_block_info(body, callees, table_only),
             Statement::Group { arms, .. } => {
-                *has_extern = true;
                 for (arm, _) in arms {
-                    collect_block_info(arm, callees, table_only, has_extern);
+                    collect_block_info(arm, callees, table_only);
                 }
             }
             Statement::PassOwner(op, _) => {
@@ -325,14 +324,14 @@ pub(super) fn collect_block_info(
                 callees.insert(op.text.clone());
                 table_only.insert(op.text.clone());
                 for arg in args {
-                    collect_expr_info(arg, callees, table_only, has_extern);
+                    collect_expr_info(arg, callees, table_only);
                 }
             }
             _ => {}
         }
     }
     if let Some(e) = &b.value {
-        collect_expr_info(e, callees, table_only, has_extern);
+        collect_expr_info(e, callees, table_only);
     }
 }
 
@@ -340,50 +339,49 @@ pub(super) fn collect_expr_info(
     e: &Expr,
     callees: &mut HashSet<String>,
     table_only: &mut HashSet<String>,
-    has_extern: &mut bool,
 ) {
     use ExprKind::*;
     match &e.kind {
         Call(n, args) | Bracket(n, args) => {
             callees.insert(n.text.clone());
             for a in args {
-                collect_expr_info(a, callees, table_only, has_extern);
+                collect_expr_info(a, callees, table_only);
+            }
+        }
+        Instantiate(n, _, _, args) => {
+            callees.insert(n.text.clone());
+            for a in args {
+                collect_expr_info(a, callees, table_only);
             }
         }
         FunctionValue(n) | InoutTransform(n) => {
             callees.insert(n.text.clone());
             table_only.insert(n.text.clone());
         }
-        Invoke(base, args) => {
-            *has_extern = true;
-            collect_expr_info(base, callees, table_only, has_extern);
+        Invoke(base, args) | Method(base, _, args) => {
+            collect_expr_info(base, callees, table_only);
             for a in args {
-                collect_expr_info(a, callees, table_only, has_extern);
+                collect_expr_info(a, callees, table_only);
             }
         }
-        Engine(_, args) | Parallel(_, args) => {
-            *has_extern = true;
+        Engine(_, args)
+        | Parallel(_, args)
+        | RemoteEvent(_, _, _, args)
+        | ChannelOp(_, _, args)
+        | Signal(_, _, _, args)
+        | Array(args)
+        | Tuple(args)
+        | Variant(_, args)
+        | Primitive(_, args)
+        | MathOp(_, args)
+        | StringOp(_, args) => {
             for a in args {
-                collect_expr_info(a, callees, table_only, has_extern);
+                collect_expr_info(a, callees, table_only);
             }
         }
-        RobloxPropertyRead(x, ..) | RemoteSend(_, _, x) => {
-            *has_extern = true;
-            collect_expr_info(x, callees, table_only, has_extern);
-        }
-        RobloxPropertyWrite(a, _, _, b) => {
-            *has_extern = true;
-            collect_expr_info(a, callees, table_only, has_extern);
-            collect_expr_info(b, callees, table_only, has_extern);
-        }
-        RemoteEvent(_, _, _, args) | ChannelOp(_, _, args) | Signal(_, _, _, args) => {
-            *has_extern = true;
-            for a in args {
-                collect_expr_info(a, callees, table_only, has_extern);
-            }
-        }
-        Realm(_) => *has_extern = true,
-        Not(x)
+        RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | Not(x)
         | Neg(x)
         | BitNot(x)
         | Field(x, _)
@@ -399,7 +397,217 @@ pub(super) fn collect_expr_info(
         | JsonEncode(x)
         | JsonDecode(_, _, x)
         | OptionBlock(x)
-        | Transform(_, x) => collect_expr_info(x, callees, table_only, has_extern),
+        | Transform(_, x) => collect_expr_info(x, callees, table_only),
+        RobloxPropertyWrite(a, _, _, b)
+        | Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b) => {
+            collect_expr_info(a, callees, table_only);
+            collect_expr_info(b, callees, table_only);
+        }
+        ProfileScope(a, b) => {
+            table_only.insert("$profile_scope".into());
+            collect_expr_info(a, callees, table_only);
+            collect_expr_info(b, callees, table_only);
+        }
+        Construct(_, _, fields, base) => {
+            for (_, v) in fields {
+                collect_expr_info(v, callees, table_only);
+            }
+            if let Some(b) = base {
+                collect_expr_info(b, callees, table_only);
+            }
+        }
+        PackRecord(_, fields) => {
+            for (_, v) in fields {
+                collect_expr_info(v, callees, table_only);
+            }
+        }
+        OwnerMapContains(_, k, _) => collect_expr_info(k, callees, table_only),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            collect_expr_info(k, callees, table_only);
+            if let Some(v) = input {
+                collect_expr_info(v, callees, table_only);
+            }
+            if let Some(v) = limit {
+                collect_expr_info(v, callees, table_only);
+            }
+        }
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            collect_expr_info(c, callees, table_only);
+            collect_block_info(a, callees, table_only);
+            collect_block_info(b, callees, table_only);
+        }
+        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_block_info(b, callees, table_only),
+        Match(v, arms) => {
+            collect_expr_info(v, callees, table_only);
+            for arm in arms {
+                collect_block_info(&arm.body, callees, table_only);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn block_has_extern(
+    b: &Block,
+    extern_fns: &HashSet<String>,
+    applied: &[Applied],
+    declarations: &[Declaration],
+) -> bool {
+    for s in &b.statements {
+        let hit = match s {
+            Statement::Channel(..)
+            | Statement::SenderCopy(..)
+            | Statement::MoveEndpoint(..)
+            | Statement::PayloadLet(..)
+            | Statement::UnpackRecord(..)
+            | Statement::DrainOwnerMap(..)
+            | Statement::ForOwnerMap(..)
+            | Statement::FinishQueue(..)
+            | Statement::ForReceiver(..)
+            | Statement::ForDrained(..)
+            | Statement::OpenScope(..)
+            | Statement::Own(..)
+            | Statement::MoveOwner(..)
+            | Statement::PassOwner(..)
+            | Statement::Spawn(..)
+            | Statement::Branch(..)
+            | Statement::Group { .. }
+            | Statement::Drain(..)
+            | Statement::Defer(..) => true,
+            Statement::ForArray(_, src, body)
+            | Statement::ForSet(_, src, body, _)
+            | Statement::ForMap(_, _, src, body) => {
+                expr_has_extern(src, extern_fns, applied, declarations)
+                    || block_has_extern(body, extern_fns, applied, declarations)
+            }
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                expr_has_extern(a, extern_fns, applied, declarations)
+                    || expr_has_extern(b, extern_fns, applied, declarations)
+                    || block_has_extern(body, extern_fns, applied, declarations)
+            }
+            Statement::MapSet(_, k, v, _)
+            | Statement::IndexSet(_, k, v)
+            | Statement::ArraySet(_, k, v) => {
+                expr_has_extern(k, extern_fns, applied, declarations)
+                    || expr_has_extern(v, extern_fns, applied, declarations)
+            }
+            Statement::MapRemove(_, k, _) => expr_has_extern(k, extern_fns, applied, declarations),
+            Statement::Let(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Var(_, _, e)
+            | Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e) => expr_has_extern(e, extern_fns, applied, declarations),
+            Statement::If(_, c, a, b) => {
+                expr_has_extern(c, extern_fns, applied, declarations)
+                    || block_has_extern(a, extern_fns, applied, declarations)
+                    || block_has_extern(b, extern_fns, applied, declarations)
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    b.value
+        .as_deref()
+        .is_some_and(|e| expr_has_extern(e, extern_fns, applied, declarations))
+}
+
+pub(super) fn expr_has_extern(
+    e: &Expr,
+    extern_fns: &HashSet<String>,
+    applied: &[Applied],
+    declarations: &[Declaration],
+) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        ProfileScope(..)
+        | Sleep(..)
+        | RemoteSend(..)
+        | RemoteEvent(..)
+        | Realm(..)
+        | Parallel(..)
+        | EventHandler(..)
+        | TransferredToken(..)
+        | ClosePayload(..)
+        | PackRecord(..)
+        | ReleaseRecord(..)
+        | OwnerMapNew
+        | OwnerMapContains(..)
+        | OwnerMapOp(..)
+        | ChannelArg(..)
+        | ChannelOp(..)
+        | Invoke(..)
+        | Signal(..)
+        | Atom(..)
+        | RobloxPropertyRead(..)
+        | RobloxPropertyWrite(..) => true,
+        Engine(op, args) => {
+            !matches!(op, engine::Operation::Spatial(_))
+                || args
+                    .iter()
+                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
+        }
+        Call(n, args) | Bracket(n, args) | Instantiate(n, _, _, args) => {
+            extern_fns.contains(&n.text)
+                || args
+                    .iter()
+                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
+        }
+        FunctionValue(n) | InoutTransform(n) => extern_fns.contains(&n.text),
+        Method(base, op, args) => {
+            (matches!(base.ty, Some(Type::Ui(_)))
+                && matches!(op.text.as_str(), "mount" | "mount_state"))
+                || base
+                    .ty
+                    .is_some_and(|t| matches!(Applied::of(t, applied), Some(Applied::Atom(_))))
+                || expr_has_extern(base, extern_fns, applied, declarations)
+                || args
+                    .iter()
+                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
+        }
+        Construct(ty, _, fields, base) => {
+            matches!(ty, Type::Nominal(id) if declarations.iter().any(|d| d.id == Type::Nominal(*id) && d.resource))
+                || fields
+                    .iter()
+                    .any(|(_, v)| expr_has_extern(v, extern_fns, applied, declarations))
+                || base
+                    .as_deref()
+                    .is_some_and(|b| expr_has_extern(b, extern_fns, applied, declarations))
+        }
+        Closure(_, b) | Block(b) => block_has_extern(b, extern_fns, applied, declarations),
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            expr_has_extern(c, extern_fns, applied, declarations)
+                || block_has_extern(a, extern_fns, applied, declarations)
+                || block_has_extern(b, extern_fns, applied, declarations)
+        }
+        Match(v, arms) => {
+            expr_has_extern(v, extern_fns, applied, declarations)
+                || arms
+                    .iter()
+                    .any(|arm| block_has_extern(&arm.body, extern_fns, applied, declarations))
+        }
+        ConstructionBound(_, _, x)
+        | NumericUnary(_, x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | Return(Some(x))
+        | CheckedPayload(x)
+        | Rebind(x)
+        | ExtractOption(x)
+        | Transform(_, x)
+        | Try(x)
+        | Field(x, _)
+        | OptionBlock(x)
+        | BitNot(x)
+        | Neg(x)
+        | Not(x) => expr_has_extern(x, extern_fns, applied, declarations),
         Bin(_, a, b)
         | ArrayRepeat(a, b)
         | MapGet(a, b, _)
@@ -407,68 +615,34 @@ pub(super) fn collect_expr_info(
         | MapContains(a, b, _)
         | ArrayGet(a, b)
         | Default(a, b) => {
-            collect_expr_info(a, callees, table_only, has_extern);
-            collect_expr_info(b, callees, table_only, has_extern);
+            expr_has_extern(a, extern_fns, applied, declarations)
+                || expr_has_extern(b, extern_fns, applied, declarations)
         }
-        ProfileScope(a, b) => {
-            *has_extern = true;
-            table_only.insert("$profile_scope".into());
-            collect_expr_info(a, callees, table_only, has_extern);
-            collect_expr_info(b, callees, table_only, has_extern);
-        }
-        Array(xs)
+        MathOp(_, xs)
+        | StringOp(_, xs)
+        | Array(xs)
         | Tuple(xs)
         | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs) => {
-            for a in xs {
-                collect_expr_info(a, callees, table_only, has_extern);
-            }
-        }
-        Method(base, _, args) => {
-            collect_expr_info(base, callees, table_only, has_extern);
-            for a in args {
-                collect_expr_info(a, callees, table_only, has_extern);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                collect_expr_info(v, callees, table_only, has_extern);
-            }
-            if let Some(b) = base {
-                collect_expr_info(b, callees, table_only, has_extern);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                collect_expr_info(v, callees, table_only, has_extern);
-            }
-        }
-        OwnerMapContains(_, k, _) => collect_expr_info(k, callees, table_only, has_extern),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            collect_expr_info(k, callees, table_only, has_extern);
-            if let Some(v) = input {
-                collect_expr_info(v, callees, table_only, has_extern);
-            }
-            if let Some(v) = limit {
-                collect_expr_info(v, callees, table_only, has_extern);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            collect_expr_info(c, callees, table_only, has_extern);
-            collect_block_info(a, callees, table_only, has_extern);
-            collect_block_info(b, callees, table_only, has_extern);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_block_info(b, callees, table_only, has_extern),
-        Match(v, arms) => {
-            collect_expr_info(v, callees, table_only, has_extern);
-            for arm in arms {
-                collect_block_info(&arm.body, callees, table_only, has_extern);
-            }
-        }
-        _ => {}
+        | Primitive(_, xs) => xs
+            .iter()
+            .any(|a| expr_has_extern(a, extern_fns, applied, declarations)),
+        RobloxEnum(..)
+        | Scene(..)
+        | Asset(..)
+        | UiBuilder
+        | LoopExit(_)
+        | Return(None)
+        | Unit
+        | MoveField(_)
+        | MoveRecord(_)
+        | EmptySet
+        | EmptyMap
+        | Inout(_)
+        | Int(_)
+        | Number(_)
+        | Bool(_)
+        | String(_)
+        | Name(_) => false,
     }
 }
 
@@ -991,7 +1165,7 @@ impl Emitter<'_> {
     }
     pub(super) fn needs_restamp(&self, ty: Type) -> bool {
         match ty {
-            Type::Nominal(_) => true,
+            Type::Nominal(_) | Type::Spatial(_) => true,
             Type::Applied(id) => match &self.applied[id] {
                 Applied::Tuple(_) | Applied::Result(..) | Applied::Map(..) => true,
                 Applied::Option(inner) => {
@@ -1009,6 +1183,13 @@ impl Emitter<'_> {
             return val.to_owned();
         }
         match ty {
+            Type::Spatial(k) => {
+                if k == spatial::Kind::Font {
+                    format!("engine.spatial.font({val}.family, engine.spatial.literal('FontWeight', {{{val}.weight}}), engine.spatial.literal('FontStyle', {{{val}.style}}))")
+                } else {
+                    format!("engine.spatial.literal('{}', table.clone({val}))", k.name())
+                }
+            }
             Type::Nominal(id) => {
                 let decl = self
                     .declarations
@@ -1266,12 +1447,18 @@ impl Emitter<'_> {
             };
             let levels = self.array_levels(item);
             if levels != 0 {
-                self.need_array_snapshot = true;
                 self.copies.push(format!("{} {}: snapshot mutable native arrays on entry",self.location(p.span.start),p.text));
-                if optional {
-                    writeln!(out,"    if {v} ~= nil then {v} = array_snapshot({v}, {levels}) end").unwrap();
+                let snap = if levels == 1 {
+                    self.need_array_snapshot_1 = true;
+                    format!("array_snapshot_1({v})")
                 } else {
-                    writeln!(out,"    {v} = array_snapshot({v}, {levels})").unwrap();
+                    self.need_array_snapshot = true;
+                    format!("array_snapshot({v}, {levels})")
+                };
+                if optional {
+                    writeln!(out,"    if {v} ~= nil then {v} = {snap} end").unwrap();
+                } else {
+                    writeln!(out,"    {v} = {snap}").unwrap();
                 }
             }
             if self.inout.contains(&p.text) {

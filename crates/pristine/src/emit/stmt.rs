@@ -233,7 +233,9 @@ impl Emitter<'_> {
                     };
                     let mut mutated_in_body = HashSet::new();
                     block_mutates_places(body, &mut mutated_in_body);
-                    let source_s = if !self.has_extern_calls
+                    let body_has_extern =
+                        block_has_extern(body, &self.extern_fns, self.applied, self.declarations);
+                    let source_s = if !body_has_extern
                         && Place::from_expr(source).as_ref().is_some_and(|p| {
                             !self.inout.contains(&p.root.text)
                                 && !mutated_in_body.contains(&p.root.text)
@@ -247,13 +249,18 @@ impl Emitter<'_> {
                     block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
-                    let iter_src = if !self.has_extern_calls {
+                    let iter_src = if !body_has_extern {
                         source_s
                     } else {
-                        self.need_array_snapshot = true;
                         let levels = self.array_levels(source.ty.unwrap());
-                        self.copies.push(format!("{}: snapshot mutable native arrays before iteration",self.location(source.span.start)));
-                        format!("array_snapshot({source_s}, {levels})")
+                        self.copies.push(format!("{}: snapshot mutable native arrays before iteration", self.location(source.span.start)));
+                        if levels <= 1 {
+                            self.need_array_snapshot_1 = true;
+                            format!("array_snapshot_1({source_s})")
+                        } else {
+                            self.need_array_snapshot = true;
+                            format!("array_snapshot({source_s}, {levels})")
+                        }
                     };
                     if array_uses_sentinel(item_ty, self.applied) {
                         self.need_arr_dec = true;

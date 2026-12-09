@@ -1,24 +1,20 @@
 local byte_ops = {}
 
-local lower_letters: {[string]: string} = {}
-for code = 65, 90 do
-    lower_letters[string.char(code)] = string.char(code + 32)
-end
-
-function byte_ops.lower(value: string): string
-    return (string.gsub(value, "[A-Z]", lower_letters))
-end
-
-local function trim_byte(code: number): boolean
-    return code == 32 or (code >= 9 and code <= 13)
-end
-
 function byte_ops.trim(value: string): string
-    local first, last = 1, #value
-    while first <= last and trim_byte(string.byte(value, first)) do
+    local last = #value
+    if last == 0 then return value end
+    local b1 = string.byte(value, 1)
+    local b2 = string.byte(value, last)
+    if b1 > 32 and b2 > 32 then return value end
+    local first = 1
+    while first <= last do
+        local b = string.byte(value, first)
+        if b ~= 32 and (b < 9 or b > 13) then break end
         first += 1
     end
-    while last >= first and trim_byte(string.byte(value, last)) do
+    while last >= first do
+        local b = string.byte(value, last)
+        if b ~= 32 and (b < 9 or b > 13) then break end
         last -= 1
     end
     if first == 1 and last == #value then return value end
