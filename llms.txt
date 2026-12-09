@@ -28,4 +28,3 @@
 
 - [README.md](README.md): Quickstart and CLI installation.
 - [crates/pristine/bindings/README.md](crates/pristine/bindings/README.md): Roblox API dump extraction and Luau host geometry conversion details.
-- [formal/README.md](formal/README.md): Lean 4 formal kernel proofs and assumptions.
