@@ -580,6 +580,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             return false, "unsupported JSON schema kind"
         end
 
+        local syntaxErr = false
         local parseTyped: (any, number) -> (boolean, any)
         parseTyped = function(schema: any, depth: number): (boolean, any)
             if depth > 64 then return false, "JSON nesting exceeds maximum depth" end
@@ -664,6 +665,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 end
             elseif k == "map" then
                 if b ~= 123 then return false, "expected JSON object for Map" end
+                local objStart = pos
                 pos += 1
                 skipWs()
                 local out: {[string]: any} = {}
@@ -687,7 +689,16 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     end
                     pos += 1
                     local okV, v = parseTyped(valSchema, depth + 1)
-                    if not okV then return false, v end
+                    if not okV then
+                        if syntaxErr then return false, v end
+                        pos = objStart
+                        local okR, rawObj = parseRaw(depth)
+                        if not okR then
+                            syntaxErr = true
+                            return false, rawObj
+                        end
+                        return coerce(rawObj, schema)
+                    end
                     if out[key] == nil then count += 1 end
                     out[key] = if v == nil then presentNone else v
                     skipWs()
@@ -705,6 +716,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 end
             elseif k == "rec" then
                 if b ~= 123 then return false, "expected JSON object for record" end
+                local objStart = pos
                 pos += 1
                 skipWs()
                 local fields = schema.fields
@@ -740,11 +752,23 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                         else
                             skipWs()
                             if pos <= len and string.byte(src, pos) == 110 and string.sub(src, pos, pos + 3) == "null" then
+                                if depth + 1 > 64 then
+                                    return false, "JSON nesting exceeds maximum depth"
+                                end
                                 pos += 4
                                 out[field.key] = nil
                             else
                                 local okV, v = parseTyped(field.schema, depth + 1)
-                                if not okV then return false, "field '" .. field.name .. "': " .. v end
+                                if not okV then
+                                    if syntaxErr then return false, "field '" .. field.name .. "': " .. v end
+                                    pos = objStart
+                                    local okR, rawObj = parseRaw(depth)
+                                    if not okR then
+                                        syntaxErr = true
+                                        return false, rawObj
+                                    end
+                                    return coerce(rawObj, schema)
+                                end
                                 out[field.key] = v
                             end
                         end

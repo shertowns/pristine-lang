@@ -197,7 +197,7 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
                     local buf = data :: buffer
                     local x, y, z = buffer.readf64(buf, at), buffer.readf64(buf, at + 8), buffer.readf64(buf, at + 16)
                     assert(math.abs(x) < math.huge and math.abs(y) < math.huge and math.abs(z) < math.huge, "vector3")
-                    if build then return wire_spatial.vector(x, y, z) end
+                    if build then return wire_spatial.freeze(wire_spatial.vector(x, y, z)) end
                 else
                     assert(wire_spatial.valid(v, "Vector3"), "vector3")
                     if data then

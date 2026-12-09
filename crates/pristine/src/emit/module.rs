@@ -512,6 +512,7 @@ impl Module {
                 break;
             }
         }
+        let receives_pub_inout = self.compute_receives_pub_inout();
         if matches!(target, Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)) {
             for t in &self.tests {
                 collect_block_info(&t.body, &mut called_internally, &mut table_only);
@@ -562,7 +563,7 @@ impl Module {
                 }
             }
         }
-        let mut emitter = Emitter {
+        let mut emitter = Box::new(Emitter {
             applied: &self.applied,
             declarations: &self.declarations,
             float_proofs: release_checks::FloatProofs::for_module(
@@ -579,8 +580,9 @@ impl Module {
             sealed_nominals,
             sealed_applied,
             seal_all,
+            has_spatial: self.has_spatial,
             ..Default::default()
-        };
+        });
         let do_mangle = options.mangle
             && !matches!(
                 target,
@@ -640,6 +642,8 @@ impl Module {
                 && !has_owner_wrap
                 && iteration::direct_return_block(&f.body);
             let direct_inout = emit_local
+                && !f.public
+                && !receives_pub_inout.contains(&f.name.text)
                 && !emitter.extern_fns.contains(&f.name.text)
                 && !f.effects.invocation.contains(&Effect::Yields)
                 && !f.effects.invocation.contains(&Effect::Fails)
@@ -793,11 +797,13 @@ impl Module {
                 body = format!("{pre}{body}    end)\n");
             }
             if f.early_returns && !direct_return {
+                emitter.need_early_return = true;
                 let pre = "    return catch_return(function()\n";
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
             }
             if f.propagates {
+                emitter.need_try_result = true;
                 let Type::Applied(id) = f.result else {
                     unreachable!()
                 };
@@ -852,11 +858,8 @@ impl Module {
                 );
                 let body_offset = fn_header.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{body}end\n");
-                let sp_freeze = if self.has_spatial
-                    && f.public
-                    && !f.effects.invocation.contains(&Effect::Fails)
-                {
-                    spatial_freeze_kind(f.result, &self.applied, &self.declarations)
+                let sp_wrap = if self.has_spatial && f.public {
+                    spatial_wrap_kind(f.result, &self.applied, &self.declarations)
                 } else {
                     None
                 };
@@ -888,13 +891,12 @@ impl Module {
                             }
                         }
                         let ret_line = if f.result != Type::Unit {
-                            match sp_freeze {
-                                Some(true) => "    return engine.spatial.freeze(_r)\n",
-                                Some(false) => "    return engine.spatial.freezeDeep(_r)\n",
-                                None => "    return _r\n",
+                            match sp_wrap {
+                                Some(kind) => format!("    return {}\n", wrap_spatial_value("_r", kind)),
+                                None => "    return _r\n".to_owned(),
                             }
                         } else {
-                            "    return true\n"
+                            "    return true\n".to_owned()
                         };
                         Some(format!(
                             "function functions.f_{}{}({params}): {}\n{guards}    local {} = f_{}({call_args})\n{writebacks}{ret_line}end\n",
@@ -908,13 +910,18 @@ impl Module {
                             .collect::<Vec<_>>()
                             .join(", ");
                         let call = format!("f_{}({arg_names})", f.name.text);
-                        let ret_expr = match sp_freeze {
-                            Some(true) => format!("engine.spatial.freeze({call})"),
-                            Some(false) => format!("engine.spatial.freezeDeep({call})"),
-                            None => call,
+                        let ret_body = match sp_wrap {
+                            Some(kind) if f.effects.invocation.contains(&Effect::Fails) => format!(
+                                "    local _ok, _r = {call}\n    if _ok then _r = {} end\n    return _ok, _r\n",
+                                wrap_spatial_value("_r", kind)
+                            ),
+                            Some(kind) => {
+                                format!("    return {}\n", wrap_spatial_value(&call, kind))
+                            }
+                            None => format!("    return {call}\n"),
                         };
                         Some(format!(
-                            "function functions.f_{}{}({params}): {}\n{guards}    return {ret_expr}\nend\n",
+                            "function functions.f_{}{}({params}): {}\n{guards}{ret_body}end\n",
                             f.name.text, type_params, result
                         ))
                     }
@@ -1089,7 +1096,11 @@ impl Module {
         }
         let workers_offset = out.len();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
-            writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
+            writeln!(
+                out,
+                "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end"
+            )
+            .unwrap();
         }
         let task_entry = self.has_scopes && !matches!(target, Target::Module);
         if task_entry {
@@ -1104,7 +1115,7 @@ impl Module {
                         .iter()
                         .any(|f| f.public && f.name.text == "start")
                 {
-                    out.push_str("functions.f_start()\n");
+                    out.push_str("if not (state :: any).in_actor then functions.f_start() end\n");
                 }
                 out.push_str("return {\n");
                 for constant in self.constants.iter().filter(|c| c.public) {
@@ -1141,29 +1152,30 @@ impl Module {
                 }
                 for f in &self.functions {
                     if f.public {
-                        let need_export_freeze = self.has_spatial
-                            && !emitter.local_fns.contains(&f.name.text)
-                            && !f.effects.invocation.contains(&Effect::Fails)
-                            && f.type_params == 0;
-                        let freeze_kind = if need_export_freeze {
-                            spatial_freeze_kind(f.result, &self.applied, &self.declarations)
+                        let need_export_freeze =
+                            self.has_spatial && !emitter.local_fns.contains(&f.name.text);
+                        let wrap_kind = if need_export_freeze {
+                            spatial_wrap_kind(f.result, &self.applied, &self.declarations)
                         } else {
                             None
                         };
-                        match freeze_kind {
-                            Some(true) => {
+                        match wrap_kind {
+                            Some(kind) if f.effects.invocation.contains(&Effect::Fails) => {
                                 writeln!(
                                     out,
-                                    "    [\"{0}\"] = function(...: any): any return engine.spatial.freeze((functions.f_{0} :: any)(...)) end,",
-                                    f.name.text
+                                    "    [\"{0}\"] = function(...: any): (boolean, any) local _ok, _r = (functions.f_{0} :: any)(...); if _ok then _r = {1} end; return _ok, _r end,",
+                                    f.name.text,
+                                    wrap_spatial_value("_r", kind)
                                 )
                                 .unwrap();
                             }
-                            Some(false) => {
+                            Some(kind) => {
+                                let call = format!("(functions.f_{} :: any)(...)", f.name.text);
                                 writeln!(
                                     out,
-                                    "    [\"{0}\"] = function(...: any): any return engine.spatial.freezeDeep((functions.f_{0} :: any)(...)) end,",
-                                    f.name.text
+                                    "    [\"{0}\"] = function(...: any): any return {1} end,",
+                                    f.name.text,
+                                    wrap_spatial_value(&call, kind)
                                 )
                                 .unwrap();
                             }
@@ -1365,7 +1377,14 @@ impl Module {
                 let (mangled, _) = mangle_luau_chunk(&defs, &local_fn_map, false);
                 defs = mangled;
             }
+            let defs_len = defs.len();
             out.insert_str(workers_offset, &defs);
+            for entry in &mut raw_map {
+                if entry.start_byte >= workers_offset {
+                    entry.start_byte += defs_len;
+                    entry.end_byte += defs_len;
+                }
+            }
         }
         let pre_insert_len = out.len();
         let insert_rt = |out: &mut String, at: usize, chunk: &str| {
@@ -1460,11 +1479,14 @@ impl Module {
                 "local function arr_push_local<T>(items: {T}, value: T): {T}\n    if table.isfrozen(items) then items = table.clone(items) end\n    table.insert(items, value)\n    return items\nend\n",
             );
         }
-        if out.contains("try_result(")
-            || out.contains("catch_return(")
-            || out.contains("early_return(")
-        {
-            insert_rt(&mut out, mutation_offset, include_str!("../try_result.luau"));
+        let (try_result_luau, early_return_luau) = include_str!("../try_result.luau")
+            .split_once("-- EarlyReturn\n")
+            .unwrap();
+        if emitter.need_early_return {
+            insert_rt(&mut out, mutation_offset, early_return_luau);
+        }
+        if emitter.need_try_result {
+            insert_rt(&mut out, mutation_offset, try_result_luau);
         }
         if out.contains("callable_body(") {
             let mut callable = format!("{}\n", include_str!("../callable.luau"));
@@ -1481,12 +1503,12 @@ impl Module {
         if emitter.need_parallel {
             let init = if part.is_some() {
                 format!(
-                    "{}local _par_state: any = state\nlocal parallel_workers: {{[string]: (any, any) -> any}} = _par_state.parallel_workers or {{}}\n_par_state.parallel_workers = parallel_workers\nlocal parallel_ops = _par_state.parallel_ops or new_parallel_ops(parallel_workers)\n_par_state.parallel_ops = parallel_ops\n",
+                    "{}local _par_state: any = state\nlocal parallel_workers: {{[string]: (any, any) -> any}} = _par_state.parallel_workers or {{}}\n_par_state.parallel_workers = parallel_workers\nlocal parallel_codecs: {{[string]: any}} = _par_state.parallel_codecs or {{}}\n_par_state.parallel_codecs = parallel_codecs\nlocal parallel_ops = _par_state.parallel_ops or new_parallel_ops(parallel_workers, parallel_codecs)\n_par_state.parallel_ops = parallel_ops\n",
                     parallel::RUNTIME_LUAU
                 )
             } else {
                 format!(
-                    "{}local parallel_workers: {{[string]: (any, any) -> any}} = {{}}\nlocal parallel_ops = new_parallel_ops(parallel_workers)\n",
+                    "{}local parallel_workers: {{[string]: (any, any) -> any}} = {{}}\nlocal parallel_codecs: {{[string]: any}} = {{}}\nlocal parallel_ops = new_parallel_ops(parallel_workers, parallel_codecs)\n",
                     parallel::RUNTIME_LUAU
                 )
             };
@@ -1594,7 +1616,8 @@ impl Module {
             || emitter.need_attempt;
         let control = emitter.loop_runtime
             || need_failure
-            || self.functions.iter().any(|f| f.propagates || f.early_returns);
+            || emitter.need_try_result
+            || emitter.need_early_return;
         let task_host = self.has_scopes || self.has_engine;
         out.insert_str(header_len, &emitter.runtime());
         insert_rt(
@@ -1811,6 +1834,20 @@ impl Module {
                             collect_field_mut_roots(&a.body, roots);
                         }
                     }
+                    OwnerMapContains(_, k, _) => walk_expr(k, roots),
+                    OwnerMapOp(_, _, k, _, input, limit) => {
+                        walk_expr(k, roots);
+                        if let Some(v) = input {
+                            walk_expr(v, roots);
+                        }
+                        if let Some(v) = limit {
+                            walk_expr(v, roots);
+                        }
+                    }
+                    Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+                        collect_field_mut_roots(body, roots);
+                    }
+                    Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => walk_expr(x, roots),
                     _ => {}
                 }
             }
@@ -1865,8 +1902,23 @@ impl Module {
                         walk_expr(hi, roots);
                         collect_field_mut_roots(body, roots);
                     }
-                    Statement::ForReceiver(_, _, body) | Statement::Defer(_, body, _) => {
+                    Statement::ForReceiver(_, _, body)
+                    | Statement::ForDrained(_, _, body)
+                    | Statement::ForOwnerMap(_, _, _, body)
+                    | Statement::Defer(_, body, _)
+                    | Statement::Spawn(_, body, _)
+                    | Statement::Branch(_, body, _) => {
                         collect_field_mut_roots(body, roots);
+                    }
+                    Statement::Group { arms, .. } => {
+                        for (arm, _) in arms {
+                            collect_field_mut_roots(arm, roots);
+                        }
+                    }
+                    Statement::OpenScope(_, _, Some((_, args))) => {
+                        for a in args {
+                            walk_expr(a, roots);
+                        }
                     }
                     _ => {}
                 }
@@ -2018,6 +2070,24 @@ impl Module {
                         );
                     }
                 }
+                OwnerMapContains(_, k, _) => {
+                    walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
+                }
+                OwnerMapOp(_, _, k, _, input, limit) => {
+                    walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
+                    if let Some(v) = input {
+                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    if let Some(v) = limit {
+                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+                    walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
+                }
+                Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
+                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
+                }
                 _ => {}
             }
         }
@@ -2073,8 +2143,30 @@ impl Module {
                         walk_sealed_expr(hi, applied, declarations, generic_fns, field_muts, out);
                         walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
                     }
-                    Statement::ForReceiver(_, _, body) | Statement::Defer(_, body, _) => {
+                    Statement::ForReceiver(_, _, body)
+                    | Statement::ForDrained(_, _, body)
+                    | Statement::ForOwnerMap(_, _, _, body)
+                    | Statement::Defer(_, body, _)
+                    | Statement::Spawn(_, body, _)
+                    | Statement::Branch(_, body, _) => {
                         walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::Group { arms, .. } => {
+                        for (arm, _) in arms {
+                            walk_sealed_block(
+                                arm,
+                                applied,
+                                declarations,
+                                generic_fns,
+                                field_muts,
+                                out,
+                            );
+                        }
+                    }
+                    Statement::OpenScope(_, _, Some((_, args))) => {
+                        for a in args {
+                            walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                        }
                     }
                     _ => {}
                 }
@@ -2134,6 +2226,216 @@ impl Module {
         }
         (sealed.0, sealed.1, false)
     }
+
+    fn compute_receives_pub_inout(&self) -> HashSet<String> {
+        let mut receives_pub_inout: HashSet<String> = HashSet::new();
+        for f in &self.functions {
+            if f.public && f.inout.contains(&true) {
+                receives_pub_inout.insert(f.name.text.clone());
+            }
+        }
+        loop {
+            let mut changed = false;
+            for f in &self.functions {
+                if !receives_pub_inout.contains(&f.name.text) {
+                    continue;
+                }
+                let io_names: HashSet<&str> = f
+                    .params
+                    .iter()
+                    .zip(&f.inout)
+                    .filter(|(_, io)| **io)
+                    .map(|((n, _), _)| n.text.as_str())
+                    .collect();
+                if io_names.is_empty() {
+                    continue;
+                }
+                let mut forwarded = HashSet::new();
+                collect_forwarded_inout_callees(&f.body, &io_names, &mut forwarded);
+                for callee in forwarded {
+                    if receives_pub_inout.insert(callee) {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        receives_pub_inout
+    }
+}
+
+fn collect_forwarded_inout_callees(
+    b: &Block,
+    io_names: &HashSet<&str>,
+    out: &mut HashSet<String>,
+) {
+    fn walk_expr(e: &Expr, io_names: &HashSet<&str>, out: &mut HashSet<String>) {
+        use ExprKind::*;
+        match &e.kind {
+            Call(n, args) | Bracket(n, args) | Instantiate(n, _, _, args) => {
+                if args.iter().any(|a| {
+                    matches!(&a.kind, Inout(p) if io_names.contains(p.root.text.as_str()))
+                }) {
+                    out.insert(n.text.clone());
+                }
+                for a in args {
+                    walk_expr(a, io_names, out);
+                }
+            }
+            Not(x)
+            | Neg(x)
+            | BitNot(x)
+            | Field(x, _)
+            | CheckedPayload(x)
+            | ExtractOption(x)
+            | NumericUnary(_, x)
+            | ConstructionBound(_, _, x)
+            | Try(x)
+            | Return(Some(x))
+            | Rebind(x)
+            | Atom(_, x)
+            | Sleep(x)
+            | JsonEncode(x)
+            | JsonDecode(_, _, x)
+            | RobloxPropertyRead(x, ..)
+            | RemoteSend(_, _, x)
+            | OptionBlock(x)
+            | Transform(_, x) => walk_expr(x, io_names, out),
+            Bin(_, a, b)
+            | ArrayRepeat(a, b)
+            | MapGet(a, b, _)
+            | MapOptionGet(a, b, _)
+            | MapContains(a, b, _)
+            | ArrayGet(a, b)
+            | Default(a, b)
+            | RobloxPropertyWrite(a, _, _, b)
+            | ProfileScope(a, b) => {
+                walk_expr(a, io_names, out);
+                walk_expr(b, io_names, out);
+            }
+            Array(xs)
+            | Tuple(xs)
+            | Engine(_, xs)
+            | Parallel(_, xs)
+            | Variant(_, xs)
+            | Primitive(_, xs)
+            | MathOp(_, xs)
+            | StringOp(_, xs)
+            | ChannelOp(_, _, xs)
+            | RemoteEvent(_, _, _, xs)
+            | Signal(_, _, _, xs) => {
+                for a in xs {
+                    walk_expr(a, io_names, out);
+                }
+            }
+            Method(base, _, args) | Invoke(base, args) => {
+                walk_expr(base, io_names, out);
+                for a in args {
+                    walk_expr(a, io_names, out);
+                }
+            }
+            Construct(_, _, fields, base) => {
+                for (_, v) in fields {
+                    walk_expr(v, io_names, out);
+                }
+                if let Some(b) = base {
+                    walk_expr(b, io_names, out);
+                }
+            }
+            PackRecord(_, fields) => {
+                for (_, v) in fields {
+                    walk_expr(v, io_names, out);
+                }
+            }
+            OwnerMapContains(_, k, _) => walk_expr(k, io_names, out),
+            OwnerMapOp(_, _, k, _, input, limit) => {
+                walk_expr(k, io_names, out);
+                if let Some(v) = input {
+                    walk_expr(v, io_names, out);
+                }
+                if let Some(v) = limit {
+                    walk_expr(v, io_names, out);
+                }
+            }
+            If(c, a, b) | IfLet(_, c, a, b) => {
+                walk_expr(c, io_names, out);
+                collect_forwarded_inout_callees(a, io_names, out);
+                collect_forwarded_inout_callees(b, io_names, out);
+            }
+            Block(b) | EventHandler(_, b) | Closure(_, b) => {
+                collect_forwarded_inout_callees(b, io_names, out);
+            }
+            Match(v, arms) => {
+                walk_expr(v, io_names, out);
+                for a in arms {
+                    collect_forwarded_inout_callees(&a.body, io_names, out);
+                }
+            }
+            Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+                collect_forwarded_inout_callees(body, io_names, out);
+            }
+            Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => walk_expr(x, io_names, out),
+            _ => {}
+        }
+    }
+    for s in &b.statements {
+        match s {
+            Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => walk_expr(e, io_names, out),
+            Statement::MapSet(_, k, v, _)
+            | Statement::ArraySet(_, k, v)
+            | Statement::IndexSet(_, k, v) => {
+                walk_expr(k, io_names, out);
+                walk_expr(v, io_names, out);
+            }
+            Statement::MapRemove(_, k, _) => walk_expr(k, io_names, out),
+            Statement::If(_, c, a, b) => {
+                walk_expr(c, io_names, out);
+                collect_forwarded_inout_callees(a, io_names, out);
+                collect_forwarded_inout_callees(b, io_names, out);
+            }
+            Statement::ForArray(_, src, body)
+            | Statement::ForSet(_, src, body, _)
+            | Statement::ForMap(_, _, src, body) => {
+                walk_expr(src, io_names, out);
+                collect_forwarded_inout_callees(body, io_names, out);
+            }
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                walk_expr(a, io_names, out);
+                walk_expr(b, io_names, out);
+                collect_forwarded_inout_callees(body, io_names, out);
+            }
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body)
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => {
+                collect_forwarded_inout_callees(body, io_names, out);
+            }
+            Statement::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    collect_forwarded_inout_callees(arm, io_names, out);
+                }
+            }
+            Statement::OpenScope(_, _, Some((_, args))) => {
+                for a in args {
+                    walk_expr(a, io_names, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(v) = &b.value {
+        walk_expr(v, io_names, out);
+    }
 }
 
 fn is_trivial_inline_expr(e: &Expr, count: &mut usize) -> bool {
@@ -2169,6 +2471,69 @@ fn is_trivial_inline_expr(e: &Expr, count: &mut usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SpatialWrap {
+    Direct,
+    Deep,
+    Completion,
+    Callable { direct: bool, fails: bool },
+}
+
+pub(super) fn spatial_wrap_kind(
+    ty: Type,
+    applied: &[Applied],
+    declarations: &[Declaration],
+) -> Option<SpatialWrap> {
+    if matches!(ty, Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose)) {
+        return Some(SpatialWrap::Direct);
+    }
+    if let Type::Applied(id) = ty {
+        match &applied[id] {
+            Applied::Completion(t) => {
+                return spatial_freeze_kind(*t, applied, declarations)
+                    .map(|_| SpatialWrap::Completion);
+            }
+            Applied::Callable(c) => {
+                return spatial_freeze_kind(c.result, applied, declarations).map(|direct| {
+                    SpatialWrap::Callable {
+                        direct,
+                        fails: c.effects.invocation.contains(&Effect::Fails),
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+    spatial_freeze_kind(ty, applied, declarations).map(|direct| {
+        if direct {
+            SpatialWrap::Direct
+        } else {
+            SpatialWrap::Deep
+        }
+    })
+}
+
+pub(super) fn wrap_spatial_value(expr: &str, kind: SpatialWrap) -> String {
+    match kind {
+        SpatialWrap::Direct => format!("engine.spatial.freeze({expr})"),
+        SpatialWrap::Deep => format!("engine.spatial.freezeDeep({expr})"),
+        SpatialWrap::Completion => format!(
+            "(function(_c: any): any if type(_c) ~= 'table' or type(_c.await) ~= 'function' then return _c end; local _aw = _c.await; local _w = table.freeze({{await = function(): any return engine.spatial.freezeDeep(_aw()) end}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
+        ),
+        SpatialWrap::Callable { direct, fails } => {
+            let fr = if direct { "freeze" } else { "freezeDeep" };
+            let body = if fails {
+                format!("function(...: any): (boolean, any) local _ok, _v = _fn(...); if _ok then _v = engine.spatial.{fr}(_v) end; return _ok, _v end")
+            } else {
+                format!("function(...: any): any return engine.spatial.{fr}(_fn(...)) end")
+            };
+            format!(
+                "(function(_c: any): any if type(_c) ~= 'table' or type(_c.invoke) ~= 'function' then return _c end; local _fn = _c.invoke; local _w = table.freeze({{invoke = {body}}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
+            )
+        }
+    }
+}
+
 /// Returns `Some(true)` if `ty` is directly `Vector3` or `CFrame`, `Some(false)` if `ty`
 /// transitively contains `Vector3`/`CFrame` (or an open type parameter), or `None` otherwise.
 fn spatial_freeze_kind(
@@ -2189,9 +2554,11 @@ fn spatial_freeze_kind(
         match ty {
             Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose) | Type::Param(_) => true,
             Type::Applied(id) => match &applied[id] {
-                Applied::Array(t) | Applied::Option(t) | Applied::Set(t) => {
-                    contains(*t, applied, declarations, seen)
-                }
+                Applied::Array(t)
+                | Applied::Option(t)
+                | Applied::Set(t)
+                | Applied::Outcome(t)
+                | Applied::Completion(t) => contains(*t, applied, declarations, seen),
                 Applied::Result(a, b) | Applied::Map(a, b) => {
                     contains(*a, applied, declarations, seen)
                         || contains(*b, applied, declarations, seen)

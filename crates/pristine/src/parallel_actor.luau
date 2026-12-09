@@ -32,39 +32,51 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
     hasOutSentinel: boolean,
     hasShared: boolean?
 )
-    local mod = moduleCache[moduleScript]
-    if mod == nil then
-        task.synchronize()
-        mod = require(moduleScript) :: any
-        moduleCache[moduleScript] = mod
-        task.desynchronize()
-    end
-    local effectiveShared = shared
-    if hasShared then
-        local byMod = jobShared[moduleScript]
-        if byMod == nil then
-            byMod = {}
-            jobShared[moduleScript] = byMod
+    local ok, chunkOut, outMask = pcall(function()
+        local mod = moduleCache[moduleScript]
+        if mod == nil then
+            task.synchronize()
+            local g: any = _G
+            local prevActor = g.__pristine_actor_vm
+            g.__pristine_actor_vm = true
+            local reqOk, reqRes = pcall(require, moduleScript)
+            g.__pristine_actor_vm = prevActor
+            if not reqOk then
+                error(reqRes, 0)
+            end
+            mod = reqRes :: any
+            moduleCache[moduleScript] = mod
+            task.desynchronize()
         end
-        byMod[jobId] = shared
-    elseif effectiveShared == nil then
-        local byMod = jobShared[moduleScript]
-        if byMod ~= nil then
-            effectiveShared = byMod[jobId]
+        local par = mod["$parallel"]
+        local effectiveShared = shared
+        if hasShared then
+            if par.decodeShared ~= nil then
+                effectiveShared = par.decodeShared(workerId, shared)
+            end
+            local byMod = jobShared[moduleScript]
+            if byMod == nil then
+                byMod = {}
+                jobShared[moduleScript] = byMod
+            end
+            byMod[jobId] = effectiveShared
+        elseif effectiveShared == nil then
+            local byMod = jobShared[moduleScript]
+            if byMod ~= nil then
+                effectiveShared = byMod[jobId]
+            end
         end
-    end
-    local par = mod["$parallel"]
-    local ok, chunkOut, outMask = pcall(
-        par.runChunk,
-        workerId,
-        mode,
-        items,
-        inMask,
-        effectiveShared,
-        startIdx,
-        endIdx,
-        hasOutSentinel
-    )
+        return par.runChunk(
+            workerId,
+            mode,
+            items,
+            inMask,
+            effectiveShared,
+            startIdx,
+            endIdx,
+            hasOutSentinel
+        )
+    end)
     task.synchronize()
     reply:Fire(jobId, actorIdx, startIdx, endIdx, ok, chunkOut, outMask)
 end)

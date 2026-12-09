@@ -1,4 +1,7 @@
-local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any}): any
+local function new_parallel_ops(
+    parallel_workers: {[string]: (any, any) -> any},
+    parallel_codecs: {[string]: any}?
+): any
     local parallel_ops = {}
     local MAX_WORKERS = 8
     local DEFAULT_MIN_ITEMS = 16
@@ -8,6 +11,15 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
 
     function parallel_ops.configure(pool: any)
         pool_config = pool
+    end
+
+    function parallel_ops.decodeShared(workerId: string, shared: any): any
+        if shared == nil or parallel_codecs == nil then return shared end
+        local codec = parallel_codecs[workerId]
+        if codec ~= nil and codec.inShared ~= nil then
+            return codec.inShared(shared)
+        end
+        return shared
     end
 
     function parallel_ops.runChunk(
@@ -22,6 +34,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
     ): ({any}, {boolean}?)
         local worker = parallel_workers[workerId]
         assert(worker ~= nil, "E0301: unknown parallel worker " .. tostring(workerId))
+        local codec = if parallel_codecs ~= nil then parallel_codecs[workerId] else nil
+        local inItem = if codec ~= nil then codec.inItem else nil
+        local outPack = if codec ~= nil then codec.outPack else nil
         local count = math.max(0, endIdx - startIdx + 1)
         local out: {any} = table.create(count)
         local outMask: {boolean}? = if hasOutSentinel then table.create(count) else nil
@@ -31,22 +46,35 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
             if mode == "map" then
                 for j = 1, count do
                     local raw = if inMask ~= nil and not inMask[j] then nil else items[j]
+                    if raw ~= nil and inItem ~= nil then
+                        raw = inItem(raw)
+                    end
                     local res = worker(raw, shared)
                     if outMask ~= nil then
-                        outMask[j] = res ~= nil
-                        out[j] = if res == nil then false else res
+                        if res == nil then
+                            outMask[j] = false
+                            out[j] = false
+                        else
+                            outMask[j] = true
+                            out[j] = if outPack ~= nil then outPack(res) else res
+                        end
                     else
-                        out[j] = res
+                        out[j] = if res ~= nil and outPack ~= nil then outPack(res) else res
                     end
                 end
             else
                 for j = 1, count do
                     local res = worker(startIdx + j - 2, shared)
                     if outMask ~= nil then
-                        outMask[j] = res ~= nil
-                        out[j] = if res == nil then false else res
+                        if res == nil then
+                            outMask[j] = false
+                            out[j] = false
+                        else
+                            outMask[j] = true
+                            out[j] = if outPack ~= nil then outPack(res) else res
+                        end
                     else
-                        out[j] = res
+                        out[j] = if res ~= nil and outPack ~= nil then outPack(res) else res
                     end
                 end
             end
@@ -67,7 +95,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         n: number,
         inSentinel: any,
         outSentinel: any,
-        restamp: ((any) -> any)?
+        restamp: ((any) -> any)?,
+        packItem: ((any) -> any)?,
+        packShared: ((any) -> any)?
     ): {any}?
         if in_worker or type(pool) ~= "table" or type(pool.actors) ~= "table" then
             return nil
@@ -84,6 +114,7 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         local actors = pool.actors
         local workerCount = math.min(#actors, MAX_WORKERS)
         if workerCount < 2 then return nil end
+        local wireShared = if shared ~= nil and packShared ~= nil then packShared(shared) else shared
         local reply = makeBindable()
         if reply == nil then return nil end
         next_job_id += 1
@@ -96,62 +127,86 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         local firstErrMsg: any = nil
         local waiter = coroutine.running()
         local yielded = false
+        local resumed = false
         local hasInSentinel = inSentinel ~= nil
         local hasOutSentinel = outSentinel ~= nil
         local sentShared: {[number]: boolean} = {}
+
+        local function record_err(s: number, err: any)
+            if firstErrIdx == nil or s < (firstErrIdx :: number) then
+                firstErrIdx = s
+                firstErrMsg = err
+            end
+        end
 
         local function send_next(actorIdx: number)
             if firstErrIdx ~= nil or nextStart > n then return end
             local s = nextStart
             local e = math.min(n, s + chunkSize - 1)
             nextStart = e + 1
-            inFlight += 1
             local sliceItems: any = nil
             local inMask: {boolean}? = nil
             if mode == "map" then
-                local len = e - s + 1
-                sliceItems = table.create(len)
-                if hasInSentinel then
-                    inMask = table.create(len)
-                    for j = 1, len do
-                        local raw = items[s + j - 1]
-                        if raw == inSentinel then
-                            (inMask :: {boolean})[j] = false
-                            sliceItems[j] = false
-                        else
-                            (inMask :: {boolean})[j] = true
-                            sliceItems[j] = raw
+                local packOk, packErr = pcall(function()
+                    local len = e - s + 1
+                    sliceItems = table.create(len)
+                    if hasInSentinel then
+                        inMask = table.create(len)
+                        for j = 1, len do
+                            local raw = items[s + j - 1]
+                            if raw == inSentinel then
+                                (inMask :: {boolean})[j] = false
+                                sliceItems[j] = false
+                            else
+                                (inMask :: {boolean})[j] = true
+                                sliceItems[j] = if packItem ~= nil then packItem(raw) else raw
+                            end
+                        end
+                    else
+                        for j = 1, len do
+                            local raw = items[s + j - 1]
+                            sliceItems[j] = if packItem ~= nil and raw ~= nil then packItem(raw) else raw
                         end
                     end
-                else
-                    for j = 1, len do
-                        sliceItems[j] = items[s + j - 1]
-                    end
+                end)
+                if not packOk then
+                    record_err(s, packErr)
+                    return
                 end
             end
             local hasShared = false
             local sharedPayload: any = nil
-            if shared ~= nil and not sentShared[actorIdx] then
+            if wireShared ~= nil and not sentShared[actorIdx] then
                 sentShared[actorIdx] = true
                 hasShared = true
-                sharedPayload = shared
+                sharedPayload = wireShared
             end
-            actors[actorIdx]:SendMessage(
-                "pristine_parallel_chunk",
-                moduleScript,
-                actorIdx,
-                workerId,
-                mode,
-                sliceItems,
-                inMask,
-                sharedPayload,
-                s,
-                e,
-                reply,
-                jobId,
-                hasOutSentinel,
-                hasShared
-            )
+            inFlight += 1
+            local sendOk, sendErr = pcall(function()
+                actors[actorIdx]:SendMessage(
+                    "pristine_parallel_chunk",
+                    moduleScript,
+                    actorIdx,
+                    workerId,
+                    mode,
+                    sliceItems,
+                    inMask,
+                    sharedPayload,
+                    s,
+                    e,
+                    reply,
+                    jobId,
+                    hasOutSentinel,
+                    hasShared
+                )
+            end)
+            if not sendOk then
+                inFlight -= 1
+                if hasShared then
+                    sentShared[actorIdx] = nil
+                end
+                record_err(s, sendErr)
+            end
         end
 
         local conn = reply.Event:Connect(function(
@@ -166,43 +221,51 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
             if evJobId ~= jobId then return end
             inFlight -= 1
             if ok then
-                for j = 0, e - s do
-                    local v: any
-                    if hasOutSentinel and outMask ~= nil and not outMask[j + 1] then
-                        v = outSentinel
-                    else
-                        v = chunkOut[j + 1]
-                        if restamp ~= nil and v ~= nil then
-                            v = restamp(v)
+                local unpackOk, unpackErr = pcall(function()
+                    for j = 0, e - s do
+                        local v: any
+                        if hasOutSentinel and outMask ~= nil and not outMask[j + 1] then
+                            v = outSentinel
+                        else
+                            v = chunkOut[j + 1]
+                            if restamp ~= nil and v ~= nil then
+                                v = restamp(v)
+                            end
                         end
+                        out[s + j] = v
                     end
-                    out[s + j] = v
+                end)
+                if not unpackOk then
+                    record_err(s, unpackErr)
                 end
-            elseif firstErrIdx == nil or s < (firstErrIdx :: number) then
-                firstErrIdx = s
-                firstErrMsg = chunkOut
+            else
+                record_err(s, chunkOut)
             end
             if nextStart <= n and firstErrIdx == nil then
                 send_next(actorIdx)
-            elseif inFlight == 0 and yielded then
+            end
+            if inFlight == 0 and yielded and not resumed then
+                resumed = true
                 resume(waiter)
             end
         end)
 
         for w = 1, workerCount do
-            if nextStart > n then break end
+            if nextStart > n or firstErrIdx ~= nil then break end
             send_next(w)
         end
         if inFlight > 0 then
             yielded = true
             coroutine.yield()
         end
-        conn:Disconnect()
+        pcall(function() conn:Disconnect() end)
         if type(reply.Destroy) == "function" then
-            reply:Destroy()
+            pcall(function() reply:Destroy() end)
         end
         for actorIdx in sentShared do
-            actors[actorIdx]:SendMessage("pristine_parallel_release", moduleScript, jobId)
+            pcall(function()
+                actors[actorIdx]:SendMessage("pristine_parallel_release", moduleScript, jobId)
+            end)
         end
         if firstErrIdx ~= nil then
             error(firstErrMsg, 0)
@@ -217,7 +280,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         shared: any,
         inSentinel: any,
         outSentinel: any,
-        restamp: ((any) -> any)?
+        restamp: ((any) -> any)?,
+        packItem: ((any) -> any)?,
+        packShared: ((any) -> any)?
     ): {any}
         local n = #items
         if n == 0 then return table.freeze({}) end
@@ -231,7 +296,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
                 n,
                 inSentinel,
                 outSentinel,
-                restamp
+                restamp,
+                packItem,
+                packShared
             )
             if parallelOut ~= nil then return parallelOut end
         end
@@ -251,7 +318,8 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
         count: number,
         shared: any,
         outSentinel: any,
-        restamp: ((any) -> any)?
+        restamp: ((any) -> any)?,
+        packShared: ((any) -> any)?
     ): {any}
         local n = math.max(0, count)
         if n == 0 then return table.freeze({}) end
@@ -265,7 +333,9 @@ local function new_parallel_ops(parallel_workers: {[string]: (any, any) -> any})
                 n,
                 nil,
                 outSentinel,
-                restamp
+                restamp,
+                nil,
+                packShared
             )
             if parallelOut ~= nil then return parallelOut end
         end

@@ -41,18 +41,21 @@ pub(crate) fn resolve_location(
     let Some(file) = source else {
         return ("<source>".into(), 1, 1);
     };
-    let (actual, resolved) = file
-        .resolve(span)
-        .unwrap_or_else(|| (file.clone(), span));
+    let (actual, resolved, route) = match file.resolve_with_route(span) {
+        Some((actual, resolved, route)) => (actual, resolved, Some(route)),
+        None => (file.clone(), span, None),
+    };
     let offset = resolved.start.min(actual.text.len());
     let before = &actual.text[..offset];
     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
     let col = before.rsplit('\n').next().map_or(1, |s| s.chars().count() + 1);
-    let display = actual
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| actual.path.to_string_lossy().into_owned());
+    let display = route.unwrap_or_else(|| {
+        actual
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| actual.path.to_string_lossy().into_owned())
+    });
     (display, line, col)
 }
 

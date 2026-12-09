@@ -1,5 +1,4 @@
 local try_exit = table.freeze({})
-local return_exit = table.freeze({})
 
 local function try_result(value: any): any
     if value.tag == "Err" then error(profile_guards().controlExit({[try_exit] = value}), 0) end
@@ -14,6 +13,8 @@ local function catch_result(id: number, body: () -> any): any
     end
     error(value, 0)
 end
+-- EarlyReturn
+local return_exit = table.freeze({})
 
 local function early_return(value: any): any
     error(profile_guards().controlExit({[return_exit] = {v = value}}), 0)

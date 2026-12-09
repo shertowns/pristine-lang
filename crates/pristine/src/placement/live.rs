@@ -24,16 +24,28 @@ pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
             return Ok(Some(slot));
         }
     }
-    let mut header = source.splitn(4, '\n');
-    let mut line = || {
+    let mut rest = source;
+    let mut has_strict = false;
+    while let Some((raw_line, tail)) = rest.split_once('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with("--!") {
+            if line == "--!strict" {
+                has_strict = true;
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    let mut header = rest.splitn(3, '\n');
+    let mut next_line = || {
         let line = header.next().unwrap_or("");
         line.strip_suffix('\r').unwrap_or(line)
     };
-    let strict = line();
-    let slot_line = line();
-    let checksum_line = line();
+    let slot_line = next_line();
+    let checksum_line = next_line();
     let slot = slot_line.strip_prefix(GENERATED);
-    if strict == "--!strict" {
+    if has_strict {
         if let (Some(slot), Some(checksum), Some(body)) =
             (slot, checksum_line.strip_prefix(HASH), header.next())
         {
@@ -42,12 +54,12 @@ pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
             }
         }
     }
-    if slot.is_some()
+    let stray_slot = slot.or_else(|| checksum_line.strip_prefix(GENERATED));
+    if stray_slot.is_some()
         || checksum_line.starts_with(HASH)
-        || strict.starts_with(GENERATED)
         || slot_line.starts_with(HASH)
     {
-        let marker = slot.map_or_else(
+        let marker = stray_slot.map_or_else(
             || "the original slot marker".into(),
             |s| format!("{SLOT}{s}"),
         );
@@ -58,13 +70,29 @@ pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
 
 pub(super) fn render(script: &LinkedScript) -> Result<String, String> {
     let code = script.code.replace("\r\n", "\n");
-    let body = code
-        .strip_prefix("--!strict\n")
-        .ok_or("linked script is missing --!strict")?;
+    let mut rest = code.as_str();
+    let mut directives = String::new();
+    let mut has_strict = false;
+    while let Some((line, tail)) = rest.split_once('\n') {
+        if line.starts_with("--!") {
+            if line == "--!strict" {
+                has_strict = true;
+            }
+            directives.push_str(line);
+            directives.push('\n');
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    if !has_strict {
+        return Err("linked script is missing --!strict".into());
+    }
+    let body = rest;
     let slot = &script.marker;
     let checksum = digest(slot, body);
     Ok(format!(
-        "--!strict\n{GENERATED}{slot}\n{HASH}{checksum}\n{body}"
+        "{directives}{GENERATED}{slot}\n{HASH}{checksum}\n{body}"
     ))
 }
 

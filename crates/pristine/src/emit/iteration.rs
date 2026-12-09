@@ -41,12 +41,15 @@ pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
             Statement::MapSet(_, key, value, _) => plain_value(key) && plain_value(value),
             Statement::MapRemove(_, key, _) => plain_value(key),
             Statement::ArraySet(_, idx, val) => plain_value(idx) && plain_value(val),
-            // A nested loop owns its body exits. Its bounds still belong to this loop.
-            Statement::ForArray(_, source, _)
-            | Statement::ForSet(_, source, _, _)
-            | Statement::ForMap(_, _, source, _) => plain_value(source),
-            Statement::ForRange(_, first, end, _) | Statement::WhileBounded(first, end, _) => {
-                plain_value(first) && plain_value(end)
+            // A nested loop owns its body loop exits, but `Return` still targets
+            // the enclosing function when checking value-position blocks (`!allow_exit`).
+            Statement::ForArray(_, source, body)
+            | Statement::ForSet(_, source, body, _)
+            | Statement::ForMap(_, _, source, body) => {
+                plain_value(source) && (allow_exit || !block_has_return(body))
+            }
+            Statement::ForRange(_, first, end, body) | Statement::WhileBounded(first, end, body) => {
+                plain_value(first) && plain_value(end) && (allow_exit || !block_has_return(body))
             }
             _ => false,
         })
@@ -189,11 +192,14 @@ pub(super) fn block_has_return(block: &Block) -> bool {
             Statement::ForArray(_, s, body)
             | Statement::ForSet(_, s, body, _)
             | Statement::ForMap(_, _, s, body) => expr_has_return(s) || block_has_return(body),
-            Statement::ForReceiver(_, _, body) => block_has_return(body),
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body) => block_has_return(body),
             Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
                 expr_has_return(a) || expr_has_return(b) || block_has_return(body)
             }
             Statement::Defer(_, body, _) => block_has_return(body),
+            Statement::OpenScope(_, _, Some((_, args))) => args.iter().any(expr_has_return),
             _ => false,
         })
 }
@@ -251,11 +257,116 @@ fn expr_has_return(e: &Expr) -> bool {
                 || base.as_deref().is_some_and(expr_has_return)
         }
         PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_return(v)),
+        OwnerMapContains(_, k, _) => expr_has_return(k),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            expr_has_return(k)
+                || input.as_deref().is_some_and(expr_has_return)
+                || limit.as_deref().is_some_and(expr_has_return)
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_has_return(x),
         If(c, a, b) | IfLet(_, c, a, b) => {
             expr_has_return(c) || block_has_return(a) || block_has_return(b)
         }
         Block(b) => block_has_return(b),
         Match(v, arms) => expr_has_return(v) || arms.iter().any(|a| block_has_return(&a.body)),
+        _ => false,
+    }
+}
+
+pub(super) fn block_has_try(block: &Block) -> bool {
+    block.value.as_deref().is_some_and(expr_has_try)
+        || block.statements.iter().any(|s| match s {
+            Statement::Discard(e)
+            | Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Assign(_, e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => expr_has_try(e),
+            Statement::If(_, c, a, b) => expr_has_try(c) || block_has_try(a) || block_has_try(b),
+            Statement::MapSet(_, k, v, _) => expr_has_try(k) || expr_has_try(v),
+            Statement::MapRemove(_, k, _) => expr_has_try(k),
+            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+                expr_has_try(i) || expr_has_try(v)
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => expr_has_try(s) || block_has_try(body),
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body) => block_has_try(body),
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                expr_has_try(a) || expr_has_try(b) || block_has_try(body)
+            }
+            Statement::Defer(_, body, _) => block_has_try(body),
+            Statement::OpenScope(_, _, Some((_, args))) => args.iter().any(expr_has_try),
+            _ => false,
+        })
+}
+
+fn expr_has_try(e: &Expr) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Try(_) => true,
+        Closure(..) | EventHandler(..) | Transform(..) => false,
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Return(Some(x))
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x) => expr_has_try(x),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => expr_has_try(a) || expr_has_try(b),
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Parallel(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => xs.iter().any(expr_has_try),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_has_try(base) || args.iter().any(expr_has_try)
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_has_try(v))
+                || base.as_deref().is_some_and(expr_has_try)
+        }
+        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_try(v)),
+        OwnerMapContains(_, k, _) => expr_has_try(k),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            expr_has_try(k)
+                || input.as_deref().is_some_and(expr_has_try)
+                || limit.as_deref().is_some_and(expr_has_try)
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_has_try(x),
+        If(c, a, b) | IfLet(_, c, a, b) => expr_has_try(c) || block_has_try(a) || block_has_try(b),
+        Block(b) => block_has_try(b),
+        Match(v, arms) => expr_has_try(v) || arms.iter().any(|a| block_has_try(&a.body)),
         _ => false,
     }
 }

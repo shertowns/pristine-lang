@@ -179,6 +179,11 @@ impl SourceFile {
     }
 
     pub(crate) fn resolve(&self, span: Span) -> Option<(Arc<SourceFile>, Span)> {
+        self.resolve_with_route(span)
+            .map(|(file, resolved, _)| (file, resolved))
+    }
+
+    pub(crate) fn resolve_with_route(&self, span: Span) -> Option<(Arc<SourceFile>, Span, String)> {
         if self.segments.is_empty() {
             return None;
         }
@@ -194,7 +199,7 @@ impl SourceFile {
         } else {
             (seg.file_offset + (seg.end - seg.start)).max(start)
         };
-        Some((seg.file.clone(), Span { start, end }))
+        Some((seg.file.clone(), Span { start, end }, seg.relative_route.clone()))
     }
 
     pub(crate) fn file_id_at(&self, byte: usize) -> usize {

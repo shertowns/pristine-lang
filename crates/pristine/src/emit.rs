@@ -70,6 +70,8 @@ struct Emitter<'a> {
     need_succeed: bool,
     need_propagate: bool,
     need_attempt: bool,
+    need_try_result: bool,
+    need_early_return: bool,
     need_signal: bool,
     need_valid_array: bool,
     need_array_snapshot: bool,
@@ -97,6 +99,7 @@ struct Emitter<'a> {
     sealed_nominals: HashSet<usize>,
     sealed_applied: HashSet<usize>,
     seal_all: bool,
+    has_spatial: bool,
     extern_fns: HashSet<String>,
     release: bool,
     local_fns: HashSet<String>,
@@ -239,18 +242,17 @@ pub(super) fn expr_has_inout(e: &Expr) -> bool {
 fn block_has_inout(b: &Block) -> bool {
     b.value.as_deref().is_some_and(expr_has_inout)
         || b.statements.iter().any(|s| match s {
+            Statement::Assign(..)
+            | Statement::MapSet(..)
+            | Statement::MapRemove(..)
+            | Statement::ArraySet(..)
+            | Statement::IndexSet(..) => true,
             Statement::Let(_, _, e)
             | Statement::Var(_, _, e)
             | Statement::LetTuple(_, e)
-            | Statement::Assign(_, e)
             | Statement::Discard(e)
             | Statement::Assert(e)
             | Statement::PayloadLet(_, e) => expr_has_inout(e),
-            Statement::MapSet(_, k, v, _) => expr_has_inout(k) || expr_has_inout(v),
-            Statement::MapRemove(_, k, _) => expr_has_inout(k),
-            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                expr_has_inout(i) || expr_has_inout(v)
-            }
             Statement::If(_, c, a, b) => {
                 expr_has_inout(c) || block_has_inout(a) || block_has_inout(b)
             }
@@ -449,6 +451,12 @@ pub(super) fn collect_expr_info(
                 collect_block_info(&arm.body, callees, table_only);
             }
         }
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            collect_block_info(body, callees, table_only);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
+            collect_expr_info(x, callees, table_only);
+        }
         _ => {}
     }
 }
@@ -549,7 +557,7 @@ pub(super) fn expr_has_extern(
         | RobloxPropertyRead(..)
         | RobloxPropertyWrite(..) => true,
         Engine(op, args) => {
-            !matches!(op, engine::Operation::Spatial(_))
+            !matches!(op, engine::Operation::Spatial(sp) if sp.binding().is_none())
                 || args
                     .iter()
                     .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
@@ -563,7 +571,18 @@ pub(super) fn expr_has_extern(
         FunctionValue(n) | InoutTransform(n) => extern_fns.contains(&n.text),
         Method(base, op, args) => {
             (matches!(base.ty, Some(Type::Ui(_)))
-                && matches!(op.text.as_str(), "mount" | "mount_state"))
+                && (matches!(
+                    op.text.as_str(),
+                    "mount" | "mount_state" | "update" | "display_order" | "reset_on_spawn"
+                ) || (op.text == "keyed_rows"
+                    && args
+                        .iter()
+                        .skip(1)
+                        .any(|a| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_))))))
+                || (op.text == "sort_by"
+                    && args
+                        .first()
+                        .is_some_and(|a| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_))))
                 || base
                     .ty
                     .is_some_and(|t| matches!(Applied::of(t, applied), Some(Applied::Atom(_))))
@@ -840,6 +859,10 @@ fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
                 block_escapes_or_rebinds(&arm.body, out);
             }
         }
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            block_escapes_or_rebinds(body, out);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_escapes(x, out),
         _ => {}
     }
 }
@@ -1090,7 +1113,10 @@ impl Emitter<'_> {
                 "mul" => "*",
                 _ => unreachable!(),
             };
-            if proof.is_some() {
+            if let Some(p) = proof {
+                if p.may_neg_zero {
+                    return format!("(({a} {symbol} {b}) + 0)");
+                }
                 return format!("({a} {symbol} {b})");
             }
             self.helpers.insert("chk_i".into());
@@ -1163,19 +1189,246 @@ impl Emitter<'_> {
             val
         }
     }
-    pub(super) fn needs_restamp(&self, ty: Type) -> bool {
-        match ty {
-            Type::Nominal(_) | Type::Spatial(_) => true,
-            Type::Applied(id) => match &self.applied[id] {
-                Applied::Tuple(_) | Applied::Result(..) | Applied::Map(..) => true,
-                Applied::Option(inner) => {
-                    self.applied[id].boxed(self.applied) || self.needs_restamp(*inner)
+    fn map_key_depth(&self, ty: Type) -> usize {
+        fn count(ty: Type, applied: &[Applied], decls: &[Declaration]) -> usize {
+            match ty {
+                Type::Nominal(id) => {
+                    let Some(decl) = decls.iter().find(|d| d.id == Type::Nominal(id)) else {
+                        return 1;
+                    };
+                    match &decl.shape {
+                        Shape::Enum(_) => 1,
+                        Shape::Record(fields) => fields
+                            .iter()
+                            .map(|(_, ft)| count(*ft, applied, decls))
+                            .sum(),
+                    }
                 }
-                Applied::Array(t) => self.needs_restamp(*t),
-                _ => false,
-            },
-            _ => false,
+                Type::Applied(id) => match &applied[id] {
+                    Applied::Tuple(ts) => ts.iter().map(|&t| count(t, applied, decls)).sum(),
+                    _ => 1,
+                },
+                _ => 1,
+            }
         }
+        count(ty, self.applied, self.declarations).max(1)
+    }
+
+    pub(super) fn needs_wire_pack(&self, ty: Type) -> bool {
+        fn check(
+            this: &Emitter<'_>,
+            ty: Type,
+            seen: &mut Vec<Type>,
+        ) -> bool {
+            if seen.contains(&ty) {
+                return false;
+            }
+            seen.push(ty);
+            let res = match ty {
+                Type::Nominal(id) => this
+                    .declarations
+                    .iter()
+                    .find(|d| d.id == Type::Nominal(id))
+                    .is_some_and(|decl| match &decl.shape {
+                        Shape::Record(fields) => fields.iter().any(|(_, ft)| check(this, *ft, seen)),
+                        Shape::Enum(variants) => variants.iter().any(|(_, fields)| {
+                            fields.iter().any(|(_, ft)| check(this, *ft, seen))
+                        }),
+                    }),
+                Type::Applied(id) => match &this.applied[id] {
+                    Applied::Array(t) => {
+                        array_uses_sentinel(*t, this.applied) || check(this, *t, seen)
+                    }
+                    Applied::Map(_, v) => {
+                        matches!(Applied::of(*v, this.applied), Some(Applied::Option(_)))
+                            || check(this, *v, seen)
+                    }
+                    Applied::Option(inner) => check(this, *inner, seen),
+                    Applied::Result(a, b) => check(this, *a, seen) || check(this, *b, seen),
+                    Applied::Tuple(ts) => ts.iter().any(|&t| check(this, t, seen)),
+                    _ => false,
+                },
+                _ => false,
+            };
+            seen.pop();
+            res
+        }
+        check(self, ty, &mut Vec::new())
+    }
+
+    pub(super) fn wire_pack_expr(&self, ty: Type, val: &str) -> String {
+        if !self.needs_wire_pack(ty) {
+            return val.to_owned();
+        }
+        match ty {
+            Type::Nominal(id) => {
+                let decl = self
+                    .declarations
+                    .iter()
+                    .find(|d| d.id == Type::Nominal(id))
+                    .expect("nominal declaration");
+                let mut body = format!("local _r: any = table.clone({val} :: any); ");
+                match &decl.shape {
+                    Shape::Record(fields) => {
+                        for (n, ft) in fields {
+                            if self.needs_wire_pack(*ft) {
+                                let sub = self.wire_pack_expr(*ft, &format!("_r.f_{}", n.text));
+                                write!(body, "_r.f_{} = {sub}; ", n.text).unwrap();
+                            }
+                        }
+                    }
+                    Shape::Enum(variants) => {
+                        for (tag, fields) in variants {
+                            let nested: Vec<_> = fields
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (_, ft))| self.needs_wire_pack(*ft))
+                                .collect();
+                            if !nested.is_empty() {
+                                write!(body, "if _r.tag == '{}' then ", tag.text).unwrap();
+                                for (i, (_, ft)) in nested {
+                                    let sub = self.wire_pack_expr(*ft, &format!("_r.p_{i}"));
+                                    write!(body, "_r.p_{i} = {sub}; ").unwrap();
+                                }
+                                body.push_str("end; ");
+                            }
+                        }
+                    }
+                }
+                format!("(function(): any {body}return _r end)()")
+            }
+            Type::Applied(id) => match &self.applied[id] {
+                Applied::Tuple(ts) => {
+                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
+                    for (i, t) in ts.iter().enumerate() {
+                        if self.needs_wire_pack(*t) {
+                            let sub = self.wire_pack_expr(*t, &format!("_r.f_{i}"));
+                            write!(body, "_r.f_{i} = {sub}; ").unwrap();
+                        }
+                    }
+                    format!("(function(): any {body}return _r end)()")
+                }
+                Applied::Result(ok, err) => {
+                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
+                    if self.needs_wire_pack(*ok) {
+                        let sub = self.wire_pack_expr(*ok, "_r.p_0");
+                        write!(body, "if _r.tag == 'Ok' then _r.p_0 = {sub} end; ").unwrap();
+                    }
+                    if self.needs_wire_pack(*err) {
+                        let sub = self.wire_pack_expr(*err, "_r.p_0");
+                        write!(body, "if _r.tag == 'Err' then _r.p_0 = {sub} end; ").unwrap();
+                    }
+                    format!("(function(): any {body}return _r end)()")
+                }
+                Applied::Option(inner) => {
+                    let boxed = self.applied[id].boxed(self.applied);
+                    if boxed {
+                        let sub = self.wire_pack_expr(*inner, "_r.p_0");
+                        format!(
+                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; local _r: any = table.clone(_o); _r.p_0 = {sub}; return _r end)()"
+                        )
+                    } else {
+                        let sub = self.wire_pack_expr(*inner, "_o");
+                        format!(
+                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; return {sub} end)()"
+                        )
+                    }
+                }
+                Applied::Array(t) => {
+                    let sent = array_uses_sentinel(*t, self.applied);
+                    let inner_pack = self.needs_wire_pack(*t);
+                    let step = if sent && inner_pack {
+                        let sub = self.wire_pack_expr(*t, "_e");
+                        format!("if _e == present_none then _r[_i] = {{__pn = true}} else _r[_i] = {sub} end")
+                    } else if sent {
+                        "if _e == present_none then _r[_i] = {__pn = true} end".to_owned()
+                    } else {
+                        let sub = self.wire_pack_expr(*t, "_e");
+                        format!("_r[_i] = {sub}")
+                    };
+                    format!(
+                        "(function(): any local _r: any = table.clone({val} :: any); for _i, _e in _r do {step} end; return _r end)()"
+                    )
+                }
+                Applied::Map(k, v) => {
+                    let depth = self.map_key_depth(*k);
+                    let val_opt = matches!(Applied::of(*v, self.applied), Some(Applied::Option(_)));
+                    let inner_pack = self.needs_wire_pack(*v);
+                    let leaf_step = if val_opt && inner_pack {
+                        let sub = self.wire_pack_expr(*v, "_e");
+                        format!("if _e == present_none then _c[_k] = {{__pn = true}} else _c[_k] = {sub} end")
+                    } else if val_opt {
+                        "if _e == present_none then _c[_k] = {__pn = true} end".to_owned()
+                    } else {
+                        let sub = self.wire_pack_expr(*v, "_e");
+                        format!("_c[_k] = {sub}")
+                    };
+                    if depth == 1 {
+                        format!(
+                            "(function(): any local _c: any = table.clone({val} :: any); for _k, _e in _c do {leaf_step} end; return _c end)()"
+                        )
+                    } else {
+                        format!(
+                            "(function(): any local function _walk(_node: any, _d: number): any local _c: any = table.clone(_node); if _d == 1 then for _k, _e in _c do {leaf_step} end else for _k, _sub in _c do _c[_k] = _walk(_sub, _d - 1) end end; return _c end; return _walk({val}, {depth}) end)()"
+                        )
+                    }
+                }
+                _ => val.to_owned(),
+            },
+            _ => val.to_owned(),
+        }
+    }
+
+    pub(super) fn needs_restamp(&self, ty: Type) -> bool {
+        fn check(
+            this: &Emitter<'_>,
+            ty: Type,
+            seen: &mut Vec<Type>,
+        ) -> bool {
+            if seen.contains(&ty) {
+                return false;
+            }
+            seen.push(ty);
+            let res = match ty {
+                Type::Spatial(_) => true,
+                Type::Nominal(id) => {
+                    this.needs_seal(ty)
+                        || this
+                            .declarations
+                            .iter()
+                            .find(|d| d.id == Type::Nominal(id))
+                            .is_some_and(|decl| match &decl.shape {
+                                Shape::Record(fields) => {
+                                    fields.iter().any(|(_, ft)| check(this, *ft, seen))
+                                }
+                                Shape::Enum(variants) => variants.iter().any(|(_, fields)| {
+                                    fields.iter().any(|(_, ft)| check(this, *ft, seen))
+                                }),
+                            })
+                }
+                Type::Applied(id) => match &this.applied[id] {
+                    Applied::Map(..) => true,
+                    Applied::Tuple(ts) => {
+                        this.needs_seal(ty) || ts.iter().any(|&t| check(this, t, seen))
+                    }
+                    Applied::Result(a, b) => {
+                        this.needs_seal(ty) || check(this, *a, seen) || check(this, *b, seen)
+                    }
+                    Applied::Option(inner) => {
+                        (this.applied[id].boxed(this.applied) && this.needs_seal(ty))
+                            || check(this, *inner, seen)
+                    }
+                    Applied::Array(t) => {
+                        array_uses_sentinel(*t, this.applied) || check(this, *t, seen)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            seen.pop();
+            res
+        }
+        check(self, ty, &mut Vec::new())
     }
 
     pub(super) fn restamp_expr(&self, ty: Type, val: &str) -> String {
@@ -1187,7 +1440,7 @@ impl Emitter<'_> {
                 if k == spatial::Kind::Font {
                     format!("engine.spatial.font({val}.family, engine.spatial.literal('FontWeight', {{{val}.weight}}), engine.spatial.literal('FontStyle', {{{val}.style}}))")
                 } else {
-                    format!("engine.spatial.literal('{}', table.clone({val}))", k.name())
+                    format!("engine.spatial.literal('{}', table.clone({val} :: any))", k.name())
                 }
             }
             Type::Nominal(id) => {
@@ -1196,7 +1449,7 @@ impl Emitter<'_> {
                     .iter()
                     .find(|d| d.id == Type::Nominal(id))
                     .expect("nominal declaration");
-                let mut body = format!("local _r = table.clone({val}); ");
+                let mut body = format!("local _r: any = table.clone({val} :: any); ");
                 match &decl.shape {
                     Shape::Record(fields) => {
                         for (n, ft) in fields {
@@ -1224,21 +1477,31 @@ impl Emitter<'_> {
                         }
                     }
                 }
-                format!("(function(): any {body}return seal({id}, _r) end)()")
+                let finish = if self.needs_seal(ty) {
+                    format!("seal({id}, _r)")
+                } else {
+                    "table.freeze(_r)".to_owned()
+                };
+                format!("(function(): any {body}return {finish} end)()")
             }
             Type::Applied(id) => match &self.applied[id] {
                 Applied::Tuple(ts) => {
-                    let mut body = format!("local _r = table.clone({val}); ");
+                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
                     for (i, t) in ts.iter().enumerate() {
                         if self.needs_restamp(*t) {
                             let sub = self.restamp_expr(*t, &format!("_r.f_{i}"));
                             write!(body, "_r.f_{i} = {sub}; ").unwrap();
                         }
                     }
-                    format!("(function(): any {body}return seal(-{}, _r) end)()", id + 1)
+                    let finish = if self.needs_seal(ty) {
+                        format!("seal(-{}, _r)", id + 1)
+                    } else {
+                        "table.freeze(_r)".to_owned()
+                    };
+                    format!("(function(): any {body}return {finish} end)()")
                 }
                 Applied::Result(ok, err) => {
-                    let mut body = format!("local _r = table.clone({val}); ");
+                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
                     if self.needs_restamp(*ok) {
                         let sub = self.restamp_expr(*ok, "_r.p_0");
                         write!(body, "if _r.tag == 'Ok' then _r.p_0 = {sub} end; ").unwrap();
@@ -1247,7 +1510,12 @@ impl Emitter<'_> {
                         let sub = self.restamp_expr(*err, "_r.p_0");
                         write!(body, "if _r.tag == 'Err' then _r.p_0 = {sub} end; ").unwrap();
                     }
-                    format!("(function(): any {body}return seal(-{}, _r) end)()", id + 1)
+                    let finish = if self.needs_seal(ty) {
+                        format!("seal(-{}, _r)", id + 1)
+                    } else {
+                        "table.freeze(_r)".to_owned()
+                    };
+                    format!("(function(): any {body}return {finish} end)()")
                 }
                 Applied::Option(inner) => {
                     let boxed = self.applied[id].boxed(self.applied);
@@ -1257,43 +1525,63 @@ impl Emitter<'_> {
                         } else {
                             String::new()
                         };
+                        let finish = if self.needs_seal(ty) {
+                            format!("seal(-{}, _r)", id + 1)
+                        } else {
+                            "table.freeze(_r)".to_owned()
+                        };
                         format!(
-                            "(function(): any local _o = {val}; if _o == nil then return nil end; local _r = table.clone(_o); {sub}return seal(-{}, _r) end)()",
-                            id + 1
+                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; local _r: any = table.clone(_o); {sub}return {finish} end)()"
                         )
                     } else {
                         let sub = self.restamp_expr(*inner, "_o");
                         format!(
-                            "(function(): any local _o = {val}; if _o == nil then return nil end; return {sub} end)()"
+                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; return {sub} end)()"
                         )
                     }
                 }
                 Applied::Array(t) => {
                     let sent = array_uses_sentinel(*t, self.applied);
-                    let sub = self.restamp_expr(*t, "_e");
-                    if sent {
+                    let inner_rs = self.needs_restamp(*t);
+                    let step = if sent && inner_rs {
+                        let sub = self.restamp_expr(*t, "_e");
+                        format!("if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _r[_i] = present_none else _r[_i] = {sub} end")
+                    } else if sent {
+                        "if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _r[_i] = present_none end".to_owned()
+                    } else {
+                        let sub = self.restamp_expr(*t, "_e");
+                        format!("_r[_i] = {sub}")
+                    };
+                    format!(
+                        "(function(): any local _r: any = table.clone({val} :: any); for _i, _e in _r do {step} end; return table.freeze(_r) end)()"
+                    )
+                }
+                Applied::Map(k, v) => {
+                    let depth = self.map_key_depth(*k);
+                    let val_opt = matches!(Applied::of(*v, self.applied), Some(Applied::Option(_)));
+                    let inner_rs = self.needs_restamp(*v);
+                    let leaf_step = if val_opt && inner_rs {
+                        let sub = self.restamp_expr(*v, "_e");
+                        format!("if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _c[_k] = present_none else _c[_k] = {sub} end")
+                    } else if val_opt {
+                        "if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _c[_k] = present_none end".to_owned()
+                    } else if inner_rs {
+                        let sub = self.restamp_expr(*v, "_e");
+                        format!("_c[_k] = {sub}")
+                    } else {
+                        String::new()
+                    };
+                    if depth == 1 {
                         format!(
-                            "(function(): any local _r = table.clone({val}); for _i, _e in _r do if _e ~= present_none then _r[_i] = {sub} end end; return table.freeze(_r) end)()"
+                            "(function(): any local _c: any = table.clone({val} :: any); local _n = 0; for _k, _e in _c do _n += 1; {leaf_step} end; local _m = seal(-{}, _c); map_sizes[_m] = _n; return _m end)()",
+                            id + 1
                         )
                     } else {
                         format!(
-                            "(function(): any local _r = table.clone({val}); for _i, _e in _r do _r[_i] = {sub} end; return table.freeze(_r) end)()"
+                            "(function(): any local _n = 0; local function _walk(_node: any, _d: number): any local _c: any = table.clone(_node); if _d == 1 then for _k, _e in _c do _n += 1; {leaf_step} end else for _k, _sub in _c do _c[_k] = _walk(_sub, _d - 1) end end; if _d < {depth} then table.freeze(_c) end; return _c end; local _m = seal(-{}, _walk({val}, {depth})); map_sizes[_m] = _n; return _m end)()",
+                            id + 1
                         )
                     }
-                }
-                Applied::Map(_, v) => {
-                    let mut body = format!("local _r = table.clone({val}); local _n = 0; for _k, _e in _r do _n += 1; ");
-                    if self.needs_restamp(*v) {
-                        let sub = self.restamp_expr(*v, "_e");
-                        write!(body, "if _e ~= present_none then _r[_k] = {sub} end; ").unwrap();
-                    }
-                    write!(
-                        body,
-                        "end; local _m = seal(-{}, _r); map_sizes[_m] = _n; return _m",
-                        id + 1
-                    )
-                    .unwrap();
-                    format!("(function(): any {body} end)()")
                 }
                 _ => val.to_owned(),
             },
@@ -1464,9 +1752,17 @@ impl Emitter<'_> {
             if self.inout.contains(&p.text) {
                 let n = &p.text;
                 let annotation = ty.annotation(self.applied);
+                let freeze_stmt = if self.has_spatial {
+                    match module::spatial_wrap_kind(*ty, self.applied, self.declarations) {
+                        Some(kind) => format!("value = {}; ", module::wrap_spatial_value("value", kind)),
+                        None => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
                 // The exclusive loan keeps the validated entry value current until a source write.
                 writeln!(out, "    local set_{n} = v_{n}.set").unwrap();
-                writeln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {v} = value; set_{n}(value) end}}").unwrap();
+                writeln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}}").unwrap();
                 self.copies.push(format!(
                     "{} {n}: validated public inout cell, immediate write-back",
                     self.location(p.span.start)

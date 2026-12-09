@@ -104,8 +104,9 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         return v
     end
-    local function freezeDeep(v: any): any
-        if type(v) ~= "table" then return v end
+    local function freezeDeepImpl(v: any, visited: {[any]: boolean}): any
+        if type(v) ~= "table" or visited[v] then return v end
+        visited[v] = true
         local mt = getmetatable(v)
         if mt == MT_VEC3 or mt == MT_CFRAME then
             if not table.isfrozen(v) then table.freeze(v) end
@@ -113,10 +114,36 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         for _, child in v do
             if type(child) == "table" then
-                freezeDeep(child)
+                freezeDeepImpl(child, visited)
             end
         end
         return v
+    end
+    local function freezeDeep(v: any): any
+        if type(v) ~= "table" then return v end
+        local mt = getmetatable(v)
+        if mt == MT_VEC3 or mt == MT_CFRAME then
+            if not table.isfrozen(v) then table.freeze(v) end
+            return v
+        end
+        return freezeDeepImpl(v, {})
+    end
+    local function checkRigid(
+        r00: number, r01: number, r02: number,
+        r10: number, r11: number, r12: number,
+        r20: number, r21: number, r22: number
+    )
+        if not (
+            math.abs(r00*r00 + r01*r01 + r02*r02 - 1) <= 1e-4
+            and math.abs(r10*r10 + r11*r11 + r12*r12 - 1) <= 1e-4
+            and math.abs(r20*r20 + r21*r21 + r22*r22 - 1) <= 1e-4
+            and math.abs(r00*r10 + r01*r11 + r02*r12) <= 1e-4
+            and math.abs(r00*r20 + r01*r21 + r02*r22) <= 1e-4
+            and math.abs(r10*r20 + r11*r21 + r12*r22) <= 1e-4
+            and math.abs((r01*r12 - r02*r11)*r20 + (r02*r10 - r00*r12)*r21 + (r00*r11 - r01*r10)*r22 - 1) <= 1e-4
+        ) then
+            error("R0001: invalid CFrame rotation", 0)
+        end
     end
     local function nativeEnum(kind: string, code: number): any
         return assert(geometryTypes().Enum[kind]:FromValue(code), "unknown Roblox enum value")
@@ -174,12 +201,11 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             if px - px ~= 0 or py - py ~= 0 or pz - pz ~= 0 then
                 error("R0001: nonfinite spatial component", 0)
             end
-            return setmetatable({
-                px, py, pz,
-                b00*f00 + b10*f10 + b20*f20, b00*f01 + b10*f11 + b20*f21, b00*f02 + b10*f12 + b20*f22,
-                b01*f00 + b11*f10 + b21*f20, b01*f01 + b11*f11 + b21*f21, b01*f02 + b11*f12 + b21*f22,
-                b02*f00 + b12*f10 + b22*f20, b02*f01 + b12*f11 + b22*f21, b02*f02 + b12*f12 + b22*f22,
-            }, MT_CFRAME) :: any
+            local r00, r01, r02 = b00*f00 + b10*f10 + b20*f20, b00*f01 + b10*f11 + b20*f21, b00*f02 + b10*f12 + b20*f22
+            local r10, r11, r12 = b01*f00 + b11*f10 + b21*f20, b01*f01 + b11*f11 + b21*f21, b01*f02 + b11*f12 + b21*f22
+            local r20, r21, r22 = b02*f00 + b12*f10 + b22*f20, b02*f01 + b12*f11 + b22*f21, b02*f02 + b12*f12 + b22*f22
+            checkRigid(r00, r01, r02, r10, r11, r12, r20, r21, r22)
+            return setmetatable({px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22}, MT_CFRAME) :: any
         end
         local fx, fy, fz = frame[1], frame[2], frame[3]
         px = b00*fx + b01*fy + b02*fz + base[1]
@@ -188,12 +214,11 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         if px - px ~= 0 or py - py ~= 0 or pz - pz ~= 0 then
             error("R0001: nonfinite spatial component", 0)
         end
-        return setmetatable({
-            px, py, pz,
-            b00*f00 + b01*f10 + b02*f20, b00*f01 + b01*f11 + b02*f21, b00*f02 + b01*f12 + b02*f22,
-            b10*f00 + b11*f10 + b12*f20, b10*f01 + b11*f11 + b12*f21, b10*f02 + b11*f12 + b12*f22,
-            b20*f00 + b21*f10 + b22*f20, b20*f01 + b21*f11 + b22*f21, b20*f02 + b21*f12 + b22*f22,
-        }, MT_CFRAME) :: any
+        local r00, r01, r02 = b00*f00 + b01*f10 + b02*f20, b00*f01 + b01*f11 + b02*f21, b00*f02 + b01*f12 + b02*f22
+        local r10, r11, r12 = b10*f00 + b11*f10 + b12*f20, b10*f01 + b11*f11 + b12*f21, b10*f02 + b11*f12 + b12*f22
+        local r20, r21, r22 = b20*f00 + b21*f10 + b22*f20, b20*f01 + b21*f11 + b22*f21, b20*f02 + b21*f12 + b22*f22
+        checkRigid(r00, r01, r02, r10, r11, r12, r20, r21, r22)
+        return setmetatable({px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22}, MT_CFRAME) :: any
     end
     -- Delayed lookup keeps loading a module independent of Roblox services and engine datatypes.
     local function nativeFrame(p: Components): any
@@ -230,7 +255,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             if kindOf(value) ~= kind then return nil end
             -- Largest finite binary32. Check before the constructor can round or overflow.
             for _, component in value :: Components do
-                if math.abs(component) > 3.4028234663852886e38 then return nil end
+                if component ~= component or math.abs(component) > 3.4028234663852886e38 then return nil end
             end
             return construct(value)
         end
@@ -360,16 +385,18 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             w, x, y, z = s1*w1+s2*w2, s1*x1+s2*x2, s1*y1+s2*y2, s1*z1+s2*z2
         end
         local n = math.sqrt(w*w + x*x + y*y + z*z)
+        if not (n > 0 and n < math.huge) then
+            error("R0001: nonfinite spatial component", 0)
+        end
         w, x, y, z = w/n, x/n, y/n, z/n
         local xx, yy, zz = x*x, y*y, z*z
         local xy, xz, yz = x*y, x*z, y*z
         local wx, wy, wz = w*x, w*y, w*z
-        return setmetatable({
-            px, py, pz,
-            1-2*(yy+zz), 2*(xy-wz), 2*(xz+wy),
-            2*(xy+wz), 1-2*(xx+zz), 2*(yz-wx),
-            2*(xz-wy), 2*(yz+wx), 1-2*(xx+yy),
-        }, MT_CFRAME) :: any
+        local r00, r01, r02 = 1-2*(yy+zz), 2*(xy-wz), 2*(xz+wy)
+        local r10, r11, r12 = 2*(xy+wz), 1-2*(xx+zz), 2*(yz-wx)
+        local r20, r21, r22 = 2*(xz-wy), 2*(yz+wx), 1-2*(xx+yy)
+        checkRigid(r00, r01, r02, r10, r11, r12, r20, r21, r22)
+        return setmetatable({px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22}, MT_CFRAME) :: any
     end
     local function register(owner: any, priority: number?, handler: (number) -> any): true
         local run = service("RunService")

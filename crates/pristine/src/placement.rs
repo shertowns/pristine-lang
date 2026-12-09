@@ -44,8 +44,9 @@ impl<'a> Part<'a> {
             let realm_luau = include_str!("realm.luau");
             code.push_str(realm_luau.strip_prefix("--!strict\n").unwrap_or(realm_luau));
             code.push_str("\nend)()\n");
+            code.push_str("local _in_actor: boolean = (_G :: any).__pristine_actor_vm == true\n");
             let bind = if self.realm == Realm::Server {
-                "function(handler) game:BindToClose(handler) end"
+                "function(handler) if not _in_actor then game:BindToClose(handler) end end"
             } else {
                 "nil"
             };
@@ -56,7 +57,7 @@ impl<'a> Part<'a> {
                 instrument = "instrument";
             }
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, nil)").unwrap();
-            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers}\n");
+            code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers, in_actor = _in_actor}\n");
             if self.realm == Realm::Server {
                 if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }
                 code.push_str("state.playersService = function() return game:GetService('Players') end\n");

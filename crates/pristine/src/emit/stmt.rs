@@ -89,6 +89,9 @@ impl Emitter<'_> {
     ) -> String {
         let mut out = String::new();
         let mut owners = Vec::new();
+        let mut block_declared: HashSet<String> = HashSet::new();
+        let mut deferred_mutated: HashSet<String> = HashSet::new();
+        let mut deferred_escaped: HashSet<String> = HashSet::new();
         let mut marks = self.stmt_marks.take();
         let tail_returns = b.value.is_some()
             && matches!(mode, BlockMode::Ordinary | BlockMode::Task)
@@ -216,7 +219,7 @@ impl Emitter<'_> {
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if let Type::Nominal(id) = key_ty {
                         writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
@@ -247,7 +250,7 @@ impl Emitter<'_> {
                     };
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     let iter_src = if !body_has_extern {
                         source_s
@@ -286,7 +289,7 @@ impl Emitter<'_> {
                     let source = self.expr(source);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     if paths.is_some() {
                         writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
@@ -305,7 +308,7 @@ impl Emitter<'_> {
                     let end = self.expr(end);
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
                     self.unfrozen_locals.retain(|k| !escaped.contains(k));
                     let end_term = if end.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
                         || (end.starts_with("chk_i(") && end.ends_with(')'))
@@ -325,7 +328,7 @@ impl Emitter<'_> {
                     let mut cond_mutated = HashSet::new();
                     expr_mutates_places(cond, &mut cond_mutated);
                     self.frozen_locals.retain(|k| !cond_mutated.contains(k));
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body);
+                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, Some(&cond_mutated));
                     self.unfrozen_locals
                         .retain(|k| !escaped.contains(k) && !cond_mutated.contains(k));
                     let end_term = if bound_s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
@@ -442,14 +445,21 @@ impl Emitter<'_> {
                     .unwrap();
                 }
                 Statement::Defer(_, cleanup, true) => {
+                    block_mutates_places(cleanup, &mut deferred_mutated);
+                    block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
                     let saved_u = std::mem::take(&mut self.unfrozen_locals);
                     let saved_f = std::mem::take(&mut self.frozen_locals);
                     let body = self.block(cleanup, &format!("{indent}    "));
                     self.unfrozen_locals = saved_u;
                     self.frozen_locals = saved_f;
+                    self.frozen_locals.retain(|k| !deferred_mutated.contains(k));
+                    self.unfrozen_locals
+                        .retain(|k| !deferred_escaped.contains(k) && !deferred_mutated.contains(k));
                     writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
                 }
                 Statement::Defer(_, cleanup, false) => {
+                    block_mutates_places(cleanup, &mut deferred_mutated);
+                    block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
                     let prefix = if tail_returns { "return " } else { "" };
                     let saved_u = std::mem::take(&mut self.unfrozen_locals);
                     let saved_f = std::mem::take(&mut self.frozen_locals);
@@ -466,6 +476,7 @@ impl Emitter<'_> {
                     owners.push(None);
                 }
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
+                    block_declared.insert(n.text.clone());
                     let is_var = matches!(s, Statement::Var(..));
                     let is_arr = matches!(
                         e.ty.and_then(|t| Applied::of(t, self.applied)),
@@ -571,6 +582,11 @@ impl Emitter<'_> {
                     }
                     for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
                         if n.text != "_" {
+                            block_declared.insert(n.text.clone());
+                            self.mutable.remove(&n.text);
+                            self.mutable_arrays.remove(&n.text);
+                            self.unfrozen_locals.remove(&n.text);
+                            self.frozen_locals.remove(&n.text);
                             writeln!(
                                 out,
                                 "{indent}local v_{}: {} = {tmp}.f_{i}",
@@ -683,7 +699,13 @@ impl Emitter<'_> {
                                 )
                                 .unwrap();
                             } else if self.release {
-                                if !idx.is_empty()
+                                if !self.is_cheap_pure(value) {
+                                    writeln!(
+                                        out,
+                                        "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = _v end"
+                                    )
+                                    .unwrap();
+                                } else if !idx.is_empty()
                                     && idx.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                                 {
                                     writeln!(
@@ -839,8 +861,8 @@ impl Emitter<'_> {
                         self.unfrozen_locals.remove(&n.root.text);
                         continue;
                     }
-                    self.frozen_locals.remove(&n.root.text);
                     let rhs = self.owned_expr(e);
+                    self.frozen_locals.remove(&n.root.text);
                     if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
                         if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
                             self.unfrozen_locals.insert(n.root.text.clone());
@@ -944,6 +966,17 @@ impl Emitter<'_> {
                 writeln!(out, "{indent}return true").unwrap();
             }
             match kind { Some(tag) => writeln!(out,"{indent}end, {context}, {tag})"), None => writeln!(out,"{indent}end)") }.unwrap();
+        }
+        for name in &block_declared {
+            self.mutable.remove(name);
+            self.mutable_arrays.remove(name);
+            self.unfrozen_locals.remove(name);
+            self.frozen_locals.remove(name);
+        }
+        if !deferred_mutated.is_empty() || !deferred_escaped.is_empty() {
+            self.frozen_locals.retain(|k| !deferred_mutated.contains(k));
+            self.unfrozen_locals
+                .retain(|k| !deferred_escaped.contains(k) && !deferred_mutated.contains(k));
         }
         out
     }
@@ -1623,11 +1656,15 @@ impl Emitter<'_> {
         let empty_else = b.statements.is_empty() && b.value.is_none();
         if let Some(n) = binding {
             self.need_attempt = true;
+            let before_c_u = self.unfrozen_locals.clone();
+            let before_c_f = self.frozen_locals.clone();
+            let c_emitted = self.expr(c);
+            self.unfrozen_locals.retain(|k| before_c_u.contains(k));
+            self.frozen_locals.retain(|k| before_c_f.contains(k));
             writeln!(out, "{indent}do").unwrap();
             writeln!(
                 out,
-                "{indent}  local ok, value = attempt(function() return {} end)",
-                self.expr(c)
+                "{indent}  local ok, value = attempt(function() return {c_emitted} end)",
             )
             .unwrap();
             let before = self.unfrozen_locals.clone();
@@ -1672,6 +1709,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn iteration(&mut self, body: &Block, indent: &str) -> String {
+        let before_unfrozen = self.unfrozen_locals.clone();
         let before_frozen = self.frozen_locals.clone();
         let parent = self.finite_loop.replace(false);
         let mode = if iteration::plain_body(body) {
@@ -1680,6 +1718,7 @@ impl Emitter<'_> {
             BlockMode::Ordinary
         };
         let code = self.scoped_block(body, &format!("{indent}  "), mode);
+        self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
         self.frozen_locals.retain(|k| before_frozen.contains(k));
         let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
         if exits {
@@ -1691,7 +1730,14 @@ impl Emitter<'_> {
     }
 
     pub(super) fn branch(&mut self, b: &Block) -> String {
-        let tail = b.value.as_ref().unwrap();
+        let Some(tail) = b.value.as_ref() else {
+            let saved_direct = std::mem::replace(&mut self.direct_return, false);
+            let saved_io_ret = self.direct_inout_ret.take();
+            let body = self.scoped_block(b, "    ", BlockMode::Discard);
+            self.direct_return = saved_direct;
+            self.direct_inout_ret = saved_io_ret;
+            return format!("(function(): any\n{body}end)()");
+        };
         if b.statements.is_empty() {
             return self.expr(tail);
         }
@@ -1739,13 +1785,16 @@ impl Emitter<'_> {
             let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
                 unreachable!()
             };
-            let count_s = self.expr(count);
             let val_s = self.expr(val);
+            let count_s = self.expr(count);
             let val_enc = self.encode_array_item(item_ty, val_s);
-            return format!(
-                "(table.create(math.max(0, {count_s}), {val_enc}) :: {})",
-                e.ty.unwrap().annotation(self.applied)
-            );
+            let ann = e.ty.unwrap().annotation(self.applied);
+            if !self.is_cheap_pure(val) || !self.is_cheap_pure(count) {
+                return format!(
+                    "((function() local _v = {val_enc}; return table.create(math.max(0, {count_s}), _v) end)() :: {ann})"
+                );
+            }
+            return format!("(table.create(math.max(0, {count_s}), {val_enc}) :: {ann})");
         }
         self.expr(e)
     }
@@ -2204,9 +2253,13 @@ impl Emitter<'_> {
         indent: &str,
         escaped: &HashSet<String>,
         body: &Block,
+        extra_mutated: Option<&HashSet<String>>,
     ) {
         let mut mutated = HashSet::new();
         block_mutates_places(body, &mut mutated);
+        if let Some(extra) = extra_mutated {
+            mutated.extend(extra.iter().cloned());
+        }
         self.frozen_locals.retain(|k| !mutated.contains(k));
         if self.mutable_arrays.is_empty() || escaped.is_empty() {
             return;
@@ -2274,13 +2327,24 @@ fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
                 block_mutates_places(a, out);
                 block_mutates_places(b, out);
             }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
+            Statement::ForArray(n, s, body) | Statement::ForSet(n, s, body, _) => {
+                out.insert(n.text.clone());
                 expr_mutates_places(s, out);
                 block_mutates_places(body, out);
             }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+            Statement::ForMap(k, v, s, body) => {
+                out.insert(k.text.clone());
+                out.insert(v.text.clone());
+                expr_mutates_places(s, out);
+                block_mutates_places(body, out);
+            }
+            Statement::ForRange(n, a, b, body) => {
+                out.insert(n.text.clone());
+                expr_mutates_places(a, out);
+                expr_mutates_places(b, out);
+                block_mutates_places(body, out);
+            }
+            Statement::WhileBounded(a, b, body) => {
                 expr_mutates_places(a, out);
                 expr_mutates_places(b, out);
                 block_mutates_places(body, out);
@@ -2405,6 +2469,10 @@ fn expr_mutates_places(e: &Expr, out: &mut HashSet<String>) {
             }
         }
         Return(Some(x)) => expr_mutates_places(x, out),
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            block_mutates_places(body, out);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_mutates_places(x, out),
         _ => {}
     }
 }
@@ -2636,6 +2704,12 @@ fn expr_uses_name(e: &Expr, target: &str, binds_only: bool) -> bool {
                     arm.bindings.iter().any(|b| b.text == target)
                         || block_uses_name(&arm.body, target, binds_only)
                 })
+        }
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            block_uses_name(body, target, binds_only)
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
+            expr_uses_name(x, target, binds_only)
         }
         _ => false,
     }

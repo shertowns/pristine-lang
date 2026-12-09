@@ -183,11 +183,13 @@ fn expr_has_free_names(e: &Expr, bound: &HashSet<String>) -> bool {
         | MapOptionGet(a, b, _)
         | MapContains(a, b, _)
         | ArrayGet(a, b)
-        | Default(a, b) => expr_has_free_names(a, bound) || expr_has_free_names(b, bound),
+        | Default(a, b)
+        | ProfileScope(a, b) => expr_has_free_names(a, bound) || expr_has_free_names(b, bound),
         Array(xs)
         | Tuple(xs)
         | Call(_, xs)
         | Bracket(_, xs)
+        | Engine(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | Primitive(_, xs)
@@ -415,9 +417,12 @@ impl Emitter<'_> {
             .join(", ");
         let ret_ann = callable.result.annotation(self.applied);
         let has_ret = super::iteration::block_has_return(body);
-        let direct_ret = has_ret && super::iteration::direct_return_block(body);
+        let has_try = super::iteration::block_has_try(body);
+        let direct_ret = has_ret && !has_try && super::iteration::direct_return_block(body);
         let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
         let saved_frozen = std::mem::take(&mut self.frozen_locals);
+        let saved_mutable = std::mem::take(&mut self.mutable);
+        let saved_mutable_arrays = std::mem::take(&mut self.mutable_arrays);
         let saved_inout = std::mem::take(&mut self.inout);
         let saved_direct = std::mem::replace(&mut self.direct_return, direct_ret);
         let saved_io_ret = self.direct_inout_ret.take();
@@ -433,11 +438,24 @@ impl Emitter<'_> {
         self.direct_inout_ret = saved_io_ret;
         self.direct_return = saved_direct;
         self.inout = saved_inout;
+        self.mutable_arrays = saved_mutable_arrays;
+        self.mutable = saved_mutable;
         self.frozen_locals = saved_frozen;
         self.unfrozen_locals = saved_unfrozen;
         if has_ret && !direct_ret {
+            self.need_early_return = true;
             emitted = format!(
                 "    return catch_return(function(): {ret_ann}\n{emitted}    end)\n"
+            );
+        }
+        if has_try {
+            self.need_try_result = true;
+            let Type::Applied(res_id) = callable.result else {
+                unreachable!("try inside closure requires Result return type");
+            };
+            emitted = format!(
+                "    return catch_result(-{}, function(): {ret_ann}\n{emitted}    end)\n",
+                res_id + 1
             );
         }
         format!("function({sig}): {ret_ann}\n{emitted}end")
@@ -599,6 +617,7 @@ impl Emitter<'_> {
             }
             ExprKind::LoopExit(stop) => format!("task_state.loopExit({stop})"),
             ExprKind::Return(arg) => {
+                self.need_early_return = true;
                 let val = match arg {
                     Some(a) => self.expr(a),
                     None => "true".into(),
@@ -933,7 +952,10 @@ impl Emitter<'_> {
                     )
                 }
             }
-            ExprKind::Try(arg) => format!("try_result({})", self.expr(arg)),
+            ExprKind::Try(arg) => {
+                self.need_try_result = true;
+                format!("try_result({})", self.expr(arg))
+            }
             ExprKind::ConstructionBound(bounds, field, arg) => {
                 let arg_s = self.expr(arg);
                 if self.release {
@@ -1242,7 +1264,7 @@ impl Emitter<'_> {
                         }
                         let fb = eval_fb(self);
                         let is_opt = matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
-                        if cheap_b && ty != Type::Bool && !is_opt {
+                        if cheap_b && !matches!(ty, Type::Bool | Type::Param(_)) && !is_opt {
                             return format!("(({access} or {fb}) :: {ann})");
                         } else if cheap_b {
                             return format!("(map_get_scalar_or({base_s}, {key_s}, {fb}) :: {ann})");
@@ -1466,7 +1488,14 @@ impl Emitter<'_> {
                     numeric::MathOp::Min => format!("math.min({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Max => format!("math.max({}, {})", vals[0], vals[1]),
                     numeric::MathOp::Atan2 => format!("math.atan2({}, {})", vals[0], vals[1]),
-                    numeric::MathOp::Noise => format!("math.noise({}, {}, {})", vals[0], vals[1], vals[2]),
+                    numeric::MathOp::Noise => {
+                        if self.float_proofs.is_noise_safe(e) {
+                            format!("math.noise({}, {}, {})", vals[0], vals[1], vals[2])
+                        } else {
+                            self.helpers.insert("noise".into());
+                            format!("n_noise({}, {}, {})", vals[0], vals[1], vals[2])
+                        }
+                    }
                     numeric::MathOp::Clamp => format!("math.min(math.max({}, {}), {})", vals[0], vals[1], vals[2]),
                 }
             }
@@ -1498,13 +1527,17 @@ impl Emitter<'_> {
                 let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
                     unreachable!()
                 };
-                let count_s = self.expr(count);
                 let val_s = self.expr(val);
+                let count_s = self.expr(count);
                 let val_enc = self.encode_array_item(item_ty, val_s);
-                format!(
-                    "table.freeze(table.create(math.max(0, {count_s}), {val_enc}) :: {})",
-                    e.ty.unwrap().annotation(self.applied)
-                )
+                let ann = e.ty.unwrap().annotation(self.applied);
+                if !self.is_cheap_pure(val) || !self.is_cheap_pure(count) {
+                    format!(
+                        "table.freeze((function() local _v = {val_enc}; return table.create(math.max(0, {count_s}), _v) end)() :: {ann})"
+                    )
+                } else {
+                    format!("table.freeze(table.create(math.max(0, {count_s}), {val_enc}) :: {ann})")
+                }
             }
             ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
             ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
@@ -1601,15 +1634,21 @@ impl Emitter<'_> {
                 let Some(Applied::Array(res_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
                     unreachable!()
                 };
-                let in_sentinel = if op.is_map() {
-                    let Some(Applied::Array(item_ty)) = Applied::of(args[0].ty.unwrap(), self.applied) else {
+                let item_ty = if op.is_map() {
+                    let Some(Applied::Array(it)) = Applied::of(args[0].ty.unwrap(), self.applied) else {
                         unreachable!()
                     };
-                    if array_uses_sentinel(item_ty, self.applied) {
-                        "present_none"
-                    } else {
-                        "nil"
-                    }
+                    Some(it)
+                } else {
+                    None
+                };
+                let shared_ty = if op.has_shared() {
+                    Some(args[1].ty.unwrap())
+                } else {
+                    None
+                };
+                let in_sentinel = if item_ty.is_some_and(|it| array_uses_sentinel(it, self.applied)) {
+                    "present_none"
                 } else {
                     "nil"
                 };
@@ -1623,6 +1662,40 @@ impl Emitter<'_> {
                 } else {
                     "nil".into()
                 };
+                let pack_item = if let Some(it) = item_ty.filter(|&it| self.needs_wire_pack(it)) {
+                    format!("function(_v: any): any return {} end", self.wire_pack_expr(it, "_v"))
+                } else {
+                    "nil".into()
+                };
+                let pack_shared = if let Some(st) = shared_ty.filter(|&st| self.needs_wire_pack(st)) {
+                    format!("function(_v: any): any return {} end", self.wire_pack_expr(st, "_v"))
+                } else {
+                    "nil".into()
+                };
+                let mut codec_fields = Vec::new();
+                if let Some(it) = item_ty.filter(|&it| self.needs_restamp(it)) {
+                    codec_fields.push(format!(
+                        "inItem = function(_v: any): any return {} end",
+                        self.restamp_expr(it, "_v")
+                    ));
+                }
+                if let Some(st) = shared_ty.filter(|&st| self.needs_restamp(st)) {
+                    codec_fields.push(format!(
+                        "inShared = function(_v: any): any return {} end",
+                        self.restamp_expr(st, "_v")
+                    ));
+                }
+                if self.needs_wire_pack(res_ty) {
+                    codec_fields.push(format!(
+                        "outPack = function(_v: any): any return {} end",
+                        self.wire_pack_expr(res_ty, "_v")
+                    ));
+                }
+                let codec_def = if codec_fields.is_empty() {
+                    None
+                } else {
+                    Some(format!("{{{}}}", codec_fields.join(", ")))
+                };
                 let (worker_id, worker_fn) = match &worker.kind {
                     ExprKind::FunctionValue(n) => {
                         let key = format!("f_{}_{}", n.text, if op.has_shared() { 2 } else { 1 });
@@ -1632,6 +1705,10 @@ impl Emitter<'_> {
                                 "parallel_workers[\"{key}\"] = function(_a: any, _s: any): any return functions.f_{}({call_args}) end\n",
                                 n.text
                             ));
+                            if let Some(cdef) = &codec_def {
+                                self.parallel_worker_defs
+                                    .push(format!("parallel_codecs[\"{key}\"] = {cdef}\n"));
+                            }
                         }
                         (format!("\"{key}\""), format!("parallel_workers[\"{key}\"]"))
                     }
@@ -1655,9 +1732,13 @@ impl Emitter<'_> {
                         let sig = sig_parts.join(", ");
                         let ret_ann = callable.result.annotation(self.applied);
                         let has_ret = super::iteration::block_has_return(body);
-                        let direct_ret = has_ret && super::iteration::direct_return_block(body);
+                        let has_try = super::iteration::block_has_try(body);
+                        let direct_ret =
+                            has_ret && !has_try && super::iteration::direct_return_block(body);
                         let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
                         let saved_frozen = std::mem::take(&mut self.frozen_locals);
+                        let saved_mutable = std::mem::take(&mut self.mutable);
+                        let saved_mutable_arrays = std::mem::take(&mut self.mutable_arrays);
                         let saved_inout = std::mem::take(&mut self.inout);
                         let saved_direct = std::mem::replace(&mut self.direct_return, direct_ret);
                         let saved_io_ret = self.direct_inout_ret.take();
@@ -1673,11 +1754,24 @@ impl Emitter<'_> {
                         self.direct_inout_ret = saved_io_ret;
                         self.direct_return = saved_direct;
                         self.inout = saved_inout;
+                        self.mutable_arrays = saved_mutable_arrays;
+                        self.mutable = saved_mutable;
                         self.frozen_locals = saved_frozen;
                         self.unfrozen_locals = saved_unfrozen;
                         if has_ret && !direct_ret {
+                            self.need_early_return = true;
                             emitted = format!(
                                 "    return catch_return(function(): {ret_ann}\n{emitted}    end)\n"
+                            );
+                        }
+                        if has_try {
+                            self.need_try_result = true;
+                            let Type::Applied(res_id) = callable.result else {
+                                unreachable!("try inside parallel closure requires Result return type");
+                            };
+                            emitted = format!(
+                                "    return catch_result(-{}, function(): {ret_ann}\n{emitted}    end)\n",
+                                res_id + 1
                             );
                         }
                         let bound: HashSet<String> =
@@ -1691,6 +1785,10 @@ impl Emitter<'_> {
                             self.parallel_worker_defs.push(format!(
                                 "parallel_workers[\"{key}\"] = function({sig}): {ret_ann}\n{emitted}end\n"
                             ));
+                            if let Some(cdef) = &codec_def {
+                                self.parallel_worker_defs
+                                    .push(format!("parallel_codecs[\"{key}\"] = {cdef}\n"));
+                            }
                             (format!("\"{key}\""), format!("parallel_workers[\"{key}\"]"))
                         } else {
                             (
@@ -1713,11 +1811,11 @@ impl Emitter<'_> {
                 let ret_ann = e.ty.unwrap().annotation(self.applied);
                 if op.is_map() {
                     format!(
-                        "(parallel_ops.map({worker_id}, {worker_fn}, {first_s}, {shared_s}, {in_sentinel}, {out_sentinel}, {restamp}) :: {ret_ann})"
+                        "(parallel_ops.map({worker_id}, {worker_fn}, {first_s}, {shared_s}, {in_sentinel}, {out_sentinel}, {restamp}, {pack_item}, {pack_shared}) :: {ret_ann})"
                     )
                 } else {
                     format!(
-                        "(parallel_ops.range({worker_id}, {worker_fn}, {first_s}, {shared_s}, {out_sentinel}, {restamp}) :: {ret_ann})"
+                        "(parallel_ops.range({worker_id}, {worker_fn}, {first_s}, {shared_s}, {out_sentinel}, {restamp}, {pack_shared}) :: {ret_ann})"
                     )
                 }
             }
