@@ -39,13 +39,29 @@ fn statement_span(s: &Statement) -> Option<Span> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ValueTarget<'a> {
+    Return,
+    Assign(&'a str),
+}
+
 impl Emitter<'_> {
+    fn fresh_tmp(&mut self) -> String {
+        let id = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("_t{id}")
+    }
+
     pub(super) fn block(&mut self, b: &Block, indent: &str) -> String {
         self.scoped_block(b, indent, BlockMode::Ordinary)
     }
 
     pub(super) fn work(&mut self, task: &Block, moved: &[Name], indent: &str) -> String {
+        let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
+        let saved_frozen = std::mem::take(&mut self.frozen_locals);
         let mut body = self.scoped_block(task, &format!("{indent}    "), BlockMode::Task);
+        self.unfrozen_locals = saved_unfrozen;
+        self.frozen_locals = saved_frozen;
         if task.value.is_none() {
             writeln!(body, "{indent}    return true").unwrap();
         }
@@ -61,14 +77,34 @@ impl Emitter<'_> {
     }
 
     pub(super) fn scoped_block(&mut self, b: &Block, indent: &str, mode: BlockMode) -> String {
+        self.scoped_block_to(b, indent, mode, None)
+    }
+
+    fn scoped_block_to(
+        &mut self,
+        b: &Block,
+        indent: &str,
+        mode: BlockMode,
+        target: Option<ValueTarget<'_>>,
+    ) -> String {
         let mut out = String::new();
         let mut owners = Vec::new();
         let mut marks = self.stmt_marks.take();
+        let tail_returns = b.value.is_some()
+            && matches!(mode, BlockMode::Ordinary | BlockMode::Task)
+            && !matches!(target, Some(ValueTarget::Assign(_)));
+        let stmt_mode = if matches!(target, Some(ValueTarget::Assign(_)))
+            && mode != BlockMode::NativeLoop
+        {
+            BlockMode::Discard
+        } else {
+            mode
+        };
         for s in &b.statements {
             let stmt_start = out.len();
             match s {
                 Statement::Channel(tx, rx, item, one) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withChannel({one}, function(v_{}: any, v_{}: any)",tx.text,rx.text).unwrap();
                     owners.push(None);
                     for (n, kind) in [(tx, channels::Kind::Sender), (rx, channels::Kind::Receiver)]
@@ -98,6 +134,14 @@ impl Emitter<'_> {
                     }
                 }
                 Statement::ForOwnerMap(key, item, map, body) => {
+                    let mut mutated = HashSet::new();
+                    block_mutates_places(body, &mut mutated);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals.retain(|k| !escaped.contains(k) && !mutated.contains(k));
+                    self.frozen_locals.retain(|k| !mutated.contains(k));
+                    let before_unfrozen = self.unfrozen_locals.clone();
+                    let before_frozen = self.frozen_locals.clone();
                     writeln!(
                         out,
                         "{indent}task_state.withPayload(v_{}.drain(), function(queue: any)",
@@ -112,6 +156,8 @@ impl Emitter<'_> {
                     // A unit-valued tail belongs to the iteration, not the loop closure.
                     writeln!(out, "{indent}local function iteration()").unwrap();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
+                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
+                    self.frozen_locals.retain(|k| before_frozen.contains(k));
                     writeln!(
                         out,
                         "{indent}end\n{indent}iteration()\n{indent}end\n{indent}end)"
@@ -119,7 +165,7 @@ impl Emitter<'_> {
                     .unwrap();
                 }
                 Statement::DrainOwnerMap(n, src) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(
                         out,
                         "{indent}{prefix}task_state.withPayload(v_{}.drain(), function(v_{}: any)",
@@ -129,7 +175,7 @@ impl Emitter<'_> {
                     owners.push(None);
                 }
                 Statement::MoveEndpoint(n, src) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(
                         out,
                         "{indent}{prefix}task_state.withEndpoint(v_{}, function(v_{}: any)",
@@ -142,7 +188,7 @@ impl Emitter<'_> {
                     writeln!(out, "{indent}local v_{} = v_{}", n.text, src.text).unwrap()
                 }
                 Statement::PayloadLet(n, e) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(
                         out,
                         "{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",
@@ -154,7 +200,7 @@ impl Emitter<'_> {
                 }
                 Statement::FinishQueue(n, src, resource) => {
                     if *resource {
-                        let prefix = if b.value.is_some() { "return " } else { "" };
+                        let prefix = if tail_returns { "return " } else { "" };
                         writeln!(out,"{indent}{prefix}task_state.withPayload(v_{}.finish(), function(v_{}: any)",src.text,n.text).unwrap();
                         owners.push(None);
                     } else {
@@ -185,7 +231,18 @@ impl Emitter<'_> {
                     let Some(Applied::Array(item_ty)) = Applied::of(source.ty.unwrap(), self.applied) else {
                         unreachable!()
                     };
-                    let source_s = self.expr(source);
+                    let mut mutated_in_body = HashSet::new();
+                    block_mutates_places(body, &mut mutated_in_body);
+                    let source_s = if !self.has_extern_calls
+                        && Place::from_expr(source).as_ref().is_some_and(|p| {
+                            !self.inout.contains(&p.root.text)
+                                && !mutated_in_body.contains(&p.root.text)
+                        })
+                    {
+                        self.raw_read(source)
+                    } else {
+                        self.expr(source)
+                    };
                     let mut escaped = HashSet::new();
                     block_escapes_or_rebinds(body, &mut escaped);
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body);
@@ -199,7 +256,7 @@ impl Emitter<'_> {
                         format!("array_snapshot({source_s}, {levels})")
                     };
                     if array_uses_sentinel(item_ty, self.applied) {
-                        self.need_arr_sentinel = true;
+                        self.need_arr_dec = true;
                         writeln!(out, "{indent}for _, _raw_{} in {iter_src} do", n.text).unwrap();
                         writeln!(
                             out,
@@ -258,8 +315,12 @@ impl Emitter<'_> {
                     let mut escaped = HashSet::new();
                     expr_escapes(cond, &mut escaped);
                     block_escapes_or_rebinds(body, &mut escaped);
+                    let mut cond_mutated = HashSet::new();
+                    expr_mutates_places(cond, &mut cond_mutated);
+                    self.frozen_locals.retain(|k| !cond_mutated.contains(k));
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
+                    self.unfrozen_locals
+                        .retain(|k| !escaped.contains(k) && !cond_mutated.contains(k));
                     let end_term = if bound_s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
                         || (bound_s.starts_with("chk_i(") && bound_s.ends_with(')'))
                     {
@@ -267,22 +328,46 @@ impl Emitter<'_> {
                     } else {
                         format!("({bound_s})")
                     };
+                    let before_cond_u = self.unfrozen_locals.clone();
+                    let before_cond_f = self.frozen_locals.clone();
                     let cond_s = self.expr(cond);
                     writeln!(out, "{indent}for _w = 0, {end_term} - 1 do").unwrap();
                     writeln!(out, "{indent}  if not ({cond_s}) then break end").unwrap();
                     out.push_str(&self.iteration(body, indent));
+                    self.unfrozen_locals.retain(|k| before_cond_u.contains(k));
+                    self.frozen_locals.retain(|k| before_cond_f.contains(k));
                 }
                 Statement::ForReceiver(n, src, body) => {
+                    let mut mutated = HashSet::new();
+                    block_mutates_places(body, &mut mutated);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals
+                        .retain(|k| !escaped.contains(k) && !mutated.contains(k));
+                    self.frozen_locals.retain(|k| !mutated.contains(k));
+                    let before_unfrozen = self.unfrozen_locals.clone();
+                    let before_frozen = self.frozen_locals.clone();
                     writeln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text).unwrap();
                     let parent = self.finite_loop.take();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
                     self.finite_loop = parent;
+                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
+                    self.frozen_locals.retain(|k| before_frozen.contains(k));
                     if body.value.is_none() {
                         writeln!(out, "{indent}    return true").unwrap();
                     }
                     writeln!(out, "{indent}end)").unwrap();
                 }
                 Statement::ForDrained(n, src, body) => {
+                    let mut mutated = HashSet::new();
+                    block_mutates_places(body, &mut mutated);
+                    let mut escaped = HashSet::new();
+                    block_escapes_or_rebinds(body, &mut escaped);
+                    self.unfrozen_locals
+                        .retain(|k| !escaped.contains(k) && !mutated.contains(k));
+                    self.frozen_locals.retain(|k| !mutated.contains(k));
+                    let before_unfrozen = self.unfrozen_locals.clone();
+                    let before_frozen = self.frozen_locals.clone();
                     writeln!(out, "{indent}for index = 1, v_{}.n do", src.text).unwrap();
                     writeln!(
                         out,
@@ -291,6 +376,8 @@ impl Emitter<'_> {
                     )
                     .unwrap();
                     out.push_str(&self.block(body, &format!("{indent}    ")));
+                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
+                    self.frozen_locals.retain(|k| before_frozen.contains(k));
                     writeln!(out, "{indent}    v_{}[index] = nil", src.text).unwrap();
                     writeln!(out, "{indent}end").unwrap();
                 }
@@ -309,11 +396,11 @@ impl Emitter<'_> {
                             captures.push(capture);
                         }
                     }
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(
                         out,
                         "{indent}{prefix}task_state.owned(function(v_{}: any){}",
-                        n.text, if b.value.is_none() { ": ()" } else { "" }
+                        n.text, if !tail_returns { ": ()" } else { "" }
                     )
                     .unwrap();
                     if let Some((op, _)) = cleanup {
@@ -323,7 +410,7 @@ impl Emitter<'_> {
                 }
                 Statement::Group { race, arms, bindings, .. } => {
                     let works = arms.iter().map(|(body,moved)| self.work(body,moved,indent)).collect::<Vec<_>>().join(", ");
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withPayload(task_state.group({race}, {{{works}}}), function(results: any)").unwrap();
                     for (i, n) in bindings.iter().enumerate() {
                         writeln!(out,"{indent}local v_{}: any = results[{}]",n.text,i+1).unwrap();
@@ -348,18 +435,26 @@ impl Emitter<'_> {
                     .unwrap();
                 }
                 Statement::Defer(_, cleanup, true) => {
+                    let saved_u = std::mem::take(&mut self.unfrozen_locals);
+                    let saved_f = std::mem::take(&mut self.frozen_locals);
                     let body = self.block(cleanup, &format!("{indent}    "));
+                    self.unfrozen_locals = saved_u;
+                    self.frozen_locals = saved_f;
                     writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
                 }
                 Statement::Defer(_, cleanup, false) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
+                    let saved_u = std::mem::take(&mut self.unfrozen_locals);
+                    let saved_f = std::mem::take(&mut self.frozen_locals);
                     let body = self.block(cleanup, &format!("{indent}    "));
+                    self.unfrozen_locals = saved_u;
+                    self.frozen_locals = saved_f;
                     writeln!(out, "{indent}{prefix}task_state.owned(function(guard: any)").unwrap();
                     writeln!(out, "{indent}guard.own(function()\n{body}{indent}end)").unwrap();
                     owners.push(Some("-1".into()));
                 }
                 Statement::Let(n, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => {
-                    let prefix = if b.value.is_some() { "return " } else { "" };
+                    let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",self.expr(e),n.text).unwrap();
                     owners.push(None);
                 }
@@ -370,6 +465,44 @@ impl Emitter<'_> {
                         Some(Applied::Array(_))
                     );
                     if self.emit_direct_inout_let(&mut out, indent, n, e, is_var, is_arr) {
+                        continue;
+                    }
+                    if self.is_liftable_value(e, false) {
+                        let ann = e.ty.unwrap().annotation(self.applied);
+                        if expr_mentions_name(e, &n.text) {
+                            let tmp = self.fresh_tmp();
+                            writeln!(out, "{indent}local {tmp}: {ann}").unwrap();
+                            self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
+                            self.frozen_locals.remove(&n.text);
+                            self.unfrozen_locals.remove(&n.text);
+                            if is_var {
+                                self.mutable.insert(n.text.clone());
+                                if is_arr {
+                                    self.mutable_arrays.insert(n.text.clone());
+                                } else {
+                                    self.mutable_arrays.remove(&n.text);
+                                }
+                            } else {
+                                self.mutable_arrays.remove(&n.text);
+                            }
+                            writeln!(out, "{indent}local v_{}: {ann} = {tmp}", n.text).unwrap();
+                        } else {
+                            let dst = format!("v_{}", n.text);
+                            writeln!(out, "{indent}local {dst}: {ann}").unwrap();
+                            self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&dst));
+                            self.frozen_locals.remove(&n.text);
+                            self.unfrozen_locals.remove(&n.text);
+                            if is_var {
+                                self.mutable.insert(n.text.clone());
+                                if is_arr {
+                                    self.mutable_arrays.insert(n.text.clone());
+                                } else {
+                                    self.mutable_arrays.remove(&n.text);
+                                }
+                            } else {
+                                self.mutable_arrays.remove(&n.text);
+                            }
+                        }
                         continue;
                     }
                     self.frozen_locals.remove(&n.text);
@@ -417,8 +550,18 @@ impl Emitter<'_> {
                     let Applied::Tuple(items) = &self.applied[id] else {
                         unreachable!()
                     };
-                    let tmp = format!("_tup_{}", e.span.start);
-                    writeln!(out, "{indent}local {tmp} = {}", self.expr(e)).unwrap();
+                    let tmp = self.fresh_tmp();
+                    if self.is_liftable_value(e, false) {
+                        writeln!(
+                            out,
+                            "{indent}local {tmp}: {}",
+                            e.ty.unwrap().annotation(self.applied)
+                        )
+                        .unwrap();
+                        self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
+                    } else {
+                        writeln!(out, "{indent}local {tmp} = {}", self.expr(e)).unwrap();
+                    }
                     for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
                         if n.text != "_" {
                             writeln!(
@@ -436,6 +579,8 @@ impl Emitter<'_> {
                     if place.fields.is_empty() && is_flat_map_key(key.ty) {
                         let key_s = self.expr(key);
                         let value_s = self.expr(value);
+                        self.frozen_locals.remove(&place.root.text);
+                        self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) && !expr_has_inout(value) {
                             writeln!(out, "{indent}v_{} = map_set_local({root}, {key_s}, {value_s})", place.root.text).unwrap();
                         } else {
@@ -447,6 +592,8 @@ impl Emitter<'_> {
                     }
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
                     let value = self.expr(value);
+                    self.frozen_locals.remove(&place.root.text);
+                    self.unfrozen_locals.remove(&place.root.text);
                     self.copies.push(format!(
                         "{} {}: map set clones the updated key path",
                         self.location(place.root.span.start), place.root.text
@@ -462,6 +609,8 @@ impl Emitter<'_> {
                     let root = self.raw(place);
                     if place.fields.is_empty() && is_flat_map_key(key.ty) {
                         let key_s = self.expr(key);
+                        self.frozen_locals.remove(&place.root.text);
+                        self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) {
                             writeln!(out, "{indent}v_{} = map_remove_local({root}, {key_s})", place.root.text).unwrap();
                         } else {
@@ -471,16 +620,48 @@ impl Emitter<'_> {
                         continue;
                     }
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
+                    self.frozen_locals.remove(&place.root.text);
+                    self.unfrozen_locals.remove(&place.root.text);
                     let store = self.store(place, &format!("map_remove({root}, path)"));
                     writeln!(out, "{indent}do local path = {path}; {store} end").unwrap();
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
+                    let lift_val = self.is_liftable_value(value, false);
+                    let (idx, val_raw, wrapped) = if lift_val {
+                        let idx_tmp = self.fresh_tmp();
+                        let val_tmp = self.fresh_tmp();
+                        let inner_indent = format!("{indent}  ");
+                        writeln!(out, "{indent}do").unwrap();
+                        let idx_s = self.expr(index);
+                        writeln!(out, "{inner_indent}local {idx_tmp} = {idx_s}").unwrap();
+                        writeln!(
+                            out,
+                            "{inner_indent}local {val_tmp}: {}",
+                            value.ty.unwrap().annotation(self.applied)
+                        )
+                        .unwrap();
+                        self.emit_value_to(
+                            &mut out,
+                            &inner_indent,
+                            value,
+                            stmt_mode,
+                            ValueTarget::Assign(&val_tmp),
+                        );
+                        (idx_tmp, val_tmp, true)
+                    } else {
+                        let idx_s = self.expr(index);
+                        let val_s = self.expr(value);
+                        (idx_s, val_s, false)
+                    };
                     self.frozen_locals.remove(&place.root.text);
                     let root = self.raw(place);
-                    let idx = self.expr(index);
-                    let val_raw = self.expr(value);
                     let val = self.encode_array_item(value.ty.unwrap(), val_raw);
+                    let w_indent = if wrapped {
+                        format!("{indent}  ")
+                    } else {
+                        indent.to_owned()
+                    };
                     if place.fields.is_empty()
                         && !self.inout.contains(&place.root.text)
                         && !expr_has_inout(index)
@@ -490,7 +671,7 @@ impl Emitter<'_> {
                             if self.proofs.is_set_in_bounds(s) {
                                 writeln!(
                                     out,
-                                    "{indent}{root}[{} + 1] = {val}",
+                                    "{w_indent}{root}[{} + 1] = {val}",
                                     expr::wrap_term(&idx)
                                 )
                                 .unwrap();
@@ -500,32 +681,42 @@ impl Emitter<'_> {
                                 {
                                     writeln!(
                                         out,
-                                        "{indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}"
+                                        "{w_indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}"
                                     )
                                     .unwrap();
                                 } else {
                                     writeln!(
                                         out,
-                                        "{indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end"
+                                        "{w_indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end"
                                     )
                                     .unwrap();
                                 }
                             } else {
                                 self.need_arr_set_raw = true;
-                                writeln!(out, "{indent}arr_set_raw({root}, {idx}, {val})").unwrap();
+                                writeln!(out, "{w_indent}arr_set_raw({root}, {idx}, {val})")
+                                    .unwrap();
                             }
                         } else {
                             self.need_arr_set_local = true;
-                            writeln!(out, "{indent}v_{} = arr_set_local({root}, {idx}, {val})", place.root.text).unwrap();
+                            writeln!(
+                                out,
+                                "{w_indent}v_{} = arr_set_local({root}, {idx}, {val})",
+                                place.root.text
+                            )
+                            .unwrap();
                         }
                     } else {
                         self.need_arr_set_local = true;
-                        let store = self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
+                        let store =
+                            self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
                         writeln!(
                             out,
-                            "{indent}do local idx = {idx}; local assigned = {val}; {store} end"
+                            "{w_indent}do local idx = {idx}; local assigned = {val}; {store} end"
                         )
                         .unwrap();
+                    }
+                    if wrapped {
+                        writeln!(out, "{indent}end").unwrap();
                     }
                 }
                 Statement::If(binding, c, a, b) => {
@@ -533,12 +724,12 @@ impl Emitter<'_> {
                         &mut out,
                         indent,
                         IfBranch { binding: binding.as_ref(), cond: c, yes: a, no: b },
-                        mode,
+                        stmt_mode,
                     );
                 }
                 Statement::Assign(n, e) => {
-                    self.frozen_locals.remove(&n.root.text);
                     if self.emit_direct_inout_assign(&mut out, indent, n, e) {
+                        self.frozen_locals.remove(&n.root.text);
                         continue;
                     }
                     // Self-push `place = place.push(val)` mutates in-place when uniquely owned.
@@ -551,24 +742,97 @@ impl Emitter<'_> {
                             let Some(Applied::Array(item_ty)) = Applied::of(base.ty.unwrap(), self.applied) else {
                                 unreachable!()
                             };
-                            let val_raw = self.expr(&args[0]);
+                            let lift_arg = self.is_liftable_value(&args[0], false);
+                            let (val_raw, wrapped) = if lift_arg {
+                                let tmp = self.fresh_tmp();
+                                let inner_indent = format!("{indent}  ");
+                                writeln!(out, "{indent}do").unwrap();
+                                writeln!(
+                                    out,
+                                    "{inner_indent}local {tmp}: {}",
+                                    args[0].ty.unwrap().annotation(self.applied)
+                                )
+                                .unwrap();
+                                self.emit_value_to(
+                                    &mut out,
+                                    &inner_indent,
+                                    &args[0],
+                                    stmt_mode,
+                                    ValueTarget::Assign(&tmp),
+                                );
+                                (tmp, true)
+                            } else {
+                                (self.expr(&args[0]), false)
+                            };
+                            self.frozen_locals.remove(&n.root.text);
                             let val = self.encode_array_item(item_ty, val_raw);
                             let root = self.raw(n);
+                            let w_indent = if wrapped {
+                                format!("{indent}  ")
+                            } else {
+                                indent.to_owned()
+                            };
                             if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
                                 if self.unfrozen_locals.contains(&n.root.text) {
-                                    writeln!(out, "{indent}table.insert({root}, {val})").unwrap();
+                                    writeln!(out, "{w_indent}table.insert({root}, {val})").unwrap();
                                 } else {
                                     self.need_arr_push_local = true;
-                                    writeln!(out, "{indent}v_{} = arr_push_local({root}, {val})", n.root.text).unwrap();
+                                    writeln!(out, "{w_indent}v_{} = arr_push_local({root}, {val})", n.root.text).unwrap();
                                 }
                             } else {
                                 self.need_arr_push_local = true;
                                 let store = self.store(n, &format!("arr_push_local({root}, assigned)"));
-                                writeln!(out, "{indent}do local assigned = {val}; {store} end").unwrap();
+                                writeln!(out, "{w_indent}do local assigned = {val}; {store} end").unwrap();
+                            }
+                            if wrapped {
+                                writeln!(out, "{indent}end").unwrap();
                             }
                             continue;
                         }
                     }
+                    if self.is_liftable_value(e, false) {
+                        if n.fields.is_empty()
+                            && !self.inout.contains(&n.root.text)
+                            && !expr_binds_name(e, &n.root.text)
+                        {
+                            let dst = format!("v_{}", n.root.text);
+                            self.emit_value_to(
+                                &mut out,
+                                indent,
+                                e,
+                                stmt_mode,
+                                ValueTarget::Assign(&dst),
+                            );
+                        } else {
+                            let tmp = self.fresh_tmp();
+                            let inner_indent = format!("{indent}  ");
+                            writeln!(out, "{indent}do").unwrap();
+                            writeln!(
+                                out,
+                                "{inner_indent}local {tmp}: {}",
+                                e.ty.unwrap().annotation(self.applied)
+                            )
+                            .unwrap();
+                            self.emit_value_to(
+                                &mut out,
+                                &inner_indent,
+                                e,
+                                stmt_mode,
+                                ValueTarget::Assign(&tmp),
+                            );
+                            if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
+                                writeln!(out, "{inner_indent}v_{} = {tmp}", n.root.text).unwrap();
+                            } else {
+                                let store = self.store(n, &tmp);
+                                writeln!(out, "{inner_indent}{store}").unwrap();
+                            }
+                            writeln!(out, "{indent}end").unwrap();
+                        }
+                        self.frozen_locals.remove(&n.root.text);
+                        self.unfrozen_locals.remove(&n.root.text);
+                        continue;
+                    }
+                    self.frozen_locals.remove(&n.root.text);
                     let rhs = self.owned_expr(e);
                     if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
                         if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
@@ -595,7 +859,7 @@ impl Emitter<'_> {
                     }
                 }
                 Statement::Discard(e) => {
-                    self.discard(&mut out, indent, e, mode);
+                    self.discard(&mut out, indent, e, stmt_mode);
                 }
                 Statement::Assert(e) => {
                     let cond = self.expr(e);
@@ -621,28 +885,40 @@ impl Emitter<'_> {
         }
         if let Some(e) = &b.value {
             let tail_start = out.len();
-            match mode {
-                BlockMode::NativeLoop | BlockMode::Discard => {
-                    self.discard(&mut out, indent, e, mode);
-                }
-                BlockMode::CaptureRet => {
-                    writeln!(
-                        out,
-                        "{indent}local __ret: {} = {}",
-                        e.ty.unwrap().annotation(self.applied),
-                        self.expr(e)
-                    )
-                    .unwrap();
-                }
-                BlockMode::Ordinary | BlockMode::Task => {
-                    if self.direct_return {
-                        if let ExprKind::Return(arg) = &e.kind {
-                            self.emit_direct_return(&mut out, indent, arg.as_deref());
+            if let Some(t) = target {
+                self.emit_value_to(&mut out, indent, e, mode, t);
+            } else {
+                match mode {
+                    BlockMode::NativeLoop | BlockMode::Discard => {
+                        self.discard(&mut out, indent, e, mode);
+                    }
+                    BlockMode::CaptureRet => {
+                        if self.is_liftable_value(e, false) {
+                            writeln!(
+                                out,
+                                "{indent}local __ret: {}",
+                                e.ty.unwrap().annotation(self.applied)
+                            )
+                            .unwrap();
+                            self.emit_value_to(
+                                &mut out,
+                                indent,
+                                e,
+                                mode,
+                                ValueTarget::Assign("__ret"),
+                            );
                         } else {
-                            writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+                            writeln!(
+                                out,
+                                "{indent}local __ret: {} = {}",
+                                e.ty.unwrap().annotation(self.applied),
+                                self.expr(e)
+                            )
+                            .unwrap();
                         }
-                    } else {
-                        writeln!(out, "{indent}return {}", self.expr(e)).unwrap();
+                    }
+                    BlockMode::Ordinary | BlockMode::Task => {
+                        self.emit_value_to(&mut out, indent, e, mode, ValueTarget::Return);
                     }
                 }
             }
@@ -657,12 +933,518 @@ impl Emitter<'_> {
         }
         let context = if mode == BlockMode::Task { "task_ctx" } else { "nil" };
         for kind in owners.into_iter().rev() {
-            if kind.is_none() && b.value.is_none() {
+            if kind.is_none() && !tail_returns {
                 writeln!(out, "{indent}return true").unwrap();
             }
             match kind { Some(tag) => writeln!(out,"{indent}end, {context}, {tag})"), None => writeln!(out,"{indent}end)") }.unwrap();
         }
         out
+    }
+
+    fn is_liftable_value(&self, e: &Expr, allow_owners: bool) -> bool {
+        match &e.kind {
+            ExprKind::Return(_) => self.direct_return,
+            ExprKind::If(_, yes, no) => {
+                (allow_owners || (!block_has_owners(yes) && !block_has_owners(no)))
+                    && (!yes.statements.is_empty()
+                        || !no.statements.is_empty()
+                        || yes
+                            .value
+                            .as_deref()
+                            .is_some_and(|v| self.is_liftable_value(v, allow_owners))
+                        || no
+                            .value
+                            .as_deref()
+                            .is_some_and(|v| self.is_liftable_value(v, allow_owners)))
+            }
+            ExprKind::IfLet(_, _, yes, no) => {
+                allow_owners || (!block_has_owners(yes) && !block_has_owners(no))
+            }
+            ExprKind::Match(value, arms) => {
+                !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
+                    && (allow_owners || arms.iter().all(|a| !block_has_owners(&a.body)))
+            }
+            ExprKind::Block(b) => {
+                (allow_owners || !block_has_owners(b))
+                    && (!b.statements.is_empty()
+                        || b.value
+                            .as_deref()
+                            .is_some_and(|v| self.is_liftable_value(v, allow_owners)))
+            }
+            ExprKind::Construct(Type::Nominal(_), None, _, Some(_)) => true,
+            ExprKind::Default(a, b) => {
+                let ty = a.ty.unwrap();
+                let cheap_b = self.is_cheap_pure(b);
+                match &a.kind {
+                    ExprKind::ArrayGet(base, index)
+                        if !expr_can_fail(base) && !expr_can_fail(index) =>
+                    {
+                        let sent = array_uses_sentinel(ty, self.applied);
+                        if !sent && self.proofs.is_get_in_bounds(a) {
+                            return false;
+                        }
+                        if sent {
+                            return true;
+                        }
+                        if ty == Type::Bool && matches!(b.kind, ExprKind::Bool(_)) {
+                            return false;
+                        }
+                        !cheap_b
+                    }
+                    ExprKind::MapGet(base, key, _)
+                        if is_flat_map_key(key.ty)
+                            && !expr_can_fail(base)
+                            && !expr_can_fail(key) =>
+                    {
+                        if ty == Type::Bool && matches!(b.kind, ExprKind::Bool(_)) {
+                            return false;
+                        }
+                        !cheap_b
+                    }
+                    ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
+                        if (matches!(op, failure::Primitive::Sqrt)
+                            && self.float_proofs.is_non_negative(&args[0]))
+                            || (matches!(op, failure::Primitive::DivFloor)
+                                && self.proofs.is_div_floor_safe(a))
+                            || (matches!(op, failure::Primitive::Mod) && self.proofs.is_mod_safe(a))
+                        {
+                            return false;
+                        }
+                        !cheap_b
+                    }
+                    ExprKind::ExtractOption(base) if !expr_can_fail(base) => {
+                        let Type::Applied(id) = base.ty.unwrap() else {
+                            unreachable!()
+                        };
+                        let boxed = self.applied[id].boxed(self.applied);
+                        if !boxed && ty == Type::Bool && matches!(b.kind, ExprKind::Bool(_)) {
+                            return false;
+                        }
+                        boxed || !cheap_b || ty == Type::Bool
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Call(cname, _) => {
+                !(self.checked_caller && self.checked_returns.contains(&cname.text))
+                    && self.direct_inout_fns.contains_key(&cname.text)
+            }
+            _ => false,
+        }
+    }
+
+    fn emit_leaf_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        val: &str,
+        target: ValueTarget<'_>,
+    ) {
+        match target {
+            ValueTarget::Return => writeln!(out, "{indent}return {val}").unwrap(),
+            ValueTarget::Assign(dst) => {
+                if !self.release || !self.emit_inline_checked_lhs(out, indent, dst, val) {
+                    writeln!(out, "{indent}{dst} = {val}").unwrap();
+                }
+            }
+        }
+    }
+
+    fn emit_value_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        e: &Expr,
+        mode: BlockMode,
+        target: ValueTarget<'_>,
+    ) {
+        let allow_owners = matches!(target, ValueTarget::Return);
+        if self.direct_return {
+            if let ExprKind::Return(arg) = &e.kind {
+                self.emit_direct_return(out, indent, arg.as_deref());
+                return;
+            }
+        }
+        if mode == BlockMode::NativeLoop {
+            if let ExprKind::LoopExit(stop) = &e.kind {
+                let keyword = if *stop { "break" } else { "continue" };
+                writeln!(out, "{indent}do {keyword} end").unwrap();
+                return;
+            }
+        }
+        if !self.is_liftable_value(e, allow_owners) {
+            let val = self.expr(e);
+            self.emit_leaf_to(out, indent, &val, target);
+            return;
+        }
+        let inner = format!("{indent}  ");
+        match &e.kind {
+            ExprKind::If(c, yes, no) => {
+                let cond_s = self.expr(c);
+                let before_u = self.unfrozen_locals.clone();
+                let before_f = self.frozen_locals.clone();
+                writeln!(out, "{indent}if {cond_s} then").unwrap();
+                out.push_str(&self.scoped_block_to(yes, &inner, mode, Some(target)));
+                let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
+                let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
+                writeln!(out, "{indent}else").unwrap();
+                out.push_str(&self.scoped_block_to(no, &inner, mode, Some(target)));
+                self.unfrozen_locals.retain(|k| after_u.contains(k));
+                self.frozen_locals.retain(|k| after_f.contains(k));
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::IfLet(n, init, yes, no) => {
+                self.need_attempt = true;
+                writeln!(out, "{indent}do").unwrap();
+                let saved_direct = std::mem::replace(&mut self.direct_return, false);
+                let saved_io_ret = self.direct_inout_ret.take();
+                let before_init_u = self.unfrozen_locals.clone();
+                let before_init_f = self.frozen_locals.clone();
+                let init_s = self.expr(init);
+                self.unfrozen_locals.retain(|k| before_init_u.contains(k));
+                self.frozen_locals.retain(|k| before_init_f.contains(k));
+                self.direct_return = saved_direct;
+                self.direct_inout_ret = saved_io_ret;
+                writeln!(
+                    out,
+                    "{inner}local ok, value = attempt(function() return {init_s} end)"
+                )
+                .unwrap();
+                let before_u = self.unfrozen_locals.clone();
+                let before_f = self.frozen_locals.clone();
+                let branch_indent = format!("{inner}  ");
+                writeln!(out, "{inner}if ok then").unwrap();
+                writeln!(
+                    out,
+                    "{branch_indent}local v_{} = value :: {}",
+                    n.text,
+                    init.ty.unwrap().annotation(self.applied)
+                )
+                .unwrap();
+                out.push_str(&self.scoped_block_to(yes, &branch_indent, mode, Some(target)));
+                let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
+                let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
+                writeln!(out, "{inner}else").unwrap();
+                out.push_str(&self.scoped_block_to(no, &branch_indent, mode, Some(target)));
+                self.unfrozen_locals.retain(|k| after_u.contains(k));
+                self.frozen_locals.retain(|k| after_f.contains(k));
+                writeln!(out, "{inner}end").unwrap();
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::Match(value, arms) => {
+                let shape = Applied::of(value.ty.unwrap(), self.applied);
+                let option = matches!(shape, Some(Applied::Option(_)));
+                let branch_indent = format!("{inner}  ");
+                let subj = self.fresh_tmp();
+                writeln!(out, "{indent}do").unwrap();
+                if self.is_liftable_value(value, false) {
+                    writeln!(
+                        out,
+                        "{inner}local {subj}: {}",
+                        value.ty.unwrap().annotation(self.applied)
+                    )
+                    .unwrap();
+                    let scrut_mode = if mode == BlockMode::NativeLoop {
+                        BlockMode::NativeLoop
+                    } else {
+                        BlockMode::Discard
+                    };
+                    self.emit_value_to(
+                        out,
+                        &inner,
+                        value,
+                        scrut_mode,
+                        ValueTarget::Assign(&subj),
+                    );
+                } else {
+                    let val_s = self.expr(value);
+                    writeln!(out, "{inner}local {subj} = {val_s}").unwrap();
+                }
+                let before_u = self.unfrozen_locals.clone();
+                let mut surviving_u = before_u.clone();
+                let before_f = self.frozen_locals.clone();
+                let mut surviving_f = before_f.clone();
+                for (i, a) in arms.iter().enumerate() {
+                    self.unfrozen_locals.clone_from(&before_u);
+                    self.frozen_locals.clone_from(&before_f);
+                    if a.variant.text == "_" {
+                        if i == 0 {
+                            writeln!(out, "{inner}if true then").unwrap();
+                        } else {
+                            writeln!(out, "{inner}else").unwrap();
+                        }
+                    } else {
+                        let condition = match (option, a.variant.text.as_str()) {
+                            (true, "Some") => format!("{subj} ~= nil"),
+                            (true, _) => format!("{subj} == nil"),
+                            _ => format!("{subj}.tag == '{}'", a.variant.text),
+                        };
+                        writeln!(
+                            out,
+                            "{inner}{} {condition} then",
+                            if i == 0 { "if" } else { "elseif" }
+                        )
+                        .unwrap();
+                    }
+                    for (bi, n) in a.bindings.iter().enumerate() {
+                        if n.text == "_" {
+                            continue;
+                        }
+                        let payload =
+                            if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
+                                match a.variant.text.as_str() {
+                                    "Done" => format!("{subj}.value"),
+                                    "Panicked" => format!("{subj}.panic"),
+                                    "Ok" => format!("{subj}.completion"),
+                                    "Err" => format!("{subj}.work"),
+                                    _ => unreachable!(),
+                                }
+                            } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
+                                subj.clone()
+                            } else {
+                                format!("{subj}.p_{bi}")
+                            };
+                        writeln!(out, "{branch_indent}local v_{} = {payload}", n.text).unwrap();
+                    }
+                    out.push_str(&self.scoped_block_to(&a.body, &branch_indent, mode, Some(target)));
+                    surviving_u.retain(|k| self.unfrozen_locals.contains(k));
+                    surviving_f.retain(|k| self.frozen_locals.contains(k));
+                }
+                self.unfrozen_locals = surviving_u;
+                self.frozen_locals = surviving_f;
+                if !arms.last().is_some_and(|a| a.variant.text == "_") {
+                    writeln!(out, "{inner}else").unwrap();
+                    writeln!(out, "{branch_indent}error('invalid variant')").unwrap();
+                }
+                writeln!(out, "{inner}end").unwrap();
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::Block(b) => {
+                writeln!(out, "{indent}do").unwrap();
+                out.push_str(&self.scoped_block_to(b, &inner, mode, Some(target)));
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::Construct(Type::Nominal(id), None, args, Some(base)) => {
+                self.copies.push(format!(
+                    "{}: record update clones base",
+                    self.location(e.span.start)
+                ));
+                writeln!(out, "{indent}do").unwrap();
+                for (i, (_, arg)) in args.iter().enumerate() {
+                    let arg_s = self.expr(arg);
+                    writeln!(out, "{inner}local _e{i} = {arg_s}").unwrap();
+                }
+                let base_s = self.expr(base);
+                writeln!(out, "{inner}local _v = table.clone({base_s})").unwrap();
+                for (i, (field, _)) in args.iter().enumerate() {
+                    let name = &field.as_ref().unwrap().text;
+                    writeln!(out, "{inner}_v.f_{name} = _e{i}").unwrap();
+                }
+                let finish = if self.needs_seal(Type::Nominal(*id)) {
+                    format!("seal({id}, _v)")
+                } else {
+                    "_v".into()
+                };
+                self.emit_leaf_to(out, &inner, &finish, target);
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::Default(a, b) => {
+                let ty = a.ty.unwrap();
+                let ann = ty.annotation(self.applied);
+                let branch_indent = format!("{inner}  ");
+                let emit_fb = |this: &mut Self, out: &mut String| {
+                    let saved_u = this.unfrozen_locals.clone();
+                    let saved_f = this.frozen_locals.clone();
+                    this.emit_value_to(out, &branch_indent, b, mode, target);
+                    this.unfrozen_locals.retain(|k| saved_u.contains(k));
+                    this.frozen_locals.retain(|k| saved_f.contains(k));
+                };
+                match &a.kind {
+                    ExprKind::ArrayGet(base, index)
+                        if !expr_can_fail(base) && !expr_can_fail(index) =>
+                    {
+                        let base_s = if !expr_has_inout(index) {
+                            self.raw_read(base)
+                        } else {
+                            self.expr(base)
+                        };
+                        let idx_s = self.expr(index);
+                        let sent = array_uses_sentinel(ty, self.applied);
+                        writeln!(out, "{indent}do").unwrap();
+                        if sent {
+                            self.need_arr_dec = true;
+                            let ta = self.fresh_tmp();
+                            let ti = self.fresh_tmp();
+                            writeln!(out, "{inner}local {ta}, {ti} = {base_s}, {idx_s}").unwrap();
+                            writeln!(out, "{inner}if {ti} >= 0 and {ti} < #{ta} then").unwrap();
+                            self.emit_leaf_to(
+                                out,
+                                &branch_indent,
+                                &format!("arr_dec({ta}[{ti} + 1])"),
+                                target,
+                            );
+                            writeln!(out, "{inner}else").unwrap();
+                            emit_fb(self, out);
+                            writeln!(out, "{inner}end").unwrap();
+                        } else {
+                            let tv = self.fresh_tmp();
+                            let access = format!(
+                                "{}[{} + 1]",
+                                expr::wrap_base(&base_s),
+                                expr::wrap_term(&idx_s)
+                            );
+                            writeln!(out, "{inner}local {tv} = {access}").unwrap();
+                            writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                            self.emit_leaf_to(out, &branch_indent, &tv, target);
+                            writeln!(out, "{inner}else").unwrap();
+                            emit_fb(self, out);
+                            writeln!(out, "{inner}end").unwrap();
+                        }
+                        writeln!(out, "{indent}end").unwrap();
+                        return;
+                    }
+                    ExprKind::MapGet(base, key, _)
+                        if is_flat_map_key(key.ty)
+                            && !expr_can_fail(base)
+                            && !expr_can_fail(key) =>
+                    {
+                        let base_s = if !expr_has_inout(key) {
+                            self.raw_read(base)
+                        } else {
+                            self.expr(base)
+                        };
+                        let key_s = self.expr(key);
+                        let access = format!("{}[{key_s}]", expr::wrap_base(&base_s));
+                        let is_opt =
+                            matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
+                        let tv = self.fresh_tmp();
+                        writeln!(out, "{indent}do").unwrap();
+                        writeln!(out, "{inner}local {tv} = {access}").unwrap();
+                        writeln!(out, "{inner}if {tv} == nil then").unwrap();
+                        emit_fb(self, out);
+                        if is_opt {
+                            writeln!(out, "{inner}elseif {tv} == present_none then").unwrap();
+                            self.emit_leaf_to(out, &branch_indent, "nil :: any", target);
+                        }
+                        writeln!(out, "{inner}else").unwrap();
+                        self.emit_leaf_to(out, &branch_indent, &format!("({tv} :: {ann})"), target);
+                        writeln!(out, "{inner}end").unwrap();
+                        writeln!(out, "{indent}end").unwrap();
+                        return;
+                    }
+                    ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
+                        self.helpers.insert(op.luau().into());
+                        let call = if let failure::Primitive::Refine(bounds) = op {
+                            format!(
+                                "n_refine({}, {:e}, {:e})",
+                                self.expr(&args[0]),
+                                bounds.lower(),
+                                bounds.upper()
+                            )
+                        } else {
+                            let arg_s = args
+                                .iter()
+                                .map(|arg| self.expr(arg))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("n_{}({arg_s})", op.luau())
+                        };
+                        let tv = self.fresh_tmp();
+                        writeln!(out, "{indent}do").unwrap();
+                        writeln!(out, "{inner}local {tv} = {call}").unwrap();
+                        writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                        self.emit_leaf_to(out, &branch_indent, &tv, target);
+                        writeln!(out, "{inner}else").unwrap();
+                        emit_fb(self, out);
+                        writeln!(out, "{inner}end").unwrap();
+                        writeln!(out, "{indent}end").unwrap();
+                        return;
+                    }
+                    ExprKind::ExtractOption(base) if !expr_can_fail(base) => {
+                        let Type::Applied(id) = base.ty.unwrap() else {
+                            unreachable!()
+                        };
+                        let boxed = self.applied[id].boxed(self.applied);
+                        let base_s = self.expr(base);
+                        let tv = self.fresh_tmp();
+                        let unwrap = if boxed {
+                            format!("{tv}.p_0")
+                        } else {
+                            tv.clone()
+                        };
+                        writeln!(out, "{indent}do").unwrap();
+                        writeln!(out, "{inner}local {tv} = {base_s}").unwrap();
+                        writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                        self.emit_leaf_to(out, &branch_indent, &unwrap, target);
+                        writeln!(out, "{inner}else").unwrap();
+                        emit_fb(self, out);
+                        writeln!(out, "{inner}end").unwrap();
+                        writeln!(out, "{indent}end").unwrap();
+                        return;
+                    }
+                    _ => {}
+                }
+                self.need_attempt = true;
+                writeln!(out, "{indent}do").unwrap();
+                let saved_direct = std::mem::replace(&mut self.direct_return, false);
+                let saved_io_ret = self.direct_inout_ret.take();
+                let saved_u = self.unfrozen_locals.clone();
+                let saved_f = self.frozen_locals.clone();
+                let a_s = self.expr(a);
+                self.unfrozen_locals.retain(|k| saved_u.contains(k));
+                self.frozen_locals.retain(|k| saved_f.contains(k));
+                self.direct_return = saved_direct;
+                self.direct_inout_ret = saved_io_ret;
+                writeln!(
+                    out,
+                    "{inner}local ok, value = attempt(function() return {a_s} end)"
+                )
+                .unwrap();
+                writeln!(out, "{inner}if ok then").unwrap();
+                self.emit_leaf_to(out, &branch_indent, &format!("(value :: {ann})"), target);
+                writeln!(out, "{inner}else").unwrap();
+                emit_fb(self, out);
+                writeln!(out, "{inner}end").unwrap();
+                writeln!(out, "{indent}end").unwrap();
+            }
+            ExprKind::Call(cname, cargs) => {
+                if let Some((callee, returns_unit, arg_vals, io_places)) =
+                    self.prepare_direct_inout(cname, cargs)
+                {
+                    let mut tmps = Vec::new();
+                    if !returns_unit {
+                        tmps.push("_r".to_owned());
+                    }
+                    tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                    let stores: Vec<_> = io_places
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                        .collect();
+                    let ret = if returns_unit { "true" } else { "_r" };
+                    writeln!(out, "{indent}do").unwrap();
+                    writeln!(
+                        out,
+                        "{inner}local {} = {callee}({})",
+                        tmps.join(", "),
+                        arg_vals.join(", ")
+                    )
+                    .unwrap();
+                    if !stores.is_empty() {
+                        writeln!(out, "{inner}{}", stores.join("; ")).unwrap();
+                    }
+                    self.emit_leaf_to(out, &inner, ret, target);
+                    writeln!(out, "{indent}end").unwrap();
+                } else {
+                    let val = self.expr(e);
+                    self.emit_leaf_to(out, indent, &val, target);
+                }
+            }
+            _ => {
+                let val = self.expr(e);
+                self.emit_leaf_to(out, indent, &val, target);
+            }
+        }
     }
 
     pub(super) fn emit_direct_return(&mut self, out: &mut String, indent: &str, arg: Option<&Expr>) {
@@ -695,41 +1477,51 @@ impl Emitter<'_> {
             }
         }
         if mode == BlockMode::NativeLoop {
-            match &e.kind {
-                ExprKind::LoopExit(stop) => {
-                    let keyword = if *stop { "break" } else { "continue" };
-                    writeln!(out, "{indent}do {keyword} end").unwrap();
-                    return;
-                }
-                ExprKind::If(c, yes, no) => {
-                    self.write_if(
-                        out,
-                        indent,
-                        IfBranch { binding: None, cond: c, yes, no },
-                        mode,
-                    );
-                    return;
-                }
-                ExprKind::IfLet(n, c, yes, no) => {
-                    self.write_if(
-                        out,
-                        indent,
-                        IfBranch { binding: Some(n), cond: c, yes, no },
-                        mode,
-                    );
-                    return;
-                }
-                _ => {}
+            if let ExprKind::LoopExit(stop) = &e.kind {
+                let keyword = if *stop { "break" } else { "continue" };
+                writeln!(out, "{indent}do {keyword} end").unwrap();
+                return;
             }
+        }
+        match &e.kind {
+            ExprKind::If(c, yes, no) => {
+                self.write_if(
+                    out,
+                    indent,
+                    IfBranch { binding: None, cond: c, yes, no },
+                    mode,
+                );
+                return;
+            }
+            ExprKind::IfLet(n, c, yes, no) => {
+                self.write_if(
+                    out,
+                    indent,
+                    IfBranch { binding: Some(n), cond: c, yes, no },
+                    mode,
+                );
+                return;
+            }
+            ExprKind::Block(b) => {
+                let inner_mode = if mode == BlockMode::NativeLoop {
+                    BlockMode::NativeLoop
+                } else {
+                    BlockMode::Discard
+                };
+                writeln!(out, "{indent}do").unwrap();
+                out.push_str(&self.scoped_block(b, &format!("{indent}  "), inner_mode));
+                writeln!(out, "{indent}end").unwrap();
+                return;
+            }
+            _ => {}
         }
         if self.emit_direct_inout_discard(out, indent, e) {
             return;
         }
         if let ExprKind::Match(value, arms) = &e.kind {
             if !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
-                && arms.iter().all(|a| {
-                    iteration::plain_block(&a.body, mode == BlockMode::NativeLoop || self.direct_return)
-                })
+                && (mode != BlockMode::NativeLoop
+                    || arms.iter().all(|a| iteration::plain_block(&a.body, true)))
             {
                 self.write_match(out, indent, value, arms, mode);
                 return;
@@ -746,8 +1538,20 @@ impl Emitter<'_> {
         };
         let shape = Applied::of(value.ty.unwrap(), self.applied);
         let option = matches!(shape, Some(Applied::Option(_)));
+        let subj = self.fresh_tmp();
         writeln!(out, "{indent}do").unwrap();
-        writeln!(out, "{indent}    local subject = {}", self.expr(value)).unwrap();
+        if self.is_liftable_value(value, false) {
+            let inner = format!("{indent}    ");
+            writeln!(
+                out,
+                "{inner}local {subj}: {}",
+                value.ty.unwrap().annotation(self.applied)
+            )
+            .unwrap();
+            self.emit_value_to(out, &inner, value, arm_mode, ValueTarget::Assign(&subj));
+        } else {
+            writeln!(out, "{indent}    local {subj} = {}", self.expr(value)).unwrap();
+        }
         let before = self.unfrozen_locals.clone();
         let mut surviving = before.clone();
         let before_frozen = self.frozen_locals.clone();
@@ -763,9 +1567,9 @@ impl Emitter<'_> {
                 }
             } else {
                 let condition = match (option, a.variant.text.as_str()) {
-                    (true, "Some") => "subject ~= nil".into(),
-                    (true, _) => "subject == nil".into(),
-                    _ => format!("subject.tag == '{}'", a.variant.text),
+                    (true, "Some") => format!("{subj} ~= nil"),
+                    (true, _) => format!("{subj} == nil"),
+                    _ => format!("{subj}.tag == '{}'", a.variant.text),
                 };
                 writeln!(
                     out,
@@ -780,17 +1584,16 @@ impl Emitter<'_> {
                 }
                 let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
                     match a.variant.text.as_str() {
-                        "Done" => "subject.value",
-                        "Panicked" => "subject.panic",
-                        "Ok" => "subject.completion",
-                        "Err" => "subject.work",
+                        "Done" => format!("{subj}.value"),
+                        "Panicked" => format!("{subj}.panic"),
+                        "Ok" => format!("{subj}.completion"),
+                        "Err" => format!("{subj}.work"),
                         _ => unreachable!(),
                     }
-                    .into()
                 } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
-                    "subject".into()
+                    subj.clone()
                 } else {
-                    format!("subject.p_{bi}")
+                    format!("{subj}.p_{bi}")
                 };
                 writeln!(out, "{indent}  local v_{} = {payload}", n.text).unwrap();
             }
@@ -808,7 +1611,7 @@ impl Emitter<'_> {
         let branch_mode = if mode == BlockMode::NativeLoop {
             mode
         } else {
-            BlockMode::Ordinary
+            BlockMode::Discard
         };
         let empty_else = b.statements.is_empty() && b.value.is_none();
         if let Some(n) = binding {
@@ -862,6 +1665,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn iteration(&mut self, body: &Block, indent: &str) -> String {
+        let before_frozen = self.frozen_locals.clone();
         let parent = self.finite_loop.replace(false);
         let mode = if iteration::plain_body(body) {
             BlockMode::NativeLoop
@@ -869,6 +1673,7 @@ impl Emitter<'_> {
             BlockMode::Ordinary
         };
         let code = self.scoped_block(body, &format!("{indent}  "), mode);
+        self.frozen_locals.retain(|k| before_frozen.contains(k));
         let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
         if exits {
             self.loop_runtime = true;
@@ -883,21 +1688,28 @@ impl Emitter<'_> {
         if b.statements.is_empty() {
             return self.expr(tail);
         }
+        let saved_direct = std::mem::replace(&mut self.direct_return, false);
+        let saved_io_ret = self.direct_inout_ret.take();
+        let body = self.block(b, "    ");
+        self.direct_return = saved_direct;
+        self.direct_inout_ret = saved_io_ret;
         format!(
-            "(function(): {}\n{}end)()",
+            "(function(): {}\n{body}end)()",
             tail.ty.unwrap().annotation(self.applied),
-            self.block(b, "    ")
         )
     }
     pub(super) fn owned_expr(&mut self, e: &Expr) -> String {
         if let ExprKind::Construct(Type::Nominal(id), None, fields, None) = &e.kind {
-            self.mutation_runtime = true;
             let fields = fields
                 .iter()
                 .map(|(f, v)| format!("f_{} = {}", f.as_ref().unwrap().text, self.owned_expr(v)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            return format!("owned({id}, {{{fields}}})");
+            if self.needs_seal(Type::Nominal(*id)) {
+                self.mutation_runtime = true;
+                return format!("owned({id}, {{{fields}}})");
+            }
+            return format!("{{{fields}}}");
         }
         if let ExprKind::Array(items) = &e.kind {
             if items.is_empty() {
@@ -982,11 +1794,22 @@ impl Emitter<'_> {
         name: &str,
         rhs: &str,
     ) -> bool {
+        self.emit_inline_checked_lhs(out, indent, &format!("v_{name}"), rhs)
+    }
+
+    #[inline(never)]
+    fn emit_inline_checked_lhs(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        lhs: &str,
+        rhs: &str,
+    ) -> bool {
         if expr::is_single_call_or_grouped(rhs, "chk_f") {
             let inner = &rhs[6..rhs.len() - 1];
             writeln!(
                 out,
-                "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; v_{name} = _v end"
+                "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; {lhs} = _v end"
             )
             .unwrap();
             return true;
@@ -996,7 +1819,7 @@ impl Emitter<'_> {
             self.helpers.insert("MAX_INT".into());
             writeln!(
                 out,
-                "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; v_{name} = _v end"
+                "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; {lhs} = _v end"
             )
             .unwrap();
             return true;
@@ -1006,7 +1829,18 @@ impl Emitter<'_> {
 
     #[inline(never)]
     fn emit_direct_inout_discard(&mut self, out: &mut String, indent: &str, e: &Expr) -> bool {
-        let ExprKind::Call(cname, cargs) = &e.kind else {
+        let inner_call = match &e.kind {
+            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+            ExprKind::NumericUnary(
+                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
+                inner,
+            ) => match &inner.kind {
+                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((cname, cargs)) = inner_call else {
             return false;
         };
         let Some((callee, returns_unit, arg_vals, io_places)) =
@@ -1168,7 +2002,18 @@ impl Emitter<'_> {
         is_var: bool,
         is_arr: bool,
     ) -> bool {
-        let ExprKind::Call(cname, cargs) = &e.kind else {
+        let inner_call = match &e.kind {
+            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+            ExprKind::NumericUnary(
+                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
+                inner,
+            ) => match &inner.kind {
+                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((cname, cargs)) = inner_call else {
             return false;
         };
         let Some((callee, returns_unit, arg_vals, io_places)) =
@@ -1252,7 +2097,18 @@ impl Emitter<'_> {
         n: &Place,
         e: &Expr,
     ) -> bool {
-        let ExprKind::Call(cname, cargs) = &e.kind else {
+        let inner_call = match &e.kind {
+            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+            ExprKind::NumericUnary(
+                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
+                inner,
+            ) => match &inner.kind {
+                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((cname, cargs)) = inner_call else {
             return false;
         };
         let Some((callee, returns_unit, arg_vals, io_places)) =
@@ -1331,6 +2187,7 @@ impl Emitter<'_> {
             self.unfrozen_locals.remove(&place.root.text);
             self.frozen_locals.remove(&place.root.text);
         }
+        self.used_local_fns.insert(name.text.clone());
         Some((format!("f_{}", name.text), returns_unit, arg_vals, io_places))
     }
 
@@ -1341,11 +2198,12 @@ impl Emitter<'_> {
         escaped: &HashSet<String>,
         body: &Block,
     ) {
+        let mut mutated = HashSet::new();
+        block_mutates_places(body, &mut mutated);
+        self.frozen_locals.retain(|k| !mutated.contains(k));
         if self.mutable_arrays.is_empty() || escaped.is_empty() {
             return;
         }
-        let mut mutated = HashSet::new();
-        block_mutates_places(body, &mut mutated);
         let mut to_freeze: Vec<String> = self
             .mutable_arrays
             .iter()
@@ -1539,6 +2397,239 @@ fn expr_mutates_places(e: &Expr, out: &mut HashSet<String>) {
                 block_mutates_places(&arm.body, out);
             }
         }
+        Return(Some(x)) => expr_mutates_places(x, out),
         _ => {}
+    }
+}
+
+fn block_has_owners(b: &Block) -> bool {
+    b.statements.iter().any(|s| match s {
+        Statement::Channel(..)
+        | Statement::DrainOwnerMap(..)
+        | Statement::MoveEndpoint(..)
+        | Statement::PayloadLet(..)
+        | Statement::FinishQueue(_, _, true)
+        | Statement::OpenScope(..)
+        | Statement::Group { .. }
+        | Statement::Defer(_, _, false) => true,
+        Statement::Let(_, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => true,
+        _ => false,
+    })
+}
+
+fn expr_mentions_name(e: &Expr, target: &str) -> bool {
+    expr_uses_name(e, target, false)
+}
+
+fn expr_binds_name(e: &Expr, target: &str) -> bool {
+    expr_uses_name(e, target, true)
+}
+
+fn block_uses_name(b: &Block, target: &str, binds_only: bool) -> bool {
+    for s in &b.statements {
+        let hit = match s {
+            Statement::Let(n, _, e) | Statement::Var(n, _, e) | Statement::PayloadLet(n, e) => {
+                n.text == target || expr_uses_name(e, target, binds_only)
+            }
+            Statement::LetTuple(ns, e) => {
+                ns.iter().any(|n| n.text == target) || expr_uses_name(e, target, binds_only)
+            }
+            Statement::Assign(p, e) => {
+                (!binds_only && p.root.text == target) || expr_uses_name(e, target, binds_only)
+            }
+            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
+                (!binds_only && p.root.text == target)
+                    || expr_uses_name(i, target, binds_only)
+                    || expr_uses_name(v, target, binds_only)
+            }
+            Statement::MapSet(p, k, v, _) => {
+                (!binds_only && p.root.text == target)
+                    || expr_uses_name(k, target, binds_only)
+                    || expr_uses_name(v, target, binds_only)
+            }
+            Statement::MapRemove(p, k, _) => {
+                (!binds_only && p.root.text == target) || expr_uses_name(k, target, binds_only)
+            }
+            Statement::Discard(e) | Statement::Assert(e) => expr_uses_name(e, target, binds_only),
+            Statement::If(binding, c, a, b) => {
+                binding.as_ref().is_some_and(|n| n.text == target)
+                    || expr_uses_name(c, target, binds_only)
+                    || block_uses_name(a, target, binds_only)
+                    || block_uses_name(b, target, binds_only)
+            }
+            Statement::ForArray(n, s, body) | Statement::ForSet(n, s, body, _) => {
+                n.text == target
+                    || expr_uses_name(s, target, binds_only)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::ForMap(k, v, s, body) => {
+                k.text == target
+                    || v.text == target
+                    || expr_uses_name(s, target, binds_only)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::ForRange(n, a, b, body) => {
+                n.text == target
+                    || expr_uses_name(a, target, binds_only)
+                    || expr_uses_name(b, target, binds_only)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::WhileBounded(c, b, body) => {
+                expr_uses_name(c, target, binds_only)
+                    || expr_uses_name(b, target, binds_only)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::ForReceiver(n, src, body) | Statement::ForDrained(n, src, body) => {
+                n.text == target
+                    || (!binds_only && src.text == target)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::ForOwnerMap(k, item, map, body) => {
+                k.as_ref().is_some_and(|n| n.text == target)
+                    || item.text == target
+                    || (!binds_only && map.text == target)
+                    || block_uses_name(body, target, binds_only)
+            }
+            Statement::Defer(_, body, _) => block_uses_name(body, target, binds_only),
+            Statement::Spawn(n, body, _) | Statement::Branch(n, body, _) => {
+                (!binds_only && n.text == target) || block_uses_name(body, target, binds_only)
+            }
+            Statement::Group { arms, bindings, .. } => {
+                bindings.iter().any(|n| n.text == target)
+                    || arms
+                        .iter()
+                        .any(|(arm, _)| block_uses_name(arm, target, binds_only))
+            }
+            Statement::Channel(tx, rx, _, _) => tx.text == target || rx.text == target,
+            Statement::UnpackRecord(_, fields, src) => {
+                fields.iter().any(|(_, b)| b.text == target) || (!binds_only && src.text == target)
+            }
+            Statement::MoveOwner(n, src)
+            | Statement::DrainOwnerMap(n, src)
+            | Statement::MoveEndpoint(n, src)
+            | Statement::SenderCopy(n, src)
+            | Statement::FinishQueue(n, src, _) => {
+                n.text == target || (!binds_only && src.text == target)
+            }
+            Statement::OpenScope(n, _, cleanup) => {
+                n.text == target
+                    || cleanup.as_ref().is_some_and(|(_, args)| {
+                        args.iter().any(|a| expr_uses_name(a, target, binds_only))
+                    })
+            }
+            Statement::Own(p, c) => {
+                !binds_only && (p.text == target || c.text == target)
+            }
+            Statement::PassOwner(_, n) | Statement::Drain(n, _) => !binds_only && n.text == target,
+        };
+        if hit {
+            return true;
+        }
+    }
+    b.value
+        .as_deref()
+        .is_some_and(|e| expr_uses_name(e, target, binds_only))
+}
+
+fn expr_uses_name(e: &Expr, target: &str, binds_only: bool) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Name(n) => !binds_only && n.text == target,
+        Inout(p) => !binds_only && p.root.text == target,
+        ReleaseRecord(n) | MoveField(n) | MoveRecord(n) | ChannelArg(n) | ClosePayload(n)
+        | InoutTransform(n) => !binds_only && n.text == target,
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x) => expr_uses_name(x, target, binds_only),
+        Return(Some(x)) => expr_uses_name(x, target, binds_only),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => {
+            expr_uses_name(a, target, binds_only) || expr_uses_name(b, target, binds_only)
+        }
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Parallel(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => xs.iter().any(|a| expr_uses_name(a, target, binds_only)),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_uses_name(base, target, binds_only)
+                || args.iter().any(|a| expr_uses_name(a, target, binds_only))
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_uses_name(v, target, binds_only))
+                || base
+                    .as_deref()
+                    .is_some_and(|b| expr_uses_name(b, target, binds_only))
+        }
+        PackRecord(_, fields) => fields
+            .iter()
+            .any(|(_, v)| expr_uses_name(v, target, binds_only)),
+        OwnerMapContains(m, k, _) => {
+            (!binds_only && m.text == target) || expr_uses_name(k, target, binds_only)
+        }
+        OwnerMapOp(m, _, k, _, input, limit) => {
+            (!binds_only && m.text == target)
+                || expr_uses_name(k, target, binds_only)
+                || input
+                    .as_deref()
+                    .is_some_and(|v| expr_uses_name(v, target, binds_only))
+                || limit
+                    .as_deref()
+                    .is_some_and(|v| expr_uses_name(v, target, binds_only))
+        }
+        If(c, a, b) => {
+            expr_uses_name(c, target, binds_only)
+                || block_uses_name(a, target, binds_only)
+                || block_uses_name(b, target, binds_only)
+        }
+        IfLet(n, c, a, b) => {
+            n.text == target
+                || expr_uses_name(c, target, binds_only)
+                || block_uses_name(a, target, binds_only)
+                || block_uses_name(b, target, binds_only)
+        }
+        Block(b) => block_uses_name(b, target, binds_only),
+        Transform(p, body) => p.text == target || expr_uses_name(body, target, binds_only),
+        EventHandler(params, body) | Closure(params, body) => {
+            params.iter().any(|p| p.text == target) || block_uses_name(body, target, binds_only)
+        }
+        Match(v, arms) => {
+            expr_uses_name(v, target, binds_only)
+                || arms.iter().any(|arm| {
+                    arm.bindings.iter().any(|b| b.text == target)
+                        || block_uses_name(&arm.body, target, binds_only)
+                })
+        }
+        _ => false,
     }
 }

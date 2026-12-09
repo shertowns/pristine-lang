@@ -220,34 +220,96 @@ impl Env {
 }
 
 // Key by typed node identity. Lowering may give distinct expressions the same span.
+type OutboundIntCall = (String, Vec<Option<(i64, i64)>>);
+
 #[derive(Default)]
 pub(crate) struct Proofs {
     ranges: HashMap<*const Expr, RangeProof>,
     in_bounds_sets: HashSet<*const Statement>,
     in_bounds_gets: HashSet<*const Expr>,
+    div_floor_safe: HashSet<*const Expr>,
+    mod_safe: HashSet<*const Expr>,
+    outbound_calls: Vec<OutboundIntCall>,
 }
 
 impl Proofs {
-    pub(crate) fn for_body(f: &Function, applied: &[Applied]) -> Self {
+    pub(crate) fn for_module(
+        module: &Module,
+        external_entry: Option<&str>,
+        include_tests: bool,
+    ) -> HashMap<String, Self> {
+        let opaque = collect_opaque_callers(module, external_entry, include_tests);
+        let mut call_arg_ranges: HashMap<String, Vec<Option<(i64, i64)>>> = HashMap::new();
+        let mut call_counts: HashMap<String, usize> = HashMap::new();
+        let mut result = HashMap::new();
+        // `module.order` places direct callees before callers; iterating in reverse
+        // visits every caller before every non-recursive private callee.
+        for &idx in module.order.iter().rev() {
+            let f = &module.functions[idx];
+            let param_hints = if !opaque.contains(&f.name.text)
+                && call_counts.get(&f.name.text).copied().unwrap_or(0) > 0
+            {
+                call_arg_ranges.get(&f.name.text).map(Vec::as_slice)
+            } else {
+                None
+            };
+            let mut proofs = Self::for_body_with_hints(f, &module.applied, param_hints);
+            for (callee, args) in proofs.outbound_calls.drain(..) {
+                *call_counts.entry(callee.clone()).or_insert(0) += 1;
+                match call_arg_ranges.get_mut(&callee) {
+                    None => {
+                        call_arg_ranges.insert(callee, args);
+                    }
+                    Some(existing) => {
+                        for (slot, next) in existing.iter_mut().zip(args) {
+                            match (slot.as_mut(), next) {
+                                (Some((lo, hi)), Some((nlo, nhi))) => {
+                                    *lo = (*lo).min(nlo);
+                                    *hi = (*hi).max(nhi);
+                                }
+                                _ => {
+                                    *slot = None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            result.insert(f.name.text.clone(), proofs);
+        }
+        result
+    }
+
+    fn for_body_with_hints(
+        f: &Function,
+        applied: &[Applied],
+        param_hints: Option<&[Option<(i64, i64)>]>,
+    ) -> Self {
         let mut proofs = Self::default();
         let mut env = Env::default();
-        for ((n, ty), inout) in f.params.iter().zip(&f.inout) {
+        for (i, ((n, ty), inout)) in f.params.iter().zip(&f.inout).enumerate() {
             if *inout {
                 env.mutable_vars.insert(n.text.clone());
                 continue;
             }
             if *ty == Type::Int {
-                env.ranges.insert(
-                    n.text.clone(),
-                    Range {
-                        lo: -MAX_INT,
-                        hi: MAX_INT,
-                        premises: vec![Premise {
-                            kind: "entry-int",
+                let mut lo = -MAX_INT;
+                let mut hi = MAX_INT;
+                let mut premises = vec![Premise {
+                    kind: "entry-int",
+                    span: n.span,
+                }];
+                if let Some(Some((hlo, hhi))) = param_hints.and_then(|h| h.get(i)) {
+                    if *hlo <= *hhi && (*hlo > lo || *hhi < hi) {
+                        lo = lo.max(*hlo);
+                        hi = hi.min(*hhi);
+                        premises.push(Premise {
+                            kind: "caller-range",
                             span: n.span,
-                        }],
-                    },
-                );
+                        });
+                    }
+                }
+                env.ranges.insert(n.text.clone(), Range { lo, hi, premises });
             }
         }
         if f.checked_entry {
@@ -269,6 +331,14 @@ impl Proofs {
 
     pub(crate) fn is_get_in_bounds(&self, expr: &Expr) -> bool {
         self.in_bounds_gets.contains(&std::ptr::from_ref(expr))
+    }
+
+    pub(crate) fn is_div_floor_safe(&self, expr: &Expr) -> bool {
+        self.div_floor_safe.contains(&std::ptr::from_ref(expr))
+    }
+
+    pub(crate) fn is_mod_safe(&self, expr: &Expr) -> bool {
+        self.mod_safe.contains(&std::ptr::from_ref(expr))
     }
 
     fn block(&mut self, b: &Block, env: &mut Env, applied: &[Applied]) {
@@ -825,22 +895,115 @@ impl Proofs {
             | OptionBlock(x) => self.expr(x, env, applied),
             Transform(param, body) => {
                 let mut sub = env.clone();
+                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                for m in mutables {
+                    sub.invalidate_var(&m);
+                }
                 sub.invalidate_var(&param.text);
                 self.expr(body, &mut sub, applied);
             }
             EventHandler(params, body) | Closure(params, body) => {
                 let mut sub = env.clone();
+                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                for m in mutables {
+                    sub.invalidate_var(&m);
+                }
                 for p in params {
                     sub.invalidate_var(&p.text);
                 }
                 self.block(body, &mut sub, applied);
             }
+            Parallel(op, xs) => {
+                let worker_idx = if op.has_shared() { 2 } else { 1 };
+                for (i, a) in xs.iter().enumerate() {
+                    if i == worker_idx {
+                        if let Closure(params, body) = &a.kind {
+                            let mut sub = env.clone();
+                            let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                            for m in mutables {
+                                sub.invalidate_var(&m);
+                            }
+                            for p in params {
+                                sub.invalidate_var(&p.text);
+                            }
+                            if !op.is_map() && !params.is_empty() && params[0].text != "_" {
+                                let count_r = eval_range(&xs[0], env);
+                                let hi = count_r
+                                    .as_ref()
+                                    .filter(|r| r.is_non_empty() && r.hi >= 1)
+                                    .map(|r| r.hi - 1)
+                                    .unwrap_or(MAX_INT - 1);
+                                let mut premises = vec![Premise {
+                                    kind: "parallel-range",
+                                    span: params[0].span,
+                                }];
+                                if let Some(cr) = count_r {
+                                    premises.extend(cr.premises);
+                                }
+                                sub.ranges
+                                    .insert(params[0].text.clone(), Range { lo: 0, hi, premises });
+                                if let ExprKind::Name(cn) = &xs[0].kind {
+                                    if sub.is_immutable(&cn.text) {
+                                        sub.add_upper_margin(&params[0].text, cn.text.clone(), 0);
+                                    }
+                                }
+                            }
+                            self.block(body, &mut sub, applied);
+                            continue;
+                        }
+                    }
+                    self.expr(a, env, applied);
+                }
+            }
+            Call(callee, xs) | Bracket(callee, xs) => {
+                let mut arg_ranges = Vec::with_capacity(xs.len());
+                for a in xs {
+                    self.expr(a, env, applied);
+                    let r = if a.ty == Some(Type::Int) {
+                        eval_range(a, env)
+                            .filter(Range::is_non_empty)
+                            .map(|r| (r.lo, r.hi))
+                    } else {
+                        None
+                    };
+                    arg_ranges.push(r);
+                }
+                self.outbound_calls.push((callee.text.clone(), arg_ranges));
+            }
+            Primitive(op @ (failure::Primitive::DivFloor | failure::Primitive::Mod), args)
+                if args.len() == 2 =>
+            {
+                self.expr(&args[0], env, applied);
+                let num_r = eval_range(&args[0], env);
+                self.expr(&args[1], env, applied);
+                if let Some(den_r) = eval_range(&args[1], env) {
+                    if den_r.is_non_empty() && den_r.lo >= 1 {
+                        match op {
+                            failure::Primitive::DivFloor => {
+                                self.div_floor_safe.insert(std::ptr::from_ref(e));
+                            }
+                            failure::Primitive::Mod => {
+                                // Luau `a % b` computes `a - floor(a / b) * b`.
+                                // Exact with +0 for all b >= 1 when a >= 0, or when
+                                // |a| + (b - 1) <= MAX_INT (so floor(a / b) * b stays exact).
+                                if let Some(nr) = num_r {
+                                    if nr.is_non_empty()
+                                        && (nr.lo >= 0
+                                            || (-(nr.lo as i128)) + (den_r.hi as i128) - 1
+                                                <= MAX_INT as i128)
+                                    {
+                                        self.mod_safe.insert(std::ptr::from_ref(e));
+                                    }
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
             Array(xs)
             | Tuple(xs)
-            | Call(_, xs)
-            | Bracket(_, xs)
             | Engine(_, xs)
-            | Parallel(_, xs)
             | Variant(_, xs)
             | Instantiate(_, _, _, xs)
             | Primitive(_, xs)
@@ -996,37 +1159,75 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
                 None
             }
         }
+        ExprKind::NumericUnary(numeric::Unary::U32ToInt, _) => Some(Range {
+            lo: 0,
+            hi: u32::MAX as i64,
+            premises: vec![Premise {
+                kind: "u32-range",
+                span: e.span,
+            }],
+        }),
+        ExprKind::NumericUnary(numeric::Unary::I32ToInt, _) => Some(Range {
+            lo: i32::MIN as i64,
+            hi: i32::MAX as i64,
+            premises: vec![Premise {
+                kind: "i32-range",
+                span: e.span,
+            }],
+        }),
+        ExprKind::Primitive(failure::Primitive::Mod, args) if args.len() == 2 => {
+            let d = eval_range(&args[1], env)?;
+            if d.is_non_empty() && d.lo >= 1 {
+                Some(Range {
+                    lo: 0,
+                    hi: d.hi - 1,
+                    premises: d.premises,
+                })
+            } else {
+                None
+            }
+        }
+        ExprKind::Primitive(failure::Primitive::DivFloor, args) if args.len() == 2 => {
+            let num = eval_range(&args[0], env)?;
+            let den = eval_range(&args[1], env)?;
+            if num.is_non_empty() && den.is_non_empty() && den.lo >= 1 {
+                let lo = if num.lo >= 0 {
+                    num.lo.div_euclid(den.hi)
+                } else {
+                    num.lo.div_euclid(den.lo)
+                };
+                let hi = if num.hi >= 0 {
+                    num.hi.div_euclid(den.lo)
+                } else {
+                    num.hi.div_euclid(den.hi)
+                };
+                let mut premises = num.premises;
+                premises.extend(den.premises);
+                Some(Range { lo, hi, premises })
+            } else {
+                None
+            }
+        }
         ExprKind::Default(inner, fb) => {
+            let inner_r = eval_range(inner, env)?;
+            // If `inner` is a single-step Mod/DivFloor with den >= 1 and pure args, it never fails.
+            let infallible = match &inner.kind {
+                ExprKind::Primitive(
+                    failure::Primitive::Mod | failure::Primitive::DivFloor,
+                    args,
+                ) if args.len() == 2
+                    && !crate::emit::expr_can_fail(&args[0])
+                    && !crate::emit::expr_can_fail(&args[1]) =>
+                {
+                    eval_range(&args[1], env)
+                        .is_some_and(|d| d.is_non_empty() && d.lo >= 1)
+                }
+                _ => false,
+            };
+            if infallible {
+                return Some(inner_r);
+            }
             let fb_r = eval_range(fb, env)?;
-            let inner_r = match &inner.kind {
-                ExprKind::Primitive(failure::Primitive::Mod, args) => {
-                    let d = eval_range(&args[1], env)?;
-                    if d.lo > 0 {
-                        Some(Range {
-                            lo: 0,
-                            hi: d.hi - 1,
-                            premises: d.premises,
-                        })
-                    } else {
-                        None
-                    }
-                }
-                ExprKind::Primitive(failure::Primitive::DivFloor, args) => {
-                    let num = eval_range(&args[0], env)?;
-                    let den = eval_range(&args[1], env)?;
-                    if num.is_non_empty() && den.lo > 0 && den.lo == den.hi {
-                        let k = den.lo;
-                        Some(Range {
-                            lo: num.lo.div_euclid(k),
-                            hi: num.hi.div_euclid(k),
-                            premises: num.premises,
-                        })
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }?;
             let mut premises = inner_r.premises;
             premises.extend(fb_r.premises);
             Some(Range {
@@ -1051,6 +1252,26 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
             } else {
                 None
             }
+        }
+        ExprKind::If(c, yes, no)
+            if yes.statements.is_empty() && no.statements.is_empty() =>
+        {
+            let mut yes_env = env.clone();
+            narrow(&mut yes_env, c, true, "guard-true");
+            let mut no_env = env.clone();
+            narrow(&mut no_env, c, false, "guard-false");
+            let yr = eval_range(yes.value.as_deref()?, &yes_env)?;
+            let nr = eval_range(no.value.as_deref()?, &no_env)?;
+            if !yr.is_non_empty() || !nr.is_non_empty() {
+                return None;
+            }
+            let mut premises = yr.premises;
+            premises.extend(nr.premises);
+            Some(Range {
+                lo: yr.lo.min(nr.lo),
+                hi: yr.hi.max(nr.hi),
+                premises,
+            })
         }
         ExprKind::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => {
             let ar = eval_range(a, env)?;
@@ -1874,6 +2095,7 @@ fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
         | Call(_, xs)
         | Bracket(_, xs)
         | Engine(_, xs)
+        | Parallel(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | Primitive(_, xs)
@@ -2060,6 +2282,7 @@ fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
         | Call(_, xs)
         | Bracket(_, xs)
         | Engine(_, xs)
+        | Parallel(_, xs)
         | Variant(_, xs)
         | Instantiate(_, _, _, xs)
         | Primitive(_, xs)
@@ -2111,6 +2334,249 @@ fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
             collect_expr_mutated_roots(v, out);
             for arm in arms {
                 collect_mutated_roots(&arm.body, out);
+            }
+        }
+        Return(Some(x)) => collect_expr_mutated_roots(x, out),
+        _ => {}
+    }
+}
+
+/// Functions that may be invoked externally, indirectly, recursively, or outside the
+/// normal reverse-topological call order must not specialize on observed internal call-site ranges.
+pub(crate) fn collect_opaque_callers(
+    module: &Module,
+    external_entry: Option<&str>,
+    include_tests: bool,
+) -> HashSet<String> {
+    let mut opaque = HashSet::new();
+    if let Some(entry) = external_entry {
+        opaque.insert(entry.to_owned());
+    }
+    for init in module.initializers.values() {
+        opaque.insert(init.clone());
+    }
+    for c in &module.constants {
+        collect_expr_all_fn_refs(&c.value, &mut opaque);
+    }
+    if include_tests {
+        for t in &module.tests {
+            collect_block_all_fn_refs(&t.body, &mut opaque);
+        }
+    }
+    let mut seen = HashSet::new();
+    for &idx in &module.order {
+        let f = &module.functions[idx];
+        if f.public || f.guard_arguments || f.type_params > 0 {
+            opaque.insert(f.name.text.clone());
+        }
+        for pre in &f.requires {
+            collect_expr_all_fn_refs(pre, &mut opaque);
+        }
+        for post in &f.ensures {
+            collect_expr_all_fn_refs(post, &mut opaque);
+        }
+        let mut direct_calls = HashSet::new();
+        collect_block_call_shapes(&f.body, &mut direct_calls, &mut opaque);
+        if f.type_params > 0 {
+            opaque.extend(direct_calls);
+        } else {
+            for callee in direct_calls {
+                // Self-recursive or forward-called functions cannot rely on single-pass reverse order.
+                if callee == f.name.text || !seen.contains(&callee) {
+                    opaque.insert(callee);
+                }
+            }
+        }
+        seen.insert(f.name.text.clone());
+    }
+    opaque
+}
+
+fn collect_block_all_fn_refs(b: &Block, out: &mut HashSet<String>) {
+    let mut calls = HashSet::new();
+    collect_block_call_shapes(b, &mut calls, out);
+    out.extend(calls);
+}
+
+fn collect_expr_all_fn_refs(e: &Expr, out: &mut HashSet<String>) {
+    let mut calls = HashSet::new();
+    collect_expr_call_shapes(e, &mut calls, out);
+    out.extend(calls);
+}
+
+fn collect_block_call_shapes(
+    b: &Block,
+    direct: &mut HashSet<String>,
+    indirect: &mut HashSet<String>,
+) {
+    for s in &b.statements {
+        match s {
+            Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::LetTuple(_, e)
+            | Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => collect_expr_call_shapes(e, direct, indirect),
+            Statement::MapSet(_, k, v, _) => {
+                collect_expr_call_shapes(k, direct, indirect);
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+            Statement::MapRemove(_, k, _) => collect_expr_call_shapes(k, direct, indirect),
+            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+                collect_expr_call_shapes(i, direct, indirect);
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+            Statement::If(_, c, a, b) => {
+                collect_expr_call_shapes(c, direct, indirect);
+                collect_block_call_shapes(a, direct, indirect);
+                collect_block_call_shapes(b, direct, indirect);
+            }
+            Statement::ForArray(_, s, body)
+            | Statement::ForSet(_, s, body, _)
+            | Statement::ForMap(_, _, s, body) => {
+                collect_expr_call_shapes(s, direct, indirect);
+                collect_block_call_shapes(body, direct, indirect);
+            }
+            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+                collect_expr_call_shapes(a, direct, indirect);
+                collect_expr_call_shapes(b, direct, indirect);
+                collect_block_call_shapes(body, direct, indirect);
+            }
+            Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body)
+            | Statement::ForOwnerMap(_, _, _, body)
+            | Statement::Defer(_, body, _)
+            | Statement::Spawn(_, body, _)
+            | Statement::Branch(_, body, _) => collect_block_call_shapes(body, direct, indirect),
+            Statement::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    collect_block_call_shapes(arm, direct, indirect);
+                }
+            }
+            Statement::PassOwner(op, _) => {
+                if op.text != "dispose" {
+                    indirect.insert(op.text.clone());
+                }
+            }
+            Statement::OpenScope(_, _, Some((op, args))) => {
+                indirect.insert(op.text.clone());
+                for a in args {
+                    collect_expr_call_shapes(a, direct, indirect);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(v) = &b.value {
+        collect_expr_call_shapes(v, direct, indirect);
+    }
+}
+
+fn collect_expr_call_shapes(
+    e: &Expr,
+    direct: &mut HashSet<String>,
+    indirect: &mut HashSet<String>,
+) {
+    use ExprKind::*;
+    match &e.kind {
+        FunctionValue(n) => {
+            indirect.insert(n.text.clone());
+        }
+        Call(n, xs) | Bracket(n, xs) => {
+            direct.insert(n.text.clone());
+            for a in xs {
+                collect_expr_call_shapes(a, direct, indirect);
+            }
+        }
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x)
+        | Transform(_, x) => collect_expr_call_shapes(x, direct, indirect),
+        Return(Some(x)) => collect_expr_call_shapes(x, direct, indirect),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => {
+            collect_expr_call_shapes(a, direct, indirect);
+            collect_expr_call_shapes(b, direct, indirect);
+        }
+        Array(xs)
+        | Tuple(xs)
+        | Engine(_, xs)
+        | Parallel(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => {
+            for a in xs {
+                collect_expr_call_shapes(a, direct, indirect);
+            }
+        }
+        Method(base, _, args) | Invoke(base, args) => {
+            collect_expr_call_shapes(base, direct, indirect);
+            for a in args {
+                collect_expr_call_shapes(a, direct, indirect);
+            }
+        }
+        Construct(_, _, fields, base) => {
+            for (_, v) in fields {
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+            if let Some(b) = base {
+                collect_expr_call_shapes(b, direct, indirect);
+            }
+        }
+        PackRecord(_, fields) => {
+            for (_, v) in fields {
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+        }
+        OwnerMapContains(_, k, _) => collect_expr_call_shapes(k, direct, indirect),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            collect_expr_call_shapes(k, direct, indirect);
+            if let Some(v) = input {
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+            if let Some(v) = limit {
+                collect_expr_call_shapes(v, direct, indirect);
+            }
+        }
+        If(c, a, b) | IfLet(_, c, a, b) => {
+            collect_expr_call_shapes(c, direct, indirect);
+            collect_block_call_shapes(a, direct, indirect);
+            collect_block_call_shapes(b, direct, indirect);
+        }
+        Block(b) | EventHandler(_, b) | Closure(_, b) => {
+            collect_block_call_shapes(b, direct, indirect);
+        }
+        Match(v, arms) => {
+            collect_expr_call_shapes(v, direct, indirect);
+            for arm in arms {
+                collect_block_call_shapes(&arm.body, direct, indirect);
             }
         }
         _ => {}

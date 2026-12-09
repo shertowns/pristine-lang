@@ -487,14 +487,65 @@ impl Module {
         for init in self.initializers.values() {
             table_only.insert(init.clone());
         }
+        let (sealed_nominals, sealed_applied, seal_all) = self.compute_sealed_types(part.is_some());
+        let external_entry = match target {
+            Target::Call(name, _) => Some(name),
+            _ => None,
+        };
+        let include_tests = matches!(
+            target,
+            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
+        );
+        let mut int_proofs =
+            release_checks::Proofs::for_module(self, external_entry, include_tests);
+        let parallel_worker_prefix = part
+            .map(|p| {
+                let mut h: u32 = 2166136261;
+                for b in p.source.to_string_lossy().as_bytes() {
+                    h ^= *b as u32;
+                    h = h.wrapping_mul(16777619);
+                }
+                format!("{h:08x}_")
+            })
+            .unwrap_or_default();
+        let mut inline_fns = HashMap::new();
+        if options.release && part.is_none() && !report && !table_only.contains("$profile_scope") {
+            for f in &self.functions {
+                if !f.checked_entry
+                    && !f.checked_return
+                    && f.type_params == 0
+                    && !f.inout.contains(&true)
+                    && !f.early_returns
+                    && !f.propagates
+                    && f.effects.invocation.is_empty()
+                    && f.body.statements.is_empty()
+                {
+                    if let Some(body_expr) = &f.body.value {
+                        let mut count = 0usize;
+                        if is_trivial_inline_expr(body_expr, &mut count) && count <= 24 {
+                            inline_fns.insert(f.name.text.clone(), f);
+                        }
+                    }
+                }
+            }
+        }
         let mut emitter = Emitter {
             applied: &self.applied,
             declarations: &self.declarations,
-            float_proofs: release_checks::FloatProofs::for_module(self),
+            float_proofs: release_checks::FloatProofs::for_module(
+                self,
+                external_entry,
+                include_tests,
+            ),
             need_failure_token: has_maps,
+            parallel_worker_prefix,
+            inline_fns,
             has_extern_calls,
             release: options.release,
             check_sites: report.then(Vec::new),
+            sealed_nominals,
+            sealed_applied,
+            seal_all,
             ..Default::default()
         };
         let do_mangle = options.mangle
@@ -505,6 +556,7 @@ impl Module {
         let mut local_fn_map: HashMap<String, String> = HashMap::new();
         let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
+        let mut inlinable_local_ranges: Vec<(String, usize, usize)> = Vec::new();
         emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
@@ -623,7 +675,7 @@ impl Module {
                     }
                 }
             }
-            emitter.proofs = release_checks::Proofs::for_body(f, &self.applied);
+            emitter.proofs = int_proofs.remove(&f.name.text).unwrap_or_default();
             emitter.stmt_marks = collect_map.then(Vec::new);
             emitter.direct_return = direct_return;
             emitter.direct_inout_ret = if direct_inout {
@@ -837,6 +889,17 @@ impl Module {
             };
             out.push_str(&emitted_fn);
             let fn_end = out.len();
+            if emitter.inline_fns.contains_key(&f.name.text) {
+                let p = std::mem::take(&mut emitter.proofs);
+                emitter.inline_proofs.insert(f.name.text.clone(), p);
+                if emit_local
+                    && !f.public
+                    && !table_only.contains(&f.name.text)
+                    && external_entry != Some(f.name.text.as_str())
+                {
+                    inlinable_local_ranges.push((f.name.text.clone(), fn_start, fn_end));
+                }
+            }
             if let Some(wrapper) = public_wrapper {
                 if do_mangle {
                     let (mangled_wrap, _) = mangle_luau_chunk(&wrapper, &local_fn_map, false);
@@ -966,6 +1029,13 @@ impl Module {
         emitter.proofs = Default::default();
         emitter.checked_caller = false;
         emitter.inout.clear();
+        if !collect_map && !include_tests {
+            for (name, start, end) in inlinable_local_ranges.into_iter().rev() {
+                if !emitter.used_local_fns.contains(&name) {
+                    out.replace_range(start..end, "");
+                }
+            }
+        }
         let workers_offset = out.len();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
             writeln!(out, "functions.f_{init}(state.realm.app)").unwrap();
@@ -1273,10 +1343,16 @@ impl Module {
                 ),
             );
         }
-        if emitter.need_arr_sentinel {
+        if emitter.need_arr_dec {
             out.insert_str(
                 mutation_offset,
-                "local function arr_enc(v: any): any return if v == nil then present_none else v end\nlocal function arr_dec(v: any): any return if v == present_none then nil else v end\n",
+                "local function arr_dec(v: any): any return if v == present_none then nil else v end\n",
+            );
+        }
+        if emitter.need_arr_enc {
+            out.insert_str(
+                mutation_offset,
+                "local function arr_enc(v: any): any return if v == nil then present_none else v end\n",
             );
         }
         if emitter.need_arr_push_local {
@@ -1427,5 +1503,559 @@ impl Module {
             sourcemap::SourceMap::default()
         };
         Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default(), map))
+    }
+
+    fn compute_sealed_types(&self, linked: bool) -> (HashSet<usize>, HashSet<usize>, bool) {
+        if linked {
+            return (HashSet::new(), HashSet::new(), true);
+        }
+        let mut sealed = (HashSet::new(), HashSet::new());
+        fn mark(
+            ty: Type,
+            applied: &[Applied],
+            declarations: &[Declaration],
+            out: &mut (HashSet<usize>, HashSet<usize>),
+        ) {
+            match ty {
+                Type::Nominal(id) => {
+                    if !out.0.insert(id) {
+                        return;
+                    }
+                    if let Some(decl) = declarations.iter().find(|d| d.id == Type::Nominal(id)) {
+                        match &decl.shape {
+                            Shape::Record(fields) => {
+                                for (_, ft) in fields {
+                                    mark(*ft, applied, declarations, out);
+                                }
+                            }
+                            Shape::Enum(variants) => {
+                                for (_, fields) in variants {
+                                    for (_, ft) in fields {
+                                        mark(*ft, applied, declarations, out);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Type::Applied(id) => {
+                    if !out.1.insert(id) {
+                        return;
+                    }
+                    match &applied[id] {
+                        Applied::Array(t)
+                        | Applied::Option(t)
+                        | Applied::Atom(t)
+                        | Applied::Set(t)
+                        | Applied::Completion(t)
+                        | Applied::Admission(t)
+                        | Applied::Outcome(t)
+                        | Applied::Endpoint(_, t, _) => mark(*t, applied, declarations, out),
+                        Applied::Map(a, b) | Applied::Result(a, b) => {
+                            mark(*a, applied, declarations, out);
+                            mark(*b, applied, declarations, out);
+                        }
+                        Applied::Tuple(ts) => {
+                            for &t in ts {
+                                mark(t, applied, declarations, out);
+                            }
+                        }
+                        Applied::Callable(c) => {
+                            for &p in &c.params {
+                                mark(p, applied, declarations, out);
+                            }
+                            mark(c.result, applied, declarations, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for d in &self.declarations {
+            if d.resource {
+                mark(d.id, &self.applied, &self.declarations, &mut sealed);
+            }
+        }
+        for (id, shape) in self.applied.iter().enumerate() {
+            if matches!(
+                shape,
+                Applied::Atom(_)
+                    | Applied::Set(_)
+                    | Applied::Map(..)
+                    | Applied::Endpoint(..)
+                    | Applied::Completion(_)
+                    | Applied::Admission(_)
+                    | Applied::Outcome(_)
+                    | Applied::Callable(_)
+            ) {
+                mark(Type::Applied(id), &self.applied, &self.declarations, &mut sealed);
+            }
+        }
+        for c in &self.constants {
+            if c.public {
+                mark(c.ty, &self.applied, &self.declarations, &mut sealed);
+            }
+        }
+        for r in &self.remotes {
+            mark(r.request, &self.applied, &self.declarations, &mut sealed);
+        }
+        let generic_fns: HashSet<&str> = self
+            .functions
+            .iter()
+            .filter(|f| f.type_params > 0)
+            .map(|f| f.name.text.as_str())
+            .collect();
+        for f in &self.functions {
+            if f.public || f.guard_arguments {
+                for (_, ty) in &f.params {
+                    mark(*ty, &self.applied, &self.declarations, &mut sealed);
+                }
+                mark(f.result, &self.applied, &self.declarations, &mut sealed);
+            }
+        }
+        fn collect_field_mut_roots(b: &Block, roots: &mut HashSet<String>) {
+            fn walk_expr(e: &Expr, roots: &mut HashSet<String>) {
+                use ExprKind::*;
+                match &e.kind {
+                    Inout(p) if !p.fields.is_empty() => {
+                        roots.insert(p.root.text.clone());
+                    }
+                    Not(x)
+                    | Neg(x)
+                    | BitNot(x)
+                    | Field(x, _)
+                    | CheckedPayload(x)
+                    | ExtractOption(x)
+                    | NumericUnary(_, x)
+                    | ConstructionBound(_, _, x)
+                    | Try(x)
+                    | Return(Some(x))
+                    | Rebind(x)
+                    | Atom(_, x)
+                    | Sleep(x)
+                    | JsonEncode(x)
+                    | JsonDecode(_, _, x)
+                    | RobloxPropertyRead(x, ..)
+                    | RemoteSend(_, _, x)
+                    | OptionBlock(x)
+                    | Transform(_, x) => walk_expr(x, roots),
+                    Bin(_, a, b)
+                    | ArrayRepeat(a, b)
+                    | MapGet(a, b, _)
+                    | MapOptionGet(a, b, _)
+                    | MapContains(a, b, _)
+                    | ArrayGet(a, b)
+                    | Default(a, b)
+                    | RobloxPropertyWrite(a, _, _, b)
+                    | ProfileScope(a, b) => {
+                        walk_expr(a, roots);
+                        walk_expr(b, roots);
+                    }
+                    Array(xs)
+                    | Tuple(xs)
+                    | Call(_, xs)
+                    | Bracket(_, xs)
+                    | Engine(_, xs)
+                    | Parallel(_, xs)
+                    | Variant(_, xs)
+                    | Instantiate(_, _, _, xs)
+                    | Primitive(_, xs)
+                    | MathOp(_, xs)
+                    | StringOp(_, xs)
+                    | ChannelOp(_, _, xs)
+                    | RemoteEvent(_, _, _, xs)
+                    | Signal(_, _, _, xs) => {
+                        for x in xs {
+                            walk_expr(x, roots);
+                        }
+                    }
+                    Method(base, _, args) | Invoke(base, args) => {
+                        walk_expr(base, roots);
+                        for a in args {
+                            walk_expr(a, roots);
+                        }
+                    }
+                    Construct(_, _, fields, base) => {
+                        for (_, v) in fields {
+                            walk_expr(v, roots);
+                        }
+                        if let Some(b) = base {
+                            walk_expr(b, roots);
+                        }
+                    }
+                    PackRecord(_, fields) => {
+                        for (_, v) in fields {
+                            walk_expr(v, roots);
+                        }
+                    }
+                    If(c, a, b) | IfLet(_, c, a, b) => {
+                        walk_expr(c, roots);
+                        collect_field_mut_roots(a, roots);
+                        collect_field_mut_roots(b, roots);
+                    }
+                    Block(b) | EventHandler(_, b) | Closure(_, b) => {
+                        collect_field_mut_roots(b, roots);
+                    }
+                    Match(v, arms) => {
+                        walk_expr(v, roots);
+                        for a in arms {
+                            collect_field_mut_roots(&a.body, roots);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for s in &b.statements {
+                match s {
+                    Statement::Assign(p, e) => {
+                        if !p.fields.is_empty() {
+                            roots.insert(p.root.text.clone());
+                        }
+                        walk_expr(e, roots);
+                    }
+                    Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
+                        if !p.fields.is_empty() {
+                            roots.insert(p.root.text.clone());
+                        }
+                        walk_expr(i, roots);
+                        walk_expr(v, roots);
+                    }
+                    Statement::MapSet(p, k, v, _) => {
+                        if !p.fields.is_empty() {
+                            roots.insert(p.root.text.clone());
+                        }
+                        walk_expr(k, roots);
+                        walk_expr(v, roots);
+                    }
+                    Statement::MapRemove(p, k, _) => {
+                        if !p.fields.is_empty() {
+                            roots.insert(p.root.text.clone());
+                        }
+                        walk_expr(k, roots);
+                    }
+                    Statement::Let(_, _, e)
+                    | Statement::Var(_, _, e)
+                    | Statement::LetTuple(_, e)
+                    | Statement::Discard(e)
+                    | Statement::Assert(e)
+                    | Statement::PayloadLet(_, e) => walk_expr(e, roots),
+                    Statement::If(_, c, a, b) => {
+                        walk_expr(c, roots);
+                        collect_field_mut_roots(a, roots);
+                        collect_field_mut_roots(b, roots);
+                    }
+                    Statement::ForArray(_, src, body)
+                    | Statement::ForSet(_, src, body, _)
+                    | Statement::ForMap(_, _, src, body) => {
+                        walk_expr(src, roots);
+                        collect_field_mut_roots(body, roots);
+                    }
+                    Statement::ForRange(_, lo, hi, body)
+                    | Statement::WhileBounded(lo, hi, body) => {
+                        walk_expr(lo, roots);
+                        walk_expr(hi, roots);
+                        collect_field_mut_roots(body, roots);
+                    }
+                    Statement::ForReceiver(_, _, body) | Statement::Defer(_, body, _) => {
+                        collect_field_mut_roots(body, roots);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(v) = &b.value {
+                walk_expr(v, roots);
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn walk_sealed_expr(
+            e: &Expr,
+            applied: &[Applied],
+            declarations: &[Declaration],
+            generic_fns: &HashSet<&str>,
+            field_muts: &HashSet<String>,
+            out: &mut (HashSet<usize>, HashSet<usize>),
+        ) {
+            use ExprKind::*;
+            match &e.kind {
+                Bin(Op::Eq | Op::Ne, a, b) => {
+                    if let Some(ty) = a.ty {
+                        mark(ty, applied, declarations, out);
+                    }
+                    if let Some(ty) = b.ty {
+                        mark(ty, applied, declarations, out);
+                    }
+                    walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                    walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
+                }
+                JsonEncode(x) => {
+                    if let Some(ty) = x.ty {
+                        mark(ty, applied, declarations, out);
+                    }
+                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
+                }
+                JsonDecode(t, _, x) => {
+                    mark(*t, applied, declarations, out);
+                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
+                }
+                Parallel(_, args) => {
+                    if let Some(ty) = e.ty {
+                        mark(ty, applied, declarations, out);
+                    }
+                    for a in args {
+                        if let Some(ty) = a.ty {
+                            mark(ty, applied, declarations, out);
+                        }
+                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                Call(n, args) | Bracket(n, args) => {
+                    if generic_fns.contains(n.text.as_str()) {
+                        if let Some(ty) = e.ty {
+                            mark(ty, applied, declarations, out);
+                        }
+                        for a in args {
+                            if let Some(ty) = a.ty {
+                                mark(ty, applied, declarations, out);
+                            }
+                        }
+                    }
+                    for a in args {
+                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                Not(x)
+                | Neg(x)
+                | BitNot(x)
+                | Field(x, _)
+                | CheckedPayload(x)
+                | ExtractOption(x)
+                | NumericUnary(_, x)
+                | ConstructionBound(_, _, x)
+                | Try(x)
+                | Return(Some(x))
+                | Rebind(x)
+                | Atom(_, x)
+                | Sleep(x)
+                | RobloxPropertyRead(x, ..)
+                | RemoteSend(_, _, x)
+                | OptionBlock(x)
+                | Transform(_, x) => {
+                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
+                }
+                Bin(_, a, b)
+                | ArrayRepeat(a, b)
+                | MapGet(a, b, _)
+                | MapOptionGet(a, b, _)
+                | MapContains(a, b, _)
+                | ArrayGet(a, b)
+                | Default(a, b)
+                | RobloxPropertyWrite(a, _, _, b)
+                | ProfileScope(a, b) => {
+                    walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                    walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
+                }
+                Array(xs)
+                | Tuple(xs)
+                | Engine(_, xs)
+                | Variant(_, xs)
+                | Instantiate(_, _, _, xs)
+                | Primitive(_, xs)
+                | MathOp(_, xs)
+                | StringOp(_, xs)
+                | ChannelOp(_, _, xs)
+                | RemoteEvent(_, _, _, xs)
+                | Signal(_, _, _, xs) => {
+                    for x in xs {
+                        walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                Method(base, _, args) | Invoke(base, args) => {
+                    walk_sealed_expr(base, applied, declarations, generic_fns, field_muts, out);
+                    for a in args {
+                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                Construct(_, _, fields, base) => {
+                    for (_, v) in fields {
+                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    if let Some(b) = base {
+                        walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                PackRecord(_, fields) => {
+                    for (_, v) in fields {
+                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    }
+                }
+                If(c, a, b) | IfLet(_, c, a, b) => {
+                    walk_sealed_expr(c, applied, declarations, generic_fns, field_muts, out);
+                    walk_sealed_block(a, applied, declarations, generic_fns, field_muts, out);
+                    walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
+                }
+                Block(b) | EventHandler(_, b) | Closure(_, b) => {
+                    walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
+                }
+                Match(v, arms) => {
+                    walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    for a in arms {
+                        walk_sealed_block(
+                            &a.body,
+                            applied,
+                            declarations,
+                            generic_fns,
+                            field_muts,
+                            out,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn walk_sealed_block(
+            b: &Block,
+            applied: &[Applied],
+            declarations: &[Declaration],
+            generic_fns: &HashSet<&str>,
+            field_muts: &HashSet<String>,
+            out: &mut (HashSet<usize>, HashSet<usize>),
+        ) {
+            for s in &b.statements {
+                match s {
+                    Statement::Var(n, _, e) => {
+                        if field_muts.contains(&n.text) {
+                            if let Some(ty) = e.ty {
+                                mark(ty, applied, declarations, out);
+                            }
+                        }
+                        walk_sealed_expr(e, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::Let(_, _, e)
+                    | Statement::LetTuple(_, e)
+                    | Statement::Assign(_, e)
+                    | Statement::Discard(e)
+                    | Statement::Assert(e)
+                    | Statement::PayloadLet(_, e) => {
+                        walk_sealed_expr(e, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::ArraySet(_, i, v)
+                    | Statement::IndexSet(_, i, v)
+                    | Statement::MapSet(_, i, v, _) => {
+                        walk_sealed_expr(i, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::MapRemove(_, k, _) => {
+                        walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::If(_, c, a, b) => {
+                        walk_sealed_expr(c, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_block(a, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::ForArray(_, src, body)
+                    | Statement::ForSet(_, src, body, _)
+                    | Statement::ForMap(_, _, src, body) => {
+                        walk_sealed_expr(src, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::ForRange(_, lo, hi, body)
+                    | Statement::WhileBounded(lo, hi, body) => {
+                        walk_sealed_expr(lo, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_expr(hi, applied, declarations, generic_fns, field_muts, out);
+                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    Statement::ForReceiver(_, _, body) | Statement::Defer(_, body, _) => {
+                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(v) = &b.value {
+                walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+            }
+        }
+        for f in &self.functions {
+            let mut field_muts = HashSet::new();
+            collect_field_mut_roots(&f.body, &mut field_muts);
+            for ((p, ty), io) in f.params.iter().zip(&f.inout) {
+                if *io || field_muts.contains(&p.text) {
+                    mark(*ty, &self.applied, &self.declarations, &mut sealed);
+                }
+            }
+            walk_sealed_block(
+                &f.body,
+                &self.applied,
+                &self.declarations,
+                &generic_fns,
+                &field_muts,
+                &mut sealed,
+            );
+            for pre in &f.requires {
+                walk_sealed_expr(
+                    pre,
+                    &self.applied,
+                    &self.declarations,
+                    &generic_fns,
+                    &field_muts,
+                    &mut sealed,
+                );
+            }
+            for post in &f.ensures {
+                walk_sealed_expr(
+                    post,
+                    &self.applied,
+                    &self.declarations,
+                    &generic_fns,
+                    &field_muts,
+                    &mut sealed,
+                );
+            }
+        }
+        for t in &self.tests {
+            let mut field_muts = HashSet::new();
+            collect_field_mut_roots(&t.body, &mut field_muts);
+            walk_sealed_block(
+                &t.body,
+                &self.applied,
+                &self.declarations,
+                &generic_fns,
+                &field_muts,
+                &mut sealed,
+            );
+        }
+        (sealed.0, sealed.1, false)
+    }
+}
+
+fn is_trivial_inline_expr(e: &Expr, count: &mut usize) -> bool {
+    use ExprKind::*;
+    *count += 1;
+    if *count > 24 {
+        return false;
+    }
+    match &e.kind {
+        Int(_) | Number(_) | Bool(_) | String(_) | Unit | Name(_) => true,
+        Not(x) | Neg(x) | BitNot(x) | Field(x, _) | NumericUnary(_, x) => {
+            is_trivial_inline_expr(x, count)
+        }
+        Bin(_, a, b) => is_trivial_inline_expr(a, count) && is_trivial_inline_expr(b, count),
+        MathOp(_, xs) | Tuple(xs) => xs.iter().all(|x| is_trivial_inline_expr(x, count)),
+        Construct(Type::Nominal(_), _, fields, None) => {
+            fields.iter().all(|(_, v)| is_trivial_inline_expr(v, count))
+        }
+        If(c, yes, no) => {
+            yes.statements.is_empty()
+                && no.statements.is_empty()
+                && is_trivial_inline_expr(c, count)
+                && yes
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| is_trivial_inline_expr(v, count))
+                && no
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| is_trivial_inline_expr(v, count))
+        }
+        _ => false,
     }
 }

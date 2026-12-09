@@ -79,11 +79,21 @@ struct Emitter<'a> {
     need_arr_set_local: bool,
     need_arr_set_raw: bool,
     need_arr_at_or: bool,
-    need_arr_sentinel: bool,
+    need_arr_enc: bool,
+    need_arr_dec: bool,
     need_empty_array: bool,
     need_parallel: bool,
+    parallel_worker_prefix: String,
     parallel_worker_defs: Vec<String>,
     parallel_worker_keys: HashSet<String>,
+    inline_fns: HashMap<String, &'a Function>,
+    inline_proofs: HashMap<String, release_checks::Proofs>,
+    param_subst: HashMap<String, String>,
+    inline_depth: usize,
+    used_local_fns: HashSet<String>,
+    sealed_nominals: HashSet<usize>,
+    sealed_applied: HashSet<usize>,
+    seal_all: bool,
     has_extern_calls: bool,
     release: bool,
     local_fns: HashSet<String>,
@@ -114,6 +124,7 @@ struct Emitter<'a> {
     float_proofs: release_checks::FloatProofs,
     check_sites: Option<Vec<release_checks::CheckSite>>,
     stmt_marks: Option<Vec<(usize, usize, Span)>>,
+    tmp_counter: usize,
     function: String,
     file: Option<std::path::PathBuf>,
 }
@@ -659,7 +670,7 @@ fn expr_escapes(e: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-pub(super) fn expr_can_fail(e: &Expr) -> bool {
+pub(crate) fn expr_can_fail(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
         Bracket(..) | Primitive(..) | ArrayGet(..) | MapGet(..) | ExtractOption(..) => true,
@@ -755,6 +766,9 @@ fn block_can_fail(b: &Block) -> bool {
 }
 impl Emitter<'_> {
     fn root(&self, n: &Name) -> String {
+        if let Some(sub) = self.param_subst.get(&n.text) {
+            return sub.clone();
+        }
         if let Some(index) = n.text.strip_prefix("$old") { return format!("contract_old_{index}"); }
         if self.inout.contains(&n.text) {
             format!("v_{}.get()", n.text)
@@ -948,9 +962,20 @@ impl Emitter<'_> {
         format!("numeric.{name}({a}, {b})")
     }
 
+    pub(super) fn needs_seal(&self, ty: Type) -> bool {
+        if self.seal_all {
+            return true;
+        }
+        match ty {
+            Type::Nominal(id) => self.sealed_nominals.contains(&id),
+            Type::Applied(id) => self.sealed_applied.contains(&id),
+            _ => true,
+        }
+    }
+
     pub(super) fn encode_array_item(&mut self, item: Type, val: String) -> String {
         if array_uses_sentinel(item, self.applied) {
-            self.need_arr_sentinel = true;
+            self.need_arr_enc = true;
             format!("arr_enc({val})")
         } else {
             val
@@ -958,7 +983,7 @@ impl Emitter<'_> {
     }
     pub(super) fn decode_array_item(&mut self, item: Type, val: String) -> String {
         if array_uses_sentinel(item, self.applied) {
-            self.need_arr_sentinel = true;
+            self.need_arr_dec = true;
             format!("arr_dec({val})")
         } else {
             val

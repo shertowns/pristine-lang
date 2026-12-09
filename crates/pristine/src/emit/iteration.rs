@@ -52,8 +52,9 @@ pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
         })
 }
 
-/// True when every `Return` inside `block` (including inside nested loops) can be emitted
-/// as a native Luau `return` statement rather than throwing through `catch_return`.
+/// True when every `Return` inside `block` (including inside nested loops and lifted
+/// tail/`let`/`var`/`assign` branches) can be emitted as a native Luau `return` statement
+/// rather than throwing through `catch_return`.
 pub(super) fn direct_return_block(block: &Block) -> bool {
     let stmt_expr = |e: &Expr| match &e.kind {
         ExprKind::LoopExit(_) => true,
@@ -61,6 +62,7 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
         ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
             plain_value(c) && direct_return_block(yes) && direct_return_block(no)
         }
+        ExprKind::Block(b) => direct_return_block(b),
         ExprKind::Match(v, arms)
             if !matches!(v.kind, ExprKind::Engine(engine::Operation::Clone, _)) =>
         {
@@ -68,11 +70,7 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
         }
         _ => plain_value(e),
     };
-    let tail_ok = |e: &Expr| match &e.kind {
-        ExprKind::Return(arg) => arg.as_deref().is_none_or(plain_value),
-        _ => plain_value(e),
-    };
-    block.value.as_deref().is_none_or(tail_ok)
+    block.value.as_deref().is_none_or(direct_return_value)
         && block.statements.iter().all(|s| match s {
             Statement::Discard(e) => stmt_expr(e),
             Statement::If(_, c, yes, no) => {
@@ -82,11 +80,11 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
             Statement::Let(_, _, e)
             | Statement::LetTuple(_, e)
             | Statement::Var(_, _, e)
-            | Statement::Assign(_, e)
-            | Statement::Assert(e) => plain_value(e),
+            | Statement::Assign(_, e) => direct_return_value(e),
+            Statement::Assert(e) => plain_value(e),
             Statement::MapSet(_, key, value, _) => plain_value(key) && plain_value(value),
             Statement::MapRemove(_, key, _) => plain_value(key),
-            Statement::ArraySet(_, idx, val) => plain_value(idx) && plain_value(val),
+            Statement::ArraySet(_, idx, val) => plain_value(idx) && direct_return_value(val),
             Statement::ForArray(_, source, body)
             | Statement::ForSet(_, source, body, _)
             | Statement::ForMap(_, _, source, body) => {
@@ -97,6 +95,23 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
             }
             _ => false,
         })
+}
+
+fn direct_return_value(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Return(arg) => arg.as_deref().is_none_or(plain_value),
+        ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
+            plain_value(c) && direct_return_block(yes) && direct_return_block(no)
+        }
+        ExprKind::Match(v, arms)
+            if !matches!(v.kind, ExprKind::Engine(engine::Operation::Clone, _)) =>
+        {
+            plain_value(v) && arms.iter().all(|a| direct_return_block(&a.body))
+        }
+        ExprKind::Block(b) => direct_return_block(b),
+        ExprKind::Default(a, b) => plain_value(a) && direct_return_value(b),
+        _ => plain_value(e),
+    }
 }
 
 fn plain_value(e: &Expr) -> bool {

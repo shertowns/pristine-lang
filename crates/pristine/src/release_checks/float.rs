@@ -23,11 +23,13 @@ pub(crate) struct FloatProofs {
 }
 
 impl FloatProofs {
-    pub(crate) fn for_module(module: &Module) -> Self {
-        let mut proofs = Self::default();
+    pub(crate) fn for_module(
+        module: &Module,
+        external_entry: Option<&str>,
+        include_tests: bool,
+    ) -> Self {
         let mut summaries = HashMap::new();
-        // The checker orders direct callees before callers. A summary applies
-        // only to a checked, finite argument at every by-value parameter.
+        // Pass 1 (bottom-up): direct callees before callers to summarize return intervals.
         for &idx in &module.order {
             let f = &module.functions[idx];
             if f.type_params > 0 {
@@ -37,30 +39,95 @@ impl FloatProofs {
                 && f.effects.invocation.is_empty()
                 && !f.inout.iter().any(|v| *v)
                 && f.params.iter().all(|(_, t)| t.is_number());
-            let mut locals = Locals::new();
-            for ((name, ty), inout) in f.params.iter().zip(&f.inout) {
-                if *inout {
-                    continue;
-                }
-                let range = match *ty {
-                    Type::Refined(bounds) => [bounds.lower(), bounds.upper()],
-                    Type::Number => FINITE,
-                    Type::Int => INT_RANGE,
-                    Type::I32 => [i32::MIN as f64, i32::MAX as f64],
-                    Type::U32 => [0.0, u32::MAX as f64],
-                    _ => continue,
-                };
-                locals.insert(name.text.clone(), range);
+            if !can_summarize {
+                continue;
             }
+            let mut locals = Locals::new();
+            let mut mutable_vars = HashSet::new();
+            seed_param_locals(f, None, &mut locals, &mut mutable_vars);
+            let mut dummy_ops = HashMap::new();
+            let mut dummy_nn = HashSet::new();
+            let mut analysis = Analysis {
+                summaries: &summaries,
+                sites: &mut dummy_ops,
+                non_neg: &mut dummy_nn,
+                mutable_vars,
+                outbound_calls: None,
+                ret_range: None,
+                ret_unknown: false,
+            };
+            let tail = analysis.block(&f.body, &mut locals);
+            let combined = if f.early_returns {
+                if analysis.ret_unknown {
+                    None
+                } else {
+                    let always_ret = crate::check::block_always_returns(&f.body);
+                    match (analysis.ret_range, tail) {
+                        (Some(r), Some(t)) if !always_ret => {
+                            Some([r[0].min(t[0]), r[1].max(t[1])])
+                        }
+                        (Some(r), _) if always_ret => Some(r),
+                        _ => None,
+                    }
+                }
+            } else {
+                tail
+            };
+            if let Some(range) = combined {
+                summaries.insert(f.name.text.clone(), range);
+            }
+        }
+        // Pass 2 (top-down): callers before private callees to propagate argument intervals
+        // and collect final float proofs & non-negative proofs across all bodies and closures.
+        let opaque = super::collect_opaque_callers(module, external_entry, include_tests);
+        let mut call_arg_intervals: HashMap<String, Vec<Option<Interval>>> = HashMap::new();
+        let mut call_counts: HashMap<String, usize> = HashMap::new();
+        let mut proofs = Self::default();
+        for &idx in module.order.iter().rev() {
+            let f = &module.functions[idx];
+            if f.type_params > 0 {
+                continue;
+            }
+            let param_hints = if !opaque.contains(&f.name.text)
+                && call_counts.get(&f.name.text).copied().unwrap_or(0) > 0
+            {
+                call_arg_intervals.get(&f.name.text).map(Vec::as_slice)
+            } else {
+                None
+            };
+            let mut locals = Locals::new();
+            let mut mutable_vars = HashSet::new();
+            seed_param_locals(f, param_hints, &mut locals, &mut mutable_vars);
+            let mut outbound = Vec::new();
             let mut analysis = Analysis {
                 summaries: &summaries,
                 sites: &mut proofs.ops,
                 non_neg: &mut proofs.non_neg,
+                mutable_vars,
+                outbound_calls: Some(&mut outbound),
+                ret_range: None,
+                ret_unknown: false,
             };
-            let result = analysis.block(&f.body, &mut locals);
-            if can_summarize {
-                if let Some(range) = result {
-                    summaries.insert(f.name.text.clone(), range);
+            let _ = analysis.block(&f.body, &mut locals);
+            for (callee, args) in outbound {
+                *call_counts.entry(callee.clone()).or_insert(0) += 1;
+                match call_arg_intervals.get_mut(&callee) {
+                    None => {
+                        call_arg_intervals.insert(callee, args);
+                    }
+                    Some(existing) => {
+                        for (slot, next) in existing.iter_mut().zip(args) {
+                            match (slot.as_mut(), next) {
+                                (Some([lo, hi]), Some([nlo, nhi])) => {
+                                    *lo = lo.min(nlo);
+                                    *hi = hi.max(nhi);
+                                }
+                                _ => {
+                                    *slot = None;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -76,10 +143,51 @@ impl FloatProofs {
     }
 }
 
+fn seed_param_locals(
+    f: &Function,
+    param_hints: Option<&[Option<Interval>]>,
+    locals: &mut Locals,
+    mutable_vars: &mut HashSet<String>,
+) {
+    for (i, ((name, ty), inout)) in f.params.iter().zip(&f.inout).enumerate() {
+        if *inout {
+            mutable_vars.insert(name.text.clone());
+            continue;
+        }
+        let mut range = match *ty {
+            Type::Refined(bounds) => [bounds.lower(), bounds.upper()],
+            Type::Number => FINITE,
+            Type::Int => INT_RANGE,
+            Type::I32 => [i32::MIN as f64, i32::MAX as f64],
+            Type::U32 => [0.0, u32::MAX as f64],
+            _ => continue,
+        };
+        if let Some(Some([hlo, hhi])) = param_hints.and_then(|h| h.get(i)) {
+            let nlo = range[0].max(*hlo);
+            let nhi = range[1].min(*hhi);
+            if nlo <= nhi {
+                range = [nlo, nhi];
+            }
+        }
+        locals.insert(name.text.clone(), range);
+    }
+    if f.checked_entry {
+        for pre in &f.requires {
+            narrow(pre, true, locals);
+        }
+    }
+}
+
+type OutboundFloatCall = (String, Vec<Option<Interval>>);
+
 struct Analysis<'a> {
     summaries: &'a HashMap<String, Interval>,
     sites: &'a mut HashMap<*const Expr, FloatProof>,
     non_neg: &'a mut HashSet<*const Expr>,
+    mutable_vars: HashSet<String>,
+    outbound_calls: Option<&'a mut Vec<OutboundFloatCall>>,
+    ret_range: Option<Interval>,
+    ret_unknown: bool,
 }
 
 fn default_range_for_type(ty: Option<Type>) -> Option<Interval> {
@@ -105,6 +213,11 @@ impl Analysis<'_> {
         match stmt {
             Statement::Let(name, _, value) | Statement::Var(name, _, value) => {
                 let r = self.expr(value, locals);
+                if matches!(stmt, Statement::Var(..)) {
+                    self.mutable_vars.insert(name.text.clone());
+                } else {
+                    self.mutable_vars.remove(&name.text);
+                }
                 locals.remove(&name.text);
                 if let Some(range) = r.or_else(|| default_range_for_type(value.ty)) {
                     locals.insert(name.text.clone(), range);
@@ -378,15 +491,31 @@ impl Analysis<'_> {
             }
             Call(name, args) => {
                 let mut all_known = true;
+                let mut arg_ivs = Vec::with_capacity(args.len());
                 for arg in args {
-                    if self.expr(arg, locals).is_none() {
+                    let r = self.expr(arg, locals);
+                    if r.is_none() {
                         all_known = false;
                     }
+                    arg_ivs.push(r);
+                }
+                if let Some(out) = &mut self.outbound_calls {
+                    out.push((name.text.clone(), arg_ivs));
                 }
                 if all_known {
                     if let Some(&summary) = self.summaries.get(&name.text) {
                         return Some(summary);
                     }
+                }
+                default_range_for_type(e.ty)
+            }
+            Bracket(name, args) => {
+                let mut arg_ivs = Vec::with_capacity(args.len());
+                for arg in args {
+                    arg_ivs.push(self.expr(arg, locals));
+                }
+                if let Some(out) = &mut self.outbound_calls {
+                    out.push((name.text.clone(), arg_ivs));
                 }
                 default_range_for_type(e.ty)
             }
@@ -560,7 +689,17 @@ impl Analysis<'_> {
                 default_range_for_type(e.ty)
             }
             Return(Some(x)) => {
-                let _ = self.expr(x, locals);
+                match self.expr(x, locals) {
+                    Some(iv) => {
+                        self.ret_range = Some(match self.ret_range {
+                            None => iv,
+                            Some(prev) => [prev[0].min(iv[0]), prev[1].max(iv[1])],
+                        });
+                    }
+                    None => {
+                        self.ret_unknown = true;
+                    }
+                }
                 None
             }
             Return(None) => None,
@@ -583,9 +722,66 @@ impl Analysis<'_> {
                 let _ = self.expr(x, locals);
                 default_range_for_type(e.ty)
             }
+            Transform(param, body) => {
+                let mut sub = locals.clone();
+                for m in &self.mutable_vars {
+                    sub.remove(m);
+                }
+                sub.remove(&param.text);
+                let _ = self.expr(body, &mut sub);
+                None
+            }
+            EventHandler(params, body) | Closure(params, body) => {
+                let mut sub = locals.clone();
+                for m in &self.mutable_vars {
+                    sub.remove(m);
+                }
+                for p in params {
+                    sub.remove(&p.text);
+                }
+                let saved_ret = self.ret_range.take();
+                let saved_unk = std::mem::replace(&mut self.ret_unknown, false);
+                let _ = self.block(body, &mut sub);
+                self.ret_range = saved_ret;
+                self.ret_unknown = saved_unk;
+                None
+            }
+            Parallel(op, xs) => {
+                let worker_idx = if op.has_shared() { 2 } else { 1 };
+                let mut first_iv = None;
+                for (i, a) in xs.iter().enumerate() {
+                    if i == worker_idx {
+                        if let Closure(params, body) = &a.kind {
+                            let mut sub = locals.clone();
+                            for m in &self.mutable_vars {
+                                sub.remove(m);
+                            }
+                            for p in params {
+                                sub.remove(&p.text);
+                            }
+                            if !op.is_map() && !params.is_empty() && params[0].text != "_" {
+                                let hi = first_iv
+                                    .map(|iv: Interval| (iv[1] - 1.0).max(0.0).min(MAX_INT as f64))
+                                    .unwrap_or(MAX_INT as f64);
+                                sub.insert(params[0].text.clone(), [0.0, hi]);
+                            }
+                            let saved_ret = self.ret_range.take();
+                            let saved_unk = std::mem::replace(&mut self.ret_unknown, false);
+                            let _ = self.block(body, &mut sub);
+                            self.ret_range = saved_ret;
+                            self.ret_unknown = saved_unk;
+                            continue;
+                        }
+                    }
+                    let r = self.expr(a, locals);
+                    if i == 0 {
+                        first_iv = r;
+                    }
+                }
+                default_range_for_type(e.ty)
+            }
             Array(xs)
             | Tuple(xs)
-            | Bracket(_, xs)
             | Engine(_, xs)
             | Variant(_, xs)
             | Instantiate(_, _, _, xs)
@@ -655,24 +851,43 @@ fn narrow(condition: &Expr, truth: bool, locals: &mut Locals) {
         narrow(right, truth, locals);
         return;
     }
-    let ExprKind::Name(n) = &left.kind else {
+    let (name, bound, effective_op) = match (&left.kind, &right.kind) {
+        (ExprKind::Name(n), _) if right.ty.is_some_and(Type::is_number) => {
+            let Some(b) = check::literal_number(right) else {
+                return;
+            };
+            (&n.text, b, *op)
+        }
+        (_, ExprKind::Name(n)) if left.ty.is_some_and(Type::is_number) => {
+            let Some(b) = check::literal_number(left) else {
+                return;
+            };
+            let flipped = match op {
+                Op::Lt => Op::Gt,
+                Op::Le => Op::Ge,
+                Op::Gt => Op::Lt,
+                Op::Ge => Op::Le,
+                Op::Eq => Op::Eq,
+                Op::Ne => Op::Ne,
+                _ => return,
+            };
+            (&n.text, b, flipped)
+        }
+        _ => return,
+    };
+    let Some(range) = locals.get_mut(name) else {
         return;
     };
-    if !right.ty.is_some_and(Type::is_number) {
-        return;
-    }
-    let Some(bound) = check::literal_number(right) else {
-        return;
-    };
-    let Some(range) = locals.get_mut(&n.text) else {
-        return;
-    };
-    match (op, truth) {
+    match (effective_op, truth) {
         (Op::Lt | Op::Le, true) | (Op::Gt | Op::Ge, false) => range[1] = range[1].min(bound),
         (Op::Gt | Op::Ge, true) | (Op::Lt | Op::Le, false) => range[0] = range[0].max(bound),
+        (Op::Eq, true) | (Op::Ne, false) => {
+            range[0] = range[0].max(bound);
+            range[1] = range[1].min(bound);
+        }
         _ => (),
     }
     if range[0] > range[1] {
-        locals.remove(&n.text);
+        locals.remove(name);
     }
 }
