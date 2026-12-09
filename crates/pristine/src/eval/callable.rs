@@ -78,6 +78,7 @@ impl Module {
             }
             Value::Closure(c) => {
                 let mut env = caller.callee();
+                env.channels.clone_from(&c.channels);
                 for (name, value) in &c.captured {
                     env.insert(name.clone(), value.clone());
                 }
@@ -89,6 +90,12 @@ impl Module {
                 match self.eval_block(&c.body, env).await {
                     Ok(v) => Ok(v.unwrap_or(Value::Unit)),
                     Err(Exit::Return(v)) => Ok(v),
+                    Err(Exit::Propagate(payload)) => {
+                        let Some(Applied::Callable(sig)) = Applied::of(c.ty, &self.applied) else {
+                            unreachable!("closure has callable type")
+                        };
+                        Ok(self.variant_value(sig.result, "Err", Some(payload)))
+                    }
                     Err(other) => Err(other),
                 }
             }

@@ -78,8 +78,9 @@ pub(crate) fn value_safe(
     declarations: &HashMap<usize, Declaration>,
     span: Span,
 ) -> Result<()> {
-    let mut seen = HashSet::new();
-    check_value_safe(ty, applied, declarations, span, &mut seen)
+    let mut checked = HashSet::new();
+    let mut stack = Vec::new();
+    check_value_safe(ty, applied, declarations, span, &mut checked, &mut stack)
 }
 
 fn check_value_safe(
@@ -87,9 +88,15 @@ fn check_value_safe(
     applied: &[Applied],
     declarations: &HashMap<usize, Declaration>,
     span: Span,
-    seen: &mut HashSet<usize>,
+    checked: &mut HashSet<usize>,
+    stack: &mut Vec<usize>,
 ) -> Result<()> {
     match ty {
+        Type::Spatial(spatial::Kind::Hit) => Err(error(
+            "E0224",
+            span,
+            "Parallel data cannot contain SpatialHit values (they retain live Engine handles)",
+        )),
         Type::Int
         | Type::Number
         | Type::Refined(_)
@@ -103,15 +110,15 @@ fn check_value_safe(
         | Type::Spatial(_) => Ok(()),
         Type::Applied(id) => match &applied[id] {
             Applied::Array(t) | Applied::Option(t) => {
-                check_value_safe(*t, applied, declarations, span, seen)
+                check_value_safe(*t, applied, declarations, span, checked, stack)
             }
             Applied::Result(a, b) | Applied::Map(a, b) => {
-                check_value_safe(*a, applied, declarations, span, seen)?;
-                check_value_safe(*b, applied, declarations, span, seen)
+                check_value_safe(*a, applied, declarations, span, checked, stack)?;
+                check_value_safe(*b, applied, declarations, span, checked, stack)
             }
             Applied::Tuple(ts) => {
                 for &t in ts {
-                    check_value_safe(t, applied, declarations, span, seen)?;
+                    check_value_safe(t, applied, declarations, span, checked, stack)?;
                 }
                 Ok(())
             }
@@ -128,11 +135,20 @@ fn check_value_safe(
             )),
         },
         Type::Nominal(id) => {
-            if !seen.insert(id) {
+            if stack.contains(&id) {
+                return Err(error(
+                    "E0224",
+                    span,
+                    "Parallel data requires nonrecursive snapshot types",
+                ));
+            }
+            if checked.contains(&id) {
                 return Ok(());
             }
+            stack.push(id);
             if let Some(decl) = declarations.get(&id) {
                 if decl.resource {
+                    stack.pop();
                     return Err(error(
                         "E0224",
                         span,
@@ -142,18 +158,20 @@ fn check_value_safe(
                 match &decl.shape {
                     Shape::Record(fields) => {
                         for (_, ft) in fields {
-                            check_value_safe(*ft, applied, declarations, span, seen)?;
+                            check_value_safe(*ft, applied, declarations, span, checked, stack)?;
                         }
                     }
                     Shape::Enum(variants) => {
                         for (_, fields) in variants {
                             for (_, ft) in fields {
-                                check_value_safe(*ft, applied, declarations, span, seen)?;
+                                check_value_safe(*ft, applied, declarations, span, checked, stack)?;
                             }
                         }
                     }
                 }
             }
+            stack.pop();
+            checked.insert(id);
             Ok(())
         }
         Type::Engine(_) | Type::Owner(_) | Type::Ui(_) | Type::Realm(_) | Type::Param(_) => {

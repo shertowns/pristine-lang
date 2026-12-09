@@ -608,6 +608,9 @@ impl Module {
                 let Value::Int(n) = self.eval(count, env).await? else {
                     unreachable!()
                 };
+                if n > 16_777_216 {
+                    return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
+                }
                 Value::Array(vec![v; n.max(0) as usize])
             }
             ExprKind::Parallel(op, args) => {
@@ -636,8 +639,11 @@ impl Module {
                         unreachable!()
                     };
                     let n = count.max(0) as usize;
-                    let mut out = Vec::with_capacity(n);
+                    let mut out = Vec::with_capacity(n.min(4096));
                     for i in 0..n {
+                        if i >= 16_777_216 {
+                            return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
+                        }
                         let idx = Value::Int(i as i64);
                         let call_args = match &shared {
                             Some(s) => vec![idx, s.clone()],
@@ -699,10 +705,12 @@ impl Module {
                     .map(|(k, slot)| (k.clone(), slot.read()))
                     .collect();
                 Value::Closure(Rc::new(ClosureValue {
+                    id: NEXT_CLOSURE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                     module: self.identity.clone(),
                     params: params.clone(),
                     body: body.clone(),
                     captured,
+                    channels: env.channels.clone(),
                     ty: e.ty.unwrap(),
                 }))
             }

@@ -57,17 +57,29 @@ impl PartialEq for FunctionValue {
         Arc::ptr_eq(&self.module, &rhs.module) && self.symbol == rhs.symbol && self.ty == rhs.ty
     }
 }
-#[derive(Debug, Clone)]
+static NEXT_CLOSURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone)]
 pub struct ClosureValue {
+    id: u64,
     module: Arc<()>,
     params: Vec<Name>,
     body: Block,
     captured: Vec<(String, Value)>,
+    channels: HashMap<String, channel::Channel>,
     ty: Type,
 }
+impl std::fmt::Debug for ClosureValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClosureValue")
+            .field("id", &self.id)
+            .field("ty", &self.ty)
+            .finish()
+    }
+}
 impl PartialEq for ClosureValue {
-    fn eq(&self, _rhs: &Self) -> bool {
-        false
+    fn eq(&self, rhs: &Self) -> bool {
+        self.id == rhs.id && Arc::ptr_eq(&self.module, &rhs.module)
     }
 }
 #[derive(Debug, Clone)]

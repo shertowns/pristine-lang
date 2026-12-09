@@ -98,6 +98,14 @@ function numeric.clamp(x: number, lo: number, hi: number): number
     return math.min(math.max(x, lo), hi)
 end
 
+--@helper noise
+local function n_noise(x: number, y: number, z: number): number
+    if x < -16777216 or x > 16777216 then x = x % 256 end
+    if y < -16777216 or y > 16777216 then y = y % 256 end
+    if z < -16777216 or z > 16777216 then z = z % 256 end
+    return math.noise(x, y, z)
+end
+
 --@helper parse_number
 local function n_parse_number(text: string): number?
     local exponent = string.find(text, "[eE]")

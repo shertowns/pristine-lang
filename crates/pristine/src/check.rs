@@ -276,7 +276,8 @@ impl Locals {
                     || literal_number(&args[1]).is_some_and(|c| c < 0.0)
             }
             ExprKind::MathOp(numeric::MathOp::Clamp, args) if args.len() == 3 => {
-                literal_number(&args[1]).is_some_and(|c| c > 0.0)
+                (literal_number(&args[1]).is_some_and(|c| c > 0.0)
+                    && literal_number(&args[2]).is_some_and(|c| c > 0.0))
                     || literal_number(&args[2]).is_some_and(|c| c < 0.0)
             }
             _ => false,
@@ -528,6 +529,45 @@ impl Checker {
         self.declarations
             .get(&id)
             .filter(|_| id >= self.first_local_declaration)
+    }
+
+    pub(super) fn contains_close_only(&self, ty: Type) -> bool {
+        fn walk(
+            ty: Type,
+            applied: &[Applied],
+            decls: &HashMap<usize, Declaration>,
+            seen: &mut Vec<Type>,
+        ) -> bool {
+            if seen.contains(&ty) {
+                return false;
+            }
+            seen.push(ty);
+            match ty {
+                Type::Owner(k) => k.close_only(),
+                Type::Applied(id) => match &applied[id] {
+                    Applied::Option(t)
+                    | Applied::Array(t)
+                    | Applied::Set(t)
+                    | Applied::Atom(t)
+                    | Applied::Endpoint(_, t, _) => walk(*t, applied, decls, seen),
+                    Applied::Result(a, b) | Applied::Map(a, b) => {
+                        walk(*a, applied, decls, seen) || walk(*b, applied, decls, seen)
+                    }
+                    Applied::Tuple(ts) => ts.iter().any(|t| walk(*t, applied, decls, seen)),
+                    _ => false,
+                },
+                Type::Nominal(id) => decls.get(&id).is_some_and(|d| match &d.shape {
+                    Shape::Record(fields) => {
+                        fields.iter().any(|(_, t)| walk(*t, applied, decls, seen))
+                    }
+                    Shape::Enum(variants) => variants
+                        .iter()
+                        .any(|(_, fs)| fs.iter().any(|(_, t)| walk(*t, applied, decls, seen))),
+                }),
+                _ => false,
+            }
+        }
+        walk(ty, &self.applied, &self.declarations, &mut Vec::new())
     }
     fn key_paths(&self, ty: Type, span: Span) -> Result<maps::KeyPaths> {
         maps::KeyPaths::build(ty, &self.applied, &self.declarations, span)

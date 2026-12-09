@@ -102,8 +102,12 @@ const PERLIN_PERM: [u8; 256] = [
 ];
 
 /// Ken Perlin's improved 3D noise matching Luau's `math.noise(x, y, z)`.
+/// Coordinates outside `[-2^24, 2^24]` are reduced modulo the period `256` in
+/// binary64 so `f32` conversion never overflows to `NaN` and `i32` floor stays
+/// identical across x86-64 and ARM64.
 pub fn perlin_noise(x: f64, y: f64, z: f64) -> f64 {
-    let (xf, yf, zf) = (x as f32, y as f32, z as f32);
+    let norm = |c: f64| if c.abs() > 16_777_216.0 { c.rem_euclid(256.0) } else { c };
+    let (xf, yf, zf) = (norm(x) as f32, norm(y) as f32, norm(z) as f32);
     let fx = xf.floor();
     let fy = yf.floor();
     let fz = zf.floor();

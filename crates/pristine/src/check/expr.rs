@@ -484,7 +484,11 @@ impl Checker {
                             .owner_types
                             .get(n)
                             .is_some_and(|k| k.close_only())
-                }) {
+                }) || locals
+                    .endpoints
+                    .values()
+                    .any(|ep| !ep.consumed && self.contains_close_only(ep.item))
+                {
                     return Err(error(
                         "E0230",
                         e.span,
@@ -536,7 +540,15 @@ impl Checker {
                         ),
                     ));
                 }
+                if target.effects.invocation.contains(&Effect::Fails) {
+                    return Err(error(
+                        "E0224",
+                        e.span,
+                        "inline closure requires ordinary invocation (cannot declare 'uses fails')",
+                    ));
+                }
                 let mut capture = self.callback_capture(locals);
+                capture.failure_depth = 0;
                 capture.nonzero.clear();
                 for (param, param_ty) in params.iter().zip(&target.params) {
                     if generic::open(*param_ty, &self.applied) {
@@ -555,11 +567,13 @@ impl Checker {
                 let saved = std::mem::replace(&mut self.context, target.effects.clone());
                 let saved_res = std::mem::replace(&mut self.enclosing_result, result_hint);
                 let saved_early = std::mem::replace(&mut self.early_returns, false);
+                let saved_propagates = std::mem::replace(&mut self.propagates, false);
                 let outer_auth = std::mem::take(&mut self.authority);
                 let outer_acquires = std::mem::take(&mut self.acquires);
                 let body_res = self.block(body, capture, result_hint);
-                let _acquired = std::mem::replace(&mut self.acquires, outer_acquires);
+                let acquired = std::mem::replace(&mut self.acquires, outer_acquires);
                 let inner_auth = std::mem::replace(&mut self.authority, outer_auth);
+                self.propagates = saved_propagates;
                 self.early_returns = saved_early;
                 self.enclosing_result = saved_res;
                 self.context = saved;
@@ -579,6 +593,8 @@ impl Checker {
                         "inline closure exceeds permitted callback effects",
                     ));
                 }
+                self.authority.extend(inner_auth);
+                self.acquires |= acquired;
                 if open_result {
                     Applied::intern(
                         &mut self.applied,
@@ -717,18 +733,47 @@ impl Checker {
                     &self.declarations,
                     args[worker_idx].span,
                 )?;
-                if let ExprKind::Closure(params, body) = &args[worker_idx].kind {
-                    for (name, &cap_ty) in &locals.types {
-                        if !params.iter().any(|p| p.text == *name)
-                            && super::handles::block_mentions(body, name)
-                        {
-                            parallel::value_safe(
-                                cap_ty,
-                                &self.applied,
-                                &self.declarations,
-                                args[worker_idx].span,
-                            )?;
+                match &args[worker_idx].kind {
+                    ExprKind::FunctionValue(_) => {}
+                    ExprKind::Closure(params, body) => {
+                        for (name, &cap_ty) in &locals.types {
+                            if !params.iter().any(|p| p.text == *name)
+                                && super::handles::block_mentions(body, name)
+                            {
+                                parallel::value_safe(
+                                    cap_ty,
+                                    &self.applied,
+                                    &self.declarations,
+                                    args[worker_idx].span,
+                                )?;
+                            }
                         }
+                        for name in locals
+                            .endpoints
+                            .keys()
+                            .chain(locals.owner_types.keys())
+                            .chain(locals.scopes.keys())
+                        {
+                            if !params.iter().any(|p| p.text == *name)
+                                && super::handles::block_mentions(body, name)
+                            {
+                                return Err(error(
+                                    "E0224",
+                                    args[worker_idx].span,
+                                    "Parallel workers cannot capture channel endpoints, owners, or scopes",
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0224",
+                            args[worker_idx].span,
+                            format!(
+                                "Parallel.{} requires a direct pure function or inline closure",
+                                op.name()
+                            ),
+                        ));
                     }
                 }
                 Applied::intern(&mut self.applied, Applied::Array(callable.result))
@@ -827,7 +872,11 @@ impl Checker {
                             };
                             let cmp_hint = matches!(cmp.kind, ExprKind::Closure(..)).then(|| {
                                 let eff = if self.context.invocation.contains(&Effect::Reads) {
-                                    target.effects.clone()
+                                    EffectContract {
+                                        invocation: target.effects.invocation.clone(),
+                                        authority: target.effects.authority.clone(),
+                                        context: self.context.context.max(Context::NoYield),
+                                    }
                                 } else {
                                     EffectContract {
                                         invocation: Effects::default(),
@@ -1189,13 +1238,25 @@ impl Checker {
             }
             ExprKind::IfLet(n, init, a, b) => {
                 let (yes, no) = self.branch_scopes(Some(n), init, locals)?;
-                let ty = self.value_block(
-                    a,
-                    yes,
-                    hint.or_else(|| b.value.as_ref().and_then(|e| self.anchor(e, locals))),
-                )?;
-                matches_type(self.value_block(b, no, Some(ty))?, ty, b.span)?;
-                ty
+                let a_ret = block_always_returns(a);
+                let b_ret = block_always_returns(b);
+                if a_ret && !b_ret {
+                    let no_ty = self.value_block(b, no, hint)?;
+                    self.value_block(a, yes, Some(no_ty))?;
+                    no_ty
+                } else if !a_ret && b_ret {
+                    let yes_ty = self.value_block(a, yes, hint)?;
+                    self.value_block(b, no, Some(yes_ty))?;
+                    yes_ty
+                } else {
+                    let ty = self.value_block(
+                        a,
+                        yes,
+                        hint.or_else(|| b.value.as_ref().and_then(|e| self.anchor(e, locals))),
+                    )?;
+                    matches_type(self.value_block(b, no, Some(ty))?, ty, b.span)?;
+                    ty
+                }
             }
             ExprKind::Int(n) => {
                 let ty = hint
@@ -1346,7 +1407,10 @@ impl Checker {
                             if seen.contains(&vname.text) {
                                 continue;
                             }
-                            if vfields.iter().any(|(_, ty)| resource::is_affine(*ty, &self.applied, &self.declarations)) {
+                            if vfields.iter().any(|(_, ty)| {
+                                resource::is_affine(*ty, &self.applied, &self.declarations)
+                                    || matches!(ty, Type::Realm(RealmType::Work))
+                            }) {
                                 return Err(error(
                                     "E0230",
                                     n.span,
@@ -1372,7 +1436,9 @@ impl Checker {
                         }
                         for (b, (_, ty)) in arm.bindings.iter().zip(fs) {
                             if b.text == "_" {
-                                if resource::is_affine(*ty, &self.applied, &self.declarations) {
+                                if resource::is_affine(*ty, &self.applied, &self.declarations)
+                                    || matches!(ty, Type::Realm(RealmType::Work))
+                                {
                                     return Err(error(
                                         "E0230",
                                         b.span,

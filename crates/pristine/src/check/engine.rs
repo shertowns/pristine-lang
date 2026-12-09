@@ -220,35 +220,135 @@ pub(super) fn block_mentions(b: &Block, name: &str) -> bool {
     b.value.as_deref().is_some_and(|v| expr_mentions(v, name))
 }
 
-fn expr_has_loop_exit(e: &Expr) -> bool {
+fn expr_has_exit(e: &Expr, include_loop_exit: bool) -> bool {
+    use ExprKind::*;
     match &e.kind {
-        ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
-        ExprKind::Block(b) => block_has_loop_exit(b),
-        ExprKind::If(c, yes, no) | ExprKind::IfLet(_, c, yes, no) => {
-            expr_has_loop_exit(c) || block_has_loop_exit(yes) || block_has_loop_exit(no)
+        LoopExit(_) => include_loop_exit,
+        Return(_) => true,
+        Closure(..) | EventHandler(..) | Transform(..) => false,
+        Block(b) => block_has_exit(b, include_loop_exit),
+        If(c, yes, no) | IfLet(_, c, yes, no) => {
+            expr_has_exit(c, include_loop_exit)
+                || block_has_exit(yes, include_loop_exit)
+                || block_has_exit(no, include_loop_exit)
         }
-        ExprKind::Match(v, arms) => {
-            expr_has_loop_exit(v) || arms.iter().any(|a| block_has_loop_exit(&a.body))
+        Match(v, arms) => {
+            expr_has_exit(v, include_loop_exit)
+                || arms.iter().any(|a| block_has_exit(&a.body, include_loop_exit))
+        }
+        Not(x)
+        | Neg(x)
+        | BitNot(x)
+        | Field(x, _)
+        | CheckedPayload(x)
+        | ExtractOption(x)
+        | NumericUnary(_, x)
+        | ConstructionBound(_, _, x)
+        | Try(x)
+        | Rebind(x)
+        | Atom(_, x)
+        | Sleep(x)
+        | JsonEncode(x)
+        | JsonDecode(_, _, x)
+        | RobloxPropertyRead(x, ..)
+        | RemoteSend(_, _, x)
+        | OptionBlock(x) => expr_has_exit(x, include_loop_exit),
+        Bin(_, a, b)
+        | ArrayRepeat(a, b)
+        | MapGet(a, b, _)
+        | MapOptionGet(a, b, _)
+        | MapContains(a, b, _)
+        | ArrayGet(a, b)
+        | Default(a, b)
+        | RobloxPropertyWrite(a, _, _, b)
+        | ProfileScope(a, b) => {
+            expr_has_exit(a, include_loop_exit) || expr_has_exit(b, include_loop_exit)
+        }
+        Array(xs)
+        | Tuple(xs)
+        | Call(_, xs)
+        | Bracket(_, xs)
+        | Engine(_, xs)
+        | Parallel(_, xs)
+        | Variant(_, xs)
+        | Instantiate(_, _, _, xs)
+        | Primitive(_, xs)
+        | MathOp(_, xs)
+        | StringOp(_, xs)
+        | ChannelOp(_, _, xs)
+        | RemoteEvent(_, _, _, xs)
+        | Signal(_, _, _, xs) => xs.iter().any(|x| expr_has_exit(x, include_loop_exit)),
+        Method(base, _, args) | Invoke(base, args) => {
+            expr_has_exit(base, include_loop_exit)
+                || args.iter().any(|x| expr_has_exit(x, include_loop_exit))
+        }
+        Construct(_, _, fields, base) => {
+            fields.iter().any(|(_, v)| expr_has_exit(v, include_loop_exit))
+                || base.as_deref().is_some_and(|b| expr_has_exit(b, include_loop_exit))
+        }
+        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_exit(v, include_loop_exit)),
+        OwnerMapContains(_, k, _) => expr_has_exit(k, include_loop_exit),
+        OwnerMapOp(_, _, k, _, input, limit) => {
+            expr_has_exit(k, include_loop_exit)
+                || input.as_deref().is_some_and(|v| expr_has_exit(v, include_loop_exit))
+                || limit.as_deref().is_some_and(|v| expr_has_exit(v, include_loop_exit))
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_has_exit(x, include_loop_exit),
+        _ => false,
+    }
+}
+
+fn stmt_has_exit(stmt: &Statement, include_loop_exit: bool) -> bool {
+    match stmt {
+        Statement::Discard(e)
+        | Statement::Let(_, _, e)
+        | Statement::Var(_, _, e)
+        | Statement::LetTuple(_, e)
+        | Statement::Assign(_, e)
+        | Statement::Assert(e)
+        | Statement::PayloadLet(_, e) => expr_has_exit(e, include_loop_exit),
+        Statement::MapSet(_, k, v, _) => {
+            expr_has_exit(k, include_loop_exit) || expr_has_exit(v, include_loop_exit)
+        }
+        Statement::MapRemove(_, k, _) => expr_has_exit(k, include_loop_exit),
+        Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
+            expr_has_exit(i, include_loop_exit) || expr_has_exit(v, include_loop_exit)
+        }
+        Statement::If(_, c, yes, no) => {
+            expr_has_exit(c, include_loop_exit)
+                || block_has_exit(yes, include_loop_exit)
+                || block_has_exit(no, include_loop_exit)
+        }
+        Statement::ForArray(_, s, body)
+        | Statement::ForSet(_, s, body, _)
+        | Statement::ForMap(_, _, s, body) => {
+            expr_has_exit(s, include_loop_exit) || block_has_exit(body, false)
+        }
+        Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
+            expr_has_exit(a, include_loop_exit)
+                || expr_has_exit(b, include_loop_exit)
+                || block_has_exit(body, false)
+        }
+        Statement::ForReceiver(_, _, body)
+        | Statement::ForDrained(_, _, body)
+        | Statement::ForOwnerMap(_, _, _, body) => block_has_exit(body, false),
+        Statement::Defer(_, body, _) => block_has_exit(body, include_loop_exit),
+        Statement::OpenScope(_, _, Some((_, args))) => {
+            args.iter().any(|a| expr_has_exit(a, include_loop_exit))
         }
         _ => false,
     }
+}
+
+fn block_has_exit(b: &Block, include_loop_exit: bool) -> bool {
+    b.statements.iter().any(|s| stmt_has_exit(s, include_loop_exit))
+        || b.value
+            .as_deref()
+            .is_some_and(|e| expr_has_exit(e, include_loop_exit))
 }
 
 fn stmt_has_loop_exit(stmt: &Statement) -> bool {
-    match stmt {
-        Statement::Discard(e) | Statement::Let(_, _, e) | Statement::Var(_, _, e) => {
-            expr_has_loop_exit(e)
-        }
-        Statement::If(_, c, yes, no) => {
-            expr_has_loop_exit(c) || block_has_loop_exit(yes) || block_has_loop_exit(no)
-        }
-        _ => false,
-    }
-}
-
-fn block_has_loop_exit(b: &Block) -> bool {
-    b.statements.iter().any(stmt_has_loop_exit)
-        || b.value.as_deref().is_some_and(expr_has_loop_exit)
+    stmt_has_exit(stmt, true)
 }
 
 fn is_clone_consume(e: &Expr, owner: &str) -> bool {
