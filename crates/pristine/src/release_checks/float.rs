@@ -20,6 +20,7 @@ pub struct FloatProof {
 pub(crate) struct FloatProofs {
     ops: HashMap<*const Expr, FloatProof>,
     non_neg: HashSet<*const Expr>,
+    noise_safe: HashSet<*const Expr>,
 }
 
 impl FloatProofs {
@@ -47,10 +48,12 @@ impl FloatProofs {
             seed_param_locals(f, None, &mut locals, &mut mutable_vars);
             let mut dummy_ops = HashMap::new();
             let mut dummy_nn = HashSet::new();
+            let mut dummy_noise = HashSet::new();
             let mut analysis = Analysis {
                 summaries: &summaries,
                 sites: &mut dummy_ops,
                 non_neg: &mut dummy_nn,
+                noise_safe: &mut dummy_noise,
                 mutable_vars,
                 outbound_calls: None,
                 ret_range: None,
@@ -103,6 +106,7 @@ impl FloatProofs {
                 summaries: &summaries,
                 sites: &mut proofs.ops,
                 non_neg: &mut proofs.non_neg,
+                noise_safe: &mut proofs.noise_safe,
                 mutable_vars,
                 outbound_calls: Some(&mut outbound),
                 ret_range: None,
@@ -140,6 +144,10 @@ impl FloatProofs {
 
     pub(crate) fn is_non_negative(&self, expr: &Expr) -> bool {
         self.non_neg.contains(&std::ptr::from_ref(expr))
+    }
+
+    pub(crate) fn is_noise_safe(&self, expr: &Expr) -> bool {
+        self.noise_safe.contains(&std::ptr::from_ref(expr))
     }
 }
 
@@ -184,6 +192,7 @@ struct Analysis<'a> {
     summaries: &'a HashMap<String, Interval>,
     sites: &'a mut HashMap<*const Expr, FloatProof>,
     non_neg: &'a mut HashSet<*const Expr>,
+    noise_safe: &'a mut HashSet<*const Expr>,
     mutable_vars: HashSet<String>,
     outbound_calls: Option<&'a mut Vec<OutboundFloatCall>>,
     ret_range: Option<Interval>,
@@ -369,12 +378,28 @@ impl Analysis<'_> {
             | Statement::Spawn(_, body, _)
             | Statement::Branch(_, body, _) => {
                 let mut sub = locals.clone();
+                for m in &self.mutable_vars {
+                    sub.remove(m);
+                }
                 let _ = self.block(body, &mut sub);
+                let mut mutated = HashSet::new();
+                collect_mutated_roots(body, &mut mutated);
+                for m in mutated {
+                    locals.remove(&m);
+                }
             }
             Statement::Group { arms, bindings, .. } => {
+                let mut mutated = HashSet::new();
                 for (arm, _) in arms {
+                    collect_mutated_roots(arm, &mut mutated);
                     let mut sub = locals.clone();
+                    for m in &self.mutable_vars {
+                        sub.remove(m);
+                    }
                     let _ = self.block(arm, &mut sub);
+                }
+                for m in mutated {
+                    locals.remove(&m);
                 }
                 for b in bindings {
                     locals.remove(&b.text);
@@ -450,7 +475,14 @@ impl Analysis<'_> {
                     numeric::MathOp::Atan2 => {
                         Some([-std::f64::consts::PI, std::f64::consts::PI])
                     }
-                    numeric::MathOp::Noise => Some([-2.0, 2.0]),
+                    numeric::MathOp::Noise => {
+                        if arg_r.iter().all(|r| {
+                            r.is_some_and(|[lo, hi]| lo >= -16_777_216.0 && hi <= 16_777_216.0)
+                        }) {
+                            self.noise_safe.insert(std::ptr::from_ref(e));
+                        }
+                        Some([-2.0, 2.0])
+                    }
                     numeric::MathOp::Abs => {
                         let [lo, hi] = arg_r[0]?;
                         Some(if lo >= 0.0 {
@@ -474,7 +506,8 @@ impl Analysis<'_> {
                         (None, None) => Some(FINITE),
                     },
                     numeric::MathOp::Clamp => match (arg_r[1], arg_r[2]) {
-                        (Some(lo), Some(hi)) if lo[0] <= hi[1] => Some([lo[0], hi[1]]),
+                        (Some(lo), Some(hi)) => Some([lo[0].min(hi[0]), hi[1]]),
+                        (_, Some(hi)) => Some([-f64::MAX, hi[1]]),
                         _ => Some(FINITE),
                     },
                 }
@@ -653,12 +686,10 @@ impl Analysis<'_> {
                 let mut rhs = locals.clone();
                 narrow(a, true, &mut rhs);
                 let _ = self.expr(b, &mut rhs);
-                if expr_has_inout(b) {
-                    let mut m = HashSet::new();
-                    collect_expr_mutated_roots(b, &mut m);
-                    for v in m {
-                        locals.remove(&v);
-                    }
+                let mut m = HashSet::new();
+                collect_expr_mutated_roots(b, &mut m);
+                for v in m {
+                    locals.remove(&v);
                 }
                 None
             }
@@ -667,12 +698,10 @@ impl Analysis<'_> {
                 let mut rhs = locals.clone();
                 narrow(a, false, &mut rhs);
                 let _ = self.expr(b, &mut rhs);
-                if expr_has_inout(b) {
-                    let mut m = HashSet::new();
-                    collect_expr_mutated_roots(b, &mut m);
-                    for v in m {
-                        locals.remove(&v);
-                    }
+                let mut m = HashSet::new();
+                collect_expr_mutated_roots(b, &mut m);
+                for v in m {
+                    locals.remove(&v);
                 }
                 None
             }
@@ -686,6 +715,27 @@ impl Analysis<'_> {
             | ProfileScope(a, b) => {
                 let _ = self.expr(a, locals);
                 let _ = self.expr(b, locals);
+                default_range_for_type(e.ty)
+            }
+            Realm(op) => {
+                match op {
+                    RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
+                        let mut sub = locals.clone();
+                        for m in &self.mutable_vars {
+                            sub.remove(m);
+                        }
+                        let _ = self.block(body, &mut sub);
+                        let mut mutated = HashSet::new();
+                        collect_mutated_roots(body, &mut mutated);
+                        for m in mutated {
+                            locals.remove(&m);
+                        }
+                    }
+                    RealmExpr::Await(x) | RealmExpr::Dispose(x) => {
+                        let _ = self.expr(x, locals);
+                    }
+                    _ => {}
+                }
                 default_range_for_type(e.ty)
             }
             Return(Some(x)) => {

@@ -122,14 +122,20 @@ impl Encoding {
         let Some(mut ret) = self.ret.take() else {
             return Err(unknown("early return outside function body"));
         };
-        let new_val = match ret.value.take() {
-            None => val,
-            Some(prev) => self.bind(ret.ty, format!("(ite {active} {val} {prev})"))?,
-        };
-        let new_ret = if ret.returned == "false" {
+        let effective = if ret.returned == "false" {
             active.to_owned()
         } else {
-            self.bind(Type::Bool, format!("(or {} {active})", ret.returned))?
+            let not_prev = format!("(not {})", ret.returned);
+            self.guard(active, &not_prev)?
+        };
+        let new_val = match ret.value.take() {
+            None => val,
+            Some(prev) => self.bind(ret.ty, format!("(ite {effective} {val} {prev})"))?,
+        };
+        let new_ret = if ret.returned == "false" {
+            effective
+        } else {
+            self.bind(Type::Bool, format!("(or {} {effective})", ret.returned))?
         };
         ret.returned = new_ret;
         ret.value = Some(new_val);
@@ -178,14 +184,25 @@ impl Encoding {
                 }
                 ExprKind::If(cond, yes, no) => {
                     let c = self.expr(cond, &env, &cur)?;
+                    let cur = self.active_path(path)?;
                     let p_yes = self.guard(&cur, &c)?;
                     let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                    let saved_types = self.var_types.clone();
                     let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                    self.var_types = saved_types.clone();
                     let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                    self.var_types = saved_types;
                     self.merge_env(&mut env, &c, &env_yes, &env_no)?;
                 }
                 ExprKind::Block(b) => {
-                    env = self.block_discard(b, env, &cur)?;
+                    let outer_keys: Vec<String> = env.keys().cloned().collect();
+                    let saved_types = self.var_types.clone();
+                    let inner = self.block_discard(b, env, &cur)?;
+                    self.var_types = saved_types;
+                    env = outer_keys
+                        .into_iter()
+                        .filter_map(|k| inner.get(&k).cloned().map(|v| (k, v)))
+                        .collect();
                 }
                 _ => {
                     let _ = self.expr(val, &env, &cur)?;
@@ -216,14 +233,19 @@ impl Encoding {
                 }
                 Statement::Assert(e) => {
                     let v = self.expr(e, &env, &cur)?;
-                    self.require(&cur, &v);
+                    let post = self.active_path(path)?;
+                    self.require(&post, &v);
                 }
                 Statement::If(None, cond, yes, no) => {
                     let c = self.expr(cond, &env, &cur)?;
+                    let cur = self.active_path(path)?;
                     let p_yes = self.guard(&cur, &c)?;
                     let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                    let saved_types = self.var_types.clone();
                     let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                    self.var_types = saved_types.clone();
                     let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                    self.var_types = saved_types;
                     self.merge_env(&mut env, &c, &env_yes, &env_no)?;
                 }
                 Statement::ForRange(n, start, end, body) => {
@@ -233,10 +255,12 @@ impl Encoding {
                     if hi.saturating_sub(lo) > 32 || has_break_or_continue(body) {
                         return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
                     }
+                    let outer_keys: Vec<String> = env.keys().cloned().collect();
+                    let saved_types = self.var_types.clone();
                     let prev_val = env.get(&n.text).cloned();
-                    let prev_ty = self.var_types.get(&n.text).copied();
-                    self.var_types.insert(n.text.clone(), Type::Int);
                     for k in lo..hi {
+                        self.var_types = saved_types.clone();
+                        self.var_types.insert(n.text.clone(), Type::Int);
                         let iter_path = self.active_path(&cur)?;
                         let lit = if k < 0 {
                             format!("(- {})", k.unsigned_abs())
@@ -244,7 +268,11 @@ impl Encoding {
                             k.to_string()
                         };
                         env.insert(n.text.clone(), lit);
-                        env = self.block_discard(body, env, &iter_path)?;
+                        let inner = self.block_discard(body, env, &iter_path)?;
+                        env = outer_keys
+                            .iter()
+                            .filter_map(|key| inner.get(key).cloned().map(|v| (key.clone(), v)))
+                            .collect();
                     }
                     match prev_val {
                         Some(v) => {
@@ -254,14 +282,7 @@ impl Encoding {
                             env.remove(&n.text);
                         }
                     }
-                    match prev_ty {
-                        Some(t) => {
-                            self.var_types.insert(n.text.clone(), t);
-                        }
-                        None => {
-                            self.var_types.remove(&n.text);
-                        }
-                    }
+                    self.var_types = saved_types;
                 }
                 Statement::WhileBounded(cond, bound, body) => {
                     let Some(limit) = const_int(bound) else {
@@ -270,16 +291,21 @@ impl Encoding {
                     if limit > 32 || has_break_or_continue(body) {
                         return Err(unknown("bounded while loop exceeds unroll budget or uses break/continue"));
                     }
+                    let saved_types = self.var_types.clone();
                     let mut still_running = cur.clone();
                     for _ in 0..limit.max(0) {
+                        self.var_types = saved_types.clone();
                         let step_path = self.active_path(&still_running)?;
                         let c = self.expr(cond, &env, &step_path)?;
+                        let step_path = self.active_path(&step_path)?;
                         let iter_path = self.guard(&step_path, &c)?;
                         let env_after = self.block_discard(body, env.clone(), &iter_path)?;
+                        self.var_types = saved_types.clone();
                         let orig_env = env.clone();
                         self.merge_env(&mut env, &iter_path, &env_after, &orig_env)?;
                         still_running = iter_path;
                     }
+                    self.var_types = saved_types;
                 }
                 Statement::Discard(e) => match &e.kind {
                     ExprKind::Unit => {}
@@ -289,14 +315,25 @@ impl Encoding {
                     }
                     ExprKind::If(cond, yes, no) => {
                         let c = self.expr(cond, &env, &cur)?;
+                        let cur = self.active_path(path)?;
                         let p_yes = self.guard(&cur, &c)?;
                         let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                        let saved_types = self.var_types.clone();
                         let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                        self.var_types = saved_types.clone();
                         let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                        self.var_types = saved_types;
                         self.merge_env(&mut env, &c, &env_yes, &env_no)?;
                     }
                     ExprKind::Block(b) => {
-                        env = self.block_discard(b, env, &cur)?;
+                        let outer_keys: Vec<String> = env.keys().cloned().collect();
+                        let saved_types = self.var_types.clone();
+                        let inner = self.block_discard(b, env, &cur)?;
+                        self.var_types = saved_types;
+                        env = outer_keys
+                            .into_iter()
+                            .filter_map(|k| inner.get(&k).cloned().map(|v| (k, v)))
+                            .collect();
                     }
                     _ => return Err(unknown("unsupported statement")),
                 },
@@ -406,10 +443,11 @@ impl Encoding {
             }
             ExprKind::Bin(op, a, b) => {
                 let x = self.expr(a, env, path)?;
+                let mid = self.active_path(path)?;
                 let rhs_path = match op {
-                    Op::And => self.guard(path, &x)?,
-                    Op::Or => self.guard(path, &format!("(not {x})"))?,
-                    _ => path.to_owned(),
+                    Op::And => self.guard(&mid, &x)?,
+                    Op::Or => self.guard(&mid, &format!("(not {x})"))?,
+                    _ => mid,
                 };
                 let y = self.expr(b, env, &rhs_path)?;
                 let smt = match op {
@@ -460,7 +498,8 @@ impl Encoding {
         };
         let v = self.bind(ty, term)?;
         if matches!(e.kind, ExprKind::Bin(Op::Add | Op::Sub | Op::Mul, ..)) {
-            self.require(path, &range(&v));
+            let post = self.active_path(path)?;
+            self.require(&post, &range(&v));
         }
         Ok(v)
     }

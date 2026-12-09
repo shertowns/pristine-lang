@@ -120,16 +120,17 @@ pub(super) fn expression(
             value
         }
         ExprKind::Bin(op, a, b) if a.ty.unwrap().is_number() || matches!(op, Op::Div) => {
-            let operand = |enc: &mut Encoding, x: &Expr| -> Check<String> {
-                let term = enc.expr(x, env, path)?;
+            let operand = |enc: &mut Encoding, x: &Expr, p: &str| -> Check<String> {
+                let term = enc.expr(x, env, p)?;
                 Ok(if x.ty == Some(Type::Int) {
                     format!("((_ to_fp 11 53) RNE (to_real {term}))")
                 } else {
                     term
                 })
             };
-            let x = operand(enc, a)?;
-            let y = operand(enc, b)?;
+            let x = operand(enc, a, path)?;
+            let mid = enc.active_path(path)?;
+            let y = operand(enc, b, &mid)?;
             let symbol = match op {
                 Op::Eq | Op::Ne => "fp.eq",
                 Op::Lt => "fp.lt",
@@ -156,7 +157,8 @@ pub(super) fn expression(
             }
             let bound = enc.bind(ty, term)?;
             if ty.is_number() {
-                enc.require(path, &finite(&bound));
+                let post = enc.active_path(path)?;
+                enc.require(&post, &finite(&bound));
             }
             bound
         }

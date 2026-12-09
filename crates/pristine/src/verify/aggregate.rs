@@ -259,7 +259,21 @@ fn components(
             for n in p.fields {
                 write!(key, ".{}", n.text).unwrap();
             }
-            if let Some(v) = env.get(&key) {
+            let is_composite = matches!(
+                e.ty,
+                Some(Type::Nominal(id)) if matches!(m.declarations[id].shape, Shape::Record(_))
+            ) || matches!(
+                e.ty.and_then(|t| Applied::of(t, &m.applied)),
+                Some(Applied::Option(_))
+            );
+            if is_composite {
+                let prefix = format!("{key}.");
+                fields.extend(
+                    env.iter()
+                        .filter(|(k, _)| k.starts_with(&prefix))
+                        .map(|(k, v)| (k[key.len()..].to_string(), v.clone())),
+                );
+            } else if let Some(v) = env.get(&key) {
                 fields.push((String::new(), v.clone()));
             } else {
                 let prefix = format!("{key}.");
@@ -347,6 +361,7 @@ fn arm_condition_and_env(
             "Some" => {
                 if let Some(binding) = arm.bindings.first() {
                     if binding.text != "_" {
+                        clear_binding(&mut arm_env, &binding.text);
                         for (suffix, v) in payload {
                             arm_env.insert(format!("{}{suffix}", binding.text), v.clone());
                         }
@@ -422,6 +437,11 @@ fn returns(
     returns_slice(m, enc, &block.statements, block.value.as_deref(), env, path, posts)
 }
 
+fn clear_binding(env: &mut Locals, name: &str) {
+    let prefix = format!("{name}.");
+    env.retain(|k, _| k != name && !k.starts_with(&prefix));
+}
+
 fn finish_return(
     m: &Module,
     enc: &mut Encoding,
@@ -430,7 +450,9 @@ fn finish_return(
     path: &str,
     posts: &[Predicate],
 ) -> Check<()> {
-    for (suffix, value) in components(m, enc, val, &env, path)? {
+    let comps = components(m, enc, val, &env, path)?;
+    clear_binding(&mut env, "result");
+    for (suffix, value) in comps {
         env.insert(format!("result{suffix}"), value);
     }
     for post in posts {
@@ -522,8 +544,10 @@ fn returns_slice(
                 return returns_slice(m, enc, &no_stmts, tail, env, &p_no, posts);
             }
             Statement::Let(n, _, v) | Statement::Var(n, _, v) => {
-                for (suffix, v) in components(m, enc, v, &env, path)? {
-                    env.insert(format!("{}{suffix}", n.text), v);
+                let comps = components(m, enc, v, &env, path)?;
+                clear_binding(&mut env, &n.text);
+                for (suffix, val) in comps {
+                    env.insert(format!("{}{suffix}", n.text), val);
                 }
             }
             Statement::Assign(place, v) => {
@@ -531,7 +555,9 @@ fn returns_slice(
                 for f in &place.fields {
                     write!(key, ".{}", f.text).unwrap();
                 }
-                for (suffix, val) in components(m, enc, v, &env, path)? {
+                let comps = components(m, enc, v, &env, path)?;
+                clear_binding(&mut env, &key);
+                for (suffix, val) in comps {
                     env.insert(format!("{key}{suffix}"), val);
                 }
             }

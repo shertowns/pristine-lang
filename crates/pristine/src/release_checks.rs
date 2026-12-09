@@ -22,6 +22,8 @@ pub struct RangeProof {
     pub input_range: [i64; 2],
     pub result_range: [i64; 2],
     pub premises: Vec<Premise>,
+    #[serde(skip)]
+    pub(crate) may_neg_zero: bool,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -525,14 +527,15 @@ impl Proofs {
             }
             Statement::WhileBounded(cond, bound, body) => {
                 self.expr(bound, env, applied);
-                let mut mutated = HashSet::new();
-                collect_expr_mutated_roots(cond, &mut mutated);
+                let mut cond_mutated = HashSet::new();
+                collect_expr_mutated_roots(cond, &mut cond_mutated);
+                let mut mutated = cond_mutated.clone();
                 collect_mutated_roots(body, &mut mutated);
                 let preserved_lo: Vec<(String, i64)> = mutated
                     .iter()
                     .filter_map(|m| {
                         let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
-                        (!expr_has_inout(cond) && is_monotone_non_decreasing(m, body, env))
+                        (!cond_mutated.contains(m) && is_monotone_non_decreasing(m, body, env))
                             .then(|| (m.clone(), lo))
                     })
                     .collect();
@@ -689,12 +692,30 @@ impl Proofs {
             | Statement::Spawn(_, body, _)
             | Statement::Branch(_, body, _) => {
                 let mut sub = env.clone();
+                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                for m in mutables {
+                    sub.invalidate_var(&m);
+                }
                 self.block(body, &mut sub, applied);
+                let mut mutated = HashSet::new();
+                collect_mutated_roots(body, &mut mutated);
+                for m in mutated {
+                    env.invalidate_var(&m);
+                }
             }
             Statement::Group { arms, bindings, .. } => {
+                let mut mutated = HashSet::new();
                 for (arm, _) in arms {
+                    collect_mutated_roots(arm, &mut mutated);
                     let mut sub = env.clone();
+                    let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                    for m in mutables {
+                        sub.invalidate_var(&m);
+                    }
                     self.block(arm, &mut sub, applied);
+                }
+                for m in mutated {
+                    env.invalidate_var(&m);
                 }
                 for b in bindings {
                     env.invalidate_var(&b.text);
@@ -815,6 +836,7 @@ impl Proofs {
                                 input_range: [r.lo, r.hi],
                                 result_range: [lo as i64, hi as i64],
                                 premises: r.premises,
+                                may_neg_zero: false,
                             },
                         );
                     }
@@ -844,12 +866,10 @@ impl Proofs {
                 let mut rhs_env = env.clone();
                 narrow(&mut rhs_env, a, true, "guard-true");
                 self.expr(b, &mut rhs_env, applied);
-                if expr_has_inout(b) {
-                    let mut m = HashSet::new();
-                    collect_expr_mutated_roots(b, &mut m);
-                    for v in m {
-                        env.invalidate_var(&v);
-                    }
+                let mut m = HashSet::new();
+                collect_expr_mutated_roots(b, &mut m);
+                for v in m {
+                    env.invalidate_var(&v);
                 }
             }
             Bin(Op::Or, a, b) => {
@@ -857,12 +877,10 @@ impl Proofs {
                 let mut rhs_env = env.clone();
                 narrow(&mut rhs_env, a, false, "guard-false");
                 self.expr(b, &mut rhs_env, applied);
-                if expr_has_inout(b) {
-                    let mut m = HashSet::new();
-                    collect_expr_mutated_roots(b, &mut m);
-                    for v in m {
-                        env.invalidate_var(&v);
-                    }
+                let mut m = HashSet::new();
+                collect_expr_mutated_roots(b, &mut m);
+                for v in m {
+                    env.invalidate_var(&v);
                 }
             }
             Bin(_, a, b)
@@ -893,6 +911,23 @@ impl Proofs {
             | RobloxPropertyRead(x, ..)
             | RemoteSend(_, _, x)
             | OptionBlock(x) => self.expr(x, env, applied),
+            Realm(op) => match op {
+                RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
+                    let mut sub = env.clone();
+                    let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+                    for m in mutables {
+                        sub.invalidate_var(&m);
+                    }
+                    self.block(body, &mut sub, applied);
+                    let mut mutated = HashSet::new();
+                    collect_mutated_roots(body, &mut mutated);
+                    for m in mutated {
+                        env.invalidate_var(&m);
+                    }
+                }
+                RealmExpr::Await(x) | RealmExpr::Dispose(x) => self.expr(x, env, applied),
+                _ => {}
+            },
             Transform(param, body) => {
                 let mut sub = env.clone();
                 let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
@@ -1147,11 +1182,11 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
         ExprKind::MathOp(numeric::MathOp::Clamp, args) => {
             let lo = eval_range(&args[1], env)?;
             let hi = eval_range(&args[2], env)?;
-            if lo.lo <= hi.hi {
+            if lo.is_non_empty() && hi.is_non_empty() {
                 let mut premises = lo.premises;
                 premises.extend(hi.premises);
                 Some(Range {
-                    lo: lo.lo,
+                    lo: lo.lo.min(hi.lo),
                     hi: hi.hi,
                     premises,
                 })
@@ -1326,6 +1361,7 @@ fn prove_int_bin(op: Op, a: &Expr, b: &Expr, env: &Env) -> Option<RangeProof> {
                     input_range: [range.lo, range.hi],
                     result_range: [lo as i64, hi as i64],
                     premises: range.premises.clone(),
+                    may_neg_zero: false,
                 });
             }
             return None;
@@ -1345,11 +1381,15 @@ fn prove_int_bin(op: Op, a: &Expr, b: &Expr, env: &Env) -> Option<RangeProof> {
         };
         let mut premises = ar.premises;
         premises.extend(br.premises);
+        let may_neg_zero = matches!(op, Op::Mul)
+            && ((ar.lo < 0 && br.lo <= 0 && br.hi >= 0)
+                || (br.lo < 0 && ar.lo <= 0 && ar.hi >= 0));
         return Some(RangeProof {
             input,
             input_range,
             result_range: [lo as i64, hi as i64],
             premises,
+            may_neg_zero,
         });
     }
     None
@@ -1940,11 +1980,17 @@ fn is_monotone_non_decreasing(var: &str, b: &Block, env: &Env) -> bool {
     block_assigns_monotone(var, b, env)
 }
 
+fn expr_mutates_var(e: &Expr, var: &str) -> bool {
+    let mut mutated = HashSet::new();
+    collect_expr_mutated_roots(e, &mut mutated);
+    mutated.contains(var)
+}
+
 fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
     for s in &b.statements {
         match s {
             Statement::Assign(p, e) if p.root.text == var => {
-                if !p.fields.is_empty() {
+                if !p.fields.is_empty() || expr_mutates_var(e, var) {
                     return false;
                 }
                 let ok = match &e.kind {
@@ -1963,18 +2009,60 @@ fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
                     return false;
                 }
             }
-            Statement::Var(n, _, _) | Statement::Let(n, _, _) if n.text == var => return false,
-            Statement::If(_, _, yes, no) => {
-                if !block_assigns_monotone(var, yes, env) || !block_assigns_monotone(var, no, env) {
+            Statement::Assign(_, e)
+            | Statement::Discard(e)
+            | Statement::Assert(e)
+            | Statement::PayloadLet(_, e) => {
+                if expr_mutates_var(e, var) {
                     return false;
                 }
             }
-            Statement::ForArray(_, _, body)
-            | Statement::ForSet(_, _, body, _)
-            | Statement::ForMap(_, _, _, body)
-            | Statement::ForRange(_, _, _, body)
-            | Statement::WhileBounded(_, _, body)
-            | Statement::ForReceiver(_, _, body)
+            Statement::Var(n, _, e) | Statement::Let(n, _, e) => {
+                if n.text == var || expr_mutates_var(e, var) {
+                    return false;
+                }
+            }
+            Statement::LetTuple(names, e) => {
+                if names.iter().any(|n| n.text == var) || expr_mutates_var(e, var) {
+                    return false;
+                }
+            }
+            Statement::MapSet(p, k, v, _)
+            | Statement::ArraySet(p, k, v)
+            | Statement::IndexSet(p, k, v) => {
+                if p.root.text == var || expr_mutates_var(k, var) || expr_mutates_var(v, var) {
+                    return false;
+                }
+            }
+            Statement::MapRemove(p, k, _) => {
+                if p.root.text == var || expr_mutates_var(k, var) {
+                    return false;
+                }
+            }
+            Statement::If(_, c, yes, no) => {
+                if expr_mutates_var(c, var)
+                    || !block_assigns_monotone(var, yes, env)
+                    || !block_assigns_monotone(var, no, env)
+                {
+                    return false;
+                }
+            }
+            Statement::ForArray(_, src, body)
+            | Statement::ForSet(_, src, body, _)
+            | Statement::ForMap(_, _, src, body) => {
+                if expr_mutates_var(src, var) || !block_assigns_monotone(var, body, env) {
+                    return false;
+                }
+            }
+            Statement::ForRange(_, a, b_e, body) | Statement::WhileBounded(a, b_e, body) => {
+                if expr_mutates_var(a, var)
+                    || expr_mutates_var(b_e, var)
+                    || !block_assigns_monotone(var, body, env)
+                {
+                    return false;
+                }
+            }
+            Statement::ForReceiver(_, _, body)
             | Statement::ForDrained(_, _, body)
             | Statement::ForOwnerMap(_, _, _, body)
             | Statement::Defer(_, body, _)
@@ -1991,7 +2079,17 @@ fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
                     }
                 }
             }
+            Statement::OpenScope(_, _, Some((_, args)))
+                if args.iter().any(|a| expr_mutates_var(a, var)) =>
+            {
+                return false;
+            }
             _ => {}
+        }
+    }
+    if let Some(v) = &b.value {
+        if expr_mutates_var(v, var) {
+            return false;
         }
     }
     true
@@ -2149,6 +2247,11 @@ fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
                 collect_inout_roots(&arm.body, out);
             }
         }
+        Return(Some(x)) => collect_expr_inout_roots(x, out),
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            collect_inout_roots(body, out);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => collect_expr_inout_roots(x, out),
         _ => {}
     }
 }
@@ -2337,6 +2440,10 @@ fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
             }
         }
         Return(Some(x)) => collect_expr_mutated_roots(x, out),
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            collect_mutated_roots(body, out);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => collect_expr_mutated_roots(x, out),
         _ => {}
     }
 }
@@ -2480,7 +2587,7 @@ fn collect_expr_call_shapes(
 ) {
     use ExprKind::*;
     match &e.kind {
-        FunctionValue(n) => {
+        FunctionValue(n) | InoutTransform(n) => {
             indirect.insert(n.text.clone());
         }
         Call(n, xs) | Bracket(n, xs) => {
@@ -2578,6 +2685,12 @@ fn collect_expr_call_shapes(
             for arm in arms {
                 collect_block_call_shapes(&arm.body, direct, indirect);
             }
+        }
+        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
+            collect_block_call_shapes(body, direct, indirect);
+        }
+        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
+            collect_expr_call_shapes(x, direct, indirect);
         }
         _ => {}
     }
