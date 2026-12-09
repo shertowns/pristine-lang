@@ -95,8 +95,8 @@ pub(super) fn expression(
             let no_path = enc.guard(path, &format!("(not {inside})"))?;
             let mut scope = env.clone();
             scope.insert(binding.text.clone(), value);
-            let a = enc.block(yes, scope, &yes_path)?;
-            let b = enc.block(no, env.clone(), &no_path)?;
+            let a = enc.block(yes, scope, &yes_path, Some(ty), false)?;
+            let b = enc.block(no, env.clone(), &no_path, Some(ty), false)?;
             enc.bind(ty, format!("(ite {inside} {a} {b})"))?
         }
         ExprKind::NumericUnary(numeric::Unary::ToNumber, x) => {

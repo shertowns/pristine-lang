@@ -276,6 +276,102 @@ impl Machine<'_> {
                 yes.insert(n.text.clone(), (Type::Int, format!("(amount {cell})")));
                 self.branch(&format!("((_ is present) {cell})"), a, b, &yes, env, path)?
             }
+            ExprKind::Match(scrut, arms) => {
+                let scrut_ty = scrut.ty.ok_or_else(|| unknown("expected checked scrutinee"))?;
+                let sv = self.expr(scrut, env, path)?;
+                let mut remaining = path.to_owned();
+                let mut cases: Vec<(Option<String>, String)> = Vec::new();
+                for arm in arms {
+                    let mut arm_env = env.clone();
+                    let cond = if arm.variant.text == "_" {
+                        None
+                    } else if let Type::Nominal(i) = scrut_ty {
+                        let Shape::Enum(vs) = &self.m.declarations[i].shape else {
+                            return Err(unknown("unsupported match scrutinee"));
+                        };
+                        if !vs.iter().all(|(_, fs)| fs.is_empty()) {
+                            return Err(unknown("unsupported enum payload in match"));
+                        }
+                        let j = vs
+                            .iter()
+                            .position(|(v, _)| v.text == arm.variant.text)
+                            .ok_or_else(|| unknown("unknown enum arm"))?;
+                        Some(format!("(= {sv} tagN{i}_{j})"))
+                    } else if let Type::Applied(i) = scrut_ty {
+                        let Applied::Result(ok_ty, err_ty) = self.m.applied[i] else {
+                            return Err(unknown("unsupported match scrutinee"));
+                        };
+                        match arm.variant.text.as_str() {
+                            "Ok" => {
+                                if let Some(b) = arm.bindings.first() {
+                                    if b.text != "_" {
+                                        arm_env.insert(b.text.clone(), (ok_ty, format!("(good{i} {sv})")));
+                                    }
+                                }
+                                Some(format!("((_ is ok{i}) {sv})"))
+                            }
+                            "Err" => {
+                                if let Some(b) = arm.bindings.first() {
+                                    if b.text != "_" {
+                                        arm_env.insert(b.text.clone(), (err_ty, format!("(bad{i} {sv})")));
+                                    }
+                                }
+                                Some(format!("((_ is err{i}) {sv})"))
+                            }
+                            _ => return Err(unknown("unknown result arm")),
+                        }
+                    } else {
+                        return Err(unknown("unsupported match scrutinee"));
+                    };
+                    let arm_path = match &cond {
+                        Some(c) => {
+                            let p = self.enc.guard(&remaining, c)?;
+                            remaining = self.enc.guard(&remaining, &format!("(not {c})"))?;
+                            p
+                        }
+                        None => remaining.clone(),
+                    };
+                    for s in &arm.body.statements {
+                        match s {
+                            Statement::Let(n, _, se) => {
+                                let v = self.expr(se, &arm_env, &arm_path)?;
+                                arm_env.insert(n.text.clone(), (se.ty.unwrap(), v));
+                            }
+                            Statement::Assert(se) => {
+                                let v = self.expr(se, &arm_env, &arm_path)?;
+                                self.require(&arm_path, &v);
+                            }
+                            _ => {
+                                return Err(unknown(
+                                    "unsupported statement in collection match arm",
+                                ))
+                            }
+                        }
+                    }
+                    let arm_val = self.expr(
+                        arm.body
+                            .value
+                            .as_ref()
+                            .ok_or_else(|| unknown("expected collection match arm result"))?,
+                        &arm_env,
+                        &arm_path,
+                    )?;
+                    cases.push((cond, arm_val));
+                    if arm.variant.text == "_" {
+                        break;
+                    }
+                }
+                let Some((_, last_val)) = cases.pop() else {
+                    return Err(unknown("empty match"));
+                };
+                let mut acc = last_val;
+                for (cond, val) in cases.into_iter().rev() {
+                    if let Some(c) = cond {
+                        acc = ite(&c, &val, &acc);
+                    }
+                }
+                acc
+            }
             ExprKind::Method(base, n, args)
                 if matches!(
                     Applied::of(base.ty.unwrap(), &self.m.applied),

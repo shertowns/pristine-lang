@@ -57,6 +57,13 @@ fn sort(ty: Type) -> Check<&'static str> {
 
 // A value outside its defined path is unconstrained by language semantics.
 // Its use is always accompanied by a separate, path-guarded obligation.
+#[derive(Clone)]
+struct ReturnState {
+    ty: Type,
+    returned: String,
+    value: Option<String>,
+}
+
 #[derive(Default)]
 struct Encoding {
     binary64: bool,
@@ -65,6 +72,7 @@ struct Encoding {
     intervals: HashMap<String, (f64,f64)>,
     sin_terms: Vec<String>,
     var_types: HashMap<String, Type>,
+    ret: Option<ReturnState>,
     script: String,
     symbols: usize,
     nodes: usize,
@@ -100,67 +108,143 @@ impl Encoding {
         self.failures.push(format!("(and {path} (not {cond}))"));
     }
 
+    fn active_path(&mut self, path: &str) -> Check<String> {
+        if let Some(ret) = &self.ret {
+            if ret.returned != "false" {
+                let not_ret = format!("(not {})", ret.returned);
+                return self.guard(path, &not_ret);
+            }
+        }
+        Ok(path.to_owned())
+    }
+
+    fn record_return(&mut self, active: &str, val: String) -> Check<()> {
+        let Some(mut ret) = self.ret.take() else {
+            return Err(unknown("early return outside function body"));
+        };
+        let new_val = match ret.value.take() {
+            None => val,
+            Some(prev) => self.bind(ret.ty, format!("(ite {active} {val} {prev})"))?,
+        };
+        let new_ret = if ret.returned == "false" {
+            active.to_owned()
+        } else {
+            self.bind(Type::Bool, format!("(or {} {active})", ret.returned))?
+        };
+        ret.returned = new_ret;
+        ret.value = Some(new_val);
+        self.ret = Some(ret);
+        Ok(())
+    }
+
+    fn dummy_value(&self, ty: Type) -> Check<String> {
+        if self.binary64 && ty.is_number() {
+            return Ok(float::literal(0.0));
+        }
+        match ty {
+            Type::Int => Ok("0".into()),
+            Type::Bool => Ok("false".into()),
+            _ => Err(unknown(format!("unsupported scalar type {ty:?}"))),
+        }
+    }
+
+    fn merge_env(&mut self, base: &mut Locals, cond: &str, yes: &Locals, no: &Locals) -> Check<()> {
+        let keys: Vec<String> = base.keys().cloned().collect();
+        for name in keys {
+            let orig = &base[&name];
+            let sy = &yes[&name];
+            let sn = &no[&name];
+            if sy != orig || sn != orig {
+                let ty = *self
+                    .var_types
+                    .get(&name)
+                    .ok_or_else(|| unknown("missing mutated variable type"))?;
+                let merged = self.bind(ty, format!("(ite {cond} {sy} {sn})"))?;
+                base.insert(name, merged);
+            }
+        }
+        Ok(())
+    }
+
+    fn block_discard(&mut self, block: &Block, env: Locals, path: &str) -> Check<Locals> {
+        let mut env = self.block_env(block, env, path)?;
+        if let Some(val) = &block.value {
+            let cur = self.active_path(path)?;
+            match &val.kind {
+                ExprKind::Unit => {}
+                ExprKind::Return(Some(arg)) => {
+                    let v = self.expr(arg, &env, &cur)?;
+                    self.record_return(&cur, v)?;
+                }
+                ExprKind::If(cond, yes, no) => {
+                    let c = self.expr(cond, &env, &cur)?;
+                    let p_yes = self.guard(&cur, &c)?;
+                    let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                    let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                    let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                    self.merge_env(&mut env, &c, &env_yes, &env_no)?;
+                }
+                ExprKind::Block(b) => {
+                    env = self.block_discard(b, env, &cur)?;
+                }
+                _ => {
+                    let _ = self.expr(val, &env, &cur)?;
+                }
+            }
+        }
+        Ok(env)
+    }
+
     fn block_env(&mut self, block: &Block, mut env: Locals, path: &str) -> Check<Locals> {
         for stmt in &block.statements {
+            let cur = self.active_path(path)?;
             #[allow(unreachable_patterns)]
             match stmt {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
-                    let v = self.expr(e, &env, path)?;
+                    let v = self.expr(e, &env, &cur)?;
                     if let Some(ty) = e.ty {
                         self.var_types.insert(n.text.clone(), ty);
                     }
                     env.insert(n.text.clone(), v);
                 }
                 Statement::Assign(place, e) if place.fields.is_empty() => {
-                    let v = self.expr(e, &env, path)?;
+                    let v = self.expr(e, &env, &cur)?;
                     if let Some(ty) = e.ty {
                         self.var_types.insert(place.root.text.clone(), ty);
                     }
                     env.insert(place.root.text.clone(), v);
                 }
                 Statement::Assert(e) => {
-                    let v = self.expr(e, &env, path)?;
-                    self.require(path, &v);
+                    let v = self.expr(e, &env, &cur)?;
+                    self.require(&cur, &v);
                 }
                 Statement::If(None, cond, yes, no) => {
-                    let c = self.expr(cond, &env, path)?;
-                    let p_yes = self.guard(path, &c)?;
-                    let p_no = self.guard(path, &format!("(not {c})"))?;
-                    let env_yes = self.block_env(yes, env.clone(), &p_yes)?;
-                    let env_no = self.block_env(no, env.clone(), &p_no)?;
-                    let keys: Vec<String> = env.keys().cloned().collect();
-                    for name in keys {
-                        let orig = &env[&name];
-                        let sy = &env_yes[&name];
-                        let sn = &env_no[&name];
-                        if sy != orig || sn != orig {
-                            let ty = *self
-                                .var_types
-                                .get(&name)
-                                .ok_or_else(|| unknown("missing mutated variable type"))?;
-                            let merged = self.bind(ty, format!("(ite {c} {sy} {sn})"))?;
-                            env.insert(name, merged);
-                        }
-                    }
+                    let c = self.expr(cond, &env, &cur)?;
+                    let p_yes = self.guard(&cur, &c)?;
+                    let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                    let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                    let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                    self.merge_env(&mut env, &c, &env_yes, &env_no)?;
                 }
                 Statement::ForRange(n, start, end, body) => {
                     let (Some(lo), Some(hi)) = (const_int(start), const_int(end)) else {
                         return Err(unknown("for range loop requires constant integer bounds"));
                     };
-                    if hi.saturating_sub(lo) > 32 || has_loop_exit(body) {
+                    if hi.saturating_sub(lo) > 32 || has_break_or_continue(body) {
                         return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
                     }
                     let prev_val = env.get(&n.text).cloned();
                     let prev_ty = self.var_types.get(&n.text).copied();
                     self.var_types.insert(n.text.clone(), Type::Int);
                     for k in lo..hi {
+                        let iter_path = self.active_path(&cur)?;
                         let lit = if k < 0 {
                             format!("(- {})", k.unsigned_abs())
                         } else {
                             k.to_string()
                         };
                         env.insert(n.text.clone(), lit);
-                        env = self.block_env(body, env, path)?;
+                        env = self.block_discard(body, env, &iter_path)?;
                     }
                     match prev_val {
                         Some(v) => {
@@ -179,29 +263,102 @@ impl Encoding {
                         }
                     }
                 }
-                Statement::Discard(e) if matches!(e.kind, ExprKind::Unit) => {}
+                Statement::WhileBounded(cond, bound, body) => {
+                    let Some(limit) = const_int(bound) else {
+                        return Err(unknown("bounded while loop requires constant integer bound"));
+                    };
+                    if limit > 32 || has_break_or_continue(body) {
+                        return Err(unknown("bounded while loop exceeds unroll budget or uses break/continue"));
+                    }
+                    let mut still_running = cur.clone();
+                    for _ in 0..limit.max(0) {
+                        let step_path = self.active_path(&still_running)?;
+                        let c = self.expr(cond, &env, &step_path)?;
+                        let iter_path = self.guard(&step_path, &c)?;
+                        let env_after = self.block_discard(body, env.clone(), &iter_path)?;
+                        let orig_env = env.clone();
+                        self.merge_env(&mut env, &iter_path, &env_after, &orig_env)?;
+                        still_running = iter_path;
+                    }
+                }
+                Statement::Discard(e) => match &e.kind {
+                    ExprKind::Unit => {}
+                    ExprKind::Return(Some(arg)) => {
+                        let v = self.expr(arg, &env, &cur)?;
+                        self.record_return(&cur, v)?;
+                    }
+                    ExprKind::If(cond, yes, no) => {
+                        let c = self.expr(cond, &env, &cur)?;
+                        let p_yes = self.guard(&cur, &c)?;
+                        let p_no = self.guard(&cur, &format!("(not {c})"))?;
+                        let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+                        let env_no = self.block_discard(no, env.clone(), &p_no)?;
+                        self.merge_env(&mut env, &c, &env_yes, &env_no)?;
+                    }
+                    ExprKind::Block(b) => {
+                        env = self.block_discard(b, env, &cur)?;
+                    }
+                    _ => return Err(unknown("unsupported statement")),
+                },
                 _ => return Err(unknown("unsupported statement")),
             }
         }
         Ok(env)
     }
 
-    fn block(&mut self, block: &Block, env: Locals, path: &str) -> Check<String> {
+    fn block(
+        &mut self,
+        block: &Block,
+        env: Locals,
+        path: &str,
+        expected_ty: Option<Type>,
+        allow_outer_mut: bool,
+    ) -> Check<String> {
+        let before = (!allow_outer_mut).then(|| env.clone());
         let env = self.block_env(block, env, path)?;
-        self.expr(
-            block
-                .value
-                .as_ref()
-                .ok_or_else(|| unknown("expected scalar block result"))?,
-            &env,
-            path,
-        )
+        if let Some(orig) = before {
+            for (k, v) in &orig {
+                if env.get(k) != Some(v) {
+                    return Err(unknown("mutation inside value expression"));
+                }
+            }
+        }
+        let cur = self.active_path(path)?;
+        if let Some(val) = &block.value {
+            if let ExprKind::Return(Some(arg)) = &val.kind {
+                let v = self.expr(arg, &env, &cur)?;
+                self.record_return(&cur, v)?;
+                let dummy_ty = expected_ty
+                    .or_else(|| self.ret.as_ref().map(|r| r.ty))
+                    .ok_or_else(|| unknown("expected scalar block result"))?;
+                return self.dummy_value(dummy_ty);
+            }
+            self.expr(val, &env, &cur)
+        } else if self.ret.as_ref().is_some_and(|r| r.value.is_some()) {
+            let dummy_ty = expected_ty
+                .or_else(|| self.ret.as_ref().map(|r| r.ty))
+                .ok_or_else(|| unknown("expected scalar block result"))?;
+            self.dummy_value(dummy_ty)
+        } else {
+            Err(unknown("expected scalar block result"))
+        }
     }
 
     fn expr(&mut self, e: &Expr, env: &Locals, path: &str) -> Check<String> {
         self.nodes += 1;
         if self.nodes > 4096 {
             return Err(unknown("scalar expression budget exceeded"));
+        }
+        if let ExprKind::Return(Some(arg)) = &e.kind {
+            let cur = self.active_path(path)?;
+            let v = self.expr(arg, env, &cur)?;
+            self.record_return(&cur, v)?;
+            let dummy_ty = e
+                .ty
+                .filter(|t| self.sort(*t).is_ok())
+                .or_else(|| self.ret.as_ref().map(|r| r.ty))
+                .ok_or_else(|| unknown("unsupported return type"))?;
+            return self.dummy_value(dummy_ty);
         }
         let ty = e.ty.ok_or_else(|| unknown("expected checked expression"))?;
         self.sort(ty)?;
@@ -235,6 +392,7 @@ impl Encoding {
                     .cloned()
                     .ok_or_else(|| unknown("unsupported record field"));
             }
+            ExprKind::Block(b) => return self.block(b, env.clone(), path, Some(ty), false),
             ExprKind::Call(n, _) => return Err(unknown(format!("unsupported call '{}'", n.text))),
             ExprKind::Not(x) => format!("(not {})", self.expr(x, env, path)?),
             ExprKind::Neg(x) => format!("(- {})", self.expr(x, env, path)?),
@@ -242,8 +400,8 @@ impl Encoding {
                 let c = self.expr(c, env, path)?;
                 let yes = self.guard(path, &c)?;
                 let no = self.guard(path, &format!("(not {c})"))?;
-                let a = self.block(a, env.clone(), &yes)?;
-                let b = self.block(b, env.clone(), &no)?;
+                let a = self.block(a, env.clone(), &yes, Some(ty), false)?;
+                let b = self.block(b, env.clone(), &no, Some(ty), false)?;
                 format!("(ite {c} {a} {b})")
             }
             ExprKind::Bin(op, a, b) => {
@@ -319,7 +477,24 @@ impl Encoding {
             self.var_types.insert(n.text.clone(), *ty);
             env.insert(n.text.clone(), v.clone());
         }
-        self.block(&f.body, env, path)
+        let saved_ret = self.ret.replace(ReturnState {
+            ty: f.result,
+            returned: "false".into(),
+            value: None,
+        });
+        let tail = self.block(&f.body, env, path, Some(f.result), true);
+        let ret = self.ret.take().unwrap();
+        self.ret = saved_ret;
+        let tail = tail?;
+        if let Some(rv) = ret.value {
+            if f.body.value.is_none() {
+                Ok(rv)
+            } else {
+                self.bind(f.result, format!("(ite {} {rv} {tail})", ret.returned))
+            }
+        } else {
+            Ok(tail)
+        }
     }
 }
 
@@ -331,24 +506,26 @@ pub(super) fn const_int(e: &Expr) -> Option<i64> {
     }
 }
 
-pub(super) fn has_loop_exit(block: &Block) -> bool {
+pub(super) fn has_break_or_continue(block: &Block) -> bool {
     fn in_expr(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
-            ExprKind::Block(b) => has_loop_exit(b),
-            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
-            ExprKind::Match(_, arms) => arms.iter().any(|arm| has_loop_exit(&arm.body)),
+            ExprKind::LoopExit(_) => true,
+            ExprKind::Block(b) => has_break_or_continue(b),
+            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => {
+                has_break_or_continue(a) || has_break_or_continue(b)
+            }
+            ExprKind::Match(_, arms) => arms.iter().any(|arm| has_break_or_continue(&arm.body)),
             _ => false,
         }
     }
     block.value.as_deref().is_some_and(in_expr)
         || block.statements.iter().any(|s| match s {
             Statement::Discard(e) => in_expr(e),
-            Statement::If(_, _, a, b) => has_loop_exit(a) || has_loop_exit(b),
+            Statement::If(_, _, a, b) => has_break_or_continue(a) || has_break_or_continue(b),
             Statement::ForRange(_, _, _, b)
             | Statement::WhileBounded(_, _, b)
             | Statement::ForArray(_, _, b)
-            | Statement::ForSet(_, _, b, _) => has_loop_exit(b),
+            | Statement::ForSet(_, _, b, _) => has_break_or_continue(b),
             _ => false,
         })
 }
