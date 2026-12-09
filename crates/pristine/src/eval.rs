@@ -613,7 +613,13 @@ impl Module {
     pub(crate) fn option_value(&self, ty: Type, payload: Option<Value>) -> Value {
         self.variant_value(ty, if payload.is_some() { "Some" } else { "None" }, payload)
     }
-    pub(crate) fn record_value(&self, ty: Type, name: &str, fields: Vec<(String, Value)>) -> Value {
+    pub(crate) fn record_value(
+        &self,
+        ty: Type,
+        name: &str,
+        mut fields: Vec<(String, Value)>,
+    ) -> Value {
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
         Value::Aggregate(Rc::new(Aggregate {
             module: self.identity.clone(),
             name: name.into(),

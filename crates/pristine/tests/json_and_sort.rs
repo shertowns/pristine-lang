@@ -88,6 +88,8 @@ test "json round trip complex record" {
         Action.Attack(t, d) => t == "Boss" && d == 15,
         Action.Idle => false,
     }
+    assert decoded.meta == meta
+    assert decoded == p
 }
 
 test "json unit enum, optional missing field, extra keys, and escapes" {

@@ -113,8 +113,9 @@ pub(crate) fn luau_schema(
                 }
                 Applied::Map(Type::String, val) => {
                     let opt = matches!(Applied::of(val, applied), Some(Applied::Option(_)));
+                    let tag = id + 1;
                     format!(
-                        "{{k='map',id=-{id},val={},optVal={opt}}}",
+                        "{{k='map',id=-{tag},val={},optVal={opt}}}",
                         build(val, applied, declarations)
                     )
                 }
@@ -133,7 +134,7 @@ pub(crate) fn luau_schema(
                                 let opt =
                                     matches!(Applied::of(*fty, applied), Some(Applied::Option(_)));
                                 format!(
-                                    "{{name={:?},key='f_{}',schema={},opt={opt}}}",
+                                    "{{name={:?},key='f_{}',schema=({} :: any),opt={opt}}}",
                                     n.text,
                                     n.text,
                                     build(*fty, applied, declarations)
@@ -155,7 +156,7 @@ pub(crate) fn luau_schema(
                                             Some(Applied::Option(_))
                                         );
                                         format!(
-                                            "{{name={:?},slot='p_{i}',schema={},opt={opt}}}",
+                                            "{{name={:?},slot='p_{i}',schema=({} :: any),opt={opt}}}",
                                             fnm.text,
                                             build(*fty, applied, declarations)
                                         )
@@ -164,7 +165,7 @@ pub(crate) fn luau_schema(
                                 format!("[{:?}]={{{}}}", vname.text, fitems.join(","))
                             })
                             .collect();
-                        format!("{{k='enum',id={id},variants={{{}}}}}", entries.join(","))
+                        format!("{{k='enum',id={id},variants=({{{}}} :: any)}}", entries.join(","))
                     }
                 }
             }
