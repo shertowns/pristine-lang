@@ -679,7 +679,8 @@ impl Module {
                 let v3_count = param_vec3.iter().filter(|&&b| b).count();
                 let return_vec3 = f.result == Type::Spatial(spatial::Kind::Vector)
                     && !direct_inout
-                    && (!f.early_returns || direct_return);
+                    && (!f.early_returns || direct_return)
+                    && !stmt::block_has_owners_deep(&f.body);
                 if (v3_count > 0 || return_vec3) && f.params.len() + 2 * v3_count <= 100 {
                     let sig = ScalarVec3Sig {
                         param_vec3,
@@ -1322,6 +1323,18 @@ impl Module {
                     emitter.unfrozen_locals.clear();
                     emitter.frozen_locals.clear();
                     emitter.mutable_arrays.clear();
+                    emitter.vec3_locals.clear();
+                    emitter.non_sroa_vec3.clear();
+                    emitter.vec3_pre = None;
+                    emitter.return_vec3 = false;
+                    if emitter.sroa_enabled {
+                        emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
+                            &t.body,
+                            &emitter.scalar_vec3_fns,
+                            &emitter.inline_fns,
+                            false,
+                        );
+                    }
                     emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_marks = collect_map.then(Vec::new);
                     let code = emitter.block(&t.body, "    ");

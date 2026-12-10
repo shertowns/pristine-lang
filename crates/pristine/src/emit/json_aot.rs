@@ -329,14 +329,14 @@ impl<'a> JsonAotGen<'a> {
                     if fields.is_empty() {
                         writeln!(out, "  n += 1; out[n] = \"{{}}\"").unwrap();
                     } else {
+                        writeln!(out, "  local _f: any").unwrap();
                         for (i, (fname, fty)) in fields.iter().enumerate() {
                             let mut pre = String::new();
                             pre.push(if i == 0 { '{' } else { ',' });
                             pre.push_str(&json_key_str(&fname.text));
                             pre.push(':');
-                            let fv = format!("_f{i}");
-                            writeln!(out, "  local {fv} = val.f_{}", fname.text).unwrap();
-                            self.emit_enc_value(out, "  ", *fty, &fv, Some(&pre));
+                            writeln!(out, "  _f = val.f_{}", fname.text).unwrap();
+                            self.emit_enc_value(out, "  ", *fty, "_f", Some(&pre));
                         }
                         writeln!(out, "  n += 1; out[n] = \"}}\"").unwrap();
                     }
@@ -350,6 +350,7 @@ impl<'a> JsonAotGen<'a> {
                             let lit = format!("{{\"tag\":{}}}", json_key_str(&vname.text));
                             writeln!(out, "    n += 1; out[n] = {}", luau_str(&lit)).unwrap();
                         } else {
+                            writeln!(out, "    local _f: any").unwrap();
                             for (fi, (fname, fty)) in vfields.iter().enumerate() {
                                 let mut pre = String::new();
                                 if fi == 0 {
@@ -364,14 +365,15 @@ impl<'a> JsonAotGen<'a> {
                                 }
                                 pre.push_str(&json_key_str(&fname.text));
                                 pre.push(':');
-                                let fv = format!("_f{fi}");
-                                writeln!(out, "    local {fv} = val.p_{fi}").unwrap();
-                                self.emit_enc_value(out, "    ", *fty, &fv, Some(&pre));
+                                writeln!(out, "    _f = val.p_{fi}").unwrap();
+                                self.emit_enc_value(out, "    ", *fty, "_f", Some(&pre));
                             }
                             writeln!(out, "    n += 1; out[n] = \"}}}}\"").unwrap();
                         }
                     }
-                    writeln!(out, "  end").unwrap();
+                    if !variants.is_empty() {
+                        writeln!(out, "  end").unwrap();
+                    }
                 }
             },
             _ => unreachable!(),
@@ -670,10 +672,24 @@ impl<'a> JsonAotGen<'a> {
                         writeln!(out, "  end").unwrap();
                     }
                     // General AOT key-order loop (handles whitespace, reordered keys, extra unknown fields, null).
+                    // Wide records (>24 fields) store decoded fields in a single table to stay well under
+                    // Luau's 200-local limit.
+                    let use_tbl = fields.len() > 24;
+                    let g_ref = |i: usize| {
+                        if use_tbl {
+                            format!("_g[{}]", i + 1)
+                        } else {
+                            format!("_g{i}")
+                        }
+                    };
                     writeln!(out, "  pos += 1").unwrap();
                     writeln!(out, "  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    for i in 0..fields.len() {
-                        writeln!(out, "  local _g{i}: any = nil").unwrap();
+                    if use_tbl {
+                        writeln!(out, "  local _g: {{[number]: any}} = {{}}").unwrap();
+                    } else {
+                        for i in 0..fields.len() {
+                            writeln!(out, "  local _g{i}: any = nil").unwrap();
+                        }
                     }
                     writeln!(out, "  if pos < len and buffer.readu8(buf, pos) == 125 then").unwrap();
                     writeln!(out, "    pos += 1").unwrap();
@@ -694,15 +710,16 @@ impl<'a> JsonAotGen<'a> {
                     for (i, (fname, fty)) in fields.iter().enumerate() {
                         let kw = if i == 0 { "if" } else { "elseif" };
                         let sub = self.dec_id(*fty);
+                        let slot = g_ref(i);
                         writeln!(out, "      {kw} key == {} then", luau_str(&fname.text)).unwrap();
                         writeln!(out, "        if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
                         writeln!(out, "        if pos + 4 <= len and buffer.readu32(buf, pos) == 1819047278 then").unwrap();
                         writeln!(out, "          if depth + 1 > 64 then return false, nil, pos end").unwrap();
-                        writeln!(out, "          pos += 4; _g{i} = nil").unwrap();
+                        writeln!(out, "          pos += 4; {slot} = nil").unwrap();
                         writeln!(out, "        else").unwrap();
                         writeln!(out, "          local okV, v, np = _jd.f{sub}(src, buf, len, pos, depth + 1)").unwrap();
                         writeln!(out, "          if not okV then return false, nil, pos end").unwrap();
-                        writeln!(out, "          _g{i} = v; pos = np").unwrap();
+                        writeln!(out, "          {slot} = v; pos = np").unwrap();
                         writeln!(out, "        end").unwrap();
                     }
                     if fields.is_empty() {
@@ -726,13 +743,13 @@ impl<'a> JsonAotGen<'a> {
                         let is_opt =
                             matches!(Applied::of(*fty, self.applied), Some(Applied::Option(_)));
                         if !is_opt {
-                            writeln!(out, "  if _g{i} == nil then return false, nil, pos end").unwrap();
+                            writeln!(out, "  if {} == nil then return false, nil, pos end", g_ref(i)).unwrap();
                         }
                     }
                     let ctor_fields: Vec<String> = fields
                         .iter()
                         .enumerate()
-                        .map(|(i, (fname, _))| format!("f_{} = _g{i}", fname.text))
+                        .map(|(i, (fname, _))| format!("f_{} = {}", fname.text, g_ref(i)))
                         .collect();
                     let ctor = format!("{{{}}}", ctor_fields.join(", "));
                     writeln!(out, "  return true, {}, pos", wrap_rec(&ctor)).unwrap();
@@ -842,9 +859,6 @@ local function _j_plain(s: string): boolean
     return true
 end
 local function _j_esc(s: string): string
-    if _j_plain(s) then
-        return '"' .. s .. '"'
-    end
     return '"' .. (string.gsub(s, '[%z\1-\31"\\]', _j_esc_ch)) .. '"'
 end
 local _j_ints: {[number]: string} = {}

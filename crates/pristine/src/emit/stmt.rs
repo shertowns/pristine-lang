@@ -122,6 +122,8 @@ impl Emitter<'_> {
                 Statement::Channel(tx, rx, item, one) => {
                     let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withChannel({one}, function(v_{}: any, v_{}: any)",tx.text,rx.text).unwrap();
+                    self.vec3_locals.remove(&tx.text);
+                    self.vec3_locals.remove(&rx.text);
                     owners.push(None);
                     for (n, kind) in [(tx, channels::Kind::Sender), (rx, channels::Kind::Receiver)]
                     {
@@ -141,6 +143,7 @@ impl Emitter<'_> {
                 }
                 Statement::UnpackRecord(_, fields, source) => {
                     for (field, binding) in fields {
+                        self.vec3_locals.remove(&binding.text);
                         writeln!(
                             out,
                             "{indent}local v_{} = task_state.recordFields(v_{}).f_{}",
@@ -196,6 +199,7 @@ impl Emitter<'_> {
                         src.text, n.text
                     )
                     .unwrap();
+                    self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::MoveEndpoint(n, src) => {
@@ -206,23 +210,27 @@ impl Emitter<'_> {
                         src.text, n.text
                     )
                     .unwrap();
+                    self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::SenderCopy(n, src) => {
+                    self.vec3_locals.remove(&n.text);
                     writeln!(out, "{indent}local v_{} = v_{}", n.text, src.text).unwrap()
                 }
                 Statement::PayloadLet(n, e) => {
                     let prefix = if tail_returns { "return " } else { "" };
+                    let val = self.expr(e);
                     writeln!(
                         out,
-                        "{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",
-                        self.expr(e),
+                        "{indent}{prefix}task_state.withPayload({val}, function(v_{}: any)",
                         n.text
                     )
                     .unwrap();
+                    self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::FinishQueue(n, src, resource) => {
+                    self.vec3_locals.remove(&n.text);
                     if *resource {
                         let prefix = if tail_returns { "return " } else { "" };
                         writeln!(out,"{indent}{prefix}task_state.withPayload(v_{}.finish(), function(v_{}: any)",src.text,n.text).unwrap();
@@ -437,7 +445,10 @@ impl Emitter<'_> {
                     writeln!(out, "{indent}    v_{}[index] = nil", src.text).unwrap();
                     writeln!(out, "{indent}end").unwrap();
                 }
-                Statement::MoveOwner(new, old) => {writeln!(out, "{indent}local v_{} = v_{}",new.text,old.text).unwrap();}
+                Statement::MoveOwner(new, old) => {
+                    self.vec3_locals.remove(&new.text);
+                    writeln!(out, "{indent}local v_{} = v_{}", new.text, old.text).unwrap();
+                }
                 Statement::Own(parent, child) => {writeln!(out,"{indent}{}.own(v_{}.take())",self.root(parent),child.text).unwrap();}
                 Statement::PassOwner(op,n) => {
                     if op.text == "dispose" {writeln!(out,"{indent}v_{}.close()", n.text).unwrap();}
@@ -459,6 +470,7 @@ impl Emitter<'_> {
                         n.text, if !tail_returns { ": ()" } else { "" }
                     )
                     .unwrap();
+                    self.vec3_locals.remove(&n.text);
                     if let Some((op, _)) = cleanup {
                         writeln!(out, "{indent}v_{}.token('{}', function() functions.f_{}({}) end)", n.text, op.text, op.text, captures.join(", ")).unwrap();
                     }
@@ -469,6 +481,7 @@ impl Emitter<'_> {
                     let prefix = if tail_returns { "return " } else { "" };
                     writeln!(out,"{indent}{prefix}task_state.withPayload(task_state.group({race}, {{{works}}}), function(results: any)").unwrap();
                     for (i, n) in bindings.iter().enumerate() {
+                        self.vec3_locals.remove(&n.text);
                         writeln!(out,"{indent}local v_{}: any = results[{}]",n.text,i+1).unwrap();
                     }
                     owners.push(None);
@@ -608,23 +621,26 @@ impl Emitter<'_> {
                         }
                     });
                     self.vec3_locals.remove(&n.text);
-                    out.push_str(&pre);
-                    if !self.release
-                        || !self.emit_inline_checked_let(
-                            &mut out,
-                            indent,
-                            &n.text,
-                            &e.ty.unwrap().annotation(self.applied),
-                            &value,
-                        )
-                    {
-                        writeln!(
-                            out,
-                            "{indent}local v_{}: {} = {value}",
-                            n.text,
-                            e.ty.unwrap().annotation(self.applied)
-                        )
-                        .unwrap();
+                    let ann = e.ty.unwrap().annotation(self.applied);
+                    if pre.is_empty() {
+                        if !self.release
+                            || !self.emit_inline_checked_let(&mut out, indent, &n.text, &ann, &value)
+                        {
+                            writeln!(out, "{indent}local v_{}: {ann} = {value}", n.text).unwrap();
+                        }
+                    } else {
+                        let inner = format!("{indent}  ");
+                        writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
+                        writeln!(out, "{indent}do").unwrap();
+                        for line in pre.lines() {
+                            writeln!(out, "  {line}").unwrap();
+                        }
+                        if !self.release
+                            || !self.emit_inline_checked_assign(&mut out, &inner, &n.text, &value)
+                        {
+                            writeln!(out, "{inner}v_{} = {value}", n.text).unwrap();
+                        }
+                        writeln!(out, "{indent}end").unwrap();
                     }
                 }
                 Statement::LetTuple(names, e) => {
@@ -645,8 +661,22 @@ impl Emitter<'_> {
                         self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
                     } else {
                         let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
-                        out.push_str(&pre);
-                        writeln!(out, "{indent}local {tmp} = {val}").unwrap();
+                        if pre.is_empty() {
+                            writeln!(out, "{indent}local {tmp} = {val}").unwrap();
+                        } else {
+                            writeln!(
+                                out,
+                                "{indent}local {tmp}: {}",
+                                e.ty.unwrap().annotation(self.applied)
+                            )
+                            .unwrap();
+                            writeln!(out, "{indent}do").unwrap();
+                            for line in pre.lines() {
+                                writeln!(out, "  {line}").unwrap();
+                            }
+                            writeln!(out, "{indent}  {tmp} = {val}").unwrap();
+                            writeln!(out, "{indent}end").unwrap();
+                        }
                     }
                     for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
                         if n.text != "_" {
@@ -1216,8 +1246,16 @@ impl Emitter<'_> {
                 return;
             }
             let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
-            out.push_str(&pre);
-            self.emit_leaf_to(out, indent, &val, target);
+            if pre.is_empty() {
+                self.emit_leaf_to(out, indent, &val, target);
+            } else {
+                writeln!(out, "{indent}do").unwrap();
+                for line in pre.lines() {
+                    writeln!(out, "  {line}").unwrap();
+                }
+                self.emit_leaf_to(out, &format!("{indent}  "), &val, target);
+                writeln!(out, "{indent}end").unwrap();
+            }
             return;
         }
         let inner = format!("{indent}  ");
@@ -1541,11 +1579,15 @@ impl Emitter<'_> {
                 writeln!(out, "{indent}do").unwrap();
                 let saved_direct = std::mem::replace(&mut self.direct_return, false);
                 let saved_io_ret = self.direct_inout_ret.take();
+                let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+                let saved_pre = self.vec3_pre.take();
                 let saved_u = self.unfrozen_locals.clone();
                 let saved_f = self.frozen_locals.clone();
                 let a_s = self.expr(a);
                 self.unfrozen_locals.retain(|k| saved_u.contains(k));
                 self.frozen_locals.retain(|k| saved_f.contains(k));
+                self.vec3_pre = saved_pre;
+                self.return_vec3 = saved_ret_v3;
                 self.direct_return = saved_direct;
                 self.direct_inout_ret = saved_io_ret;
                 writeln!(
@@ -1591,8 +1633,16 @@ impl Emitter<'_> {
                     writeln!(out, "{indent}end").unwrap();
                 } else {
                     let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
-                    out.push_str(&pre);
-                    self.emit_leaf_to(out, indent, &val, target);
+                    if pre.is_empty() {
+                        self.emit_leaf_to(out, indent, &val, target);
+                    } else {
+                        writeln!(out, "{indent}do").unwrap();
+                        for line in pre.lines() {
+                            writeln!(out, "  {line}").unwrap();
+                        }
+                        self.emit_leaf_to(out, &format!("{indent}  "), &val, target);
+                        writeln!(out, "{indent}end").unwrap();
+                    }
                 }
             }
             _ => {
@@ -1620,18 +1670,34 @@ impl Emitter<'_> {
                 }
                 vals
             });
-            out.push_str(&pre);
             for io in ios {
                 vals.push(format!("v_{io}"));
             }
-            writeln!(out, "{indent}do return {} end", vals.join(", ")).unwrap();
+            if pre.is_empty() {
+                writeln!(out, "{indent}do return {} end", vals.join(", ")).unwrap();
+            } else {
+                writeln!(out, "{indent}do").unwrap();
+                for line in pre.lines() {
+                    writeln!(out, "  {line}").unwrap();
+                }
+                writeln!(out, "{indent}  return {}", vals.join(", ")).unwrap();
+                writeln!(out, "{indent}end").unwrap();
+            }
         } else {
             let (pre, val) = self.with_vec3_pre(indent, |this| match arg {
                 Some(a) => this.expr(a),
                 None => "true".into(),
             });
-            out.push_str(&pre);
-            writeln!(out, "{indent}do return {val} end").unwrap();
+            if pre.is_empty() {
+                writeln!(out, "{indent}do return {val} end").unwrap();
+            } else {
+                writeln!(out, "{indent}do").unwrap();
+                for line in pre.lines() {
+                    writeln!(out, "  {line}").unwrap();
+                }
+                writeln!(out, "{indent}  return {val}").unwrap();
+                writeln!(out, "{indent}end").unwrap();
+            }
         }
     }
 
@@ -2064,36 +2130,70 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        out.push_str(&pre);
         let all_simple = io_places
             .iter()
             .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
-        if returns_unit && all_simple {
-            let lhs = io_places
-                .iter()
-                .map(|p| format!("v_{}", p.root.text))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(out, "{indent}{lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
-        } else {
-            let mut tmps = Vec::new();
-            if !returns_unit {
-                tmps.push("_r".to_owned());
+        if pre.is_empty() {
+            if returns_unit && all_simple {
+                let lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(out, "{indent}{lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
+            } else {
+                let mut tmps = Vec::new();
+                if !returns_unit {
+                    tmps.push("_r".to_owned());
+                }
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(
+                    out,
+                    "{indent}do local {} = {callee}({}); {} end",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; ")
+                )
+                .unwrap();
             }
-            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-            let stores: Vec<_> = io_places
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                .collect();
-            writeln!(
-                out,
-                "{indent}do local {} = {callee}({}); {} end",
-                tmps.join(", "),
-                arg_vals.join(", "),
-                stores.join("; ")
-            )
-            .unwrap();
+        } else {
+            writeln!(out, "{indent}do").unwrap();
+            for line in pre.lines() {
+                writeln!(out, "  {line}").unwrap();
+            }
+            if returns_unit && all_simple {
+                let lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(out, "{indent}  {lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
+            } else {
+                let mut tmps = Vec::new();
+                if !returns_unit {
+                    tmps.push("_r".to_owned());
+                }
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(
+                    out,
+                    "{indent}  local {} = {callee}({}); {}",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; ")
+                )
+                .unwrap();
+            }
+            writeln!(out, "{indent}end").unwrap();
         }
         true
     }
@@ -2246,7 +2346,6 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        out.push_str(&pre);
         if is_var {
             self.mutable.insert(n.text.clone());
             if is_arr {
@@ -2257,60 +2356,117 @@ impl Emitter<'_> {
         } else {
             self.mutable_arrays.remove(&n.text);
         }
+        self.vec3_locals.remove(&n.text);
         self.unfrozen_locals.remove(&n.text);
         self.frozen_locals.remove(&n.text);
         let ann = e.ty.unwrap().annotation(self.applied);
         let all_simple = io_places.iter().all(|p| {
             p.fields.is_empty() && !self.inout.contains(&p.root.text) && p.root.text != n.text
         });
-        if !returns_unit && all_simple {
-            let io_lhs = io_places
-                .iter()
-                .map(|p| format!("v_{}", p.root.text))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-            writeln!(
-                out,
-                "{indent}v_{}, {io_lhs} = {callee}({})",
-                n.text,
-                arg_vals.join(", ")
-            )
-            .unwrap();
-        } else if returns_unit {
-            let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
-            let stores: Vec<_> = io_places
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                .collect();
-            writeln!(
-                out,
-                "{indent}do local {} = {callee}({}); {} end",
-                tmps.join(", "),
-                arg_vals.join(", "),
-                stores.join("; ")
-            )
-            .unwrap();
-            writeln!(out, "{indent}local v_{}: {ann} = true", n.text).unwrap();
+        if pre.is_empty() {
+            if !returns_unit && all_simple {
+                let io_lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
+                writeln!(
+                    out,
+                    "{indent}v_{}, {io_lhs} = {callee}({})",
+                    n.text,
+                    arg_vals.join(", ")
+                )
+                .unwrap();
+            } else if returns_unit {
+                let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(
+                    out,
+                    "{indent}do local {} = {callee}({}); {} end",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; ")
+                )
+                .unwrap();
+                writeln!(out, "{indent}local v_{}: {ann} = true", n.text).unwrap();
+            } else {
+                let mut tmps = vec!["_r".to_owned()];
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
+                writeln!(
+                    out,
+                    "{indent}do local {} = {callee}({}); {}; v_{} = _r end",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; "),
+                    n.text
+                )
+                .unwrap();
+            }
         } else {
-            let mut tmps = vec!["_r".to_owned()];
-            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-            let stores: Vec<_> = io_places
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                .collect();
             writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-            writeln!(
-                out,
-                "{indent}do local {} = {callee}({}); {}; v_{} = _r end",
-                tmps.join(", "),
-                arg_vals.join(", "),
-                stores.join("; "),
-                n.text
-            )
-            .unwrap();
+            writeln!(out, "{indent}do").unwrap();
+            for line in pre.lines() {
+                writeln!(out, "  {line}").unwrap();
+            }
+            if !returns_unit && all_simple {
+                let io_lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "{indent}  v_{}, {io_lhs} = {callee}({})",
+                    n.text,
+                    arg_vals.join(", ")
+                )
+                .unwrap();
+            } else if returns_unit {
+                let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(
+                    out,
+                    "{indent}  local {} = {callee}({}); {}; v_{} = true",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; "),
+                    n.text
+                )
+                .unwrap();
+            } else {
+                let mut tmps = vec!["_r".to_owned()];
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                writeln!(
+                    out,
+                    "{indent}  local {} = {callee}({}); {}; v_{} = _r",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; "),
+                    n.text
+                )
+                .unwrap();
+            }
+            writeln!(out, "{indent}end").unwrap();
         }
         true
     }
@@ -2342,7 +2498,6 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        out.push_str(&pre);
         self.unfrozen_locals.remove(&n.root.text);
         let vec3_dst = if n.fields.is_empty() {
             self.vec3_locals.get(&n.root.text).cloned()
@@ -2357,43 +2512,89 @@ impl Emitter<'_> {
                     && !self.inout.contains(&p.root.text)
                     && p.root.text != n.root.text
             });
-        if !returns_unit && all_simple {
-            let io_lhs = io_places
-                .iter()
-                .map(|p| format!("v_{}", p.root.text))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                out,
-                "{indent}v_{}, {io_lhs} = {callee}({})",
-                n.root.text,
-                arg_vals.join(", ")
-            )
-            .unwrap();
-        } else {
-            let mut tmps = Vec::new();
-            if !returns_unit {
-                tmps.push("_r".to_owned());
-            }
-            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-            let mut stores: Vec<_> = io_places
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                .collect();
-            if let Some([bx, by, bz]) = vec3_dst {
-                stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
+        if pre.is_empty() {
+            if !returns_unit && all_simple {
+                let io_lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "{indent}v_{}, {io_lhs} = {callee}({})",
+                    n.root.text,
+                    arg_vals.join(", ")
+                )
+                .unwrap();
             } else {
-                stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+                let mut tmps = Vec::new();
+                if !returns_unit {
+                    tmps.push("_r".to_owned());
+                }
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let mut stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                if let Some([bx, by, bz]) = vec3_dst {
+                    stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
+                } else {
+                    stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+                }
+                writeln!(
+                    out,
+                    "{indent}do local {} = {callee}({}); {} end",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; ")
+                )
+                .unwrap();
             }
-            writeln!(
-                out,
-                "{indent}do local {} = {callee}({}); {} end",
-                tmps.join(", "),
-                arg_vals.join(", "),
-                stores.join("; ")
-            )
-            .unwrap();
+        } else {
+            writeln!(out, "{indent}do").unwrap();
+            for line in pre.lines() {
+                writeln!(out, "  {line}").unwrap();
+            }
+            if !returns_unit && all_simple {
+                let io_lhs = io_places
+                    .iter()
+                    .map(|p| format!("v_{}", p.root.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "{indent}  v_{}, {io_lhs} = {callee}({})",
+                    n.root.text,
+                    arg_vals.join(", ")
+                )
+                .unwrap();
+            } else {
+                let mut tmps = Vec::new();
+                if !returns_unit {
+                    tmps.push("_r".to_owned());
+                }
+                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+                let mut stores: Vec<_> = io_places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+                    .collect();
+                if let Some([bx, by, bz]) = vec3_dst {
+                    stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
+                } else {
+                    stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
+                }
+                writeln!(
+                    out,
+                    "{indent}  local {} = {callee}({}); {}",
+                    tmps.join(", "),
+                    arg_vals.join(", "),
+                    stores.join("; ")
+                )
+                .unwrap();
+            }
+            writeln!(out, "{indent}end").unwrap();
         }
         true
     }
@@ -2420,7 +2621,12 @@ impl Emitter<'_> {
         let mut pre = String::new();
         let mut arg_vals = Vec::with_capacity(args.len() + 6);
         let mut io_places = Vec::new();
-        for (i, (arg, is_io)) in args.iter().zip(inout_flags).enumerate() {
+        let mut unspilled_impure: Vec<usize> = Vec::new();
+        for (i, (arg, &is_io)) in args.iter().zip(&inout_flags).enumerate() {
+            let later_nested_io = args[i + 1..]
+                .iter()
+                .zip(&inout_flags[i + 1..])
+                .any(|(a, &io)| !io && expr_has_inout(a));
             if is_io {
                 let ExprKind::Inout(place) = &arg.kind else {
                     unreachable!("inout parameter expects Inout argument");
@@ -2428,14 +2634,42 @@ impl Emitter<'_> {
                 arg_vals.push(self.raw(place));
                 io_places.push(place);
             } else if scalar_sig.as_ref().is_some_and(|s| s.param_vec3[i]) {
-                let [x, y, z] = self.emit_vec3_components_any(&mut pre, indent, arg);
-                arg_vals.push(x);
-                arg_vals.push(y);
-                arg_vals.push(z);
+                let mut step_pre = String::new();
+                let mut xyz = self.emit_vec3_components_any(&mut step_pre, indent, arg);
+                if !step_pre.is_empty() {
+                    for idx in unspilled_impure.drain(..) {
+                        let tmp = self.alloc_vec3_tmp();
+                        writeln!(pre, "{indent}local {tmp} = {}", arg_vals[idx]).unwrap();
+                        arg_vals[idx] = tmp;
+                    }
+                    pre.push_str(&step_pre);
+                }
+                if later_nested_io {
+                    xyz = self.snapshot_vec3(&mut pre, indent, xyz);
+                }
+                arg_vals.push(xyz[0].clone());
+                arg_vals.push(xyz[1].clone());
+                arg_vals.push(xyz[2].clone());
             } else {
-                let (p, val) = self.with_vec3_pre(indent, |this| this.expr(arg));
-                pre.push_str(&p);
-                arg_vals.push(val);
+                let (step_pre, val) = self.with_vec3_pre(indent, |this| this.expr(arg));
+                if !step_pre.is_empty() {
+                    for idx in unspilled_impure.drain(..) {
+                        let tmp = self.alloc_vec3_tmp();
+                        writeln!(pre, "{indent}local {tmp} = {}", arg_vals[idx]).unwrap();
+                        arg_vals[idx] = tmp;
+                    }
+                    pre.push_str(&step_pre);
+                }
+                if later_nested_io && !spatial_sroa::is_const_literal(arg) {
+                    let tmp = self.alloc_vec3_tmp();
+                    writeln!(pre, "{indent}local {tmp} = {val}").unwrap();
+                    arg_vals.push(tmp);
+                } else {
+                    if !spatial_sroa::is_pure_for_hoist(arg) {
+                        unspilled_impure.push(arg_vals.len());
+                    }
+                    arg_vals.push(val);
+                }
             }
         }
         for place in &io_places {
@@ -2695,6 +2929,47 @@ fn block_has_owners(b: &Block) -> bool {
         Statement::Let(_, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => true,
         _ => false,
     })
+}
+
+/// True if `b` (or any nested branch/block that can wrap a return of the
+/// enclosing function) emits an owner-wrapped `task_state.owned` / `withPayload`
+/// / `withChannel` / `withEndpoint` closure.
+pub(super) fn block_has_owners_deep(b: &Block) -> bool {
+    fn expr_has_owners(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => {
+                block_has_owners_deep(a) || block_has_owners_deep(b)
+            }
+            ExprKind::Match(_, arms) => arms.iter().any(|a| block_has_owners_deep(&a.body)),
+            ExprKind::Block(b) => block_has_owners_deep(b),
+            ExprKind::Default(a, b) => expr_has_owners(a) || expr_has_owners(b),
+            _ => false,
+        }
+    }
+    if block_has_owners(b) {
+        return true;
+    }
+    for s in &b.statements {
+        let hit = match s {
+            Statement::If(_, _, a, c) => block_has_owners_deep(a) || block_has_owners_deep(c),
+            Statement::ForArray(_, _, body)
+            | Statement::ForSet(_, _, body, _)
+            | Statement::ForMap(_, _, _, body)
+            | Statement::ForRange(_, _, _, body)
+            | Statement::WhileBounded(_, _, body)
+            | Statement::ForReceiver(_, _, body)
+            | Statement::ForDrained(_, _, body) => block_has_owners_deep(body),
+            Statement::Discard(e)
+            | Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::Assign(_, e) => expr_has_owners(e),
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    b.value.as_deref().is_some_and(expr_has_owners)
 }
 
 fn expr_mentions_name(e: &Expr, target: &str) -> bool {
