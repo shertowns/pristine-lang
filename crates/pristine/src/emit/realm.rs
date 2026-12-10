@@ -27,11 +27,7 @@ impl Emitter<'_> {
             }
             RealmExpr::Register(body) => {
                 self.need_realm_host = true;
-                let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                let saved_pre = self.vec3_pre.take();
-                let body = self.block(body, "    ");
-                self.vec3_pre = saved_pre;
-                self.return_vec3 = saved_ret_v3;
+                let body = self.with_vec3_boundary(|this| this.block(body, "    "));
                 let Type::Applied(id) = ty else {
                     unreachable!()
                 };

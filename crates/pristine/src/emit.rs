@@ -1,3 +1,10 @@
+macro_rules! emitln {
+    ($dst:expr, $($arg:tt)*) => {{
+        use std::fmt::Write as _;
+        writeln!($dst, $($arg)*).unwrap();
+    }};
+}
+
 mod stmt;
 mod expr;
 mod module;
@@ -10,6 +17,20 @@ mod iteration;
 mod profile;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+
+pub(super) fn err_msg(release: bool, code: &str, detail: &str) -> String {
+    if release {
+        code.to_owned()
+    } else {
+        format!("{code}: {detail}")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WireDir {
+    Pack,
+    Restamp,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmitOptions {
@@ -992,6 +1013,126 @@ fn block_can_fail(b: &Block) -> bool {
         })
 }
 impl Emitter<'_> {
+    pub(super) fn with_vec3_boundary<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
+        let saved_pre = self.vec3_pre.take();
+        let res = f(self);
+        self.vec3_pre = saved_pre;
+        self.return_vec3 = saved_ret_v3;
+        res
+    }
+
+    pub(super) fn with_nested_fn<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_direct = std::mem::replace(&mut self.direct_return, false);
+        let saved_io_ret = self.direct_inout_ret.take();
+        let res = self.with_vec3_boundary(f);
+        self.direct_return = saved_direct;
+        self.direct_inout_ret = saved_io_ret;
+        res
+    }
+
+    pub(super) fn with_isolated_closure<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_u = std::mem::take(&mut self.unfrozen_locals);
+        let saved_f = std::mem::take(&mut self.frozen_locals);
+        let res = self.with_vec3_boundary(f);
+        self.unfrozen_locals = saved_u;
+        self.frozen_locals = saved_f;
+        res
+    }
+
+    pub(super) fn with_retain_freeze<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_u = self.unfrozen_locals.clone();
+        let saved_f = self.frozen_locals.clone();
+        let res = f(self);
+        self.unfrozen_locals.retain(|k| saved_u.contains(k));
+        self.frozen_locals.retain(|k| saved_f.contains(k));
+        res
+    }
+
+    pub(super) fn with_branch_freeze<A, B>(
+        &mut self,
+        yes: impl FnOnce(&mut Self) -> A,
+        no: impl FnOnce(&mut Self) -> B,
+    ) -> (A, B) {
+        let before_u = self.unfrozen_locals.clone();
+        let before_f = self.frozen_locals.clone();
+        let a = yes(self);
+        let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
+        let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
+        let b = no(self);
+        self.unfrozen_locals.retain(|k| after_u.contains(k));
+        self.frozen_locals.retain(|k| after_f.contains(k));
+        (a, b)
+    }
+
+    pub(super) fn with_vec3_shadow<R>(
+        &mut self,
+        names: &[&str],
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved = self.vec3_locals.clone();
+        for &n in names {
+            self.vec3_locals.remove(n);
+        }
+        let res = f(self);
+        self.vec3_locals = saved;
+        res
+    }
+
+    pub(super) fn with_inline_scope<R>(
+        &mut self,
+        name: &str,
+        new_subst: HashMap<String, String>,
+        new_vec3: HashMap<String, [String; 3]>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved_subst = std::mem::replace(&mut self.param_subst, new_subst);
+        let saved_vec3 = std::mem::replace(&mut self.vec3_locals, new_vec3);
+        let saved_inout = std::mem::take(&mut self.inout);
+        let saved_mutable = std::mem::take(&mut self.mutable);
+        let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
+        let saved_frozen = std::mem::take(&mut self.frozen_locals);
+        let fn_proofs = self.inline_proofs.remove(name).unwrap();
+        let prev_proofs = std::mem::replace(&mut self.proofs, fn_proofs);
+        self.inline_depth += 1;
+        let out = f(self);
+        self.inline_depth -= 1;
+        let fn_proofs = std::mem::replace(&mut self.proofs, prev_proofs);
+        self.inline_proofs.insert(name.to_owned(), fn_proofs);
+        self.param_subst = saved_subst;
+        self.vec3_locals = saved_vec3;
+        self.inout = saved_inout;
+        self.mutable = saved_mutable;
+        self.unfrozen_locals = saved_unfrozen;
+        self.frozen_locals = saved_frozen;
+        out
+    }
+
+    pub(super) fn reset_fn_state(
+        &mut self,
+        inout_set: Option<&HashSet<String>>,
+        return_vec3: bool,
+        direct_return: bool,
+        direct_inout_ret: Option<(bool, Vec<String>)>,
+    ) {
+        if let Some(set) = inout_set {
+            self.inout.clone_from(set);
+            self.mutable.clone_from(set);
+        } else {
+            self.inout.clear();
+            self.mutable.clear();
+        }
+        self.unfrozen_locals.clear();
+        self.frozen_locals.clear();
+        self.mutable_arrays.clear();
+        self.vec3_locals.clear();
+        self.non_sroa_vec3.clear();
+        self.vec3_pre = None;
+        self.return_vec3 = return_vec3;
+        self.direct_return = direct_return;
+        self.direct_inout_ret = direct_inout_ret;
+    }
+
     fn root(&self, n: &Name) -> String {
         if let Some(sub) = self.param_subst.get(&n.text) {
             return sub.clone();
@@ -1244,212 +1385,50 @@ impl Emitter<'_> {
         count(ty, self.applied, self.declarations).max(1)
     }
 
-    pub(super) fn needs_wire_pack(&self, ty: Type) -> bool {
-        fn check(
-            this: &Emitter<'_>,
-            ty: Type,
-            seen: &mut Vec<Type>,
-        ) -> bool {
+    pub(super) fn needs_wire(&self, ty: Type, dir: WireDir) -> bool {
+        fn check(this: &Emitter<'_>, ty: Type, dir: WireDir, seen: &mut Vec<Type>) -> bool {
             if seen.contains(&ty) {
                 return false;
             }
             seen.push(ty);
+            let rs = dir == WireDir::Restamp;
             let res = match ty {
-                Type::Nominal(id) => this
-                    .declarations
-                    .iter()
-                    .find(|d| d.id == Type::Nominal(id))
-                    .is_some_and(|decl| match &decl.shape {
-                        Shape::Record(fields) => fields.iter().any(|(_, ft)| check(this, *ft, seen)),
-                        Shape::Enum(variants) => variants.iter().any(|(_, fields)| {
-                            fields.iter().any(|(_, ft)| check(this, *ft, seen))
-                        }),
-                    }),
-                Type::Applied(id) => match &this.applied[id] {
-                    Applied::Array(t) => {
-                        array_uses_sentinel(*t, this.applied) || check(this, *t, seen)
-                    }
-                    Applied::Map(_, v) => {
-                        matches!(Applied::of(*v, this.applied), Some(Applied::Option(_)))
-                            || check(this, *v, seen)
-                    }
-                    Applied::Option(inner) => check(this, *inner, seen),
-                    Applied::Result(a, b) => check(this, *a, seen) || check(this, *b, seen),
-                    Applied::Tuple(ts) => ts.iter().any(|&t| check(this, t, seen)),
-                    _ => false,
-                },
-                _ => false,
-            };
-            seen.pop();
-            res
-        }
-        check(self, ty, &mut Vec::new())
-    }
-
-    pub(super) fn wire_pack_expr(&self, ty: Type, val: &str) -> String {
-        if !self.needs_wire_pack(ty) {
-            return val.to_owned();
-        }
-        match ty {
-            Type::Nominal(id) => {
-                let decl = self
-                    .declarations
-                    .iter()
-                    .find(|d| d.id == Type::Nominal(id))
-                    .expect("nominal declaration");
-                let mut body = format!("local _r: any = table.clone({val} :: any); ");
-                match &decl.shape {
-                    Shape::Record(fields) => {
-                        for (n, ft) in fields {
-                            if self.needs_wire_pack(*ft) {
-                                let sub = self.wire_pack_expr(*ft, &format!("_r.f_{}", n.text));
-                                write!(body, "_r.f_{} = {sub}; ", n.text).unwrap();
-                            }
-                        }
-                    }
-                    Shape::Enum(variants) => {
-                        for (tag, fields) in variants {
-                            let nested: Vec<_> = fields
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, (_, ft))| self.needs_wire_pack(*ft))
-                                .collect();
-                            if !nested.is_empty() {
-                                write!(body, "if _r.tag == '{}' then ", tag.text).unwrap();
-                                for (i, (_, ft)) in nested {
-                                    let sub = self.wire_pack_expr(*ft, &format!("_r.p_{i}"));
-                                    write!(body, "_r.p_{i} = {sub}; ").unwrap();
-                                }
-                                body.push_str("end; ");
-                            }
-                        }
-                    }
-                }
-                format!("(function(): any {body}return _r end)()")
-            }
-            Type::Applied(id) => match &self.applied[id] {
-                Applied::Tuple(ts) => {
-                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
-                    for (i, t) in ts.iter().enumerate() {
-                        if self.needs_wire_pack(*t) {
-                            let sub = self.wire_pack_expr(*t, &format!("_r.f_{i}"));
-                            write!(body, "_r.f_{i} = {sub}; ").unwrap();
-                        }
-                    }
-                    format!("(function(): any {body}return _r end)()")
-                }
-                Applied::Result(ok, err) => {
-                    let mut body = format!("local _r: any = table.clone({val} :: any); ");
-                    if self.needs_wire_pack(*ok) {
-                        let sub = self.wire_pack_expr(*ok, "_r.p_0");
-                        write!(body, "if _r.tag == 'Ok' then _r.p_0 = {sub} end; ").unwrap();
-                    }
-                    if self.needs_wire_pack(*err) {
-                        let sub = self.wire_pack_expr(*err, "_r.p_0");
-                        write!(body, "if _r.tag == 'Err' then _r.p_0 = {sub} end; ").unwrap();
-                    }
-                    format!("(function(): any {body}return _r end)()")
-                }
-                Applied::Option(inner) => {
-                    let boxed = self.applied[id].boxed(self.applied);
-                    if boxed {
-                        let sub = self.wire_pack_expr(*inner, "_r.p_0");
-                        format!(
-                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; local _r: any = table.clone(_o); _r.p_0 = {sub}; return _r end)()"
-                        )
-                    } else {
-                        let sub = self.wire_pack_expr(*inner, "_o");
-                        format!(
-                            "(function(): any local _o: any = {val}; if _o == nil then return nil end; return {sub} end)()"
-                        )
-                    }
-                }
-                Applied::Array(t) => {
-                    let sent = array_uses_sentinel(*t, self.applied);
-                    let inner_pack = self.needs_wire_pack(*t);
-                    let step = if sent && inner_pack {
-                        let sub = self.wire_pack_expr(*t, "_e");
-                        format!("if _e == present_none then _r[_i] = {{__pn = true}} else _r[_i] = {sub} end")
-                    } else if sent {
-                        "if _e == present_none then _r[_i] = {__pn = true} end".to_owned()
-                    } else {
-                        let sub = self.wire_pack_expr(*t, "_e");
-                        format!("_r[_i] = {sub}")
-                    };
-                    format!(
-                        "(function(): any local _r: any = table.clone({val} :: any); for _i, _e in _r do {step} end; return _r end)()"
-                    )
-                }
-                Applied::Map(k, v) => {
-                    let depth = self.map_key_depth(*k);
-                    let val_opt = matches!(Applied::of(*v, self.applied), Some(Applied::Option(_)));
-                    let inner_pack = self.needs_wire_pack(*v);
-                    let leaf_step = if val_opt && inner_pack {
-                        let sub = self.wire_pack_expr(*v, "_e");
-                        format!("if _e == present_none then _c[_k] = {{__pn = true}} else _c[_k] = {sub} end")
-                    } else if val_opt {
-                        "if _e == present_none then _c[_k] = {__pn = true} end".to_owned()
-                    } else {
-                        let sub = self.wire_pack_expr(*v, "_e");
-                        format!("_c[_k] = {sub}")
-                    };
-                    if depth == 1 {
-                        format!(
-                            "(function(): any local _c: any = table.clone({val} :: any); for _k, _e in _c do {leaf_step} end; return _c end)()"
-                        )
-                    } else {
-                        format!(
-                            "(function(): any local function _walk(_node: any, _d: number): any local _c: any = table.clone(_node); if _d == 1 then for _k, _e in _c do {leaf_step} end else for _k, _sub in _c do _c[_k] = _walk(_sub, _d - 1) end end; return _c end; return _walk({val}, {depth}) end)()"
-                        )
-                    }
-                }
-                _ => val.to_owned(),
-            },
-            _ => val.to_owned(),
-        }
-    }
-
-    pub(super) fn needs_restamp(&self, ty: Type) -> bool {
-        fn check(
-            this: &Emitter<'_>,
-            ty: Type,
-            seen: &mut Vec<Type>,
-        ) -> bool {
-            if seen.contains(&ty) {
-                return false;
-            }
-            seen.push(ty);
-            let res = match ty {
-                Type::Spatial(_) => true,
+                Type::Spatial(_) => rs,
                 Type::Nominal(id) => {
-                    this.needs_seal(ty)
+                    (rs && this.needs_seal(ty))
                         || this
                             .declarations
                             .iter()
                             .find(|d| d.id == Type::Nominal(id))
                             .is_some_and(|decl| match &decl.shape {
                                 Shape::Record(fields) => {
-                                    fields.iter().any(|(_, ft)| check(this, *ft, seen))
+                                    fields.iter().any(|(_, ft)| check(this, *ft, dir, seen))
                                 }
                                 Shape::Enum(variants) => variants.iter().any(|(_, fields)| {
-                                    fields.iter().any(|(_, ft)| check(this, *ft, seen))
+                                    fields.iter().any(|(_, ft)| check(this, *ft, dir, seen))
                                 }),
                             })
                 }
                 Type::Applied(id) => match &this.applied[id] {
-                    Applied::Map(..) => true,
-                    Applied::Tuple(ts) => {
-                        this.needs_seal(ty) || ts.iter().any(|&t| check(this, t, seen))
+                    Applied::Array(t) => {
+                        array_uses_sentinel(*t, this.applied) || check(this, *t, dir, seen)
                     }
-                    Applied::Result(a, b) => {
-                        this.needs_seal(ty) || check(this, *a, seen) || check(this, *b, seen)
+                    Applied::Map(_, v) => {
+                        rs || matches!(Applied::of(*v, this.applied), Some(Applied::Option(_)))
+                            || check(this, *v, dir, seen)
                     }
                     Applied::Option(inner) => {
-                        (this.applied[id].boxed(this.applied) && this.needs_seal(ty))
-                            || check(this, *inner, seen)
+                        (rs && this.applied[id].boxed(this.applied) && this.needs_seal(ty))
+                            || check(this, *inner, dir, seen)
                     }
-                    Applied::Array(t) => {
-                        array_uses_sentinel(*t, this.applied) || check(this, *t, seen)
+                    Applied::Result(a, b) => {
+                        (rs && this.needs_seal(ty))
+                            || check(this, *a, dir, seen)
+                            || check(this, *b, dir, seen)
+                    }
+                    Applied::Tuple(ts) => {
+                        (rs && this.needs_seal(ty))
+                            || ts.iter().any(|&t| check(this, t, dir, seen))
                     }
                     _ => false,
                 },
@@ -1458,13 +1437,45 @@ impl Emitter<'_> {
             seen.pop();
             res
         }
-        check(self, ty, &mut Vec::new())
+        check(self, ty, dir, &mut Vec::new())
     }
 
-    pub(super) fn restamp_expr(&self, ty: Type, val: &str) -> String {
-        if !self.needs_restamp(ty) {
+    pub(super) fn wire_expr(&self, ty: Type, val: &str, dir: WireDir) -> String {
+        if !self.needs_wire(ty, dir) {
             return val.to_owned();
         }
+        let rs = dir == WireDir::Restamp;
+        let finish_rec = |ty: Type, seal_id: String| -> String {
+            if !rs {
+                "_r".to_owned()
+            } else if self.needs_seal(ty) {
+                format!("seal({seal_id}, _r)")
+            } else {
+                "table.freeze(_r)".to_owned()
+            }
+        };
+        let sentinel_step = |target: &str, inner_ty: Type, has_sent: bool| -> String {
+            let inner_need = self.needs_wire(inner_ty, dir);
+            let (cond, rep) = if rs {
+                (
+                    "type(_e) == 'table' and rawget(_e :: any, '__pn') == true",
+                    "present_none",
+                )
+            } else {
+                ("_e == present_none", "{__pn = true}")
+            };
+            if has_sent && inner_need {
+                let sub = self.wire_expr(inner_ty, "_e", dir);
+                format!("if {cond} then {target} = {rep} else {target} = {sub} end")
+            } else if has_sent {
+                format!("if {cond} then {target} = {rep} end")
+            } else if inner_need {
+                let sub = self.wire_expr(inner_ty, "_e", dir);
+                format!("{target} = {sub}")
+            } else {
+                String::new()
+            }
+        };
         match ty {
             Type::Spatial(k) => {
                 if k == spatial::Kind::Font {
@@ -1483,8 +1494,8 @@ impl Emitter<'_> {
                 match &decl.shape {
                     Shape::Record(fields) => {
                         for (n, ft) in fields {
-                            if self.needs_restamp(*ft) {
-                                let sub = self.restamp_expr(*ft, &format!("_r.f_{}", n.text));
+                            if self.needs_wire(*ft, dir) {
+                                let sub = self.wire_expr(*ft, &format!("_r.f_{}", n.text), dir);
                                 write!(body, "_r.f_{} = {sub}; ", n.text).unwrap();
                             }
                         }
@@ -1494,12 +1505,12 @@ impl Emitter<'_> {
                             let nested: Vec<_> = fields
                                 .iter()
                                 .enumerate()
-                                .filter(|(_, (_, ft))| self.needs_restamp(*ft))
+                                .filter(|(_, (_, ft))| self.needs_wire(*ft, dir))
                                 .collect();
                             if !nested.is_empty() {
                                 write!(body, "if _r.tag == '{}' then ", tag.text).unwrap();
                                 for (i, (_, ft)) in nested {
-                                    let sub = self.restamp_expr(*ft, &format!("_r.p_{i}"));
+                                    let sub = self.wire_expr(*ft, &format!("_r.p_{i}"), dir);
                                     write!(body, "_r.p_{i} = {sub}; ").unwrap();
                                 }
                                 body.push_str("end; ");
@@ -1507,101 +1518,72 @@ impl Emitter<'_> {
                         }
                     }
                 }
-                let finish = if self.needs_seal(ty) {
-                    format!("seal({id}, _r)")
-                } else {
-                    "table.freeze(_r)".to_owned()
-                };
+                let finish = finish_rec(ty, id.to_string());
                 format!("(function(): any {body}return {finish} end)()")
             }
             Type::Applied(id) => match &self.applied[id] {
                 Applied::Tuple(ts) => {
                     let mut body = format!("local _r: any = table.clone({val} :: any); ");
                     for (i, t) in ts.iter().enumerate() {
-                        if self.needs_restamp(*t) {
-                            let sub = self.restamp_expr(*t, &format!("_r.f_{i}"));
+                        if self.needs_wire(*t, dir) {
+                            let sub = self.wire_expr(*t, &format!("_r.f_{i}"), dir);
                             write!(body, "_r.f_{i} = {sub}; ").unwrap();
                         }
                     }
-                    let finish = if self.needs_seal(ty) {
-                        format!("seal(-{}, _r)", id + 1)
-                    } else {
-                        "table.freeze(_r)".to_owned()
-                    };
+                    let finish = finish_rec(ty, format!("-{}", id + 1));
                     format!("(function(): any {body}return {finish} end)()")
                 }
                 Applied::Result(ok, err) => {
                     let mut body = format!("local _r: any = table.clone({val} :: any); ");
-                    if self.needs_restamp(*ok) {
-                        let sub = self.restamp_expr(*ok, "_r.p_0");
-                        write!(body, "if _r.tag == 'Ok' then _r.p_0 = {sub} end; ").unwrap();
+                    for (tag, ft) in [("Ok", *ok), ("Err", *err)] {
+                        if self.needs_wire(ft, dir) {
+                            let sub = self.wire_expr(ft, "_r.p_0", dir);
+                            write!(body, "if _r.tag == '{tag}' then _r.p_0 = {sub} end; ").unwrap();
+                        }
                     }
-                    if self.needs_restamp(*err) {
-                        let sub = self.restamp_expr(*err, "_r.p_0");
-                        write!(body, "if _r.tag == 'Err' then _r.p_0 = {sub} end; ").unwrap();
-                    }
-                    let finish = if self.needs_seal(ty) {
-                        format!("seal(-{}, _r)", id + 1)
-                    } else {
-                        "table.freeze(_r)".to_owned()
-                    };
+                    let finish = finish_rec(ty, format!("-{}", id + 1));
                     format!("(function(): any {body}return {finish} end)()")
                 }
                 Applied::Option(inner) => {
-                    let boxed = self.applied[id].boxed(self.applied);
-                    if boxed {
-                        let sub = if self.needs_restamp(*inner) {
-                            format!("_r.p_0 = {}; ", self.restamp_expr(*inner, "_r.p_0"))
+                    if self.applied[id].boxed(self.applied) {
+                        let sub = if self.needs_wire(*inner, dir) {
+                            format!("_r.p_0 = {}; ", self.wire_expr(*inner, "_r.p_0", dir))
                         } else {
                             String::new()
                         };
-                        let finish = if self.needs_seal(ty) {
-                            format!("seal(-{}, _r)", id + 1)
-                        } else {
-                            "table.freeze(_r)".to_owned()
-                        };
+                        let finish = finish_rec(ty, format!("-{}", id + 1));
                         format!(
                             "(function(): any local _o: any = {val}; if _o == nil then return nil end; local _r: any = table.clone(_o); {sub}return {finish} end)()"
                         )
                     } else {
-                        let sub = self.restamp_expr(*inner, "_o");
+                        let sub = self.wire_expr(*inner, "_o", dir);
                         format!(
                             "(function(): any local _o: any = {val}; if _o == nil then return nil end; return {sub} end)()"
                         )
                     }
                 }
                 Applied::Array(t) => {
-                    let sent = array_uses_sentinel(*t, self.applied);
-                    let inner_rs = self.needs_restamp(*t);
-                    let step = if sent && inner_rs {
-                        let sub = self.restamp_expr(*t, "_e");
-                        format!("if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _r[_i] = present_none else _r[_i] = {sub} end")
-                    } else if sent {
-                        "if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _r[_i] = present_none end".to_owned()
-                    } else {
-                        let sub = self.restamp_expr(*t, "_e");
-                        format!("_r[_i] = {sub}")
-                    };
+                    let step = sentinel_step("_r[_i]", *t, array_uses_sentinel(*t, self.applied));
+                    let ret = if rs { "table.freeze(_r)" } else { "_r" };
                     format!(
-                        "(function(): any local _r: any = table.clone({val} :: any); for _i, _e in _r do {step} end; return table.freeze(_r) end)()"
+                        "(function(): any local _r: any = table.clone({val} :: any); for _i, _e in _r do {step} end; return {ret} end)()"
                     )
                 }
                 Applied::Map(k, v) => {
                     let depth = self.map_key_depth(*k);
                     let val_opt = matches!(Applied::of(*v, self.applied), Some(Applied::Option(_)));
-                    let inner_rs = self.needs_restamp(*v);
-                    let leaf_step = if val_opt && inner_rs {
-                        let sub = self.restamp_expr(*v, "_e");
-                        format!("if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _c[_k] = present_none else _c[_k] = {sub} end")
-                    } else if val_opt {
-                        "if type(_e) == 'table' and rawget(_e :: any, '__pn') == true then _c[_k] = present_none end".to_owned()
-                    } else if inner_rs {
-                        let sub = self.restamp_expr(*v, "_e");
-                        format!("_c[_k] = {sub}")
-                    } else {
-                        String::new()
-                    };
-                    if depth == 1 {
+                    let leaf_step = sentinel_step("_c[_k]", *v, val_opt);
+                    if !rs {
+                        if depth == 1 {
+                            format!(
+                                "(function(): any local _c: any = table.clone({val} :: any); for _k, _e in _c do {leaf_step} end; return _c end)()"
+                            )
+                        } else {
+                            format!(
+                                "(function(): any local function _walk(_node: any, _d: number): any local _c: any = table.clone(_node); if _d == 1 then for _k, _e in _c do {leaf_step} end else for _k, _sub in _c do _c[_k] = _walk(_sub, _d - 1) end end; return _c end; return _walk({val}, {depth}) end)()"
+                            )
+                        }
+                    } else if depth == 1 {
                         format!(
                             "(function(): any local _c: any = table.clone({val} :: any); local _n = 0; for _k, _e in _c do _n += 1; {leaf_step} end; local _m = seal(-{}, _c); map_sizes[_m] = _n; return _m end)()",
                             id + 1
@@ -1713,12 +1695,9 @@ impl Emitter<'_> {
         let mut out = String::new();
         for (p, ty) in &f.params {
             let v = if self.inout.contains(&p.text) {
-                if self.release {
-                    writeln!(out, "    assert(type(v_{n}) == 'table' and type(v_{n}.get) == 'function' and type(v_{n}.set) == 'function', 'E0301')", n=p.text).unwrap();
-                } else {
-                    writeln!(out, "    assert(type(v_{n}) == 'table' and type(v_{n}.get) == 'function' and type(v_{n}.set) == 'function', 'E0301: invalid inout argument {n}')", n=p.text).unwrap();
-                }
-                writeln!(out, "    local guard_{} = {}", p.text, self.root(p)).unwrap();
+                let msg = err_msg(self.release, "E0301", &format!("invalid inout argument {}", p.text));
+                emitln!(out, "    assert(type(v_{n}) == 'table' and type(v_{n}.get) == 'function' and type(v_{n}.set) == 'function', '{msg}')", n = p.text);
+                emitln!(out, "    local guard_{} = {}", p.text, self.root(p));
                 format!("guard_{}", p.text)
             } else {
                 format!("v_{}", p.text)
@@ -1738,16 +1717,11 @@ impl Emitter<'_> {
             } else {
                 self.guard(*ty, &v)
             };
+            let msg = err_msg(self.release, "E0301", &format!("invalid argument {}", p.text));
             if ty.is_number() {
-                if self.release {
-                    writeln!(out, "    if not ({condition}) then error('E0301') end").unwrap();
-                } else {
-                    writeln!(out, "    if not ({condition}) then error('E0301: invalid argument {}') end", p.text).unwrap();
-                }
-            } else if self.release {
-                writeln!(out, "    assert({condition}, 'E0301')").unwrap();
+                emitln!(out, "    if not ({condition}) then error('{msg}') end");
             } else {
-                writeln!(out, "    assert({condition}, 'E0301: invalid argument {}')", p.text).unwrap();
+                emitln!(out, "    assert({condition}, '{msg}')");
             }
             if matches!(ty, Type::Int | Type::I32 | Type::U32)
                 || matches!(
@@ -1755,7 +1729,7 @@ impl Emitter<'_> {
                     Some(Applied::Option(Type::Int | Type::I32 | Type::U32))
                 )
             {
-                writeln!(out, "    if {v} == 0 then {v} = 0 end").unwrap();
+                emitln!(out, "    if {v} == 0 then {v} = 0 end");
             }
             // Own external array values before calling game code, even when
             // this entry only packs the array in a nominal record for later.
@@ -1774,9 +1748,9 @@ impl Emitter<'_> {
                     format!("array_snapshot({v}, {levels})")
                 };
                 if optional {
-                    writeln!(out,"    if {v} ~= nil then {v} = {snap} end").unwrap();
+                    emitln!(out, "    if {v} ~= nil then {v} = {snap} end");
                 } else {
-                    writeln!(out,"    {v} = {snap}").unwrap();
+                    emitln!(out, "    {v} = {snap}");
                 }
             }
             if self.inout.contains(&p.text) {
@@ -1791,8 +1765,8 @@ impl Emitter<'_> {
                     String::new()
                 };
                 // The exclusive loan keeps the validated entry value current until a source write.
-                writeln!(out, "    local set_{n} = v_{n}.set").unwrap();
-                writeln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}}").unwrap();
+                emitln!(out, "    local set_{n} = v_{n}.set");
+                emitln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}}");
                 self.copies.push(format!(
                     "{} {n}: validated public inout cell, immediate write-back",
                     self.location(p.span.start)

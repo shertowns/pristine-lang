@@ -1,25 +1,53 @@
 use super::*;
 
-impl Module {
+fn display_expr(ty: Type, value: &str) -> String {
+    match ty {
+        Type::Nominal(_) | Type::Applied(_) => format!("show.{}({value})", ty.luau()),
+        Type::Number | Type::Refined(_) => format!("string.format('%.17g', {value})"),
+        Type::Int | Type::I32 | Type::U32 => {
+            format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
+        }
+        Type::Bytes => strings::luau_hex_display(value),
+        Type::String | Type::Asset(_) => value.to_owned(),
+        Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
+        Type::Spatial(_) => "'<SpatialValue>'".into(),
+        Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
+        Type::Unit => "'()'".into(),
+        Type::Bool | Type::Param(_) => format!("tostring({value})"),
+    }
+}
 
+fn emit_plain_body(emitter: &mut Emitter<'_>, f: &Function) -> String {
+    let mut b = emitter.block(&f.body, "  ");
+    if f.result == Type::Unit
+        && f.body.value.is_none()
+        && !crate::check::block_always_returns(&f.body)
+    {
+        b.push_str("  return true\n");
+    }
+    b
+}
+
+fn spatial_ret_stmts(
+    call: &str,
+    kind: Option<SpatialWrap>,
+    fails: bool,
+    sep: &str,
+    indent: &str,
+) -> String {
+    match kind {
+        Some(k) if fails => format!(
+            "{indent}local _ok, _r = {call}{sep}{indent}if _ok then _r = {} end{sep}{indent}return _ok, _r",
+            wrap_spatial_value("_r", k)
+        ),
+        Some(k) => format!("{indent}return {}", wrap_spatial_value(call, k)),
+        None => format!("{indent}return {call}"),
+    }
+}
+
+impl Module {
     /// Display needs static field types since an unboxed option loses its tag at runtime.
     fn display_result(&self, result: Type) -> String {
-        fn display(ty: Type, value: &str) -> String {
-            match ty {
-                Type::Nominal(_) | Type::Applied(_) => format!("show.{}({value})", ty.luau()),
-                Type::Number | Type::Refined(_) => format!("string.format('%.17g', {value})"),
-                Type::Int | Type::I32 | Type::U32 => {
-                    format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
-                }
-                Type::Bytes => strings::luau_hex_display(value),
-                Type::String | Type::Asset(_) => value.to_owned(),
-                Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
-                Type::Spatial(_) => "'<SpatialValue>'".into(),
-                Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
-                Type::Unit => "'()'".into(),
-                Type::Bool | Type::Param(_) => format!("tostring({value})"),
-            }
-        }
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
         for (i, shape) in self.applied.iter().enumerate() {
             let body = match *shape {
@@ -29,12 +57,12 @@ impl Module {
                     if super::array_uses_sentinel(t, &self.applied) {
                         format!(
                             "local parts = {{}}; for _, raw_item in v do local item = if raw_item == present_none then nil else raw_item; table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'",
-                            display(t, "item")
+                            display_expr(t, "item")
                         )
                     } else {
                         format!(
                             "local parts = {{}}; for _, item in v do table.insert(parts, {}) end; return '[' .. table.concat(parts, ', ') .. ']'",
-                            display(t, "item")
+                            display_expr(t, "item")
                         )
                     }
                 }
@@ -42,9 +70,9 @@ impl Module {
                 Applied::Set(_) => "local n = 0; for _ in v do n += 1 end; return 'Set(len = ' .. tostring(n) .. ')'".into(),
                 Applied::Atom(_) => "return '<atom>'".into(),
                 Applied::Map(..) => "return 'Map(len = ' .. tostring(map_sizes[v]) .. ')'".into(),
-                Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
+                Applied::Tuple(ref ts) => format!("return '(' .. {} .. ')'",ts.iter().enumerate().map(|(i,t)| display_expr(*t,&format!("v.f_{i}"))).collect::<Vec<_>>().join(" .. ', ' .. ")),
                 Applied::Option(t) => {
-                    let inner = display(
+                    let inner = display_expr(
                         t,
                         if shape.boxed(&self.applied) {
                             "v.p_0"
@@ -56,15 +84,15 @@ impl Module {
                 }
                 Applied::Result(ok, err) => format!(
                     "return v.tag .. '(' .. (if v.tag == 'Ok' then {} else {}) .. ')'",
-                    display(ok, "v.p_0"),
-                    display(err, "v.p_0")
+                    display_expr(ok, "v.p_0"),
+                    display_expr(err, "v.p_0")
                 ),
             };
-            writeln!(out, "show.G_{i} = function(v: any) {body} end").unwrap();
+            emitln!(out, "show.G_{i} = function(v: any) {body} end");
         }
         for d in &self.declarations {
             let name = &d.name.text;
-            writeln!(out, "show.{} = function(v: any)", d.id.luau()).unwrap();
+            emitln!(out, "show.{} = function(v: any)", d.id.luau());
             match &d.shape {
                 Shape::Record(fields) => {
                     let mut fields = fields.iter().collect::<Vec<_>>();
@@ -75,16 +103,12 @@ impl Module {
                             format!(
                                 "'{}: ' .. {}",
                                 n.text,
-                                display(*t, &format!("v.f_{}", n.text))
+                                display_expr(*t, &format!("v.f_{}", n.text))
                             )
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    writeln!(
-                        out,
-                        "return '{name} {{ ' .. table.concat({{{parts}}}, ', ') .. ' }}'"
-                    )
-                    .unwrap();
+                    emitln!(out, "return '{name} {{ ' .. table.concat({{{parts}}}, ', ') .. ' }}'");
                 }
                 Shape::Enum(variants) => {
                     for (n, fields) in variants {
@@ -94,24 +118,19 @@ impl Module {
                             let parts = fields
                                 .iter()
                                 .enumerate()
-                                .map(|(i, (_, t))| display(*t, &format!("v.p_{i}")))
+                                .map(|(i, (_, t))| display_expr(*t, &format!("v.p_{i}")))
                                 .collect::<Vec<_>>()
                                 .join(", ");
                             format!(" .. '(' .. table.concat({{{parts}}}, ', ') .. ')'")
                         };
-                        writeln!(
-                            out,
-                            "if v.tag == '{}' then return '{name}.{}'{payload} end",
-                            n.text, n.text
-                        )
-                        .unwrap();
+                        emitln!(out, "if v.tag == '{0}' then return '{name}.{0}'{payload} end", n.text);
                     }
                     out.push_str("error('invalid variant')\n");
                 }
             }
             out.push_str("end\n");
         }
-        writeln!(out, "print({})", display(result, "result")).unwrap();
+        emitln!(out, "print({})", display_expr(result, "result"));
         out
     }
 
@@ -190,7 +209,7 @@ impl Module {
                     "optimization level must be 0, 1 or 2",
                 ));
             }
-            writeln!(out, "--!optimize {level}").unwrap();
+            emitln!(out, "--!optimize {level}");
         }
         out.push_str("--!strict\n");
         if let Some(part) = part {
@@ -284,7 +303,7 @@ impl Module {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    writeln!(out, "callable_bounds[-{}] = {{{allowed}}}", id + 1).unwrap();
+                    emitln!(out, "callable_bounds[-{}] = {{{allowed}}}", id + 1);
                 }
             }
             for (id, shape) in self.applied.iter().enumerate() {
@@ -331,11 +350,11 @@ impl Module {
                         e.luau()
                     ),
                 };
-                writeln!(out, "type G_{id} = {body}").unwrap();
+                emitln!(out, "type G_{id} = {body}");
             }
             for d in &self.declarations {
                 if part.is_some_and(|part| !part.has_declaration(d.id)) {
-                    writeln!(out, "type {} = any", d.id.luau()).unwrap();
+                    emitln!(out, "type {} = any", d.id.luau());
                     continue;
                 }
                 let body = match &d.shape {
@@ -360,24 +379,11 @@ impl Module {
                         .collect::<Vec<_>>()
                         .join(" | "),
                 };
-                if options.release {
-                    writeln!(
-                        out,
-                        "type {} = {}",
-                        d.id.luau(),
-                        if body.is_empty() { "never" } else { &body }
-                    )
-                    .unwrap();
-                } else {
-                    writeln!(
-                        out,
-                        "-- {}\ntype {} = {}",
-                        d.name.text,
-                        d.id.luau(),
-                        if body.is_empty() { "never" } else { &body }
-                    )
-                    .unwrap();
+                let rhs = if body.is_empty() { "never" } else { &body };
+                if !options.release {
+                    emitln!(out, "-- {}", d.name.text);
                 }
+                emitln!(out, "type {} = {rhs}", d.id.luau());
             }
         }
         let composite_sets = self.applied.iter().enumerate()
@@ -444,7 +450,7 @@ impl Module {
             }).collect();
             for (id, key) in composite_sets {
                 let paths = maps::KeyPaths::build(key, &self.applied, &declarations, Span { start: 0, end: 0 })?;
-                writeln!(out, "value_set.paths[-{}] = {}", id + 1, paths.luau_function(key)).unwrap();
+                emitln!(out, "value_set.paths[-{}] = {}", id + 1, paths.luau_function(key));
             }
         }
         if options.release {
@@ -694,15 +700,12 @@ impl Module {
             } else {
                 None
             };
-            emitter.inout.clone_from(&inout_set);
-            emitter.mutable.clone_from(&inout_set);
-            emitter.unfrozen_locals.clear();
-            emitter.frozen_locals.clear();
-            emitter.mutable_arrays.clear();
-            emitter.vec3_locals.clear();
-            emitter.non_sroa_vec3.clear();
-            emitter.vec3_pre = None;
-            emitter.return_vec3 = scalar_sig.as_ref().is_some_and(|s| s.return_vec3);
+            emitter.reset_fn_state(
+                Some(&inout_set),
+                scalar_sig.as_ref().is_some_and(|s| s.return_vec3),
+                false,
+                None,
+            );
             let params = f
                 .params
                 .iter()
@@ -726,9 +729,7 @@ impl Module {
                             names[0], names[1], names[2]
                         ));
                         emitter.vec3_locals.insert(n.text.clone(), names);
-                    } else if direct_inout {
-                        parts.push(format!("v_{}: {}", n.text, t.annotation(&self.applied)));
-                    } else if inout_set.contains(&n.text) {
+                    } else if !direct_inout && inout_set.contains(&n.text) {
                         let ann = t.annotation(&self.applied);
                         parts.push(format!(
                             "v_{}: {{get: () -> {ann}, set: ({ann}) -> ()}}",
@@ -762,25 +763,18 @@ impl Module {
                 String::new()
             };
             if f.effects.invocation.contains(&Effect::Awaits) && part.is_some() {
-                if options.release {
-                    guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222')\n");
-                } else {
-                    guards.push_str("    assert(state.realm.inShutdownHandler(), 'E0222: awaits requires a BindToClose handler')\n");
-                }
+                let msg = err_msg(options.release, "E0222", "awaits requires a BindToClose handler");
+                emitln!(guards, "    assert(state.realm.inShutdownHandler(), '{msg}')");
             }
             if f.checked_entry {
                 for pre in &f.requires {
                     let cond = emitter.expr(pre);
-                    if options.release {
-                        writeln!(guards, "    assert({cond}, \"R0003\")").unwrap();
-                    } else {
-                        writeln!(
-                            guards,
-                            "    assert({cond}, \"R0003: precondition false at {}\")",
-                            emitter.location(pre.span.start)
-                        )
-                        .unwrap();
-                    }
+                    let msg = err_msg(
+                        options.release,
+                        "R0003",
+                        &format!("precondition false at {}", emitter.location(pre.span.start)),
+                    );
+                    emitln!(guards, "    assert({cond}, \"{msg}\")");
                 }
             }
             emitter.proofs = int_proofs.remove(&f.name.text).unwrap_or_default();
@@ -804,12 +798,11 @@ impl Module {
                 let mut prolog = String::new();
                 for ((n, ty), io) in f.params.iter().zip(&f.inout) {
                     if *io && matches!(Applied::of(*ty, &self.applied), Some(Applied::Array(_))) {
-                        writeln!(
+                        emitln!(
                             prolog,
                             "  if table.isfrozen(v_{0}) then v_{0} = table.clone(v_{0}) end",
                             n.text
-                        )
-                        .unwrap();
+                        );
                         emitter.unfrozen_locals.insert(n.text.clone());
                         emitter.mutable_arrays.insert(n.text.clone());
                     }
@@ -836,15 +829,11 @@ impl Module {
                             ret_vals.push(format!("v_{}", n.text));
                         }
                     }
-                    writeln!(inner, "  return {}", ret_vals.join(", ")).unwrap();
+                    emitln!(inner, "  return {}", ret_vals.join(", "));
                 }
                 format!("{prolog}{inner}")
             } else {
-                let mut b = emitter.block(&f.body, "  ");
-                if f.result == Type::Unit && f.body.value.is_none() && !crate::check::block_always_returns(&f.body) {
-                    b.push_str("  return true\n");
-                }
-                b
+                emit_plain_body(&mut emitter, f)
             };
             emitter.direct_return = false;
             emitter.direct_inout_ret = None;
@@ -853,45 +842,42 @@ impl Module {
             emitter.non_sroa_vec3.clear();
             emitter.vec3_pre = None;
             let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
+            let mut wrap_body = |pre: &str| {
+                body_prefix_len += pre.len();
+                body = format!("{pre}{body}    end)\n");
+            };
             for (name, ty) in f.params.iter().rev() {
-                if matches!(ty,Type::Nominal(_)) && self.is_owned_record(*ty) {
-                    let pre = format!("    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n", name.text);
-                    body_prefix_len += pre.len();
-                    body = format!("{pre}{body}    end)\n");
+                if matches!(ty, Type::Nominal(_)) && self.is_owned_record(*ty) {
+                    wrap_body(&format!(
+                        "    return task_state.withPayload((v_{0} :: any).move(), function(v_{0}: any)\n",
+                        name.text
+                    ));
                 }
-                if matches!(Applied::of(*ty,&self.applied), Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
-                {
-                    let pre = format!("    return task_state.withEndpoint(v_{0}, function(v_{0}: any)\n", name.text);
-                    body_prefix_len += pre.len();
-                    body = format!("{pre}{body}    end)\n");
+                if matches!(Applied::of(*ty, &self.applied), Some(Applied::Endpoint(kind, _, one)) if kind != channels::Kind::Sender || one) {
+                    wrap_body(&format!(
+                        "    return task_state.withEndpoint(v_{0}, function(v_{0}: any)\n",
+                        name.text
+                    ));
                 }
             }
             if let Some((n, Type::Owner(_))) = f.params.first() {
-                let pre = format!("    return v_{}.withOwner(function()\n", n.text);
-                body_prefix_len += pre.len();
-                body = format!("{pre}{body}    end)\n");
+                wrap_body(&format!("    return v_{}.withOwner(function()\n", n.text));
             }
             if f.early_returns && !direct_return {
                 emitter.need_early_return = true;
-                let pre = "    return catch_return(function()\n";
-                body_prefix_len += pre.len();
-                body = format!("{pre}{body}    end)\n");
+                wrap_body("    return catch_return(function()\n");
             }
             if f.propagates {
                 emitter.need_try_result = true;
                 let Type::Applied(id) = f.result else {
                     unreachable!()
                 };
-                let pre = format!("    return catch_result(-{}, function()\n", id + 1);
-                body_prefix_len += pre.len();
-                body = format!("{pre}{body}    end)\n");
+                wrap_body(&format!("    return catch_result(-{}, function()\n", id + 1));
             }
             let mut result = f.result.annotation(&self.applied);
             if f.effects.invocation.contains(&Effect::Fails) {
                 emitter.need_attempt = true;
-                let pre = "    return attempt(function()\n";
-                body_prefix_len += pre.len();
-                body = format!("{pre}{body}    end)\n");
+                wrap_body("    return attempt(function()\n");
                 result = format!("(boolean, {result}?)");
             }
             let fn_start = out.len();
@@ -943,17 +929,7 @@ impl Module {
                 let wrapper = if dual_inout {
                     // Emit standalone `{get, set}` body for external / forwarded inout callers
                     // to preserve eager write-back on panic and zero spurious `.set()` calls.
-                    emitter.inout.clone_from(&inout_set);
-                    emitter.mutable.clone_from(&inout_set);
-                    emitter.unfrozen_locals.clear();
-                    emitter.frozen_locals.clear();
-                    emitter.mutable_arrays.clear();
-                    emitter.vec3_locals.clear();
-                    emitter.non_sroa_vec3.clear();
-                    emitter.vec3_pre = None;
-                    emitter.return_vec3 = false;
-                    emitter.direct_return = direct_return;
-                    emitter.direct_inout_ret = None;
+                    emitter.reset_fn_state(Some(&inout_set), false, direct_return, None);
                     if emitter.sroa_enabled {
                         emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
                             &f.body,
@@ -962,13 +938,7 @@ impl Module {
                             false,
                         );
                     }
-                    let mut pub_body = emitter.block(&f.body, "  ");
-                    if f.result == Type::Unit
-                        && f.body.value.is_none()
-                        && !crate::check::block_always_returns(&f.body)
-                    {
-                        pub_body.push_str("  return true\n");
-                    }
+                    let mut pub_body = emit_plain_body(&mut emitter, f);
                     emitter.direct_return = false;
                     emitter.vec3_locals.clear();
                     emitter.non_sroa_vec3.clear();
@@ -991,15 +961,18 @@ impl Module {
                     ))
                 } else if f.public {
                     let arg_names = if let Some(sig) = &scalar_sig {
-                        let mut parts = Vec::with_capacity(f.params.len() + 6);
-                        for ((n, _), &is_v3) in f.params.iter().zip(&sig.param_vec3) {
-                            if is_v3 {
-                                parts.push(format!("v_{0}[1], v_{0}[2], v_{0}[3]", n.text));
-                            } else {
-                                parts.push(format!("v_{}", n.text));
-                            }
-                        }
-                        parts.join(", ")
+                        f.params
+                            .iter()
+                            .zip(&sig.param_vec3)
+                            .map(|((n, _), &is_v3)| {
+                                if is_v3 {
+                                    format!("v_{0}[1], v_{0}[2], v_{0}[3]", n.text)
+                                } else {
+                                    format!("v_{}", n.text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     } else {
                         f.params
                             .iter()
@@ -1008,28 +981,25 @@ impl Module {
                             .join(", ")
                     };
                     let call = format!("f_{}({arg_names})", f.name.text);
-                    if scalar_sig.as_ref().is_some_and(|s| s.return_vec3) {
+                    let ret_body = if scalar_sig.as_ref().is_some_and(|s| s.return_vec3) {
                         emitter.need_spatial_helpers.insert("sp_vec_raw");
-                        Some(format!(
-                            "function functions.f_{}{}({params}): {}\n{guards}    local _rx, _ry, _rz = {call}\n    return table.freeze(sp_vec_raw(_rx, _ry, _rz))\nend\n",
-                            f.name.text, type_params, result
-                        ))
+                        format!("    local _rx, _ry, _rz = {call}\n    return table.freeze(sp_vec_raw(_rx, _ry, _rz))\n")
                     } else {
-                        let ret_body = match sp_wrap {
-                            Some(kind) if f.effects.invocation.contains(&Effect::Fails) => format!(
-                                "    local _ok, _r = {call}\n    if _ok then _r = {} end\n    return _ok, _r\n",
-                                wrap_spatial_value("_r", kind)
-                            ),
-                            Some(kind) => {
-                                format!("    return {}\n", wrap_spatial_value(&call, kind))
-                            }
-                            None => format!("    return {call}\n"),
-                        };
-                        Some(format!(
-                            "function functions.f_{}{}({params}): {}\n{guards}{ret_body}end\n",
-                            f.name.text, type_params, result
-                        ))
-                    }
+                        format!(
+                            "{}\n",
+                            spatial_ret_stmts(
+                                &call,
+                                sp_wrap,
+                                f.effects.invocation.contains(&Effect::Fails),
+                                "\n",
+                                "    "
+                            )
+                        )
+                    };
+                    Some(format!(
+                        "function functions.f_{}{}({params}): {}\n{guards}{ret_body}end\n",
+                        f.name.text, type_params, result
+                    ))
                 } else {
                     None
                 };
@@ -1044,6 +1014,13 @@ impl Module {
                 let body_offset = fn_header.len() + guards.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{guards}{body}end\n");
                 (chunk, body_offset, None)
+            };
+            let maybe_mangle = |chunk: String| -> String {
+                if do_mangle {
+                    mangle_luau_chunk(&chunk, &local_fn_map, false).0
+                } else {
+                    chunk
+                }
             };
             let (emitted_fn, offset_map) = if do_mangle {
                 mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
@@ -1064,12 +1041,7 @@ impl Module {
                 }
             }
             if let Some(wrapper) = public_wrapper {
-                if do_mangle {
-                    let (mangled_wrap, _) = mangle_luau_chunk(&wrapper, &local_fn_map, false);
-                    out.push_str(&mangled_wrap);
-                } else {
-                    out.push_str(&wrapper);
-                }
+                out.push_str(&maybe_mangle(wrapper));
             }
             if collect_map {
                 let (file, pr_line, pr_col) =
@@ -1128,11 +1100,7 @@ impl Module {
                         }
                         _ => raw_old,
                     };
-                    writeln!(
-                        wrapper,
-                        "    local contract_old_{index} = {captured}"
-                    )
-                    .unwrap();
+                    emitln!(wrapper, "    local contract_old_{index} = {captured}");
                     let kind = if matches!(ty, Some(Type::Applied(_))) { "collection" } else { "scalar" };
                     emitter.copies.push(format!(
                         "{} {}.{}: capture one {kind} at contract entry",
@@ -1147,12 +1115,7 @@ impl Module {
                     .map(|(p, _)| format!("v_{}", p.text))
                     .collect::<Vec<_>>()
                     .join(", ");
-                writeln!(
-                    wrapper,
-                    "    local v_result = functions.f_{}({args})",
-                    f.name.text
-                )
-                .unwrap();
+                emitln!(wrapper, "    local v_result = functions.f_{}({args})", f.name.text);
                 for post in &f.ensures {
                     if let Some(sites) = &mut emitter.check_sites {
                         sites.push(release_checks::CheckSite {
@@ -1166,27 +1129,18 @@ impl Module {
                         });
                     }
                     let cond = emitter.expr(post);
-                    if options.release {
-                        writeln!(wrapper, "    assert({cond}, \"R0006\")").unwrap();
-                    } else {
-                        writeln!(
-                            wrapper,
-                            "    assert({cond}, \"R0006: postcondition false at {}\")",
-                            emitter.location(post.span.start)
-                        )
-                        .unwrap();
-                    }
+                    let msg = err_msg(
+                        options.release,
+                        "R0006",
+                        &format!("postcondition false at {}", emitter.location(post.span.start)),
+                    );
+                    emitln!(wrapper, "    assert({cond}, \"{msg}\")");
                 }
                 let post_fn = format!(
                     "function functions.post_{}({params}): {result}\n{wrapper}    return v_result\nend\n",
                     f.name.text
                 );
-                if do_mangle {
-                    let (mangled_post, _) = mangle_luau_chunk(&post_fn, &local_fn_map, false);
-                    out.push_str(&mangled_post);
-                } else {
-                    out.push_str(&post_fn);
-                }
+                out.push_str(&maybe_mangle(post_fn));
             }
         }
         emitter.proofs = Default::default();
@@ -1201,11 +1155,7 @@ impl Module {
         }
         let workers_offset = out.len();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
-            writeln!(
-                out,
-                "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end"
-            )
-            .unwrap();
+            emitln!(out, "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end");
         }
         let task_entry = self.has_scopes && !matches!(target, Target::Module);
         if task_entry {
@@ -1247,7 +1197,7 @@ impl Module {
                 }
                 if self.has_spatial {
                     for helper in ["fromVector3", "fromCFrame", "toVector3", "toCFrame", "toColor3"] {
-                        writeln!(out, "    [\"${helper}\"] = engine.spatial.{helper},").unwrap();
+                        emitln!(out, "    [\"${helper}\"] = engine.spatial.{helper},");
                     }
                 }
                 if (self.has_scopes || self.has_engine) && part.is_none() {
@@ -1264,34 +1214,14 @@ impl Module {
                         } else {
                             None
                         };
-                        match wrap_kind {
-                            Some(kind) if f.effects.invocation.contains(&Effect::Fails) => {
-                                writeln!(
-                                    out,
-                                    "    [\"{0}\"] = function(...: any): (boolean, any) local _ok, _r = (functions.f_{0} :: any)(...); if _ok then _r = {1} end; return _ok, _r end,",
-                                    f.name.text,
-                                    wrap_spatial_value("_r", kind)
-                                )
-                                .unwrap();
-                            }
-                            Some(kind) => {
-                                let call = format!("(functions.f_{} :: any)(...)", f.name.text);
-                                writeln!(
-                                    out,
-                                    "    [\"{0}\"] = function(...: any): any return {1} end,",
-                                    f.name.text,
-                                    wrap_spatial_value(&call, kind)
-                                )
-                                .unwrap();
-                            }
-                            None => {
-                                writeln!(
-                                    out,
-                                    "    [\"{}\"] = functions.f_{},",
-                                    f.name.text, f.name.text
-                                )
-                                .unwrap();
-                            }
+                        if let Some(kind) = wrap_kind {
+                            let fails = f.effects.invocation.contains(&Effect::Fails);
+                            let call = format!("(functions.f_{} :: any)(...)", f.name.text);
+                            let sig = if fails { "(boolean, any)" } else { "any" };
+                            let body = spatial_ret_stmts(&call, Some(kind), fails, "; ", "");
+                            emitln!(out, "    [\"{}\"] = function(...: any): {sig} {body} end,", f.name.text);
+                        } else {
+                            emitln!(out, "    [\"{0}\"] = functions.f_{0},", f.name.text);
                         }
                     }
                 }
@@ -1319,14 +1249,7 @@ impl Module {
                         emitter.function.clone_from(&t.name.text);
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
                     }
-                    emitter.mutable.clear();
-                    emitter.unfrozen_locals.clear();
-                    emitter.frozen_locals.clear();
-                    emitter.mutable_arrays.clear();
-                    emitter.vec3_locals.clear();
-                    emitter.non_sroa_vec3.clear();
-                    emitter.vec3_pre = None;
-                    emitter.return_vec3 = false;
+                    emitter.reset_fn_state(None, false, false, None);
                     if emitter.sroa_enabled {
                         emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
                             &t.body,
@@ -1340,48 +1263,45 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
-                    let body_start = if collect_outcomes {
+                    if collect_outcomes {
                         out.push_str("do\n    local __ok, __err = xpcall(function()\n");
-                        let start = if let Some(params) = &t.params {
-                            let location = emitter.source.map(|s| s.location(t.name.span.start));
-                            property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
-                            None
-                        } else if t.body.value.is_some() {
-                            out.push_str("    local _ = (function()\n");
-                            let s = out.len();
-                            out.push_str(&code);
-                            out.push_str("    end)()\n");
-                            Some(s)
-                        } else {
-                            let s = out.len();
-                            out.push_str(&code);
-                            Some(s)
-                        };
-                        writeln!(
-                            out,
-                            "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
-                            t.name.text, t.name.text
-                        )
-                        .unwrap();
-                        start
-                    } else if let Some(params) = &t.params {
+                    }
+                    let body_start = if let Some(params) = &t.params {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
                         property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
                         None
                     } else if t.body.value.is_some() {
-                        let pre = "do local _ = (function()\n";
-                        out.push_str(pre);
+                        out.push_str(if collect_outcomes {
+                            "    local _ = (function()\n"
+                        } else {
+                            "do local _ = (function()\n"
+                        });
                         let start = out.len();
                         out.push_str(&code);
-                        out.push_str("end)() end\n");
+                        out.push_str(if collect_outcomes {
+                            "    end)()\n"
+                        } else {
+                            "end)() end\n"
+                        });
                         Some(start)
                     } else {
-                        out.push_str("do\n");
+                        if !collect_outcomes {
+                            out.push_str("do\n");
+                        }
                         let start = out.len();
                         out.push_str(&code);
-                        out.push_str("end\n");
+                        if !collect_outcomes {
+                            out.push_str("end\n");
+                        }
                         Some(start)
                     };
+                    if collect_outcomes {
+                        emitln!(
+                            out,
+                            "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({0:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({0:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
+                            t.name.text
+                        );
+                    }
                     let test_end = out.len();
                     if collect_map {
                         let label = format!("test \"{}\"", t.name.text);
@@ -1444,44 +1364,19 @@ impl Module {
                     format!("functions.f_{name}")
                 };
                 if f.effects.invocation.contains(&Effect::Fails) {
-                    writeln!(out, "local ok, payload = {callee}({args})").unwrap();
-                    if options.release {
-                        out.push_str("assert(ok, 'R0004')\n");
-                    } else {
-                        out.push_str("assert(ok, 'R0004: operation failed')\n");
-                    }
-                    writeln!(
-                        out,
-                        "local result = payload :: {}",
-                        f.result.annotation(&self.applied)
-                    )
-                    .unwrap();
+                    emitln!(out, "local ok, payload = {callee}({args})");
+                    let msg = err_msg(options.release, "R0004", "operation failed");
+                    emitln!(out, "assert(ok, '{msg}')");
+                    emitln!(out, "local result = payload :: {}", f.result.annotation(&self.applied));
                 } else if direct_cli && f.result == Type::Unit {
-                    writeln!(out, "local _ = {callee}({args})\nlocal result: true = true").unwrap();
+                    emitln!(out, "local _ = {callee}({args})\nlocal result: true = true");
                 } else {
-                    writeln!(
-                        out,
-                        "local result: {} = {callee}({args})",
-                        f.result.annotation(&self.applied)
-                    )
-                    .unwrap();
+                    emitln!(out, "local result: {} = {callee}({args})", f.result.annotation(&self.applied));
                 }
-                match f.result {
-                    Type::Int | Type::U32 | Type::I32 => out.push_str(
-                        "print(if result == 0 then \"0\" else string.format(\"%.0f\", result))\n",
-                    ),
-                    Type::Number | Type::Refined(_) => out.push_str("print(string.format(\"%.17g\", result))\n"),
-                    Type::Applied(_) | Type::Nominal(_) => {
-                        out.push_str(&self.display_result(f.result));
-                    }
-                    Type::Param(_) => unreachable!(),
-                    Type::Bytes => writeln!(out, "print({})", strings::luau_hex_display("result")).unwrap(),
-                    Type::String | Type::Asset(_) => out.push_str("print(result)\n"),
-                    Type::Ui(_) | Type::Realm(_) => out.push_str("print('<realm value>')\n"),
-                    Type::Spatial(_) => out.push_str("print('<SpatialValue>')\n"),
-                    Type::Owner(_) | Type::Engine(_) => out.push_str("print('<Instance>')\n"),
-                    Type::Unit => out.push_str("print('()')\n"),
-                    Type::Bool => out.push_str("print(tostring(result))\n"),
+                if matches!(f.result, Type::Applied(_) | Type::Nominal(_)) {
+                    out.push_str(&self.display_result(f.result));
+                } else {
+                    emitln!(out, "print({})", display_expr(f.result, "result"));
                 }
             }
         }
@@ -1491,8 +1386,7 @@ impl Module {
         if !emitter.parallel_worker_defs.is_empty() {
             let mut defs = emitter.parallel_worker_defs.concat();
             if do_mangle {
-                let (mangled, _) = mangle_luau_chunk(&defs, &local_fn_map, false);
-                defs = mangled;
+                defs = mangle_luau_chunk(&defs, &local_fn_map, false).0;
             }
             let defs_len = defs.len();
             out.insert_str(workers_offset, &defs);
@@ -1538,19 +1432,13 @@ impl Module {
         if !emitter.unit_enum_singletons.is_empty() {
             let mut singletons = String::new();
             for &(id, ref variant) in &emitter.unit_enum_singletons {
-                if emitter.needs_seal(Type::Nominal(id)) {
-                    writeln!(
-                        singletons,
-                        "local UE_{id}_{variant}: T_{id} = seal({id}, {{tag = '{variant}' :: '{variant}'}})"
-                    )
-                    .unwrap();
+                let tbl = format!("{{tag = '{variant}' :: '{variant}'}}");
+                let rhs = if emitter.needs_seal(Type::Nominal(id)) {
+                    format!("seal({id}, {tbl})")
                 } else {
-                    writeln!(
-                        singletons,
-                        "local UE_{id}_{variant}: T_{id} = table.freeze({{tag = '{variant}' :: '{variant}'}})"
-                    )
-                    .unwrap();
-                }
+                    format!("table.freeze({tbl})")
+                };
+                emitln!(singletons, "local UE_{id}_{variant}: T_{id} = {rhs}");
             }
             out.insert_str(mutation_offset, &singletons);
         }
@@ -1563,11 +1451,7 @@ impl Module {
                 "local function n_int_text(v: number): string\n    if v == 0 then return \"0\" end\n    if v >= -9999999999999 and v <= 9999999999999 then return tostring(v) end\n    return string.format(\"%.0f\", v)\nend\n",
             );
         }
-        let oob_msg = if options.release {
-            "R0001"
-        } else {
-            "R0001: array index out of bounds"
-        };
+        let oob_msg = err_msg(options.release, "R0001", "array index out of bounds");
         if emitter.need_arr_set_raw {
             out.insert_str(
                 mutation_offset,
@@ -2729,157 +2613,64 @@ fn spatial_freeze_kind(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpHelperKind {
+    VecRaw,
+    VecChecked,
+    ScalarChecked,
+}
+
 fn emit_spatial_helpers(used: &HashSet<&'static str>, release: bool) -> String {
+    use SpHelperKind::*;
+    const HELPERS: &[(&str, SpHelperKind, &str, &str)] = &[
+        ("sp_vec_raw", VecRaw, "x: number, y: number, z: number", "x, y, z"),
+        ("sp_vec", VecChecked, "x: number, y: number, z: number", ""),
+        ("sp_add", VecChecked, "a: {number}, b: {number}", "    local x, y, z = a[1] + b[1], a[2] + b[2], a[3] + b[3]\n"),
+        ("sp_delta", VecChecked, "a: {number}, b: {number}", "    local x, y, z = a[1] - b[1], a[2] - b[2], a[3] - b[3]\n"),
+        ("sp_scale", VecChecked, "v: {number}, s: number", "    local x, y, z = v[1] * s, v[2] * s, v[3] * s\n"),
+        ("sp_cross", VecChecked, "a: {number}, b: {number}", "    local x, y, z = a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]\n"),
+        ("sp_dot", ScalarChecked, "a: {number}, b: {number}", "    local r = a[1] * b[1] + a[2] * b[2] + a[3] * b[3]\n"),
+        ("sp_dot3", ScalarChecked, "ax: number, ay: number, az: number, bx: number, by: number, bz: number", "    local r = ax * bx + ay * by + az * bz\n"),
+        ("sp_mag", ScalarChecked, "v: {number}", "    local r = math.sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3])\n"),
+        ("sp_mag3", ScalarChecked, "x: number, y: number, z: number", "    local r = math.sqrt(x * x + y * y + z * z)\n"),
+        ("sp_dist", ScalarChecked, "a: {number}, b: {number}", "    local dx, dy, dz = a[1] - b[1], a[2] - b[2], a[3] - b[3]\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n"),
+        ("sp_dist3", ScalarChecked, "ax: number, ay: number, az: number, bx: number, by: number, bz: number", "    local dx, dy, dz = ax - bx, ay - by, az - bz\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n"),
+        ("sp_right", VecRaw, "p: {number}", "p[4], p[7], p[10]"),
+        ("sp_up", VecRaw, "p: {number}", "p[5], p[8], p[11]"),
+        ("sp_look", VecRaw, "p: {number}", "-p[6], -p[9], -p[12]"),
+        ("sp_pos", VecRaw, "p: {number}", "p[1], p[2], p[3]"),
+        ("sp_lerp_vec", VecChecked, "a: {number}, b: {number}, t: number", "    local x, y, z = a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t\n"),
+        ("sp_dir_local", VecChecked, "p: {number}, v: {number}", "    local vx, vy, vz = v[1], v[2], v[3]\n    local x, y, z = p[4] * vx + p[7] * vy + p[10] * vz, p[5] * vx + p[8] * vy + p[11] * vz, p[6] * vx + p[9] * vy + p[12] * vz\n"),
+        ("sp_dir_world", VecChecked, "p: {number}, v: {number}", "    local vx, vy, vz = v[1], v[2], v[3]\n    local x, y, z = p[4] * vx + p[5] * vy + p[6] * vz, p[7] * vx + p[8] * vy + p[9] * vz, p[10] * vx + p[11] * vy + p[12] * vz\n"),
+        ("sp_pt_local", VecChecked, "p: {number}, v: {number}", "    local vx, vy, vz = v[1] - p[1], v[2] - p[2], v[3] - p[3]\n    local x, y, z = p[4] * vx + p[7] * vy + p[10] * vz, p[5] * vx + p[8] * vy + p[11] * vz, p[6] * vx + p[9] * vy + p[12] * vz\n"),
+        ("sp_pt_world", VecChecked, "p: {number}, v: {number}", "    local vx, vy, vz = v[1], v[2], v[3]\n    local x, y, z = p[4] * vx + p[5] * vy + p[6] * vz + p[1], p[7] * vx + p[8] * vy + p[9] * vz + p[2], p[10] * vx + p[11] * vy + p[12] * vz + p[3]\n"),
+    ];
     let mut out = String::new();
-    let err = if release { "\"R0001\"" } else { "\"R0001: nonfinite spatial component\"" };
-    let needs_mt = [
-        "sp_vec",
-        "sp_vec_raw",
-        "sp_add",
-        "sp_delta",
-        "sp_scale",
-        "sp_cross",
-        "sp_right",
-        "sp_up",
-        "sp_look",
-        "sp_pos",
-        "sp_lerp_vec",
-        "sp_dir_local",
-        "sp_dir_world",
-        "sp_pt_local",
-        "sp_pt_world",
-    ]
-    .iter()
-    .any(|k| used.contains(k));
-    if needs_mt {
+    let err = err_msg(release, "R0001", "nonfinite spatial component");
+    if HELPERS
+        .iter()
+        .any(|&(name, kind, _, _)| kind != ScalarChecked && used.contains(name))
+    {
         out.push_str("local sp_mt_v3: any = engine.spatial.mtVec3\n");
     }
-    if used.contains("sp_vec_raw") {
-        out.push_str("local function sp_vec_raw(x: number, y: number, z: number): {number}\n    return setmetatable({x, y, z}, sp_mt_v3) :: any\nend\n");
-    }
-    if used.contains("sp_vec") {
-        writeln!(
-            out,
-            "local function sp_vec(x: number, y: number, z: number): {{number}}\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_add") {
-        writeln!(
-            out,
-            "local function sp_add(a: {{number}}, b: {{number}}): {{number}}\n    local x, y, z = a[1] + b[1], a[2] + b[2], a[3] + b[3]\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_delta") {
-        writeln!(
-            out,
-            "local function sp_delta(a: {{number}}, b: {{number}}): {{number}}\n    local x, y, z = a[1] - b[1], a[2] - b[2], a[3] - b[3]\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_scale") {
-        writeln!(
-            out,
-            "local function sp_scale(v: {{number}}, s: number): {{number}}\n    local x, y, z = v[1] * s, v[2] * s, v[3] * s\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_cross") {
-        writeln!(
-            out,
-            "local function sp_cross(a: {{number}}, b: {{number}}): {{number}}\n    local x, y, z = a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dot") {
-        writeln!(
-            out,
-            "local function sp_dot(a: {{number}}, b: {{number}}): number\n    local r = a[1] * b[1] + a[2] * b[2] + a[3] * b[3]\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dot3") {
-        writeln!(
-            out,
-            "local function sp_dot3(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number\n    local r = ax * bx + ay * by + az * bz\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_mag") {
-        writeln!(
-            out,
-            "local function sp_mag(v: {{number}}): number\n    local r = math.sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3])\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_mag3") {
-        writeln!(
-            out,
-            "local function sp_mag3(x: number, y: number, z: number): number\n    local r = math.sqrt(x * x + y * y + z * z)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dist") {
-        writeln!(
-            out,
-            "local function sp_dist(a: {{number}}, b: {{number}}): number\n    local dx, dy, dz = a[1] - b[1], a[2] - b[2], a[3] - b[3]\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dist3") {
-        writeln!(
-            out,
-            "local function sp_dist3(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number\n    local dx, dy, dz = ax - bx, ay - by, az - bz\n    local r = math.sqrt(dx * dx + dy * dy + dz * dz)\n    if r - r ~= 0 then error({err}, 0) end\n    return r\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_right") {
-        out.push_str("local function sp_right(p: {number}): {number}\n    return setmetatable({p[4], p[7], p[10]}, sp_mt_v3) :: any\nend\n");
-    }
-    if used.contains("sp_up") {
-        out.push_str("local function sp_up(p: {number}): {number}\n    return setmetatable({p[5], p[8], p[11]}, sp_mt_v3) :: any\nend\n");
-    }
-    if used.contains("sp_look") {
-        out.push_str("local function sp_look(p: {number}): {number}\n    return setmetatable({-p[6], -p[9], -p[12]}, sp_mt_v3) :: any\nend\n");
-    }
-    if used.contains("sp_pos") {
-        out.push_str("local function sp_pos(p: {number}): {number}\n    return setmetatable({p[1], p[2], p[3]}, sp_mt_v3) :: any\nend\n");
-    }
-    if used.contains("sp_lerp_vec") {
-        writeln!(
-            out,
-            "local function sp_lerp_vec(a: {{number}}, b: {{number}}, t: number): {{number}}\n    local x, y, z = a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t\n    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error({err}, 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dir_local") {
-        writeln!(
-            out,
-            "local function sp_dir_local(p: {{number}}, v: {{number}}): {{number}}\n    local x, y, z = v[1], v[2], v[3]\n    local a, b, c = p[4] * x + p[7] * y + p[10] * z, p[5] * x + p[8] * y + p[11] * z, p[6] * x + p[9] * y + p[12] * z\n    if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then error({err}, 0) end\n    return setmetatable({{a, b, c}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_dir_world") {
-        writeln!(
-            out,
-            "local function sp_dir_world(p: {{number}}, v: {{number}}): {{number}}\n    local x, y, z = v[1], v[2], v[3]\n    local a, b, c = p[4] * x + p[5] * y + p[6] * z, p[7] * x + p[8] * y + p[9] * z, p[10] * x + p[11] * y + p[12] * z\n    if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then error({err}, 0) end\n    return setmetatable({{a, b, c}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_pt_local") {
-        writeln!(
-            out,
-            "local function sp_pt_local(p: {{number}}, v: {{number}}): {{number}}\n    local x, y, z = v[1] - p[1], v[2] - p[2], v[3] - p[3]\n    local a, b, c = p[4] * x + p[7] * y + p[10] * z, p[5] * x + p[8] * y + p[11] * z, p[6] * x + p[9] * y + p[12] * z\n    if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then error({err}, 0) end\n    return setmetatable({{a, b, c}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
-    }
-    if used.contains("sp_pt_world") {
-        writeln!(
-            out,
-            "local function sp_pt_world(p: {{number}}, v: {{number}}): {{number}}\n    local x, y, z = v[1], v[2], v[3]\n    local a, b, c = p[4] * x + p[5] * y + p[6] * z + p[1], p[7] * x + p[8] * y + p[9] * z + p[2], p[10] * x + p[11] * y + p[12] * z + p[3]\n    if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then error({err}, 0) end\n    return setmetatable({{a, b, c}}, sp_mt_v3) :: any\nend"
-        )
-        .unwrap();
+    for &(name, kind, params, body) in HELPERS {
+        if !used.contains(name) {
+            continue;
+        }
+        match kind {
+            VecRaw => emitln!(
+                out,
+                "local function {name}({params}): {{number}}\n    return setmetatable({{{body}}}, sp_mt_v3) :: any\nend"
+            ),
+            VecChecked => emitln!(
+                out,
+                "local function {name}({params}): {{number}}\n{body}    if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then error(\"{err}\", 0) end\n    return setmetatable({{x, y, z}}, sp_mt_v3) :: any\nend"
+            ),
+            ScalarChecked => emitln!(
+                out,
+                "local function {name}({params}): number\n{body}    if r - r ~= 0 then error(\"{err}\", 0) end\n    return r\nend"
+            ),
+        }
     }
     out
 }

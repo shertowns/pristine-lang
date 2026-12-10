@@ -1,5 +1,4 @@
 use super::*;
-use std::fmt::Write;
 
 fn luau_str(s: &str) -> String {
     strings::luau_literal(s)
@@ -12,37 +11,68 @@ fn json_key_str(name: &str) -> String {
 /// Emits a zero-allocation little-endian `buffer.readu32`/`readu16`/`readu8` check
 /// matching `bytes` at 0-based byte offset `p` inside `buf` of length `len`.
 fn emit_buf_match(bytes: &[u8], p: &str) -> String {
-    let mut parts = Vec::new();
+    let at = |i: usize| if i == 0 { p.to_owned() } else { format!("{p} + {i}") };
     let n = bytes.len();
-    parts.push(format!("{p} + {n} <= len"));
+    let mut parts = vec![format!("{p} + {n} <= len")];
     let mut i = 0usize;
     while i + 4 <= n {
         let w = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-        if i == 0 {
-            parts.push(format!("buffer.readu32(buf, {p}) == {w}"));
-        } else {
-            parts.push(format!("buffer.readu32(buf, {p} + {i}) == {w}"));
-        }
+        parts.push(format!("buffer.readu32(buf, {}) == {w}", at(i)));
         i += 4;
     }
     if i + 2 <= n {
         let h = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
-        if i == 0 {
-            parts.push(format!("buffer.readu16(buf, {p}) == {h}"));
-        } else {
-            parts.push(format!("buffer.readu16(buf, {p} + {i}) == {h}"));
-        }
+        parts.push(format!("buffer.readu16(buf, {}) == {h}", at(i)));
         i += 2;
     }
     if i < n {
-        let b = bytes[i];
-        if i == 0 {
-            parts.push(format!("buffer.readu8(buf, {p}) == {b}"));
-        } else {
-            parts.push(format!("buffer.readu8(buf, {p} + {i}) == {b}"));
-        }
+        parts.push(format!("buffer.readu8(buf, {}) == {}", at(i), bytes[i]));
     }
     parts.join(" and ")
+}
+
+fn emit_enc_prim(out: &mut String, indent: &str, expr: &str, prefix: Option<&str>) {
+    if let Some(pre) = prefix {
+        emitln!(
+            out,
+            "{indent}out[n + 1] = {}\n{indent}out[n + 2] = {expr}\n{indent}n += 2",
+            luau_str(pre)
+        );
+    } else {
+        emitln!(out, "{indent}n += 1; out[n] = {expr}");
+    }
+}
+
+fn emit_fast_str_scan(out: &mut String, indent: &str, dst: &str, flag: &str, tmp: &str) {
+    emitln!(
+        out,
+        "{indent}local _s = pos + 1; local {flag} = false\n\
+         {indent}while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then {flag} = true; break elseif _ch < 32 or _ch == 92 then break end; _s += 1 end\n\
+         {indent}if {flag} then\n\
+         {indent}  {dst} = string.sub(src, pos + 2, _s); pos = _s + 1\n\
+         {indent}else\n\
+         {indent}  local okS, {tmp}, np = _j_parse_str(src, buf, len, pos)\n\
+         {indent}  if not okS then return false, nil, pos end\n\
+         {indent}  {dst} = {tmp}; pos = np\n\
+         {indent}end"
+    );
+}
+
+fn emit_delim_check(out: &mut String, indent: &str, close_byte: u8, finish: &str) {
+    emitln!(
+        out,
+        "{indent}if pos < len then\n\
+         {indent}  local sep = buffer.readu8(buf, pos)\n\
+         {indent}  if sep == 44 then pos += 1\n\
+         {indent}  elseif sep == {close_byte} then {finish}\n\
+         {indent}  else\n\
+         {indent}    pos = _j_skip_ws(buf, len, pos)\n\
+         {indent}    if pos >= len then return false, nil, pos end\n\
+         {indent}    sep = buffer.readu8(buf, pos)\n\
+         {indent}    if sep == 44 then pos += 1 elseif sep == {close_byte} then {finish} else return false, nil, pos end\n\
+         {indent}  end\n\
+         {indent}else return false, nil, pos end"
+    );
 }
 
 struct JsonAotGen<'a> {
@@ -63,8 +93,24 @@ impl<'a> JsonAotGen<'a> {
     fn dec_id(&self, ty: Type) -> usize {
         self.dec_fn_order.iter().position(|t| *t == ty).unwrap()
     }
-    fn needs_seal_nominal(&self, id: usize) -> bool {
-        self.seal_all || self.sealed_nominals.contains(&id)
+    fn wrap_nominal(&self, id: usize, tbl: &str) -> String {
+        if self.seal_all || self.sealed_nominals.contains(&id) {
+            format!("seal({id}, {tbl})")
+        } else {
+            format!("table.freeze({tbl})")
+        }
+    }
+
+    fn sub_hoist(&self, ty: Type) -> Option<usize> {
+        match ty {
+            Type::Nominal(_) => Some(self.enc_id(ty)),
+            Type::Applied(aid)
+                if matches!(self.applied[aid], Applied::Array(_) | Applied::Map(..)) =>
+            {
+                Some(self.enc_id(ty))
+            }
+            _ => None,
+        }
     }
 
     fn decl(&self, id: usize) -> &'a Declaration {
@@ -74,69 +120,55 @@ impl<'a> JsonAotGen<'a> {
             .expect("validated JSON nominal declaration")
     }
 
-    fn collect_enc_type(&mut self, ty: Type) {
-        if self.enc_fn_order.contains(&ty) {
+    fn collect_type(&mut self, ty: Type, is_enc: bool) {
+        let order = if is_enc {
+            &self.enc_fn_order
+        } else {
+            &self.dec_fn_order
+        };
+        if order.contains(&ty) {
             return;
         }
+        let mut push = !is_enc;
         match ty {
             Type::Applied(id) => match self.applied[id] {
-                Applied::Option(inner) => {
-                    self.collect_enc_type(inner);
-                    return;
+                Applied::Option(inner) => self.collect_type(inner, is_enc),
+                Applied::Array(item) => {
+                    self.collect_type(item, is_enc);
+                    push = true;
                 }
-                Applied::Array(item) => self.collect_enc_type(item),
-                Applied::Map(Type::String, val) => self.collect_enc_type(val),
-                _ => return,
-            },
-            Type::Nominal(id) => match &self.decl(id).shape {
-                Shape::Record(fields) => {
-                    for (_, fty) in fields {
-                        self.collect_enc_type(*fty);
-                    }
+                Applied::Map(Type::String, val) => {
+                    self.collect_type(val, is_enc);
+                    push = true;
                 }
-                Shape::Enum(variants) => {
-                    for (_, fields) in variants {
-                        for (_, fty) in fields {
-                            self.collect_enc_type(*fty);
-                        }
-                    }
-                }
-            },
-            _ => return,
-        }
-        self.enc_fn_order.push(ty);
-    }
-
-    fn collect_dec_type(&mut self, ty: Type) {
-        if self.dec_fn_order.contains(&ty) {
-            return;
-        }
-        match ty {
-            Type::Applied(id) => match self.applied[id] {
-                Applied::Option(inner) => {
-                    self.collect_dec_type(inner);
-                }
-                Applied::Array(item) => self.collect_dec_type(item),
-                Applied::Map(Type::String, val) => self.collect_dec_type(val),
                 _ => {}
             },
-            Type::Nominal(id) => match &self.decl(id).shape {
-                Shape::Record(fields) => {
-                    for (_, fty) in fields {
-                        self.collect_dec_type(*fty);
-                    }
-                }
-                Shape::Enum(variants) => {
-                    for (_, fields) in variants {
+            Type::Nominal(id) => {
+                match &self.decl(id).shape {
+                    Shape::Record(fields) => {
                         for (_, fty) in fields {
-                            self.collect_dec_type(*fty);
+                            self.collect_type(*fty, is_enc);
+                        }
+                    }
+                    Shape::Enum(variants) => {
+                        for (_, fields) in variants {
+                            for (_, fty) in fields {
+                                self.collect_type(*fty, is_enc);
+                            }
                         }
                     }
                 }
-            },
+                push = true;
+            }
             _ => {}
         }
-        self.dec_fn_order.push(ty);
+        if push {
+            if is_enc {
+                self.enc_fn_order.push(ty);
+            } else {
+                self.dec_fn_order.push(ty);
+            }
+        }
     }
 
     fn emit_enc_value(
@@ -148,237 +180,190 @@ impl<'a> JsonAotGen<'a> {
         prefix: Option<&str>,
     ) {
         match ty {
-            Type::Bool => {
-                if let Some(pre) = prefix {
-                    writeln!(out, "{indent}out[n + 1] = {}", luau_str(pre)).unwrap();
-                    writeln!(out, "{indent}out[n + 2] = if {val} then \"true\" else \"false\"").unwrap();
-                    writeln!(out, "{indent}n += 2").unwrap();
-                } else {
-                    writeln!(out, "{indent}n += 1; out[n] = if {val} then \"true\" else \"false\"").unwrap();
-                }
-            }
+            Type::Bool => emit_enc_prim(
+                out,
+                indent,
+                &format!("if {val} then \"true\" else \"false\""),
+                prefix,
+            ),
             Type::Int | Type::U32 | Type::I32 => {
-                if let Some(pre) = prefix {
-                    writeln!(out, "{indent}out[n + 1] = {}", luau_str(pre)).unwrap();
-                    writeln!(out, "{indent}out[n + 2] = _j_ints[{val}] or _j_int_str({val})").unwrap();
-                    writeln!(out, "{indent}n += 2").unwrap();
-                } else {
-                    writeln!(out, "{indent}n += 1; out[n] = _j_ints[{val}] or _j_int_str({val})").unwrap();
-                }
+                emit_enc_prim(out, indent, &format!("_j_ints[{val}] or _j_int_str({val})"), prefix)
             }
-            Type::Number | Type::Refined(_) => {
-                if let Some(pre) = prefix {
-                    writeln!(out, "{indent}out[n + 1] = {}", luau_str(pre)).unwrap();
-                    writeln!(out, "{indent}out[n + 2] = if {val} == 0 then \"0\" else string.format(\"%.17g\", {val})").unwrap();
-                    writeln!(out, "{indent}n += 2").unwrap();
-                } else {
-                    writeln!(out, "{indent}n += 1; out[n] = if {val} == 0 then \"0\" else string.format(\"%.17g\", {val})").unwrap();
-                }
-            }
+            Type::Number | Type::Refined(_) => emit_enc_prim(
+                out,
+                indent,
+                &format!("if {val} == 0 then \"0\" else string.format(\"%.17g\", {val})"),
+                prefix,
+            ),
             Type::String => {
-                writeln!(out, "{indent}if _j_plain({val}) then").unwrap();
-                if let Some(pre) = prefix {
-                    let mut pre_q = String::from(pre);
-                    pre_q.push('"');
-                    writeln!(out, "{indent}  out[n + 1] = {}", luau_str(&pre_q)).unwrap();
-                    writeln!(out, "{indent}  out[n + 2] = {val}").unwrap();
-                    writeln!(out, "{indent}  out[n + 3] = '\"'").unwrap();
-                    writeln!(out, "{indent}  n += 3").unwrap();
-                    writeln!(out, "{indent}else").unwrap();
-                    writeln!(out, "{indent}  out[n + 1] = {}", luau_str(pre)).unwrap();
-                    writeln!(out, "{indent}  out[n + 2] = _j_esc({val})").unwrap();
-                    writeln!(out, "{indent}  n += 2").unwrap();
-                    writeln!(out, "{indent}end").unwrap();
-                } else {
-                    writeln!(out, "{indent}  out[n + 1] = '\"'").unwrap();
-                    writeln!(out, "{indent}  out[n + 2] = {val}").unwrap();
-                    writeln!(out, "{indent}  out[n + 3] = '\"'").unwrap();
-                    writeln!(out, "{indent}  n += 3").unwrap();
-                    writeln!(out, "{indent}else").unwrap();
-                    writeln!(out, "{indent}  n += 1; out[n] = _j_esc({val})").unwrap();
-                    writeln!(out, "{indent}end").unwrap();
-                }
+                let open = match prefix {
+                    Some(pre) => luau_str(&format!("{pre}\"")),
+                    None => "'\"'".into(),
+                };
+                emitln!(
+                    out,
+                    "{indent}if _j_plain({val}) then\n\
+                     {indent}  out[n + 1] = {open}\n\
+                     {indent}  out[n + 2] = {val}\n\
+                     {indent}  out[n + 3] = '\"'\n\
+                     {indent}  n += 3\n\
+                     {indent}else"
+                );
+                emit_enc_prim(out, &format!("{indent}  "), &format!("_j_esc({val})"), prefix);
+                emitln!(out, "{indent}end");
             }
-            Type::Applied(id) => match self.applied[id] {
-                Applied::Option(inner) => {
-                    writeln!(out, "{indent}if {val} == nil then").unwrap();
-                    if let Some(pre) = prefix {
-                        let mut pre_n = String::from(pre);
-                        pre_n.push_str("null");
-                        writeln!(out, "{indent}  n += 1; out[n] = {}", luau_str(&pre_n)).unwrap();
-                    } else {
-                        writeln!(out, "{indent}  n += 1; out[n] = \"null\"").unwrap();
-                    }
-                    writeln!(out, "{indent}else").unwrap();
-                    self.emit_enc_value(out, &format!("{indent}  "), inner, val, prefix);
-                    writeln!(out, "{indent}end").unwrap();
-                }
-                Applied::Array(_) | Applied::Map(..) => {
-                    if let Some(pre) = prefix {
-                        writeln!(out, "{indent}n += 1; out[n] = {}", luau_str(pre)).unwrap();
-                    }
-                    let fid = self.enc_id(ty);
-                    writeln!(out, "{indent}n = _je.f{fid}({val}, out, n)").unwrap();
-                }
-                _ => unreachable!("validated JSON applied type"),
-            },
-            Type::Nominal(_) => {
+            Type::Applied(id) if matches!(self.applied[id], Applied::Option(_)) => {
+                let Applied::Option(inner) = self.applied[id] else { unreachable!() };
+                let null_lit = match prefix {
+                    Some(pre) => luau_str(&format!("{pre}null")),
+                    None => "\"null\"".into(),
+                };
+                emitln!(out, "{indent}if {val} == nil then\n{indent}  n += 1; out[n] = {null_lit}\n{indent}else");
+                self.emit_enc_value(out, &format!("{indent}  "), inner, val, prefix);
+                emitln!(out, "{indent}end");
+            }
+            Type::Applied(_) | Type::Nominal(_) => {
                 if let Some(pre) = prefix {
-                    writeln!(out, "{indent}n += 1; out[n] = {}", luau_str(pre)).unwrap();
+                    emitln!(out, "{indent}n += 1; out[n] = {}", luau_str(pre));
                 }
-                let fid = self.enc_id(ty);
-                writeln!(out, "{indent}n = _je.f{fid}({val}, out, n)").unwrap();
+                emitln!(out, "{indent}n = _je.f{}({val}, out, n)", self.enc_id(ty));
             }
             _ => unreachable!("validated JSON type"),
         }
     }
 
     fn emit_enc_fn(&self, out: &mut String, ty: Type, fid: usize) {
-        writeln!(
-            out,
-            "function _je.f{fid}(val: any, out: {{string}}, n: number): number"
-        )
-        .unwrap();
+        emitln!(out, "function _je.f{fid}(val: any, out: {{string}}, n: number): number");
         match ty {
             Type::Applied(id) => match self.applied[id] {
                 Applied::Array(item) => {
                     let item_is_opt =
                         matches!(Applied::of(item, self.applied), Some(Applied::Option(_)));
-                    writeln!(out, "  local len = #val").unwrap();
-                    writeln!(out, "  if len == 0 then n += 1; out[n] = \"[]\"; return n end").unwrap();
-                    let sub_hoist = match item {
-                        Type::Nominal(_) => Some(self.enc_id(item)),
-                        Type::Applied(aid) if matches!(self.applied[aid], Applied::Array(_) | Applied::Map(..)) => {
-                            Some(self.enc_id(item))
-                        }
-                        _ => None,
-                    };
+                    let sub_hoist = self.sub_hoist(item);
+                    emitln!(
+                        out,
+                        "  local len = #val\n  if len == 0 then n += 1; out[n] = \"[]\"; return n end"
+                    );
                     if let Some(sfid) = sub_hoist {
-                        writeln!(out, "  local _sub = _je.f{sfid}").unwrap();
+                        emitln!(out, "  local _sub = _je.f{sfid}");
                     }
-                    writeln!(out, "  n += 1; out[n] = \"[\"").unwrap();
-                    writeln!(out, "  for _i = 1, len do").unwrap();
-                    writeln!(out, "    local _v = val[_i]").unwrap();
+                    emitln!(out, "  n += 1; out[n] = \"[\"\n  for _i = 1, len do\n    local _v = val[_i]");
                     if item_is_opt && self.has_present_none {
-                        writeln!(out, "    if _v == present_none then _v = nil end").unwrap();
+                        emitln!(out, "    if _v == present_none then _v = nil end");
                     }
                     if item == Type::String {
-                        writeln!(out, "    if _j_plain(_v) then").unwrap();
-                        writeln!(out, "      out[n + 1] = if _i == 1 then '\"' else ',\"'").unwrap();
-                        writeln!(out, "      out[n + 2] = _v").unwrap();
-                        writeln!(out, "      out[n + 3] = '\"'").unwrap();
-                        writeln!(out, "      n += 3").unwrap();
-                        writeln!(out, "    else").unwrap();
-                        writeln!(out, "      n += 1; out[n] = if _i == 1 then _j_esc(_v) else (',' .. _j_esc(_v))").unwrap();
-                        writeln!(out, "    end").unwrap();
-                    } else if sub_hoist.is_some() {
-                        writeln!(out, "    if _i > 1 then n += 1; out[n] = \",\" end").unwrap();
-                        writeln!(out, "    n = _sub(_v, out, n)").unwrap();
+                        emitln!(
+                            out,
+                            "    if _j_plain(_v) then\n\
+                                   out[n + 1] = if _i == 1 then '\"' else ',\"'\n\
+                                   out[n + 2] = _v\n\
+                                   out[n + 3] = '\"'\n\
+                                   n += 3\n\
+                                 else\n\
+                                   n += 1; out[n] = if _i == 1 then _j_esc(_v) else (',' .. _j_esc(_v))\n\
+                                 end"
+                        );
                     } else {
-                        writeln!(out, "    if _i > 1 then n += 1; out[n] = \",\" end").unwrap();
-                        self.emit_enc_value(out, "    ", item, "_v", None);
+                        emitln!(out, "    if _i > 1 then n += 1; out[n] = \",\" end");
+                        if sub_hoist.is_some() {
+                            emitln!(out, "    n = _sub(_v, out, n)");
+                        } else {
+                            self.emit_enc_value(out, "    ", item, "_v", None);
+                        }
                     }
-                    writeln!(out, "  end").unwrap();
-                    writeln!(out, "  n += 1; out[n] = \"]\"").unwrap();
+                    emitln!(out, "  end\n  n += 1; out[n] = \"]\"");
                 }
                 Applied::Map(Type::String, val_ty) => {
                     let val_is_opt =
                         matches!(Applied::of(val_ty, self.applied), Some(Applied::Option(_)));
-                    let sub_hoist = match val_ty {
-                        Type::Nominal(_) => Some(self.enc_id(val_ty)),
-                        Type::Applied(aid) if matches!(self.applied[aid], Applied::Array(_) | Applied::Map(..)) => {
-                            Some(self.enc_id(val_ty))
-                        }
-                        _ => None,
-                    };
-                    writeln!(out, "  local keys: {{string}} = table.create(map_sizes[val] or 8)").unwrap();
-                    writeln!(out, "  local kc = 0").unwrap();
-                    writeln!(out, "  for _k in val do kc += 1; keys[kc] = _k end").unwrap();
-                    writeln!(out, "  if kc == 0 then n += 1; out[n] = \"{{}}\"; return n end").unwrap();
-                    writeln!(out, "  table.sort(keys)").unwrap();
+                    let sub_hoist = self.sub_hoist(val_ty);
+                    emitln!(
+                        out,
+                        "  local keys: {{string}} = table.create(map_sizes[val] or 8)\n\
+                           local kc = 0\n\
+                           for _k in val do kc += 1; keys[kc] = _k end\n\
+                           if kc == 0 then n += 1; out[n] = \"{{}}\"; return n end\n\
+                           table.sort(keys)"
+                    );
                     if let Some(sfid) = sub_hoist {
-                        writeln!(out, "  local _sub = _je.f{sfid}").unwrap();
+                        emitln!(out, "  local _sub = _je.f{sfid}");
                     }
-                    writeln!(out, "  n += 1; out[n] = \"{{\"").unwrap();
-                    writeln!(out, "  for _i = 1, kc do").unwrap();
-                    writeln!(out, "    local _k = keys[_i]").unwrap();
-                    writeln!(out, "    if _j_plain(_k) then").unwrap();
-                    writeln!(out, "      out[n + 1] = if _i == 1 then '\"' else ',\"'").unwrap();
-                    writeln!(out, "      out[n + 2] = _k").unwrap();
-                    writeln!(out, "      out[n + 3] = '\":'").unwrap();
-                    writeln!(out, "      n += 3").unwrap();
-                    writeln!(out, "    else").unwrap();
-                    writeln!(out, "      n += 1; out[n] = if _i == 1 then (_j_esc(_k) .. ':') else (',' .. _j_esc(_k) .. ':')").unwrap();
-                    writeln!(out, "    end").unwrap();
-                    writeln!(out, "    local _v = val[_k]").unwrap();
+                    emitln!(
+                        out,
+                        "  n += 1; out[n] = \"{{\"\n\
+                           for _i = 1, kc do\n\
+                             local _k = keys[_i]\n\
+                             if _j_plain(_k) then\n\
+                               out[n + 1] = if _i == 1 then '\"' else ',\"'\n\
+                               out[n + 2] = _k\n\
+                               out[n + 3] = '\":'\n\
+                               n += 3\n\
+                             else\n\
+                               n += 1; out[n] = if _i == 1 then (_j_esc(_k) .. ':') else (',' .. _j_esc(_k) .. ':')\n\
+                             end\n\
+                             local _v = val[_k]"
+                    );
                     if val_is_opt && self.has_present_none {
-                        writeln!(out, "    if _v == present_none then _v = nil end").unwrap();
+                        emitln!(out, "    if _v == present_none then _v = nil end");
                     }
                     if sub_hoist.is_some() {
-                        writeln!(out, "    n = _sub(_v, out, n)").unwrap();
+                        emitln!(out, "    n = _sub(_v, out, n)");
                     } else {
                         self.emit_enc_value(out, "    ", val_ty, "_v", None);
                     }
-                    writeln!(out, "  end").unwrap();
-                    writeln!(out, "  n += 1; out[n] = \"}}\"").unwrap();
+                    emitln!(out, "  end\n  n += 1; out[n] = \"}}\"");
                 }
                 _ => unreachable!(),
             },
             Type::Nominal(id) => match &self.decl(id).shape {
                 Shape::Record(fields) => {
                     if fields.is_empty() {
-                        writeln!(out, "  n += 1; out[n] = \"{{}}\"").unwrap();
+                        emitln!(out, "  n += 1; out[n] = \"{{}}\"");
                     } else {
-                        writeln!(out, "  local _f: any").unwrap();
+                        emitln!(out, "  local _f: any");
                         for (i, (fname, fty)) in fields.iter().enumerate() {
-                            let mut pre = String::new();
-                            pre.push(if i == 0 { '{' } else { ',' });
-                            pre.push_str(&json_key_str(&fname.text));
-                            pre.push(':');
-                            writeln!(out, "  _f = val.f_{}", fname.text).unwrap();
+                            let pre = format!(
+                                "{}{}:",
+                                if i == 0 { "{" } else { "," },
+                                json_key_str(&fname.text)
+                            );
+                            emitln!(out, "  _f = val.f_{}", fname.text);
                             self.emit_enc_value(out, "  ", *fty, "_f", Some(&pre));
                         }
-                        writeln!(out, "  n += 1; out[n] = \"}}\"").unwrap();
+                        emitln!(out, "  n += 1; out[n] = \"}}\"");
                     }
                 }
                 Shape::Enum(variants) => {
-                    writeln!(out, "  local tag = val.tag").unwrap();
+                    emitln!(out, "  local tag = val.tag");
                     for (vi, (vname, vfields)) in variants.iter().enumerate() {
                         let kw = if vi == 0 { "if" } else { "elseif" };
-                        writeln!(out, "  {kw} tag == {} then", luau_str(&vname.text)).unwrap();
+                        emitln!(out, "  {kw} tag == {} then", luau_str(&vname.text));
                         if vfields.is_empty() {
                             let lit = format!("{{\"tag\":{}}}", json_key_str(&vname.text));
-                            writeln!(out, "    n += 1; out[n] = {}", luau_str(&lit)).unwrap();
+                            emitln!(out, "    n += 1; out[n] = {}", luau_str(&lit));
                         } else {
-                            writeln!(out, "    local _f: any").unwrap();
+                            emitln!(out, "    local _f: any");
                             for (fi, (fname, fty)) in vfields.iter().enumerate() {
-                                let mut pre = String::new();
-                                if fi == 0 {
-                                    write!(
-                                        pre,
-                                        "{{\"tag\":{},\"fields\":{{",
-                                        json_key_str(&vname.text)
-                                    )
-                                    .unwrap();
+                                let head = if fi == 0 {
+                                    format!("{{\"tag\":{},\"fields\":{{", json_key_str(&vname.text))
                                 } else {
-                                    pre.push(',');
-                                }
-                                pre.push_str(&json_key_str(&fname.text));
-                                pre.push(':');
-                                writeln!(out, "    _f = val.p_{fi}").unwrap();
+                                    ",".into()
+                                };
+                                let pre = format!("{head}{}:", json_key_str(&fname.text));
+                                emitln!(out, "    _f = val.p_{fi}");
                                 self.emit_enc_value(out, "    ", *fty, "_f", Some(&pre));
                             }
-                            writeln!(out, "    n += 1; out[n] = \"}}}}\"").unwrap();
+                            emitln!(out, "    n += 1; out[n] = \"}}}}\"");
                         }
                     }
                     if !variants.is_empty() {
-                        writeln!(out, "  end").unwrap();
+                        emitln!(out, "  end");
                     }
                 }
             },
             _ => unreachable!(),
         }
-        writeln!(out, "  return n\nend").unwrap();
+        emitln!(out, "  return n\nend");
     }
 
     fn emit_fast_int_parse(
@@ -389,37 +374,36 @@ impl<'a> JsonAotGen<'a> {
         dst: &str,
         next_delim: u8,
     ) {
-        let range_check = match ty {
-            Type::Int => "",
-            Type::U32 => " and _v >= 0 and _v <= 4294967295",
-            Type::I32 => " and _v >= -2147483648 and _v <= 2147483647",
+        let assign = match ty {
+            Type::Int => format!("{dst} = _v"),
+            Type::U32 => format!("if _v >= 0 and _v <= 4294967295 then {dst} = _v else _ok = false end"),
+            Type::I32 => format!("if _v >= -2147483648 and _v <= 2147483647 then {dst} = _v else _ok = false end"),
             _ => unreachable!(),
         };
-        writeln!(out, "{indent}if _p < len then").unwrap();
-        writeln!(out, "{indent}  local _b = buffer.readu8(buf, _p)").unwrap();
-        writeln!(out, "{indent}  local _neg = false").unwrap();
-        writeln!(out, "{indent}  if _b == 45 then _neg = true; _p += 1; if _p < len then _b = buffer.readu8(buf, _p) else _ok = false end end").unwrap();
-        writeln!(out, "{indent}  if _ok then").unwrap();
-        writeln!(out, "{indent}    if _b == 48 then").unwrap();
-        writeln!(out, "{indent}      _p += 1").unwrap();
-        writeln!(out, "{indent}      if _p < len and buffer.readu8(buf, _p) == {next_delim} then {dst} = 0 else _ok = false end").unwrap();
-        writeln!(out, "{indent}    elseif _b >= 49 and _b <= 57 then").unwrap();
-        writeln!(out, "{indent}      local _acc = _b - 48; local _digs = 1; _p += 1").unwrap();
-        writeln!(out, "{indent}      while _p < len do").unwrap();
-        writeln!(out, "{indent}        local _c = buffer.readu8(buf, _p)").unwrap();
-        writeln!(out, "{indent}        if _c >= 48 and _c <= 57 then _acc = _acc * 10 + (_c - 48); _digs += 1; _p += 1 else break end").unwrap();
-        writeln!(out, "{indent}      end").unwrap();
-        writeln!(out, "{indent}      if _digs <= 15 and _p < len and buffer.readu8(buf, _p) == {next_delim} then").unwrap();
-        writeln!(out, "{indent}        local _v = if _neg then -_acc else _acc").unwrap();
-        if range_check.is_empty() {
-            writeln!(out, "{indent}        {dst} = _v").unwrap();
-        } else {
-            writeln!(out, "{indent}        if true{range_check} then {dst} = _v else _ok = false end").unwrap();
-        }
-        writeln!(out, "{indent}      else _ok = false end").unwrap();
-        writeln!(out, "{indent}    else _ok = false end").unwrap();
-        writeln!(out, "{indent}  end").unwrap();
-        writeln!(out, "{indent}else _ok = false end").unwrap();
+        emitln!(
+            out,
+            "{indent}if _p < len then\n\
+             {indent}  local _b = buffer.readu8(buf, _p)\n\
+             {indent}  local _neg = false\n\
+             {indent}  if _b == 45 then _neg = true; _p += 1; if _p < len then _b = buffer.readu8(buf, _p) else _ok = false end end\n\
+             {indent}  if _ok then\n\
+             {indent}    if _b == 48 then\n\
+             {indent}      _p += 1\n\
+             {indent}      if _p < len and buffer.readu8(buf, _p) == {next_delim} then {dst} = 0 else _ok = false end\n\
+             {indent}    elseif _b >= 49 and _b <= 57 then\n\
+             {indent}      local _acc = _b - 48; local _digs = 1; _p += 1\n\
+             {indent}      while _p < len do\n\
+             {indent}        local _c = buffer.readu8(buf, _p)\n\
+             {indent}        if _c >= 48 and _c <= 57 then _acc = _acc * 10 + (_c - 48); _digs += 1; _p += 1 else break end\n\
+             {indent}      end\n\
+             {indent}      if _digs <= 15 and _p < len and buffer.readu8(buf, _p) == {next_delim} then\n\
+             {indent}        local _v = if _neg then -_acc else _acc\n\
+             {indent}        {assign}\n\
+             {indent}      else _ok = false end\n\
+             {indent}    else _ok = false end\n\
+             {indent}  end\n\
+             {indent}else _ok = false end"
+        );
     }
 
     fn emit_fast_field_parse(
@@ -432,244 +416,233 @@ impl<'a> JsonAotGen<'a> {
         child_depth: &str,
     ) {
         match ty {
-            Type::String => {
-                writeln!(out, "{indent}if _p < len and buffer.readu8(buf, _p) == 34 then").unwrap();
-                writeln!(out, "{indent}  local _s = _p + 1; local _okS = false").unwrap();
-                writeln!(out, "{indent}  while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then _okS = true; break elseif _ch < 32 or _ch == 92 then break end; _s += 1 end").unwrap();
-                writeln!(out, "{indent}  if _okS then {dst} = string.sub(src, _p + 2, _s); _p = _s + 1 else _ok = false end").unwrap();
-                writeln!(out, "{indent}else _ok = false end").unwrap();
-            }
+            Type::String => emitln!(
+                out,
+                "{indent}if _p < len and buffer.readu8(buf, _p) == 34 then\n\
+                 {indent}  local _s = _p + 1; local _okS = false\n\
+                 {indent}  while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then _okS = true; break elseif _ch < 32 or _ch == 92 then break end; _s += 1 end\n\
+                 {indent}  if _okS then {dst} = string.sub(src, _p + 2, _s); _p = _s + 1 else _ok = false end\n\
+                 {indent}else _ok = false end"
+            ),
             Type::Int | Type::U32 | Type::I32 => {
                 self.emit_fast_int_parse(out, indent, ty, dst, next_delim);
             }
-            Type::Bool => {
-                writeln!(out, "{indent}if _p + 4 <= len and buffer.readu32(buf, _p) == 1702195828 then").unwrap();
-                writeln!(out, "{indent}  {dst} = true; _p += 4").unwrap();
-                writeln!(out, "{indent}elseif _p + 5 <= len and buffer.readu32(buf, _p) == 1936482662 and buffer.readu8(buf, _p + 4) == 101 then").unwrap();
-                writeln!(out, "{indent}  {dst} = false; _p += 5").unwrap();
-                writeln!(out, "{indent}else _ok = false end").unwrap();
+            Type::Bool => emitln!(
+                out,
+                "{indent}if _p + 4 <= len and buffer.readu32(buf, _p) == 1702195828 then\n\
+                 {indent}  {dst} = true; _p += 4\n\
+                 {indent}elseif _p + 5 <= len and buffer.readu32(buf, _p) == 1936482662 and buffer.readu8(buf, _p + 4) == 101 then\n\
+                 {indent}  {dst} = false; _p += 5\n\
+                 {indent}else _ok = false end"
+            ),
+            Type::Applied(id) if matches!(self.applied[id], Applied::Option(_)) => {
+                let Applied::Option(inner) = self.applied[id] else { unreachable!() };
+                emitln!(
+                    out,
+                    "{indent}if _p + 4 <= len and buffer.readu32(buf, _p) == 1819047278 then\n\
+                     {indent}  {dst} = nil; _p += 4\n\
+                     {indent}else"
+                );
+                self.emit_fast_field_parse(
+                    out,
+                    &format!("{indent}  "),
+                    inner,
+                    dst,
+                    next_delim,
+                    child_depth,
+                );
+                emitln!(out, "{indent}end");
             }
-            Type::Applied(id) => match self.applied[id] {
-                Applied::Option(inner) => {
-                    writeln!(out, "{indent}if _p + 4 <= len and buffer.readu32(buf, _p) == 1819047278 then").unwrap();
-                    writeln!(out, "{indent}  {dst} = nil; _p += 4").unwrap();
-                    writeln!(out, "{indent}else").unwrap();
-                    self.emit_fast_field_parse(out, &format!("{indent}  "), inner, dst, next_delim, child_depth);
-                    writeln!(out, "{indent}end").unwrap();
-                }
-                _ => {
-                    let sub = self.dec_id(ty);
-                    writeln!(out, "{indent}local _fv_ok, _fv, _np = _jd.f{sub}(src, buf, len, _p, {child_depth})").unwrap();
-                    writeln!(out, "{indent}if _fv_ok then {dst} = _fv; _p = _np else return false, nil, pos end").unwrap();
-                }
-            },
             _ => {
                 let sub = self.dec_id(ty);
-                writeln!(out, "{indent}local _fv_ok, _fv, _np = _jd.f{sub}(src, buf, len, _p, {child_depth})").unwrap();
-                writeln!(out, "{indent}if _fv_ok then {dst} = _fv; _p = _np else return false, nil, pos end").unwrap();
+                emitln!(
+                    out,
+                    "{indent}local _fv_ok, _fv, _np = _jd.f{sub}(src, buf, len, _p, {child_depth})\n\
+                     {indent}if _fv_ok then {dst} = _fv; _p = _np else return false, nil, pos end"
+                );
             }
         }
     }
 
+    fn emit_fast_fields(
+        &self,
+        out: &mut String,
+        indent: &str,
+        fields: &[(Name, Type)],
+        child_depth: &str,
+    ) {
+        let inner = format!("{indent}  ");
+        for i in 0..fields.len() {
+            emitln!(out, "{indent}local _f{i}: any = nil");
+        }
+        for (i, (fname, fty)) in fields.iter().enumerate() {
+            let pre = format!("{}{}:", if i > 0 { "," } else { "" }, json_key_str(&fname.text));
+            let bytes = pre.as_bytes();
+            let cond = emit_buf_match(bytes, "_p");
+            let next_delim = if i + 1 < fields.len() { 44u8 } else { 125u8 };
+            let guard = if i == 0 { cond } else { format!("_ok and {cond}") };
+            emitln!(out, "{indent}if {guard} then\n{inner}_p += {}", bytes.len());
+            self.emit_fast_field_parse(out, &inner, *fty, &format!("_f{i}"), next_delim, child_depth);
+            emitln!(out, "{indent}else _ok = false end");
+        }
+    }
+
     fn emit_dec_fn(&self, out: &mut String, ty: Type, fid: usize) {
-        writeln!(
+        emitln!(
             out,
-            "function _jd.f{fid}(src: string, buf: buffer, len: number, pos: number, depth: number): (boolean, any, number)"
-        )
-        .unwrap();
-        writeln!(out, "  if depth > 64 then return false, nil, pos end").unwrap();
-        writeln!(out, "  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-        writeln!(out, "  if pos >= len then return false, nil, pos end").unwrap();
+            "function _jd.f{fid}(src: string, buf: buffer, len: number, pos: number, depth: number): (boolean, any, number)\n\
+               if depth > 64 then return false, nil, pos end\n\
+               if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+               if pos >= len then return false, nil, pos end"
+        );
         match ty {
-            Type::Bool => {
-                writeln!(out, "  if pos + 4 <= len and buffer.readu32(buf, pos) == 1702195828 then return true, true, pos + 4 end").unwrap();
-                writeln!(out, "  if pos + 5 <= len and buffer.readu32(buf, pos) == 1936482662 and buffer.readu8(buf, pos + 4) == 101 then return true, false, pos + 5 end").unwrap();
-                writeln!(out, "  return false, nil, pos").unwrap();
-            }
+            Type::Bool => emitln!(
+                out,
+                "  if pos + 4 <= len and buffer.readu32(buf, pos) == 1702195828 then return true, true, pos + 4 end\n\
+                   if pos + 5 <= len and buffer.readu32(buf, pos) == 1936482662 and buffer.readu8(buf, pos + 4) == 101 then return true, false, pos + 5 end\n\
+                   return false, nil, pos"
+            ),
             Type::Int | Type::U32 | Type::I32 | Type::Number | Type::Refined(_) => {
-                writeln!(out, "  local ok, n, np = _j_parse_num(src, buf, len, pos)").unwrap();
-                writeln!(out, "  if not ok then return false, nil, pos end").unwrap();
-                match ty {
-                    Type::Int => {
-                        writeln!(out, "  if n % 1 ~= 0 or math.abs(n) > 9007199254740991 then return false, nil, pos end").unwrap();
-                    }
-                    Type::U32 => {
-                        writeln!(out, "  if n % 1 ~= 0 or n < 0 or n > 4294967295 then return false, nil, pos end").unwrap();
-                    }
-                    Type::I32 => {
-                        writeln!(out, "  if n % 1 ~= 0 or n < -2147483648 or n > 2147483647 then return false, nil, pos end").unwrap();
-                    }
-                    Type::Refined(bounds) => {
-                        writeln!(out, "  if n < {:?} or n > {:?} then return false, nil, pos end", bounds.lower(), bounds.upper()).unwrap();
-                    }
-                    Type::Number => {}
+                emitln!(
+                    out,
+                    "  local ok, n, np = _j_parse_num(src, buf, len, pos)\n\
+                       if not ok then return false, nil, pos end"
+                );
+                let check = match ty {
+                    Type::Int => Some("n % 1 ~= 0 or math.abs(n) > 9007199254740991".to_owned()),
+                    Type::U32 => Some("n % 1 ~= 0 or n < 0 or n > 4294967295".to_owned()),
+                    Type::I32 => Some("n % 1 ~= 0 or n < -2147483648 or n > 2147483647".to_owned()),
+                    Type::Refined(bounds) => Some(format!("n < {:?} or n > {:?}", bounds.lower(), bounds.upper())),
+                    Type::Number => None,
                     _ => unreachable!(),
+                };
+                if let Some(cond) = check {
+                    emitln!(out, "  if {cond} then return false, nil, pos end");
                 }
-                writeln!(out, "  return true, if n == 0 then 0 else n, np").unwrap();
+                emitln!(out, "  return true, if n == 0 then 0 else n, np");
             }
-            Type::String => {
-                writeln!(out, "  if buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end").unwrap();
-                writeln!(out, "  local _s = pos + 1").unwrap();
-                writeln!(out, "  while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then return true, string.sub(src, pos + 2, _s), _s + 1 elseif _ch < 32 or _ch == 92 then break end; _s += 1 end").unwrap();
-                writeln!(out, "  return _j_parse_str(src, buf, len, pos)").unwrap();
-            }
+            Type::String => emitln!(
+                out,
+                "  if buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end\n\
+                   local _s = pos + 1\n\
+                   while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then return true, string.sub(src, pos + 2, _s), _s + 1 elseif _ch < 32 or _ch == 92 then break end; _s += 1 end\n\
+                   return _j_parse_str(src, buf, len, pos)"
+            ),
             Type::Applied(id) => match self.applied[id] {
                 Applied::Option(inner) => {
                     let sub = self.dec_id(inner);
-                    writeln!(out, "  if pos + 4 <= len and buffer.readu32(buf, pos) == 1819047278 then return true, nil, pos + 4 end").unwrap();
-                    writeln!(out, "  return _jd.f{sub}(src, buf, len, pos, depth)").unwrap();
+                    emitln!(
+                        out,
+                        "  if pos + 4 <= len and buffer.readu32(buf, pos) == 1819047278 then return true, nil, pos + 4 end\n\
+                           return _jd.f{sub}(src, buf, len, pos, depth)"
+                    );
                 }
                 Applied::Array(item) => {
                     let item_is_opt =
                         matches!(Applied::of(item, self.applied), Some(Applied::Option(_)));
                     let sub = self.dec_id(item);
-                    writeln!(out, "  if buffer.readu8(buf, pos) ~= 91 then return false, nil, pos end").unwrap();
-                    writeln!(out, "  pos += 1").unwrap();
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    writeln!(out, "  local arr: {{any}} = {{}}").unwrap();
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) == 93 then return true, table.freeze(arr), pos + 1 end").unwrap();
+                    emitln!(
+                        out,
+                        "  if buffer.readu8(buf, pos) ~= 91 then return false, nil, pos end\n\
+                           pos += 1\n\
+                           if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                           local arr: {{any}} = {{}}\n\
+                           if pos < len and buffer.readu8(buf, pos) == 93 then return true, table.freeze(arr), pos + 1 end"
+                    );
                     if item != Type::String {
-                        writeln!(out, "  local _sub = _jd.f{sub}").unwrap();
+                        emitln!(out, "  local _sub = _jd.f{sub}");
                     }
-                    writeln!(out, "  local idx = 0").unwrap();
-                    writeln!(out, "  while true do").unwrap();
+                    emitln!(out, "  local idx = 0\n  while true do");
                     if item == Type::String {
-                        writeln!(out, "    if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                        writeln!(out, "    if pos >= len or buffer.readu8(buf, pos) ~= 34 or depth + 1 > 64 then return false, nil, pos end").unwrap();
-                        writeln!(out, "    local _s = pos + 1; local _okS = false").unwrap();
-                        writeln!(out, "    while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then _okS = true; break elseif _ch < 32 or _ch == 92 then break end; _s += 1 end").unwrap();
-                        writeln!(out, "    local v: any").unwrap();
-                        writeln!(out, "    if _okS then").unwrap();
-                        writeln!(out, "      v = string.sub(src, pos + 2, _s); pos = _s + 1").unwrap();
-                        writeln!(out, "    else").unwrap();
-                        writeln!(out, "      local okS, sVal, np = _j_parse_str(src, buf, len, pos)").unwrap();
-                        writeln!(out, "      if not okS then return false, nil, pos end").unwrap();
-                        writeln!(out, "      v = sVal; pos = np").unwrap();
-                        writeln!(out, "    end").unwrap();
+                        emitln!(
+                            out,
+                            "    if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                                 if pos >= len or buffer.readu8(buf, pos) ~= 34 or depth + 1 > 64 then return false, nil, pos end\n\
+                                 local v: any"
+                        );
+                        emit_fast_str_scan(out, "    ", "v", "_okS", "sVal");
                     } else {
-                        writeln!(out, "    local okV, v, np = _sub(src, buf, len, pos, depth + 1)").unwrap();
-                        writeln!(out, "    if not okV then return false, nil, pos end").unwrap();
-                        writeln!(out, "    pos = np").unwrap();
+                        emitln!(
+                            out,
+                            "    local okV, v, np = _sub(src, buf, len, pos, depth + 1)\n\
+                                 if not okV then return false, nil, pos end\n\
+                                 pos = np"
+                        );
                     }
-                    writeln!(out, "    idx += 1").unwrap();
-                    if item_is_opt && self.has_present_none {
-                        writeln!(out, "    arr[idx] = if v == nil then present_none else v").unwrap();
+                    let val_expr = if item_is_opt && self.has_present_none {
+                        "if v == nil then present_none else v"
                     } else {
-                        writeln!(out, "    arr[idx] = v").unwrap();
-                    }
-                    writeln!(out, "    if pos < len then").unwrap();
-                    writeln!(out, "      local sep = buffer.readu8(buf, pos)").unwrap();
-                    writeln!(out, "      if sep == 44 then pos += 1").unwrap();
-                    writeln!(out, "      elseif sep == 93 then return true, table.freeze(arr), pos + 1").unwrap();
-                    writeln!(out, "      else").unwrap();
-                    writeln!(out, "        pos = _j_skip_ws(buf, len, pos)").unwrap();
-                    writeln!(out, "        if pos >= len then return false, nil, pos end").unwrap();
-                    writeln!(out, "        sep = buffer.readu8(buf, pos)").unwrap();
-                    writeln!(out, "        if sep == 44 then pos += 1 elseif sep == 93 then return true, table.freeze(arr), pos + 1 else return false, nil, pos end").unwrap();
-                    writeln!(out, "      end").unwrap();
-                    writeln!(out, "    else return false, nil, pos end").unwrap();
-                    writeln!(out, "  end").unwrap();
+                        "v"
+                    };
+                    emitln!(out, "    idx += 1\n    arr[idx] = {val_expr}");
+                    emit_delim_check(out, "    ", 93, "return true, table.freeze(arr), pos + 1");
+                    emitln!(out, "  end");
                 }
                 Applied::Map(Type::String, val_ty) => {
                     let val_is_opt =
                         matches!(Applied::of(val_ty, self.applied), Some(Applied::Option(_)));
                     let sub = self.dec_id(val_ty);
                     let tag = id + 1;
-                    writeln!(out, "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end").unwrap();
-                    writeln!(out, "  pos += 1").unwrap();
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    writeln!(out, "  local m: {{[string]: any}} = {{}}").unwrap();
-                    writeln!(out, "  local count = 0").unwrap();
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) == 125 then map_sizes[m] = 0; return true, seal(-{tag}, m), pos + 1 end").unwrap();
-                    writeln!(out, "  local _sub = _jd.f{sub}").unwrap();
-                    writeln!(out, "  while true do").unwrap();
-                    writeln!(out, "    if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    writeln!(out, "    if pos >= len or buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end").unwrap();
-                    writeln!(out, "    local key: string").unwrap();
-                    writeln!(out, "    local _s = pos + 1; local _okK = false").unwrap();
-                    writeln!(out, "    while _s < len do local _ch = buffer.readu8(buf, _s); if _ch == 34 then _okK = true; break elseif _ch < 32 or _ch == 92 then break end; _s += 1 end").unwrap();
-                    writeln!(out, "    if _okK then").unwrap();
-                    writeln!(out, "      key = string.sub(src, pos + 2, _s); pos = _s + 1").unwrap();
-                    writeln!(out, "    else").unwrap();
-                    writeln!(out, "      local okK, kVal, np = _j_parse_str(src, buf, len, pos)").unwrap();
-                    writeln!(out, "      if not okK then return false, nil, pos end").unwrap();
-                    writeln!(out, "      key = kVal; pos = np").unwrap();
-                    writeln!(out, "    end").unwrap();
-                    writeln!(out, "    if pos < len and buffer.readu8(buf, pos) == 58 then pos += 1 else pos = _j_skip_ws(buf, len, pos); if pos >= len or buffer.readu8(buf, pos) ~= 58 then return false, nil, pos end; pos += 1 end").unwrap();
-                    writeln!(out, "    local okV, v, np = _sub(src, buf, len, pos, depth + 1)").unwrap();
-                    writeln!(out, "    if not okV then return false, nil, pos end").unwrap();
-                    writeln!(out, "    pos = np").unwrap();
-                    writeln!(out, "    if m[key] == nil then count += 1 end").unwrap();
-                    if val_is_opt && self.has_present_none {
-                        writeln!(out, "    m[key] = if v == nil then present_none else v").unwrap();
+                    emitln!(
+                        out,
+                        "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end\n\
+                           pos += 1\n\
+                           if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                           local m: {{[string]: any}} = {{}}\n\
+                           local count = 0\n\
+                           if pos < len and buffer.readu8(buf, pos) == 125 then map_sizes[m] = 0; return true, seal(-{tag}, m), pos + 1 end\n\
+                           local _sub = _jd.f{sub}\n\
+                           while true do\n\
+                             if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                             if pos >= len or buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end\n\
+                             local key: string"
+                    );
+                    emit_fast_str_scan(out, "    ", "key", "_okK", "kVal");
+                    let val_expr = if val_is_opt && self.has_present_none {
+                        "if v == nil then present_none else v"
                     } else {
-                        writeln!(out, "    m[key] = v").unwrap();
-                    }
-                    writeln!(out, "    if pos < len then").unwrap();
-                    writeln!(out, "      local sep = buffer.readu8(buf, pos)").unwrap();
-                    writeln!(out, "      if sep == 44 then pos += 1").unwrap();
-                    writeln!(out, "      elseif sep == 125 then map_sizes[m] = count; return true, seal(-{tag}, m), pos + 1").unwrap();
-                    writeln!(out, "      else").unwrap();
-                    writeln!(out, "        pos = _j_skip_ws(buf, len, pos)").unwrap();
-                    writeln!(out, "        if pos >= len then return false, nil, pos end").unwrap();
-                    writeln!(out, "        sep = buffer.readu8(buf, pos)").unwrap();
-                    writeln!(out, "        if sep == 44 then pos += 1 elseif sep == 125 then map_sizes[m] = count; return true, seal(-{tag}, m), pos + 1 else return false, nil, pos end").unwrap();
-                    writeln!(out, "      end").unwrap();
-                    writeln!(out, "    else return false, nil, pos end").unwrap();
-                    writeln!(out, "  end").unwrap();
+                        "v"
+                    };
+                    emitln!(
+                        out,
+                        "    if pos < len and buffer.readu8(buf, pos) == 58 then pos += 1 else pos = _j_skip_ws(buf, len, pos); if pos >= len or buffer.readu8(buf, pos) ~= 58 then return false, nil, pos end; pos += 1 end\n\
+                             local okV, v, np = _sub(src, buf, len, pos, depth + 1)\n\
+                             if not okV then return false, nil, pos end\n\
+                             pos = np\n\
+                             if m[key] == nil then count += 1 end\n\
+                             m[key] = {val_expr}"
+                    );
+                    emit_delim_check(
+                        out,
+                        "    ",
+                        125,
+                        &format!("map_sizes[m] = count; return true, seal(-{tag}, m), pos + 1"),
+                    );
+                    emitln!(out, "  end");
                 }
                 _ => unreachable!(),
             },
             Type::Nominal(id) => match &self.decl(id).shape {
                 Shape::Record(fields) => {
-                    let wrap_rec = |tbl: &str| {
-                        if self.needs_seal_nominal(id) {
-                            format!("seal({id}, {tbl})")
-                        } else {
-                            format!("table.freeze({tbl})")
-                        }
-                    };
-                    writeln!(out, "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end").unwrap();
+                    emitln!(out, "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end");
                     // Speculative canonical-order fast path (zero key allocations, zero hash lookups!).
                     if !fields.is_empty() && fields.len() <= 24 {
-                        writeln!(out, "  if depth < 64 then").unwrap();
-                        writeln!(out, "    local _p = pos + 1").unwrap();
-                        writeln!(out, "    local _ok = true").unwrap();
-                        for i in 0..fields.len() {
-                            writeln!(out, "    local _f{i}: any = nil").unwrap();
-                        }
-                        for (i, (fname, fty)) in fields.iter().enumerate() {
-                            let mut pre = String::new();
-                            if i > 0 {
-                                pre.push(',');
-                            }
-                            pre.push_str(&json_key_str(&fname.text));
-                            pre.push(':');
-                            let bytes = pre.as_bytes();
-                            let cond = emit_buf_match(bytes, "_p");
-                            let next_delim = if i + 1 < fields.len() { 44u8 } else { 125u8 };
-                            if i == 0 {
-                                writeln!(out, "    if {cond} then").unwrap();
-                            } else {
-                                writeln!(out, "    if _ok and {cond} then").unwrap();
-                            }
-                            writeln!(out, "      _p += {}", bytes.len()).unwrap();
-                            self.emit_fast_field_parse(out, "      ", *fty, &format!("_f{i}"), next_delim, "depth + 1");
-                            writeln!(out, "    else _ok = false end").unwrap();
-                        }
-                        let ctor_fields: Vec<String> = fields
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (fname, _))| format!("f_{} = _f{i}", fname.text))
-                            .collect();
-                        let ctor = format!("{{{}}}", ctor_fields.join(", "));
-                        writeln!(
+                        emitln!(out, "  if depth < 64 then\n    local _p = pos + 1\n    local _ok = true");
+                        self.emit_fast_fields(out, "    ", fields, "depth + 1");
+                        let ctor = format!(
+                            "{{{}}}",
+                            fields
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (fname, _))| format!("f_{} = _f{i}", fname.text))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        emitln!(
                             out,
-                            "    if _ok and _p < len and buffer.readu8(buf, _p) == 125 then return true, {}, _p + 1 end",
-                            wrap_rec(&ctor)
-                        )
-                        .unwrap();
-                        writeln!(out, "  end").unwrap();
+                            "    if _ok and _p < len and buffer.readu8(buf, _p) == 125 then return true, {}, _p + 1 end\n  end",
+                            self.wrap_nominal(id, &ctor)
+                        );
                     }
                     // General AOT key-order loop (handles whitespace, reordered keys, extra unknown fields, null).
                     // Wide records (>24 fields) store decoded fields in a single table to stay well under
@@ -682,161 +655,154 @@ impl<'a> JsonAotGen<'a> {
                             format!("_g{i}")
                         }
                     };
-                    writeln!(out, "  pos += 1").unwrap();
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
+                    emitln!(
+                        out,
+                        "  pos += 1\n  if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end"
+                    );
                     if use_tbl {
-                        writeln!(out, "  local _g: {{[number]: any}} = {{}}").unwrap();
+                        emitln!(out, "  local _g: {{[number]: any}} = {{}}");
                     } else {
                         for i in 0..fields.len() {
-                            writeln!(out, "  local _g{i}: any = nil").unwrap();
+                            emitln!(out, "  local _g{i}: any = nil");
                         }
                     }
-                    writeln!(out, "  if pos < len and buffer.readu8(buf, pos) == 125 then").unwrap();
-                    writeln!(out, "    pos += 1").unwrap();
-                    writeln!(out, "  else").unwrap();
-                    writeln!(out, "    while true do").unwrap();
-                    writeln!(out, "      if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    writeln!(out, "      if pos >= len or buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end").unwrap();
-                    writeln!(out, "      local key: string").unwrap();
-                    writeln!(out, "      local _q = string.find(src, '[%z\\1-\\31\"\\\\]', pos + 2)").unwrap();
-                    writeln!(out, "      if _q ~= nil and buffer.readu8(buf, _q - 1) == 34 then").unwrap();
-                    writeln!(out, "        key = string.sub(src, pos + 2, _q - 1); pos = _q").unwrap();
-                    writeln!(out, "      else").unwrap();
-                    writeln!(out, "        local okK, kVal, np = _j_parse_str(src, buf, len, pos)").unwrap();
-                    writeln!(out, "        if not okK then return false, nil, pos end").unwrap();
-                    writeln!(out, "        key = kVal; pos = np").unwrap();
-                    writeln!(out, "      end").unwrap();
-                    writeln!(out, "      if pos < len and buffer.readu8(buf, pos) == 58 then pos += 1 else pos = _j_skip_ws(buf, len, pos); if pos >= len or buffer.readu8(buf, pos) ~= 58 then return false, nil, pos end; pos += 1 end").unwrap();
+                    emitln!(
+                        out,
+                        "  if pos < len and buffer.readu8(buf, pos) == 125 then\n\
+                             pos += 1\n\
+                           else\n\
+                             while true do\n\
+                               if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                               if pos >= len or buffer.readu8(buf, pos) ~= 34 then return false, nil, pos end\n\
+                               local key: string\n\
+                               local _q = string.find(src, '[%z\\1-\\31\"\\\\]', pos + 2)\n\
+                               if _q ~= nil and buffer.readu8(buf, _q - 1) == 34 then\n\
+                                 key = string.sub(src, pos + 2, _q - 1); pos = _q\n\
+                               else\n\
+                                 local okK, kVal, np = _j_parse_str(src, buf, len, pos)\n\
+                                 if not okK then return false, nil, pos end\n\
+                                 key = kVal; pos = np\n\
+                               end\n\
+                               if pos < len and buffer.readu8(buf, pos) == 58 then pos += 1 else pos = _j_skip_ws(buf, len, pos); if pos >= len or buffer.readu8(buf, pos) ~= 58 then return false, nil, pos end; pos += 1 end"
+                    );
                     for (i, (fname, fty)) in fields.iter().enumerate() {
                         let kw = if i == 0 { "if" } else { "elseif" };
                         let sub = self.dec_id(*fty);
                         let slot = g_ref(i);
-                        writeln!(out, "      {kw} key == {} then", luau_str(&fname.text)).unwrap();
-                        writeln!(out, "        if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                        writeln!(out, "        if pos + 4 <= len and buffer.readu32(buf, pos) == 1819047278 then").unwrap();
-                        writeln!(out, "          if depth + 1 > 64 then return false, nil, pos end").unwrap();
-                        writeln!(out, "          pos += 4; {slot} = nil").unwrap();
-                        writeln!(out, "        else").unwrap();
-                        writeln!(out, "          local okV, v, np = _jd.f{sub}(src, buf, len, pos, depth + 1)").unwrap();
-                        writeln!(out, "          if not okV then return false, nil, pos end").unwrap();
-                        writeln!(out, "          {slot} = v; pos = np").unwrap();
-                        writeln!(out, "        end").unwrap();
+                        emitln!(
+                            out,
+                            "      {kw} key == {} then\n\
+                                     if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                                     if pos + 4 <= len and buffer.readu32(buf, pos) == 1819047278 then\n\
+                                       if depth + 1 > 64 then return false, nil, pos end\n\
+                                       pos += 4; {slot} = nil\n\
+                                     else\n\
+                                       local okV, v, np = _jd.f{sub}(src, buf, len, pos, depth + 1)\n\
+                                       if not okV then return false, nil, pos end\n\
+                                       {slot} = v; pos = np\n\
+                                     end",
+                            luau_str(&fname.text)
+                        );
                     }
-                    if fields.is_empty() {
-                        writeln!(out, "      local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)").unwrap();
-                        writeln!(out, "      if not okS then return false, nil, pos end").unwrap();
-                        writeln!(out, "      pos = np").unwrap();
-                    } else {
-                        writeln!(out, "      else").unwrap();
-                        writeln!(out, "        local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)").unwrap();
-                        writeln!(out, "        if not okS then return false, nil, pos end").unwrap();
-                        writeln!(out, "        pos = np").unwrap();
-                        writeln!(out, "      end").unwrap();
+                    let skip_indent = if fields.is_empty() { "      " } else { "        " };
+                    if !fields.is_empty() {
+                        emitln!(out, "      else");
                     }
-                    writeln!(out, "      if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-                    writeln!(out, "      if pos >= len then return false, nil, pos end").unwrap();
-                    writeln!(out, "      local sep = buffer.readu8(buf, pos)").unwrap();
-                    writeln!(out, "      if sep == 125 then pos += 1; break elseif sep == 44 then pos += 1 else return false, nil, pos end").unwrap();
-                    writeln!(out, "    end").unwrap();
-                    writeln!(out, "  end").unwrap();
+                    emitln!(
+                        out,
+                        "{skip_indent}local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)\n\
+                         {skip_indent}if not okS then return false, nil, pos end\n\
+                         {skip_indent}pos = np"
+                    );
+                    if !fields.is_empty() {
+                        emitln!(out, "      end");
+                    }
+                    emitln!(
+                        out,
+                        "      if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
+                               if pos >= len then return false, nil, pos end\n\
+                               local sep = buffer.readu8(buf, pos)\n\
+                               if sep == 125 then pos += 1; break elseif sep == 44 then pos += 1 else return false, nil, pos end\n\
+                             end\n\
+                           end"
+                    );
                     for (i, (_, fty)) in fields.iter().enumerate() {
-                        let is_opt =
-                            matches!(Applied::of(*fty, self.applied), Some(Applied::Option(_)));
-                        if !is_opt {
-                            writeln!(out, "  if {} == nil then return false, nil, pos end", g_ref(i)).unwrap();
+                        if !matches!(Applied::of(*fty, self.applied), Some(Applied::Option(_))) {
+                            emitln!(out, "  if {} == nil then return false, nil, pos end", g_ref(i));
                         }
                     }
-                    let ctor_fields: Vec<String> = fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (fname, _))| format!("f_{} = {}", fname.text, g_ref(i)))
-                        .collect();
-                    let ctor = format!("{{{}}}", ctor_fields.join(", "));
-                    writeln!(out, "  return true, {}, pos", wrap_rec(&ctor)).unwrap();
+                    let ctor = format!(
+                        "{{{}}}",
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (fname, _))| format!("f_{} = {}", fname.text, g_ref(i)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    emitln!(out, "  return true, {}, pos", self.wrap_nominal(id, &ctor));
                 }
                 Shape::Enum(variants) => {
                     // Fast canonical-order match for `{"tag":"V"}` and `{"tag":"V","fields":{...}}`;
                     // any reordered / non-canonical enum falls back cleanly to `json_codec.decode`.
-                    let wrap_enum = |tbl: &str| {
-                        if self.needs_seal_nominal(id) {
-                            format!("seal({id}, {tbl})")
-                        } else {
-                            format!("table.freeze({tbl})")
-                        }
-                    };
-                    writeln!(out, "  if depth >= 64 or buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end").unwrap();
-                    writeln!(out, "  local _p = pos + 1").unwrap();
                     let tag_key = b"\"tag\":";
                     let tag_cond = emit_buf_match(tag_key, "_p");
-                    writeln!(out, "  if not ({tag_cond}) then return false, nil, pos end").unwrap();
-                    writeln!(out, "  _p += {}", tag_key.len()).unwrap();
-                    writeln!(out, "  if _p >= len or buffer.readu8(buf, _p) ~= 34 then return false, nil, pos end").unwrap();
-                    writeln!(out, "  local _tq = string.find(src, '[%z\\1-\\31\"\\\\]', _p + 2)").unwrap();
-                    writeln!(out, "  if _tq == nil or buffer.readu8(buf, _tq - 1) ~= 34 then return false, nil, pos end").unwrap();
-                    writeln!(out, "  local tag = string.sub(src, _p + 2, _tq - 1)").unwrap();
-                    writeln!(out, "  _p = _tq").unwrap();
+                    emitln!(
+                        out,
+                        "  if depth >= 64 or buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end\n\
+                           local _p = pos + 1\n\
+                           if not ({tag_cond}) then return false, nil, pos end\n\
+                           _p += {}\n\
+                           if _p >= len or buffer.readu8(buf, _p) ~= 34 then return false, nil, pos end\n\
+                           local _tq = string.find(src, '[%z\\1-\\31\"\\\\]', _p + 2)\n\
+                           if _tq == nil or buffer.readu8(buf, _tq - 1) ~= 34 then return false, nil, pos end\n\
+                           local tag = string.sub(src, _p + 2, _tq - 1)\n\
+                           _p = _tq",
+                        tag_key.len()
+                    );
                     for (vi, (vname, vfields)) in variants.iter().enumerate() {
                         let kw = if vi == 0 { "if" } else { "elseif" };
-                        writeln!(out, "  {kw} tag == {} then", luau_str(&vname.text)).unwrap();
+                        emitln!(out, "  {kw} tag == {} then", luau_str(&vname.text));
                         if vfields.is_empty() {
                             let lit = format!("{{tag = {}}}", luau_str(&vname.text));
-                            writeln!(
+                            emitln!(
                                 out,
                                 "    if _p < len and buffer.readu8(buf, _p) == 125 then return true, {}, _p + 1 end",
-                                wrap_enum(&lit)
-                            )
-                            .unwrap();
+                                self.wrap_nominal(id, &lit)
+                            );
                         } else if depth_safe_enum_fields(vfields.len()) {
                             let fields_hdr = b",\"fields\":{";
                             let fhdr_cond = emit_buf_match(fields_hdr, "_p");
-                            writeln!(out, "    if depth + 1 < 64 and {fhdr_cond} then").unwrap();
-                            writeln!(out, "      _p += {}", fields_hdr.len()).unwrap();
-                            writeln!(out, "      local _ok = true").unwrap();
-                            for fi in 0..vfields.len() {
-                                writeln!(out, "      local _f{fi}: any = nil").unwrap();
-                            }
-                            for (fi, (fname, fty)) in vfields.iter().enumerate() {
-                                let mut pre = String::new();
-                                if fi > 0 {
-                                    pre.push(',');
-                                }
-                                pre.push_str(&json_key_str(&fname.text));
-                                pre.push(':');
-                                let bytes = pre.as_bytes();
-                                let cond = emit_buf_match(bytes, "_p");
-                                let next_delim = if fi + 1 < vfields.len() { 44u8 } else { 125u8 };
-                                if fi == 0 {
-                                    writeln!(out, "      if {cond} then").unwrap();
-                                } else {
-                                    writeln!(out, "      if _ok and {cond} then").unwrap();
-                                }
-                                writeln!(out, "        _p += {}", bytes.len()).unwrap();
-                                self.emit_fast_field_parse(out, "        ", *fty, &format!("_f{fi}"), next_delim, "depth + 2");
-                                writeln!(out, "      else _ok = false end").unwrap();
-                            }
+                            emitln!(
+                                out,
+                                "    if depth + 1 < 64 and {fhdr_cond} then\n\
+                                       _p += {}\n\
+                                       local _ok = true",
+                                fields_hdr.len()
+                            );
+                            self.emit_fast_fields(out, "      ", vfields, "depth + 2");
                             let mut ctor_fields = vec![format!("tag = {}", luau_str(&vname.text))];
                             for fi in 0..vfields.len() {
                                 ctor_fields.push(format!("p_{fi} = _f{fi}"));
                             }
                             let ctor = format!("{{{}}}", ctor_fields.join(", "));
-                            writeln!(
+                            emitln!(
                                 out,
-                                "      if _ok and _p + 1 < len and buffer.readu8(buf, _p) == 125 and buffer.readu8(buf, _p + 1) == 125 then return true, {}, _p + 2 end",
-                                wrap_enum(&ctor)
-                            )
-                            .unwrap();
-                            writeln!(out, "    end").unwrap();
+                                "      if _ok and _p + 1 < len and buffer.readu8(buf, _p) == 125 and buffer.readu8(buf, _p + 1) == 125 then return true, {}, _p + 2 end\n\
+                                     end",
+                                self.wrap_nominal(id, &ctor)
+                            );
                         }
                     }
                     if !variants.is_empty() {
-                        writeln!(out, "  end").unwrap();
+                        emitln!(out, "  end");
                     }
-                    writeln!(out, "  return false, nil, pos").unwrap();
+                    emitln!(out, "  return false, nil, pos");
                 }
             },
             _ => unreachable!(),
         }
-        writeln!(out, "end").unwrap();
+        emitln!(out, "end");
     }
 }
 
@@ -1103,17 +1069,15 @@ pub(super) fn emit_aot_codecs(
         out.push_str(AOT_ENCODE_RUNTIME);
         out.push_str("local _je: any = {}\n");
         for &ty in enc_roots {
-            gen.collect_enc_type(ty);
+            gen.collect_type(ty, true);
         }
         for (fid, &ty) in gen.enc_fn_order.iter().enumerate() {
             gen.emit_enc_fn(&mut out, ty, fid);
         }
         for (rid, &ty) in enc_roots.iter().enumerate() {
-            writeln!(out, "function _je.r{rid}(val: any): string").unwrap();
-            writeln!(out, "  local out: {{string}} = table.create(256)").unwrap();
-            writeln!(out, "  local n = 0").unwrap();
+            emitln!(out, "function _je.r{rid}(val: any): string\n  local out: {{string}} = table.create(256)\n  local n = 0");
             gen.emit_enc_value(&mut out, "  ", ty, "val", None);
-            writeln!(out, "  return table.concat(out)\nend").unwrap();
+            emitln!(out, "  return table.concat(out)\nend");
         }
     }
 
@@ -1121,7 +1085,7 @@ pub(super) fn emit_aot_codecs(
         out.push_str(AOT_DECODE_RUNTIME);
         out.push_str("local _jd: any = {}\n");
         for &ty in dec_roots {
-            gen.collect_dec_type(ty);
+            gen.collect_type(ty, false);
         }
         for (fid, &ty) in gen.dec_fn_order.iter().enumerate() {
             gen.emit_dec_fn(&mut out, ty, fid);
@@ -1129,19 +1093,22 @@ pub(super) fn emit_aot_codecs(
         for (rid, &ty) in dec_roots.iter().enumerate() {
             let schema = json_codec::luau_schema(ty, applied, declarations);
             let fn_id = gen.dec_id(ty);
-            writeln!(out, "_jd.s{rid} = {schema}").unwrap();
-            writeln!(out, "function _jd.r{rid}(src: string, resId: number): any").unwrap();
-            writeln!(out, "  if type(src) == \"string\" and utf8.len(src) ~= nil then").unwrap();
-            writeln!(out, "    local len = #src").unwrap();
-            writeln!(out, "    local buf = buffer.fromstring(src)").unwrap();
-            writeln!(out, "    local ok, val, pos = _jd.f{fn_id}(src, buf, len, 0, 0)").unwrap();
-            writeln!(out, "    if ok then").unwrap();
-            writeln!(out, "      if pos < len then pos = _j_skip_ws(buf, len, pos) end").unwrap();
-            writeln!(out, "      if pos == len then return seal(resId, {{ tag = \"Ok\", p_0 = val }}) end").unwrap();
-            writeln!(out, "    end").unwrap();
-            writeln!(out, "  end").unwrap();
-            writeln!(out, "  return json_codec.decode(src, _jd.s{rid}, resId)").unwrap();
-            writeln!(out, "end").unwrap();
+            emitln!(
+                out,
+                "_jd.s{rid} = {schema}\n\
+                 function _jd.r{rid}(src: string, resId: number): any\n\
+                   if type(src) == \"string\" and utf8.len(src) ~= nil then\n\
+                     local len = #src\n\
+                     local buf = buffer.fromstring(src)\n\
+                     local ok, val, pos = _jd.f{fn_id}(src, buf, len, 0, 0)\n\
+                     if ok then\n\
+                       if pos < len then pos = _j_skip_ws(buf, len, pos) end\n\
+                       if pos == len then return seal(resId, {{ tag = \"Ok\", p_0 = val }}) end\n\
+                     end\n\
+                   end\n\
+                   return json_codec.decode(src, _jd.s{rid}, resId)\n\
+                 end"
+            );
         }
     }
     out

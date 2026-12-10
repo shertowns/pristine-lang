@@ -53,6 +53,75 @@ pub(super) struct PreparedDirectInout<'b> {
     pub io_places: Vec<&'b Place>,
 }
 
+pub(super) fn match_arm_condition(option: bool, subj: &str, variant: &str) -> String {
+    match (option, variant) {
+        (true, "Some") => format!("{subj} ~= nil"),
+        (true, _) => format!("{subj} == nil"),
+        _ => format!("{subj}.tag == '{variant}'"),
+    }
+}
+
+pub(super) fn match_binding_payload(
+    shape: Option<&Applied>,
+    applied: &[Applied],
+    subj: &str,
+    variant: &str,
+    bi: usize,
+) -> String {
+    if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
+        match variant {
+            "Done" => format!("{subj}.value"),
+            "Panicked" => format!("{subj}.panic"),
+            "Ok" => format!("{subj}.completion"),
+            "Err" => format!("{subj}.work"),
+            _ => unreachable!(),
+        }
+    } else if matches!(shape, Some(Applied::Option(_))) && !shape.unwrap().boxed(applied) {
+        subj.to_owned()
+    } else {
+        format!("{subj}.p_{bi}")
+    }
+}
+
+fn extract_direct_inout_call(e: &Expr) -> Option<(&Name, &[Expr])> {
+    match &e.kind {
+        ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+        ExprKind::NumericUnary(
+            numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
+            inner,
+        ) => match &inner.kind {
+            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn emit_with_pre(
+    out: &mut String,
+    indent: &str,
+    pre: &str,
+    body: impl FnOnce(&mut String, &str),
+) {
+    if pre.is_empty() {
+        body(out, indent);
+    } else {
+        let inner = format!("{indent}  ");
+        emitln!(out, "{indent}do");
+        out.push_str(pre);
+        body(out, &inner);
+        emitln!(out, "{indent}end");
+    }
+}
+
+fn simple_places_lhs(io_places: &[&Place]) -> String {
+    io_places
+        .iter()
+        .map(|p| format!("v_{}", p.root.text))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Emitter<'_> {
     fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_counter;
@@ -60,22 +129,75 @@ impl Emitter<'_> {
         format!("_t{id}")
     }
 
+    fn prep_loop_freezes(&mut self, out: &mut String, indent: &str, body: &Block) {
+        let mut escaped = HashSet::new();
+        self.block_escapes_or_rebinds(body, &mut escaped);
+        self.hoist_loop_freezes(out, indent, &escaped, body, None);
+        self.unfrozen_locals.retain(|k| !escaped.contains(k));
+    }
+
+    fn retain_opaque_loop(&mut self, body: &Block) {
+        let mut mutated = HashSet::new();
+        block_mutates_places(body, &mut mutated);
+        let mut escaped = HashSet::new();
+        self.block_escapes_or_rebinds(body, &mut escaped);
+        self.unfrozen_locals
+            .retain(|k| !escaped.contains(k) && !mutated.contains(k));
+        self.frozen_locals.retain(|k| !mutated.contains(k));
+    }
+
+    fn finish_local_decl(&mut self, name: &str, is_var: bool, is_arr: bool) {
+        self.vec3_locals.remove(name);
+        self.frozen_locals.remove(name);
+        self.unfrozen_locals.remove(name);
+        if is_var {
+            self.mutable.insert(name.to_owned());
+            if is_arr {
+                self.mutable_arrays.insert(name.to_owned());
+            } else {
+                self.mutable_arrays.remove(name);
+            }
+        } else {
+            self.mutable_arrays.remove(name);
+        }
+    }
+
+    fn all_simple_places(&self, io_places: &[&Place], skip_root: Option<&str>) -> bool {
+        io_places.iter().all(|p| {
+            p.fields.is_empty()
+                && !self.inout.contains(&p.root.text)
+                && skip_root != Some(p.root.text.as_str())
+        })
+    }
+
+    fn direct_inout_tmps_stores(
+        &mut self,
+        ret_tmp: Option<&str>,
+        io_places: &[&Place],
+    ) -> (Vec<String>, Vec<String>) {
+        let mut tmps = Vec::with_capacity(io_places.len() + 1);
+        if let Some(r) = ret_tmp {
+            tmps.push(r.to_owned());
+        }
+        tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
+        let stores = io_places
+            .iter()
+            .enumerate()
+            .map(|(i, p)| self.store(p, &format!("_io_{i}")))
+            .collect();
+        (tmps, stores)
+    }
+
     pub(super) fn block(&mut self, b: &Block, indent: &str) -> String {
         self.scoped_block(b, indent, BlockMode::Ordinary)
     }
 
     pub(super) fn work(&mut self, task: &Block, moved: &[Name], indent: &str) -> String {
-        let saved_unfrozen = std::mem::take(&mut self.unfrozen_locals);
-        let saved_frozen = std::mem::take(&mut self.frozen_locals);
-        let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-        let saved_pre = self.vec3_pre.take();
-        let mut body = self.scoped_block(task, &format!("{indent}    "), BlockMode::Task);
-        self.vec3_pre = saved_pre;
-        self.return_vec3 = saved_ret_v3;
-        self.unfrozen_locals = saved_unfrozen;
-        self.frozen_locals = saved_frozen;
+        let mut body = self.with_isolated_closure(|this| {
+            this.scoped_block(task, &format!("{indent}    "), BlockMode::Task)
+        });
         if task.value.is_none() {
-            writeln!(body, "{indent}    return true").unwrap();
+            emitln!(body, "{indent}    return true");
         }
         if moved.is_empty() {
             return format!("{{run = function(task_ctx: any)\n{body}{indent}end, drop = function() end}}");
@@ -83,7 +205,7 @@ impl Emitter<'_> {
         let names: Vec<_> = moved.iter().map(|n| format!("v_{}", n.text)).collect();
         let mut bindings = String::new();
         for (i, name) in names.iter().enumerate() {
-            writeln!(bindings, "{indent}    local {name}: any = moved[{}]", i + 1).unwrap();
+            emitln!(bindings, "{indent}    local {name}: any = moved[{}]", i + 1);
         }
         format!("task_state.captureWork({{{}}}, function(task_ctx: any, moved: {{any}})\n{bindings}{body}{indent}end)", names.join(", "))
     }
@@ -121,7 +243,7 @@ impl Emitter<'_> {
             match s {
                 Statement::Channel(tx, rx, item, one) => {
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(out,"{indent}{prefix}task_state.withChannel({one}, function(v_{}: any, v_{}: any)",tx.text,rx.text).unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withChannel({one}, function(v_{}: any, v_{}: any)", tx.text, rx.text);
                     self.vec3_locals.remove(&tx.text);
                     self.vec3_locals.remove(&rx.text);
                     owners.push(None);
@@ -132,100 +254,61 @@ impl Emitter<'_> {
                             .iter()
                             .position(|a| *a == Applied::Endpoint(kind, *item, *one))
                             .unwrap();
-                        writeln!(
-                            out,
-                            "{indent}v_{}.stamp(function(handle: any) seal(-{}, handle) end)",
-                            n.text,
-                            id + 1
-                        )
-                        .unwrap();
+                        emitln!(out, "{indent}v_{}.stamp(function(handle: any) seal(-{}, handle) end)", n.text, id + 1);
                     }
                 }
                 Statement::UnpackRecord(_, fields, source) => {
                     for (field, binding) in fields {
                         self.vec3_locals.remove(&binding.text);
-                        writeln!(
+                        emitln!(
                             out,
                             "{indent}local v_{} = task_state.recordFields(v_{}).f_{}",
                             binding.text, source.text, field.text
-                        )
-                        .unwrap();
+                        );
                     }
                 }
                 Statement::ForOwnerMap(key, item, map, body) => {
-                    let mut mutated = HashSet::new();
-                    block_mutates_places(body, &mut mutated);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k) && !mutated.contains(k));
-                    self.frozen_locals.retain(|k| !mutated.contains(k));
-                    let before_unfrozen = self.unfrozen_locals.clone();
-                    let before_frozen = self.frozen_locals.clone();
-                    let before_vec3 = self.vec3_locals.clone();
-                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                    let saved_pre = self.vec3_pre.take();
-                    writeln!(
-                        out,
-                        "{indent}task_state.withPayload(v_{}.drain(), function(queue: any)",
-                        map.text
-                    )
-                    .unwrap();
-                    writeln!(out, "{indent}for index = 1, queue.n do").unwrap();
+                    self.retain_opaque_loop(body);
+                    emitln!(out, "{indent}task_state.withPayload(v_{}.drain(), function(queue: any)", map.text);
+                    emitln!(out, "{indent}for index = 1, queue.n do");
+                    let mut shadowed = vec![item.text.as_str()];
                     if let Some(key) = key {
-                        self.vec3_locals.remove(&key.text);
-                        writeln!(out, "{indent}local v_{} = queue.keys[index]", key.text).unwrap();
+                        shadowed.push(key.text.as_str());
+                        emitln!(out, "{indent}local v_{} = queue.keys[index]", key.text);
                     }
-                    self.vec3_locals.remove(&item.text);
-                    writeln!(out, "{indent}local v_{} = queue[index]", item.text).unwrap();
+                    emitln!(out, "{indent}local v_{} = queue[index]", item.text);
                     // A unit-valued tail belongs to the iteration, not the loop closure.
-                    writeln!(out, "{indent}local function iteration()").unwrap();
-                    out.push_str(&self.block(body, &format!("{indent}    ")));
-                    self.vec3_pre = saved_pre;
-                    self.return_vec3 = saved_ret_v3;
-                    self.vec3_locals = before_vec3;
-                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
-                    self.frozen_locals.retain(|k| before_frozen.contains(k));
-                    writeln!(
-                        out,
-                        "{indent}end\n{indent}iteration()\n{indent}end\n{indent}end)"
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}local function iteration()");
+                    let emitted = self.with_retain_freeze(|this| {
+                        this.with_vec3_boundary(|this| {
+                            this.with_vec3_shadow(&shadowed, |this| {
+                                this.block(body, &format!("{indent}    "))
+                            })
+                        })
+                    });
+                    out.push_str(&emitted);
+                    emitln!(out, "{indent}end\n{indent}iteration()\n{indent}end\n{indent}end)");
                 }
                 Statement::DrainOwnerMap(n, src) => {
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(
-                        out,
-                        "{indent}{prefix}task_state.withPayload(v_{}.drain(), function(v_{}: any)",
-                        src.text, n.text
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withPayload(v_{}.drain(), function(v_{}: any)", src.text, n.text);
                     self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::MoveEndpoint(n, src) => {
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(
-                        out,
-                        "{indent}{prefix}task_state.withEndpoint(v_{}, function(v_{}: any)",
-                        src.text, n.text
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withEndpoint(v_{}, function(v_{}: any)", src.text, n.text);
                     self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
                 Statement::SenderCopy(n, src) => {
                     self.vec3_locals.remove(&n.text);
-                    writeln!(out, "{indent}local v_{} = v_{}", n.text, src.text).unwrap()
+                    emitln!(out, "{indent}local v_{} = v_{}", n.text, src.text);
                 }
                 Statement::PayloadLet(n, e) => {
                     let prefix = if tail_returns { "return " } else { "" };
                     let val = self.expr(e);
-                    writeln!(
-                        out,
-                        "{indent}{prefix}task_state.withPayload({val}, function(v_{}: any)",
-                        n.text
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withPayload({val}, function(v_{}: any)", n.text);
                     self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
@@ -233,11 +316,10 @@ impl Emitter<'_> {
                     self.vec3_locals.remove(&n.text);
                     if *resource {
                         let prefix = if tail_returns { "return " } else { "" };
-                        writeln!(out,"{indent}{prefix}task_state.withPayload(v_{}.finish(), function(v_{}: any)",src.text,n.text).unwrap();
+                        emitln!(out, "{indent}{prefix}task_state.withPayload(v_{}.finish(), function(v_{}: any)", src.text, n.text);
                         owners.push(None);
                     } else {
-                        writeln!(out, "{indent}local v_{} = v_{}.finish()", n.text, src.text)
-                            .unwrap();
+                        emitln!(out, "{indent}local v_{} = v_{}.finish()", n.text, src.text);
                     }
                 }
                 Statement::ForMap(key, item, source, body) => {
@@ -246,22 +328,16 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let source = self.expr(source);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
-                    let before_vec3 = self.vec3_locals.clone();
-                    self.vec3_locals.remove(&key.text);
-                    self.vec3_locals.remove(&item.text);
+                    self.prep_loop_freezes(&mut out, indent, body);
                     if let Type::Nominal(id) = key_ty {
-                        writeln!(out, "{indent}for raw_k, stored in {source} do").unwrap();
-                        writeln!(out, "{indent}    local v_{}: {} = seal({id}, {{tag = raw_k}})", key.text, key_ty.annotation(self.applied)).unwrap();
+                        emitln!(out, "{indent}for raw_k, stored in {source} do");
+                        emitln!(out, "{indent}    local v_{}: {} = seal({id}, {{tag = raw_k}})", key.text, key_ty.annotation(self.applied));
                     } else {
-                        writeln!(out, "{indent}for v_{}, stored in {source} do", key.text).unwrap();
+                        emitln!(out, "{indent}for v_{}, stored in {source} do", key.text);
                     }
-                    writeln!(out, "{indent}    local v_{} = if stored == present_none then nil else stored", item.text).unwrap();
-                    out.push_str(&self.iteration(body, indent));
-                    self.vec3_locals = before_vec3;
+                    emitln!(out, "{indent}    local v_{} = if stored == present_none then nil else stored", item.text);
+                    let iter = self.with_vec3_shadow(&[&key.text, &item.text], |this| this.iteration(body, indent));
+                    out.push_str(&iter);
                 }
                 Statement::ForArray(n, source, body) => {
                     let Some(Applied::Array(item_ty)) = Applied::of(source.ty.unwrap(), self.applied) else {
@@ -281,12 +357,7 @@ impl Emitter<'_> {
                     } else {
                         self.expr(source)
                     };
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
-                    let before_vec3 = self.vec3_locals.clone();
-                    self.vec3_locals.remove(&n.text);
+                    self.prep_loop_freezes(&mut out, indent, body);
                     let iter_src = if !body_has_extern {
                         source_s
                     } else {
@@ -302,20 +373,13 @@ impl Emitter<'_> {
                     };
                     if array_uses_sentinel(item_ty, self.applied) {
                         self.need_arr_dec = true;
-                        writeln!(out, "{indent}for _, _raw_{} in {iter_src} do", n.text).unwrap();
-                        writeln!(
-                            out,
-                            "{indent}    local v_{}: {} = arr_dec(_raw_{})",
-                            n.text,
-                            item_ty.annotation(self.applied),
-                            n.text
-                        )
-                        .unwrap();
+                        emitln!(out, "{indent}for _, _raw_{} in {iter_src} do", n.text);
+                        emitln!(out, "{indent}    local v_{}: {} = arr_dec(_raw_{})", n.text, item_ty.annotation(self.applied), n.text);
                     } else {
-                        writeln!(out, "{indent}for _, v_{} in {iter_src} do", n.text).unwrap();
+                        emitln!(out, "{indent}for _, v_{} in {iter_src} do", n.text);
                     }
-                    out.push_str(&self.iteration(body, indent));
-                    self.vec3_locals = before_vec3;
+                    let iter = self.with_vec3_shadow(&[&n.text], |this| this.iteration(body, indent));
+                    out.push_str(&iter);
                 }
                 Statement::ForSet(n, source, body, paths) => {
                     let item_ty = match Applied::of(source.ty.unwrap(), self.applied) {
@@ -323,44 +387,28 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let source = self.expr(source);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
-                    let before_vec3 = self.vec3_locals.clone();
-                    self.vec3_locals.remove(&n.text);
+                    self.prep_loop_freezes(&mut out, indent, body);
                     if paths.is_some() {
-                        writeln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text).unwrap();
+                        emitln!(out, "{indent}for _, v_{} in value_set.items({source}) do", n.text);
                     } else {
                         let order = match item_ty {
                             Type::Int | Type::I32 | Type::U32 | Type::String => "\"scalar\"",
                             Type::Bool => "\"bool\"",
                             _ => "\"none\"",
                         };
-                        writeln!(out, "{indent}for _, v_{} in shared.items({source}, {order}) do", n.text).unwrap();
+                        emitln!(out, "{indent}for _, v_{} in shared.items({source}, {order}) do", n.text);
                     }
-                    out.push_str(&self.iteration(body, indent));
-                    self.vec3_locals = before_vec3;
+                    let iter = self.with_vec3_shadow(&[&n.text], |this| this.iteration(body, indent));
+                    out.push_str(&iter);
                 }
                 Statement::ForRange(n, first, end, body) => {
                     let first = self.expr(first);
                     let end = self.expr(end);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.hoist_loop_freezes(&mut out, indent, &escaped, body, None);
-                    self.unfrozen_locals.retain(|k| !escaped.contains(k));
-                    let before_vec3 = self.vec3_locals.clone();
-                    self.vec3_locals.remove(&n.text);
-                    let end_term = if end.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-                        || (end.starts_with("chk_i(") && end.ends_with(')'))
-                    {
-                        end
-                    } else {
-                        format!("({end})")
-                    };
-                    writeln!(out, "{indent}for v_{} = {first}, {end_term} - 1 do", n.text).unwrap();
-                    out.push_str(&self.iteration(body, indent));
-                    self.vec3_locals = before_vec3;
+                    self.prep_loop_freezes(&mut out, indent, body);
+                    let end_term = expr::wrap_term(&end);
+                    emitln!(out, "{indent}for v_{} = {first}, {end_term} - 1 do", n.text);
+                    let iter = self.with_vec3_shadow(&[&n.text], |this| this.iteration(body, indent));
+                    out.push_str(&iter);
                 }
                 Statement::WhileBounded(cond, bound, body) => {
                     let bound_s = self.expr(bound);
@@ -373,173 +421,118 @@ impl Emitter<'_> {
                     self.hoist_loop_freezes(&mut out, indent, &escaped, body, Some(&cond_mutated));
                     self.unfrozen_locals
                         .retain(|k| !escaped.contains(k) && !cond_mutated.contains(k));
-                    let end_term = if bound_s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-                        || (bound_s.starts_with("chk_i(") && bound_s.ends_with(')'))
-                    {
-                        bound_s
-                    } else {
-                        format!("({bound_s})")
-                    };
-                    let before_cond_u = self.unfrozen_locals.clone();
-                    let before_cond_f = self.frozen_locals.clone();
-                    let saved_pre = self.vec3_pre.take();
-                    let cond_s = self.expr(cond);
-                    self.vec3_pre = saved_pre;
-                    writeln!(out, "{indent}for _w = 0, {end_term} - 1 do").unwrap();
-                    writeln!(out, "{indent}  if not ({cond_s}) then break end").unwrap();
-                    out.push_str(&self.iteration(body, indent));
-                    self.unfrozen_locals.retain(|k| before_cond_u.contains(k));
-                    self.frozen_locals.retain(|k| before_cond_f.contains(k));
+                    let end_term = expr::wrap_term(&bound_s);
+                    let (cond_s, iter) = self.with_retain_freeze(|this| {
+                        let cond_s = this.expr_no_pre(cond);
+                        let iter = this.iteration(body, indent);
+                        (cond_s, iter)
+                    });
+                    emitln!(out, "{indent}for _w = 0, {end_term} - 1 do");
+                    emitln!(out, "{indent}  if not ({cond_s}) then break end");
+                    out.push_str(&iter);
                 }
                 Statement::ForReceiver(n, src, body) => {
-                    let mut mutated = HashSet::new();
-                    block_mutates_places(body, &mut mutated);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.unfrozen_locals
-                        .retain(|k| !escaped.contains(k) && !mutated.contains(k));
-                    self.frozen_locals.retain(|k| !mutated.contains(k));
-                    let before_unfrozen = self.unfrozen_locals.clone();
-                    let before_frozen = self.frozen_locals.clone();
-                    let before_vec3 = self.vec3_locals.clone();
-                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                    let saved_pre = self.vec3_pre.take();
-                    self.vec3_locals.remove(&n.text);
-                    writeln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text).unwrap();
-                    let parent = self.finite_loop.take();
-                    out.push_str(&self.block(body, &format!("{indent}    ")));
-                    self.finite_loop = parent;
-                    self.vec3_pre = saved_pre;
-                    self.return_vec3 = saved_ret_v3;
-                    self.vec3_locals = before_vec3;
-                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
-                    self.frozen_locals.retain(|k| before_frozen.contains(k));
+                    self.retain_opaque_loop(body);
+                    emitln!(out, "{indent}task_state.forReceiver(v_{}, function(v_{}: any)", src.text, n.text);
+                    let emitted = self.with_retain_freeze(|this| {
+                        this.with_vec3_boundary(|this| {
+                            this.with_vec3_shadow(&[&n.text], |this| {
+                                let parent = this.finite_loop.take();
+                                let code = this.block(body, &format!("{indent}    "));
+                                this.finite_loop = parent;
+                                code
+                            })
+                        })
+                    });
+                    out.push_str(&emitted);
                     if body.value.is_none() {
-                        writeln!(out, "{indent}    return true").unwrap();
+                        emitln!(out, "{indent}    return true");
                     }
-                    writeln!(out, "{indent}end)").unwrap();
+                    emitln!(out, "{indent}end)");
                 }
                 Statement::ForDrained(n, src, body) => {
-                    let mut mutated = HashSet::new();
-                    block_mutates_places(body, &mut mutated);
-                    let mut escaped = HashSet::new();
-                    self.block_escapes_or_rebinds(body, &mut escaped);
-                    self.unfrozen_locals
-                        .retain(|k| !escaped.contains(k) && !mutated.contains(k));
-                    self.frozen_locals.retain(|k| !mutated.contains(k));
-                    let before_unfrozen = self.unfrozen_locals.clone();
-                    let before_frozen = self.frozen_locals.clone();
-                    let before_vec3 = self.vec3_locals.clone();
-                    self.vec3_locals.remove(&n.text);
-                    writeln!(out, "{indent}for index = 1, v_{}.n do", src.text).unwrap();
-                    writeln!(
-                        out,
-                        "{indent}    local v_{} = v_{}[index]",
-                        n.text, src.text
-                    )
-                    .unwrap();
-                    out.push_str(&self.block(body, &format!("{indent}    ")));
-                    self.vec3_locals = before_vec3;
-                    self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
-                    self.frozen_locals.retain(|k| before_frozen.contains(k));
-                    writeln!(out, "{indent}    v_{}[index] = nil", src.text).unwrap();
-                    writeln!(out, "{indent}end").unwrap();
+                    self.retain_opaque_loop(body);
+                    emitln!(out, "{indent}for index = 1, v_{}.n do", src.text);
+                    emitln!(out, "{indent}    local v_{} = v_{}[index]", n.text, src.text);
+                    let emitted = self.with_retain_freeze(|this| {
+                        this.with_vec3_shadow(&[&n.text], |this| {
+                            this.block(body, &format!("{indent}    "))
+                        })
+                    });
+                    out.push_str(&emitted);
+                    emitln!(out, "{indent}    v_{}[index] = nil", src.text);
+                    emitln!(out, "{indent}end");
                 }
                 Statement::MoveOwner(new, old) => {
                     self.vec3_locals.remove(&new.text);
-                    writeln!(out, "{indent}local v_{} = v_{}", new.text, old.text).unwrap();
+                    emitln!(out, "{indent}local v_{} = v_{}", new.text, old.text);
                 }
-                Statement::Own(parent, child) => {writeln!(out,"{indent}{}.own(v_{}.take())",self.root(parent),child.text).unwrap();}
-                Statement::PassOwner(op,n) => {
-                    if op.text == "dispose" {writeln!(out,"{indent}v_{}.close()", n.text).unwrap();}
-                    else {writeln!(out,"{indent}functions.f_{}(v_{})", op.text,n.text).unwrap();}
+                Statement::Own(parent, child) => emitln!(out, "{indent}{}.own(v_{}.take())", self.root(parent), child.text),
+                Statement::PassOwner(op, n) => {
+                    if op.text == "dispose" {
+                        emitln!(out, "{indent}v_{}.close()", n.text);
+                    } else {
+                        emitln!(out, "{indent}functions.f_{}(v_{})", op.text, n.text);
+                    }
                 }
                 Statement::OpenScope(n, kind, cleanup) => {
                     let mut captures = Vec::new();
                     if let Some((_, args)) = cleanup {
                         for (index, arg) in args.iter().enumerate() {
                             let capture = format!("cleanup_field_{index}");
-                            writeln!(out, "{indent}local {capture} = {}", self.expr(arg)).unwrap();
+                            emitln!(out, "{indent}local {capture} = {}", self.expr(arg));
                             captures.push(capture);
                         }
                     }
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(
+                    emitln!(
                         out,
                         "{indent}{prefix}task_state.owned(function(v_{}: any){}",
                         n.text, if !tail_returns { ": ()" } else { "" }
-                    )
-                    .unwrap();
+                    );
                     self.vec3_locals.remove(&n.text);
                     if let Some((op, _)) = cleanup {
-                        writeln!(out, "{indent}v_{}.token('{}', function() functions.f_{}({}) end)", n.text, op.text, op.text, captures.join(", ")).unwrap();
+                        emitln!(out, "{indent}v_{}.token('{}', function() functions.f_{}({}) end)", n.text, op.text, op.text, captures.join(", "));
                     }
                     owners.push(Some(kind.abi_tag()));
                 }
                 Statement::Group { race, arms, bindings, .. } => {
-                    let works = arms.iter().map(|(body,moved)| self.work(body,moved,indent)).collect::<Vec<_>>().join(", ");
+                    let works = arms.iter().map(|(body, moved)| self.work(body, moved, indent)).collect::<Vec<_>>().join(", ");
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(out,"{indent}{prefix}task_state.withPayload(task_state.group({race}, {{{works}}}), function(results: any)").unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withPayload(task_state.group({race}, {{{works}}}), function(results: any)");
                     for (i, n) in bindings.iter().enumerate() {
                         self.vec3_locals.remove(&n.text);
-                        writeln!(out,"{indent}local v_{}: any = results[{}]",n.text,i+1).unwrap();
+                        emitln!(out, "{indent}local v_{}: any = results[{}]", n.text, i + 1);
                     }
                     owners.push(None);
                 }
                 Statement::Branch(n, task, moved) | Statement::Spawn(n, task, moved) => {
-                    let work = self.work(task,moved,indent);
-                    if self.release {
-                        writeln!(out, "{indent}v_{}.spawn({work}, \"R0002\")", n.text).unwrap();
-                    } else {
-                        writeln!(out, "{indent}v_{}.spawn({work}, \"R0002: TaskScope sealed at {}\")", n.text, self.location(n.span.start)).unwrap();
-                    }
+                    let work = self.work(task, moved, indent);
+                    let msg = err_msg(self.release, "R0002", &format!("TaskScope sealed at {}", self.location(n.span.start)));
+                    emitln!(out, "{indent}v_{}.spawn({work}, \"{msg}\")", n.text);
                 }
                 Statement::Drain(n, cancel) => {
-                    writeln!(
-                        out,
-                        "{indent}v_{}.{}()",
-                        n.text,
-                        if *cancel { "close" } else { "join" }
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}v_{}.{}()", n.text, if *cancel { "close" } else { "join" });
                 }
-                Statement::Defer(_, cleanup, true) => {
+                Statement::Defer(_, cleanup, in_task) => {
                     block_mutates_places(cleanup, &mut deferred_mutated);
                     self.block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
-                    let saved_u = std::mem::take(&mut self.unfrozen_locals);
-                    let saved_f = std::mem::take(&mut self.frozen_locals);
-                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                    let saved_pre = self.vec3_pre.take();
-                    let body = self.block(cleanup, &format!("{indent}    "));
-                    self.vec3_pre = saved_pre;
-                    self.return_vec3 = saved_ret_v3;
-                    self.unfrozen_locals = saved_u;
-                    self.frozen_locals = saved_f;
-                    self.frozen_locals.retain(|k| !deferred_mutated.contains(k));
-                    self.unfrozen_locals
-                        .retain(|k| !deferred_escaped.contains(k) && !deferred_mutated.contains(k));
-                    writeln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)").unwrap();
-                }
-                Statement::Defer(_, cleanup, false) => {
-                    block_mutates_places(cleanup, &mut deferred_mutated);
-                    self.block_escapes_or_rebinds(cleanup, &mut deferred_escaped);
-                    let prefix = if tail_returns { "return " } else { "" };
-                    let saved_u = std::mem::take(&mut self.unfrozen_locals);
-                    let saved_f = std::mem::take(&mut self.frozen_locals);
-                    let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                    let saved_pre = self.vec3_pre.take();
-                    let body = self.block(cleanup, &format!("{indent}    "));
-                    self.vec3_pre = saved_pre;
-                    self.return_vec3 = saved_ret_v3;
-                    self.unfrozen_locals = saved_u;
-                    self.frozen_locals = saved_f;
-                    writeln!(out, "{indent}{prefix}task_state.owned(function(guard: any)").unwrap();
-                    writeln!(out, "{indent}guard.own(function()\n{body}{indent}end)").unwrap();
-                    owners.push(Some("-1".into()));
+                    let body = self.with_isolated_closure(|this| this.block(cleanup, &format!("{indent}    ")));
+                    if *in_task {
+                        self.frozen_locals.retain(|k| !deferred_mutated.contains(k));
+                        self.unfrozen_locals
+                            .retain(|k| !deferred_escaped.contains(k) && !deferred_mutated.contains(k));
+                        emitln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)");
+                    } else {
+                        let prefix = if tail_returns { "return " } else { "" };
+                        emitln!(out, "{indent}{prefix}task_state.owned(function(guard: any)");
+                        emitln!(out, "{indent}guard.own(function()\n{body}{indent}end)");
+                        owners.push(Some("-1".into()));
+                    }
                 }
                 Statement::Let(n, _, e) if e.ty == Some(Type::Owner(OwnerKind::Connection)) => {
                     let prefix = if tail_returns { "return " } else { "" };
-                    writeln!(out,"{indent}{prefix}task_state.withPayload({}, function(v_{}: any)",self.expr(e),n.text).unwrap();
+                    emitln!(out, "{indent}{prefix}task_state.withPayload({}, function(v_{}: any)", self.expr(e), n.text);
                     self.vec3_locals.remove(&n.text);
                     owners.push(None);
                 }
@@ -559,88 +552,42 @@ impl Emitter<'_> {
                     }
                     if self.is_liftable_value(e, false) {
                         let ann = e.ty.unwrap().annotation(self.applied);
-                        if expr_mentions_name(e, &n.text) {
-                            let tmp = self.fresh_tmp();
-                            writeln!(out, "{indent}local {tmp}: {ann}").unwrap();
-                            self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
-                            self.vec3_locals.remove(&n.text);
-                            self.frozen_locals.remove(&n.text);
-                            self.unfrozen_locals.remove(&n.text);
-                            if is_var {
-                                self.mutable.insert(n.text.clone());
-                                if is_arr {
-                                    self.mutable_arrays.insert(n.text.clone());
-                                } else {
-                                    self.mutable_arrays.remove(&n.text);
-                                }
-                            } else {
-                                self.mutable_arrays.remove(&n.text);
-                            }
-                            writeln!(out, "{indent}local v_{}: {ann} = {tmp}", n.text).unwrap();
-                        } else {
-                            let dst = format!("v_{}", n.text);
-                            writeln!(out, "{indent}local {dst}: {ann}").unwrap();
-                            self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&dst));
-                            self.vec3_locals.remove(&n.text);
-                            self.frozen_locals.remove(&n.text);
-                            self.unfrozen_locals.remove(&n.text);
-                            if is_var {
-                                self.mutable.insert(n.text.clone());
-                                if is_arr {
-                                    self.mutable_arrays.insert(n.text.clone());
-                                } else {
-                                    self.mutable_arrays.remove(&n.text);
-                                }
-                            } else {
-                                self.mutable_arrays.remove(&n.text);
-                            }
+                        let self_ref = expr_mentions_name(e, &n.text);
+                        let dst = if self_ref { self.fresh_tmp() } else { format!("v_{}", n.text) };
+                        emitln!(out, "{indent}local {dst}: {ann}");
+                        self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&dst));
+                        self.finish_local_decl(&n.text, is_var, is_arr);
+                        if self_ref {
+                            emitln!(out, "{indent}local v_{}: {ann} = {dst}", n.text);
                         }
                         continue;
                     }
                     self.frozen_locals.remove(&n.text);
-                    let (pre, value) = self.with_vec3_pre(indent, |this| {
-                        if is_var {
-                            let v = this.owned_expr(e);
-                            this.mutable.insert(n.text.clone());
-                            if is_arr {
-                                this.mutable_arrays.insert(n.text.clone());
-                            } else {
-                                this.mutable_arrays.remove(&n.text);
-                            }
-                            if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
-                                this.unfrozen_locals.insert(n.text.clone());
-                            } else {
-                                this.unfrozen_locals.remove(&n.text);
-                            }
-                            v
-                        } else {
-                            let v = this.expr(e);
-                            this.unfrozen_locals.remove(&n.text);
-                            this.mutable_arrays.remove(&n.text);
-                            v
+                    let inner = format!("{indent}  ");
+                    let (pre, value) = self.with_vec3_pre(&inner, |this| {
+                        let v = if is_var { this.owned_expr(e) } else { this.expr(e) };
+                        this.finish_local_decl(&n.text, is_var, is_arr);
+                        if is_var && matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
+                            this.unfrozen_locals.insert(n.text.clone());
                         }
+                        v
                     });
-                    self.vec3_locals.remove(&n.text);
                     let ann = e.ty.unwrap().annotation(self.applied);
                     if pre.is_empty() {
                         if !self.release
                             || !self.emit_inline_checked_let(&mut out, indent, &n.text, &ann, &value)
                         {
-                            writeln!(out, "{indent}local v_{}: {ann} = {value}", n.text).unwrap();
+                            emitln!(out, "{indent}local v_{}: {ann} = {value}", n.text);
                         }
                     } else {
-                        let inner = format!("{indent}  ");
-                        writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-                        writeln!(out, "{indent}do").unwrap();
-                        for line in pre.lines() {
-                            writeln!(out, "  {line}").unwrap();
-                        }
-                        if !self.release
-                            || !self.emit_inline_checked_assign(&mut out, &inner, &n.text, &value)
-                        {
-                            writeln!(out, "{inner}v_{} = {value}", n.text).unwrap();
-                        }
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{indent}local v_{}: {ann}", n.text);
+                        emit_with_pre(&mut out, indent, &pre, |out, ind| {
+                            if !self.release
+                                || !self.emit_inline_checked_assign(out, ind, &n.text, &value)
+                            {
+                                emitln!(out, "{ind}v_{} = {value}", n.text);
+                            }
+                        });
                     }
                 }
                 Statement::LetTuple(names, e) => {
@@ -651,48 +598,28 @@ impl Emitter<'_> {
                         unreachable!()
                     };
                     let tmp = self.fresh_tmp();
+                    let ann = e.ty.unwrap().annotation(self.applied);
                     if self.is_liftable_value(e, false) {
-                        writeln!(
-                            out,
-                            "{indent}local {tmp}: {}",
-                            e.ty.unwrap().annotation(self.applied)
-                        )
-                        .unwrap();
+                        emitln!(out, "{indent}local {tmp}: {ann}");
                         self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&tmp));
                     } else {
-                        let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
+                        let inner = format!("{indent}  ");
+                        let (pre, val) = self.with_vec3_pre(&inner, |this| this.expr(e));
                         if pre.is_empty() {
-                            writeln!(out, "{indent}local {tmp} = {val}").unwrap();
+                            emitln!(out, "{indent}local {tmp} = {val}");
                         } else {
-                            writeln!(
-                                out,
-                                "{indent}local {tmp}: {}",
-                                e.ty.unwrap().annotation(self.applied)
-                            )
-                            .unwrap();
-                            writeln!(out, "{indent}do").unwrap();
-                            for line in pre.lines() {
-                                writeln!(out, "  {line}").unwrap();
-                            }
-                            writeln!(out, "{indent}  {tmp} = {val}").unwrap();
-                            writeln!(out, "{indent}end").unwrap();
+                            emitln!(out, "{indent}local {tmp}: {ann}");
+                            emit_with_pre(&mut out, indent, &pre, |out, ind| {
+                                emitln!(out, "{ind}{tmp} = {val}");
+                            });
                         }
                     }
                     for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
                         if n.text != "_" {
                             block_declared.insert(n.text.clone());
-                            self.vec3_locals.remove(&n.text);
                             self.mutable.remove(&n.text);
-                            self.mutable_arrays.remove(&n.text);
-                            self.unfrozen_locals.remove(&n.text);
-                            self.frozen_locals.remove(&n.text);
-                            writeln!(
-                                out,
-                                "{indent}local v_{}: {} = {tmp}.f_{i}",
-                                n.text,
-                                item_ty.annotation(self.applied)
-                            )
-                            .unwrap();
+                            self.finish_local_decl(&n.text, false, false);
+                            emitln!(out, "{indent}local v_{}: {} = {tmp}.f_{i}", n.text, item_ty.annotation(self.applied));
                         }
                     }
                 }
@@ -704,10 +631,10 @@ impl Emitter<'_> {
                         self.frozen_locals.remove(&place.root.text);
                         self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) && !expr_has_inout(value) {
-                            writeln!(out, "{indent}v_{} = map_set_local({root}, {key_s}, {value_s})", place.root.text).unwrap();
+                            emitln!(out, "{indent}v_{} = map_set_local({root}, {key_s}, {value_s})", place.root.text);
                         } else {
                             let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
-                            writeln!(out, "{indent}do local key = {key_s}; local assigned = {value_s}; {store} end").unwrap();
+                            emitln!(out, "{indent}do local key = {key_s}; local assigned = {value_s}; {store} end");
                         }
                         self.copies.push(format!("{} {}: map set clones a published root on first write", self.location(place.root.span.start), place.root.text));
                         continue;
@@ -721,11 +648,7 @@ impl Emitter<'_> {
                         self.location(place.root.span.start), place.root.text
                     ));
                     let store = self.store(place, &format!("map_set({root}, path, assigned)"));
-                    writeln!(
-                        out,
-                        "{indent}do local path = {path}; local assigned = {value}; {store} end"
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}do local path = {path}; local assigned = {value}; {store} end");
                 }
                 Statement::MapRemove(place, key, paths) => {
                     let root = self.raw(place);
@@ -734,10 +657,10 @@ impl Emitter<'_> {
                         self.frozen_locals.remove(&place.root.text);
                         self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) {
-                            writeln!(out, "{indent}v_{} = map_remove_local({root}, {key_s})", place.root.text).unwrap();
+                            emitln!(out, "{indent}v_{} = map_remove_local({root}, {key_s})", place.root.text);
                         } else {
                             let store = self.store(place, &format!("map_remove_local({root}, key)"));
-                            writeln!(out, "{indent}do local key = {key_s}; {store} end").unwrap();
+                            emitln!(out, "{indent}do local key = {key_s}; {store} end");
                         }
                         continue;
                     }
@@ -745,7 +668,7 @@ impl Emitter<'_> {
                     self.frozen_locals.remove(&place.root.text);
                     self.unfrozen_locals.remove(&place.root.text);
                     let store = self.store(place, &format!("map_remove({root}, path)"));
-                    writeln!(out, "{indent}do local path = {path}; {store} end").unwrap();
+                    emitln!(out, "{indent}do local path = {path}; {store} end");
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
@@ -754,15 +677,12 @@ impl Emitter<'_> {
                         let idx_tmp = self.fresh_tmp();
                         let val_tmp = self.fresh_tmp();
                         let inner_indent = format!("{indent}  ");
-                        writeln!(out, "{indent}do").unwrap();
                         let idx_s = self.expr(index);
-                        writeln!(out, "{inner_indent}local {idx_tmp} = {idx_s}").unwrap();
-                        writeln!(
+                        emitln!(
                             out,
-                            "{inner_indent}local {val_tmp}: {}",
+                            "{indent}do\n{inner_indent}local {idx_tmp} = {idx_s}\n{inner_indent}local {val_tmp}: {}",
                             value.ty.unwrap().annotation(self.applied)
-                        )
-                        .unwrap();
+                        );
                         self.emit_value_to(
                             &mut out,
                             &inner_indent,
@@ -772,18 +692,12 @@ impl Emitter<'_> {
                         );
                         (idx_tmp, val_tmp, true)
                     } else {
-                        let idx_s = self.expr(index);
-                        let val_s = self.expr(value);
-                        (idx_s, val_s, false)
+                        (self.expr(index), self.expr(value), false)
                     };
                     self.frozen_locals.remove(&place.root.text);
                     let root = self.raw(place);
                     let val = self.encode_array_item(value.ty.unwrap(), val_raw);
-                    let w_indent = if wrapped {
-                        format!("{indent}  ")
-                    } else {
-                        indent.to_owned()
-                    };
+                    let w_indent = if wrapped { format!("{indent}  ") } else { indent.to_owned() };
                     if place.fields.is_empty()
                         && !self.inout.contains(&place.root.text)
                         && !expr_has_inout(index)
@@ -791,60 +705,32 @@ impl Emitter<'_> {
                     {
                         if self.unfrozen_locals.contains(&place.root.text) {
                             if self.proofs.is_set_in_bounds(s) {
-                                writeln!(
-                                    out,
-                                    "{w_indent}{root}[{} + 1] = {val}",
-                                    expr::wrap_term(&idx)
-                                )
-                                .unwrap();
+                                emitln!(out, "{w_indent}{root}[{} + 1] = {val}", expr::wrap_term(&idx));
                             } else if self.release {
                                 if !self.is_cheap_pure(value) {
-                                    writeln!(
-                                        out,
-                                        "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = _v end"
-                                    )
-                                    .unwrap();
+                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = _v end");
                                 } else if !idx.is_empty()
                                     && idx.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                                 {
-                                    writeln!(
-                                        out,
-                                        "{w_indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}"
-                                    )
-                                    .unwrap();
+                                    emitln!(out, "{w_indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}");
                                 } else {
-                                    writeln!(
-                                        out,
-                                        "{w_indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end"
-                                    )
-                                    .unwrap();
+                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end");
                                 }
                             } else {
                                 self.need_arr_set_raw = true;
-                                writeln!(out, "{w_indent}arr_set_raw({root}, {idx}, {val})")
-                                    .unwrap();
+                                emitln!(out, "{w_indent}arr_set_raw({root}, {idx}, {val})");
                             }
                         } else {
                             self.need_arr_set_local = true;
-                            writeln!(
-                                out,
-                                "{w_indent}v_{} = arr_set_local({root}, {idx}, {val})",
-                                place.root.text
-                            )
-                            .unwrap();
+                            emitln!(out, "{w_indent}v_{} = arr_set_local({root}, {idx}, {val})", place.root.text);
                         }
                     } else {
                         self.need_arr_set_local = true;
-                        let store =
-                            self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
-                        writeln!(
-                            out,
-                            "{w_indent}do local idx = {idx}; local assigned = {val}; {store} end"
-                        )
-                        .unwrap();
+                        let store = self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
+                        emitln!(out, "{w_indent}do local idx = {idx}; local assigned = {val}; {store} end");
                     }
                     if wrapped {
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{indent}end");
                     }
                 }
                 Statement::If(binding, c, a, b) => {
@@ -873,17 +759,14 @@ impl Emitter<'_> {
                             let Some(Applied::Array(item_ty)) = Applied::of(base.ty.unwrap(), self.applied) else {
                                 unreachable!()
                             };
-                            let lift_arg = self.is_liftable_value(&args[0], false);
-                            let (val_raw, wrapped) = if lift_arg {
+                            let (val_raw, wrapped) = if self.is_liftable_value(&args[0], false) {
                                 let tmp = self.fresh_tmp();
                                 let inner_indent = format!("{indent}  ");
-                                writeln!(out, "{indent}do").unwrap();
-                                writeln!(
+                                emitln!(
                                     out,
-                                    "{inner_indent}local {tmp}: {}",
+                                    "{indent}do\n{inner_indent}local {tmp}: {}",
                                     args[0].ty.unwrap().annotation(self.applied)
-                                )
-                                .unwrap();
+                                );
                                 self.emit_value_to(
                                     &mut out,
                                     &inner_indent,
@@ -898,25 +781,21 @@ impl Emitter<'_> {
                             self.frozen_locals.remove(&n.root.text);
                             let val = self.encode_array_item(item_ty, val_raw);
                             let root = self.raw(n);
-                            let w_indent = if wrapped {
-                                format!("{indent}  ")
-                            } else {
-                                indent.to_owned()
-                            };
+                            let w_indent = if wrapped { format!("{indent}  ") } else { indent.to_owned() };
                             if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
                                 if self.unfrozen_locals.contains(&n.root.text) {
-                                    writeln!(out, "{w_indent}table.insert({root}, {val})").unwrap();
+                                    emitln!(out, "{w_indent}table.insert({root}, {val})");
                                 } else {
                                     self.need_arr_push_local = true;
-                                    writeln!(out, "{w_indent}v_{} = arr_push_local({root}, {val})", n.root.text).unwrap();
+                                    emitln!(out, "{w_indent}v_{} = arr_push_local({root}, {val})", n.root.text);
                                 }
                             } else {
                                 self.need_arr_push_local = true;
                                 let store = self.store(n, &format!("arr_push_local({root}, assigned)"));
-                                writeln!(out, "{w_indent}do local assigned = {val}; {store} end").unwrap();
+                                emitln!(out, "{w_indent}do local assigned = {val}; {store} end");
                             }
                             if wrapped {
-                                writeln!(out, "{indent}end").unwrap();
+                                emitln!(out, "{indent}end");
                             }
                             continue;
                         }
@@ -927,37 +806,23 @@ impl Emitter<'_> {
                             && !expr_binds_name(e, &n.root.text)
                         {
                             let dst = format!("v_{}", n.root.text);
-                            self.emit_value_to(
-                                &mut out,
-                                indent,
-                                e,
-                                stmt_mode,
-                                ValueTarget::Assign(&dst),
-                            );
+                            self.emit_value_to(&mut out, indent, e, stmt_mode, ValueTarget::Assign(&dst));
                         } else {
                             let tmp = self.fresh_tmp();
                             let inner_indent = format!("{indent}  ");
-                            writeln!(out, "{indent}do").unwrap();
-                            writeln!(
+                            emitln!(
                                 out,
-                                "{inner_indent}local {tmp}: {}",
+                                "{indent}do\n{inner_indent}local {tmp}: {}",
                                 e.ty.unwrap().annotation(self.applied)
-                            )
-                            .unwrap();
-                            self.emit_value_to(
-                                &mut out,
-                                &inner_indent,
-                                e,
-                                stmt_mode,
-                                ValueTarget::Assign(&tmp),
                             );
+                            self.emit_value_to(&mut out, &inner_indent, e, stmt_mode, ValueTarget::Assign(&tmp));
                             if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
-                                writeln!(out, "{inner_indent}v_{} = {tmp}", n.root.text).unwrap();
+                                emitln!(out, "{inner_indent}v_{} = {tmp}", n.root.text);
                             } else {
                                 let store = self.store(n, &tmp);
-                                writeln!(out, "{inner_indent}{store}").unwrap();
+                                emitln!(out, "{inner_indent}{store}");
                             }
-                            writeln!(out, "{indent}end").unwrap();
+                            emitln!(out, "{indent}end");
                         }
                         self.frozen_locals.remove(&n.root.text);
                         self.unfrozen_locals.remove(&n.root.text);
@@ -965,56 +830,35 @@ impl Emitter<'_> {
                     }
                     let inner_pre_indent = format!("{indent}  ");
                     let (pre, rhs) = self.with_vec3_pre(&inner_pre_indent, |this| this.owned_expr(e));
-                    let assign_indent = if pre.is_empty() {
-                        indent
-                    } else {
-                        writeln!(out, "{indent}do").unwrap();
-                        out.push_str(&pre);
-                        inner_pre_indent.as_str()
-                    };
                     self.frozen_locals.remove(&n.root.text);
-                    if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
-                        if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
-                            self.unfrozen_locals.insert(n.root.text.clone());
+                    emit_with_pre(&mut out, indent, &pre, |out, assign_indent| {
+                        if n.fields.is_empty() && !self.inout.contains(&n.root.text) {
+                            if matches!(e.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat(..)) {
+                                self.unfrozen_locals.insert(n.root.text.clone());
+                            } else {
+                                self.unfrozen_locals.remove(&n.root.text);
+                            }
+                            if !self.release
+                                || !self.emit_inline_checked_assign(out, assign_indent, &n.root.text, &rhs)
+                            {
+                                emitln!(out, "{assign_indent}v_{} = {rhs}", n.root.text);
+                            }
+                        } else if n.fields.is_empty() && !expr_has_inout(e) {
+                            self.unfrozen_locals.remove(&n.root.text);
+                            emitln!(out, "{assign_indent}v_{}.set({rhs})", n.root.text);
                         } else {
                             self.unfrozen_locals.remove(&n.root.text);
+                            emitln!(out, "{assign_indent}do local assigned = {rhs}; {} end", self.store(n, "assigned"));
                         }
-                        if !self.release
-                            || !self.emit_inline_checked_assign(&mut out, assign_indent, &n.root.text, &rhs)
-                        {
-                            writeln!(out, "{assign_indent}v_{} = {rhs}", n.root.text).unwrap();
-                        }
-                    } else if n.fields.is_empty() && !expr_has_inout(e) {
-                        self.unfrozen_locals.remove(&n.root.text);
-                        writeln!(out, "{assign_indent}v_{}.set({rhs})", n.root.text).unwrap();
-                    } else {
-                        self.unfrozen_locals.remove(&n.root.text);
-                        writeln!(
-                            out,
-                            "{assign_indent}do local assigned = {rhs}; {} end",
-                            self.store(n, "assigned")
-                        )
-                        .unwrap();
-                    }
-                    if !pre.is_empty() {
-                        writeln!(out, "{indent}end").unwrap();
-                    }
+                    });
                 }
                 Statement::Discard(e) => {
                     self.discard(&mut out, indent, e, stmt_mode);
                 }
                 Statement::Assert(e) => {
                     let cond = self.expr(e);
-                    if self.release {
-                        writeln!(out, "{indent}assert({cond}, \"R0002\")").unwrap();
-                    } else {
-                        writeln!(
-                            out,
-                            "{indent}assert({cond}, \"R0002: assertion failed at {}\")",
-                            self.location(e.span.start)
-                        )
-                        .unwrap();
-                    }
+                    let msg = err_msg(self.release, "R0002", &format!("assertion failed at {}", self.location(e.span.start)));
+                    emitln!(out, "{indent}assert({cond}, \"{msg}\")");
                 }
             }
             if let Some(m) = &mut marks {
@@ -1035,28 +879,12 @@ impl Emitter<'_> {
                         self.discard(&mut out, indent, e, mode);
                     }
                     BlockMode::CaptureRet => {
+                        let ann = e.ty.unwrap().annotation(self.applied);
                         if self.is_liftable_value(e, false) {
-                            writeln!(
-                                out,
-                                "{indent}local __ret: {}",
-                                e.ty.unwrap().annotation(self.applied)
-                            )
-                            .unwrap();
-                            self.emit_value_to(
-                                &mut out,
-                                indent,
-                                e,
-                                mode,
-                                ValueTarget::Assign("__ret"),
-                            );
+                            emitln!(out, "{indent}local __ret: {ann}");
+                            self.emit_value_to(&mut out, indent, e, mode, ValueTarget::Assign("__ret"));
                         } else {
-                            writeln!(
-                                out,
-                                "{indent}local __ret: {} = {}",
-                                e.ty.unwrap().annotation(self.applied),
-                                self.expr(e)
-                            )
-                            .unwrap();
+                            emitln!(out, "{indent}local __ret: {ann} = {}", self.expr(e));
                         }
                     }
                     BlockMode::Ordinary | BlockMode::Task => {
@@ -1076,9 +904,12 @@ impl Emitter<'_> {
         let context = if mode == BlockMode::Task { "task_ctx" } else { "nil" };
         for kind in owners.into_iter().rev() {
             if kind.is_none() && !tail_returns {
-                writeln!(out, "{indent}return true").unwrap();
+                emitln!(out, "{indent}return true");
             }
-            match kind { Some(tag) => writeln!(out,"{indent}end, {context}, {tag})"), None => writeln!(out,"{indent}end)") }.unwrap();
+            match kind {
+                Some(tag) => emitln!(out, "{indent}end, {context}, {tag})"),
+                None => emitln!(out, "{indent}end)"),
+            }
         }
         for name in &block_declared {
             self.mutable.remove(name);
@@ -1201,21 +1032,31 @@ impl Emitter<'_> {
         match target {
             ValueTarget::Return => {
                 if self.return_vec3 {
-                    writeln!(
-                        out,
-                        "{indent}do local _rv = {val}; return _rv[1], _rv[2], _rv[3] end"
-                    )
-                    .unwrap();
+                    emitln!(out, "{indent}do local _rv = {val}; return _rv[1], _rv[2], _rv[3] end");
                 } else {
-                    writeln!(out, "{indent}return {val}").unwrap();
+                    emitln!(out, "{indent}return {val}");
                 }
             }
             ValueTarget::Assign(dst) => {
                 if !self.release || !self.emit_inline_checked_lhs(out, indent, dst, val) {
-                    writeln!(out, "{indent}{dst} = {val}").unwrap();
+                    emitln!(out, "{indent}{dst} = {val}");
                 }
             }
         }
+    }
+
+    fn emit_leaf_expr_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        e: &Expr,
+        target: ValueTarget<'_>,
+    ) {
+        let inner = format!("{indent}  ");
+        let (pre, val) = self.with_vec3_pre(&inner, |this| this.expr(e));
+        emit_with_pre(out, indent, &pre, |out, ind| {
+            self.emit_leaf_to(out, ind, &val, target);
+        });
     }
 
     pub(super) fn emit_value_to(
@@ -1235,8 +1076,7 @@ impl Emitter<'_> {
         }
         if mode == BlockMode::NativeLoop {
             if let ExprKind::LoopExit(stop) = &e.kind {
-                let keyword = if *stop { "break" } else { "continue" };
-                writeln!(out, "{indent}do {keyword} end").unwrap();
+                emitln!(out, "{indent}do {} end", if *stop { "break" } else { "continue" });
                 return;
             }
         }
@@ -1245,191 +1085,36 @@ impl Emitter<'_> {
                 self.emit_vec3_return(out, indent, e, false);
                 return;
             }
-            let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
-            if pre.is_empty() {
-                self.emit_leaf_to(out, indent, &val, target);
-            } else {
-                writeln!(out, "{indent}do").unwrap();
-                for line in pre.lines() {
-                    writeln!(out, "  {line}").unwrap();
-                }
-                self.emit_leaf_to(out, &format!("{indent}  "), &val, target);
-                writeln!(out, "{indent}end").unwrap();
-            }
+            self.emit_leaf_expr_to(out, indent, e, target);
             return;
         }
         let inner = format!("{indent}  ");
         match &e.kind {
             ExprKind::If(c, yes, no) => {
-                let cond_s = self.expr(c);
-                let before_u = self.unfrozen_locals.clone();
-                let before_f = self.frozen_locals.clone();
-                writeln!(out, "{indent}if {cond_s} then").unwrap();
-                out.push_str(&self.scoped_block_to(yes, &inner, mode, Some(target)));
-                let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
-                let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
-                writeln!(out, "{indent}else").unwrap();
-                out.push_str(&self.scoped_block_to(no, &inner, mode, Some(target)));
-                self.unfrozen_locals.retain(|k| after_u.contains(k));
-                self.frozen_locals.retain(|k| after_f.contains(k));
-                writeln!(out, "{indent}end").unwrap();
+                self.write_if_to(out, indent, IfBranch { binding: None, cond: c, yes, no }, mode, Some(target));
             }
             ExprKind::IfLet(n, init, yes, no) => {
-                self.need_attempt = true;
-                writeln!(out, "{indent}do").unwrap();
-                let saved_direct = std::mem::replace(&mut self.direct_return, false);
-                let saved_io_ret = self.direct_inout_ret.take();
-                let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                let saved_pre = self.vec3_pre.take();
-                let before_init_u = self.unfrozen_locals.clone();
-                let before_init_f = self.frozen_locals.clone();
-                let init_s = self.expr(init);
-                self.unfrozen_locals.retain(|k| before_init_u.contains(k));
-                self.frozen_locals.retain(|k| before_init_f.contains(k));
-                self.vec3_pre = saved_pre;
-                self.return_vec3 = saved_ret_v3;
-                self.direct_return = saved_direct;
-                self.direct_inout_ret = saved_io_ret;
-                writeln!(
-                    out,
-                    "{inner}local ok, value = attempt(function() return {init_s} end)"
-                )
-                .unwrap();
-                let before_u = self.unfrozen_locals.clone();
-                let before_f = self.frozen_locals.clone();
-                let before_vec3 = self.vec3_locals.clone();
-                let branch_indent = format!("{inner}  ");
-                writeln!(out, "{inner}if ok then").unwrap();
-                self.vec3_locals.remove(&n.text);
-                writeln!(
-                    out,
-                    "{branch_indent}local v_{} = value :: {}",
-                    n.text,
-                    init.ty.unwrap().annotation(self.applied)
-                )
-                .unwrap();
-                out.push_str(&self.scoped_block_to(yes, &branch_indent, mode, Some(target)));
-                self.vec3_locals = before_vec3;
-                let after_u = std::mem::replace(&mut self.unfrozen_locals, before_u);
-                let after_f = std::mem::replace(&mut self.frozen_locals, before_f);
-                writeln!(out, "{inner}else").unwrap();
-                out.push_str(&self.scoped_block_to(no, &branch_indent, mode, Some(target)));
-                self.unfrozen_locals.retain(|k| after_u.contains(k));
-                self.frozen_locals.retain(|k| after_f.contains(k));
-                writeln!(out, "{inner}end").unwrap();
-                writeln!(out, "{indent}end").unwrap();
+                self.write_if_to(out, indent, IfBranch { binding: Some(n), cond: init, yes, no }, mode, Some(target));
             }
             ExprKind::Match(value, arms) => {
-                let shape = Applied::of(value.ty.unwrap(), self.applied);
-                let option = matches!(shape, Some(Applied::Option(_)));
-                let branch_indent = format!("{inner}  ");
-                let subj = self.fresh_tmp();
-                writeln!(out, "{indent}do").unwrap();
-                if self.is_liftable_value(value, false) {
-                    writeln!(
-                        out,
-                        "{inner}local {subj}: {}",
-                        value.ty.unwrap().annotation(self.applied)
-                    )
-                    .unwrap();
-                    let scrut_mode = if mode == BlockMode::NativeLoop {
-                        BlockMode::NativeLoop
-                    } else {
-                        BlockMode::Discard
-                    };
-                    self.emit_value_to(
-                        out,
-                        &inner,
-                        value,
-                        scrut_mode,
-                        ValueTarget::Assign(&subj),
-                    );
-                } else {
-                    let val_s = self.expr(value);
-                    writeln!(out, "{inner}local {subj} = {val_s}").unwrap();
-                }
-                let before_u = self.unfrozen_locals.clone();
-                let mut surviving_u = before_u.clone();
-                let before_f = self.frozen_locals.clone();
-                let mut surviving_f = before_f.clone();
-                for (i, a) in arms.iter().enumerate() {
-                    self.unfrozen_locals.clone_from(&before_u);
-                    self.frozen_locals.clone_from(&before_f);
-                    if a.variant.text == "_" {
-                        if i == 0 {
-                            writeln!(out, "{inner}if true then").unwrap();
-                        } else {
-                            writeln!(out, "{inner}else").unwrap();
-                        }
-                    } else {
-                        let condition = match (option, a.variant.text.as_str()) {
-                            (true, "Some") => format!("{subj} ~= nil"),
-                            (true, _) => format!("{subj} == nil"),
-                            _ => format!("{subj}.tag == '{}'", a.variant.text),
-                        };
-                        writeln!(
-                            out,
-                            "{inner}{} {condition} then",
-                            if i == 0 { "if" } else { "elseif" }
-                        )
-                        .unwrap();
-                    }
-                    let before_vec3 = self.vec3_locals.clone();
-                    for (bi, n) in a.bindings.iter().enumerate() {
-                        if n.text == "_" {
-                            continue;
-                        }
-                        self.vec3_locals.remove(&n.text);
-                        let payload =
-                            if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
-                                match a.variant.text.as_str() {
-                                    "Done" => format!("{subj}.value"),
-                                    "Panicked" => format!("{subj}.panic"),
-                                    "Ok" => format!("{subj}.completion"),
-                                    "Err" => format!("{subj}.work"),
-                                    _ => unreachable!(),
-                                }
-                            } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
-                                subj.clone()
-                            } else {
-                                format!("{subj}.p_{bi}")
-                            };
-                        writeln!(out, "{branch_indent}local v_{} = {payload}", n.text).unwrap();
-                    }
-                    out.push_str(&self.scoped_block_to(&a.body, &branch_indent, mode, Some(target)));
-                    self.vec3_locals = before_vec3;
-                    surviving_u.retain(|k| self.unfrozen_locals.contains(k));
-                    surviving_f.retain(|k| self.frozen_locals.contains(k));
-                }
-                self.unfrozen_locals = surviving_u;
-                self.frozen_locals = surviving_f;
-                if !arms.last().is_some_and(|a| a.variant.text == "_") {
-                    writeln!(out, "{inner}else").unwrap();
-                    writeln!(out, "{branch_indent}error('invalid variant')").unwrap();
-                }
-                writeln!(out, "{inner}end").unwrap();
-                writeln!(out, "{indent}end").unwrap();
+                self.write_match_to(out, indent, value, arms, mode, Some(target));
             }
             ExprKind::Block(b) => {
-                writeln!(out, "{indent}do").unwrap();
+                emitln!(out, "{indent}do");
                 out.push_str(&self.scoped_block_to(b, &inner, mode, Some(target)));
-                writeln!(out, "{indent}end").unwrap();
+                emitln!(out, "{indent}end");
             }
             ExprKind::Construct(Type::Nominal(id), None, args, Some(base)) => {
-                self.copies.push(format!(
-                    "{}: record update clones base",
-                    self.location(e.span.start)
-                ));
-                writeln!(out, "{indent}do").unwrap();
+                self.copies.push(format!("{}: record update clones base", self.location(e.span.start)));
+                emitln!(out, "{indent}do");
                 for (i, (_, arg)) in args.iter().enumerate() {
                     let arg_s = self.expr(arg);
-                    writeln!(out, "{inner}local _e{i} = {arg_s}").unwrap();
+                    emitln!(out, "{inner}local _e{i} = {arg_s}");
                 }
                 let base_s = self.expr(base);
-                writeln!(out, "{inner}local _v = table.clone({base_s})").unwrap();
+                emitln!(out, "{inner}local _v = table.clone({base_s})");
                 for (i, (field, _)) in args.iter().enumerate() {
-                    let name = &field.as_ref().unwrap().text;
-                    writeln!(out, "{inner}_v.f_{name} = _e{i}").unwrap();
+                    emitln!(out, "{inner}_v.f_{} = _e{i}", field.as_ref().unwrap().text);
                 }
                 let finish = if self.needs_seal(Type::Nominal(*id)) {
                     format!("seal({id}, _v)")
@@ -1437,18 +1122,16 @@ impl Emitter<'_> {
                     "_v".into()
                 };
                 self.emit_leaf_to(out, &inner, &finish, target);
-                writeln!(out, "{indent}end").unwrap();
+                emitln!(out, "{indent}end");
             }
             ExprKind::Default(a, b) => {
                 let ty = a.ty.unwrap();
                 let ann = ty.annotation(self.applied);
                 let branch_indent = format!("{inner}  ");
                 let emit_fb = |this: &mut Self, out: &mut String| {
-                    let saved_u = this.unfrozen_locals.clone();
-                    let saved_f = this.frozen_locals.clone();
-                    this.emit_value_to(out, &branch_indent, b, mode, target);
-                    this.unfrozen_locals.retain(|k| saved_u.contains(k));
-                    this.frozen_locals.retain(|k| saved_f.contains(k));
+                    this.with_retain_freeze(|this| {
+                        this.emit_value_to(out, &branch_indent, b, mode, target);
+                    });
                 };
                 match &a.kind {
                     ExprKind::ArrayGet(base, index)
@@ -1460,38 +1143,24 @@ impl Emitter<'_> {
                             self.expr(base)
                         };
                         let idx_s = self.expr(index);
-                        let sent = array_uses_sentinel(ty, self.applied);
-                        writeln!(out, "{indent}do").unwrap();
-                        if sent {
+                        emitln!(out, "{indent}do");
+                        if array_uses_sentinel(ty, self.applied) {
                             self.need_arr_dec = true;
                             let ta = self.fresh_tmp();
                             let ti = self.fresh_tmp();
-                            writeln!(out, "{inner}local {ta}, {ti} = {base_s}, {idx_s}").unwrap();
-                            writeln!(out, "{inner}if {ti} >= 0 and {ti} < #{ta} then").unwrap();
-                            self.emit_leaf_to(
-                                out,
-                                &branch_indent,
-                                &format!("arr_dec({ta}[{ti} + 1])"),
-                                target,
-                            );
-                            writeln!(out, "{inner}else").unwrap();
-                            emit_fb(self, out);
-                            writeln!(out, "{inner}end").unwrap();
+                            emitln!(out, "{inner}local {ta}, {ti} = {base_s}, {idx_s}");
+                            emitln!(out, "{inner}if {ti} >= 0 and {ti} < #{ta} then");
+                            self.emit_leaf_to(out, &branch_indent, &format!("arr_dec({ta}[{ti} + 1])"), target);
                         } else {
                             let tv = self.fresh_tmp();
-                            let access = format!(
-                                "{}[{} + 1]",
-                                expr::wrap_base(&base_s),
-                                expr::wrap_term(&idx_s)
-                            );
-                            writeln!(out, "{inner}local {tv} = {access}").unwrap();
-                            writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                            let access = format!("{}[{} + 1]", expr::wrap_base(&base_s), expr::wrap_term(&idx_s));
+                            emitln!(out, "{inner}local {tv} = {access}");
+                            emitln!(out, "{inner}if {tv} ~= nil then");
                             self.emit_leaf_to(out, &branch_indent, &tv, target);
-                            writeln!(out, "{inner}else").unwrap();
-                            emit_fb(self, out);
-                            writeln!(out, "{inner}end").unwrap();
                         }
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{inner}else");
+                        emit_fb(self, out);
+                        emitln!(out, "{inner}end\n{indent}end");
                         return;
                     }
                     ExprKind::MapGet(base, key, _)
@@ -1509,46 +1178,29 @@ impl Emitter<'_> {
                         let is_opt =
                             matches!(Applied::of(ty, self.applied), Some(Applied::Option(_)));
                         let tv = self.fresh_tmp();
-                        writeln!(out, "{indent}do").unwrap();
-                        writeln!(out, "{inner}local {tv} = {access}").unwrap();
-                        writeln!(out, "{inner}if {tv} == nil then").unwrap();
+                        emitln!(out, "{indent}do");
+                        emitln!(out, "{inner}local {tv} = {access}");
+                        emitln!(out, "{inner}if {tv} == nil then");
                         emit_fb(self, out);
                         if is_opt {
-                            writeln!(out, "{inner}elseif {tv} == present_none then").unwrap();
+                            emitln!(out, "{inner}elseif {tv} == present_none then");
                             self.emit_leaf_to(out, &branch_indent, "nil :: any", target);
                         }
-                        writeln!(out, "{inner}else").unwrap();
+                        emitln!(out, "{inner}else");
                         self.emit_leaf_to(out, &branch_indent, &format!("({tv} :: {ann})"), target);
-                        writeln!(out, "{inner}end").unwrap();
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{inner}end\n{indent}end");
                         return;
                     }
                     ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
-                        self.helpers.insert(op.luau().into());
-                        let call = if let failure::Primitive::Refine(bounds) = op {
-                            format!(
-                                "n_refine({}, {:e}, {:e})",
-                                self.expr(&args[0]),
-                                bounds.lower(),
-                                bounds.upper()
-                            )
-                        } else {
-                            let arg_s = args
-                                .iter()
-                                .map(|arg| self.expr(arg))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            format!("n_{}({arg_s})", op.luau())
-                        };
+                        let call = self.emit_primitive_call(op, args);
                         let tv = self.fresh_tmp();
-                        writeln!(out, "{indent}do").unwrap();
-                        writeln!(out, "{inner}local {tv} = {call}").unwrap();
-                        writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                        emitln!(out, "{indent}do");
+                        emitln!(out, "{inner}local {tv} = {call}");
+                        emitln!(out, "{inner}if {tv} ~= nil then");
                         self.emit_leaf_to(out, &branch_indent, &tv, target);
-                        writeln!(out, "{inner}else").unwrap();
+                        emitln!(out, "{inner}else");
                         emit_fb(self, out);
-                        writeln!(out, "{inner}end").unwrap();
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{inner}end\n{indent}end");
                         return;
                     }
                     ExprKind::ExtractOption(base) if !expr_can_fail(base) => {
@@ -1558,91 +1210,44 @@ impl Emitter<'_> {
                         let boxed = self.applied[id].boxed(self.applied);
                         let base_s = self.expr(base);
                         let tv = self.fresh_tmp();
-                        let unwrap = if boxed {
-                            format!("{tv}.p_0")
-                        } else {
-                            tv.clone()
-                        };
-                        writeln!(out, "{indent}do").unwrap();
-                        writeln!(out, "{inner}local {tv} = {base_s}").unwrap();
-                        writeln!(out, "{inner}if {tv} ~= nil then").unwrap();
+                        let unwrap = if boxed { format!("{tv}.p_0") } else { tv.clone() };
+                        emitln!(out, "{indent}do");
+                        emitln!(out, "{inner}local {tv} = {base_s}");
+                        emitln!(out, "{inner}if {tv} ~= nil then");
                         self.emit_leaf_to(out, &branch_indent, &unwrap, target);
-                        writeln!(out, "{inner}else").unwrap();
+                        emitln!(out, "{inner}else");
                         emit_fb(self, out);
-                        writeln!(out, "{inner}end").unwrap();
-                        writeln!(out, "{indent}end").unwrap();
+                        emitln!(out, "{inner}end\n{indent}end");
                         return;
                     }
                     _ => {}
                 }
                 self.need_attempt = true;
-                writeln!(out, "{indent}do").unwrap();
-                let saved_direct = std::mem::replace(&mut self.direct_return, false);
-                let saved_io_ret = self.direct_inout_ret.take();
-                let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-                let saved_pre = self.vec3_pre.take();
-                let saved_u = self.unfrozen_locals.clone();
-                let saved_f = self.frozen_locals.clone();
-                let a_s = self.expr(a);
-                self.unfrozen_locals.retain(|k| saved_u.contains(k));
-                self.frozen_locals.retain(|k| saved_f.contains(k));
-                self.vec3_pre = saved_pre;
-                self.return_vec3 = saved_ret_v3;
-                self.direct_return = saved_direct;
-                self.direct_inout_ret = saved_io_ret;
-                writeln!(
-                    out,
-                    "{inner}local ok, value = attempt(function() return {a_s} end)"
-                )
-                .unwrap();
-                writeln!(out, "{inner}if ok then").unwrap();
+                emitln!(out, "{indent}do");
+                let a_s = self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(a)));
+                emitln!(out, "{inner}local ok, value = attempt(function() return {a_s} end)");
+                emitln!(out, "{inner}if ok then");
                 self.emit_leaf_to(out, &branch_indent, &format!("(value :: {ann})"), target);
-                writeln!(out, "{inner}else").unwrap();
+                emitln!(out, "{inner}else");
                 emit_fb(self, out);
-                writeln!(out, "{inner}end").unwrap();
-                writeln!(out, "{indent}end").unwrap();
+                emitln!(out, "{inner}end\n{indent}end");
             }
             ExprKind::Call(cname, cargs) => {
                 if let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
                     self.prepare_direct_inout(&inner, cname, cargs)
                 {
-                    let mut tmps = Vec::new();
-                    if !returns_unit {
-                        tmps.push("_r".to_owned());
-                    }
-                    tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                    let stores: Vec<_> = io_places
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                        .collect();
+                    let (tmps, stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
                     let ret = if returns_unit { "true" } else { "_r" };
-                    writeln!(out, "{indent}do").unwrap();
+                    emitln!(out, "{indent}do");
                     out.push_str(&pre);
-                    writeln!(
-                        out,
-                        "{inner}local {} = {callee}({})",
-                        tmps.join(", "),
-                        arg_vals.join(", ")
-                    )
-                    .unwrap();
+                    emitln!(out, "{inner}local {} = {callee}({})", tmps.join(", "), arg_vals.join(", "));
                     if !stores.is_empty() {
-                        writeln!(out, "{inner}{}", stores.join("; ")).unwrap();
+                        emitln!(out, "{inner}{}", stores.join("; "));
                     }
                     self.emit_leaf_to(out, &inner, ret, target);
-                    writeln!(out, "{indent}end").unwrap();
+                    emitln!(out, "{indent}end");
                 } else {
-                    let (pre, val) = self.with_vec3_pre(indent, |this| this.expr(e));
-                    if pre.is_empty() {
-                        self.emit_leaf_to(out, indent, &val, target);
-                    } else {
-                        writeln!(out, "{indent}do").unwrap();
-                        for line in pre.lines() {
-                            writeln!(out, "  {line}").unwrap();
-                        }
-                        self.emit_leaf_to(out, &format!("{indent}  "), &val, target);
-                        writeln!(out, "{indent}end").unwrap();
-                    }
+                    self.emit_leaf_expr_to(out, indent, e, target);
                 }
             }
             _ => {
@@ -1659,45 +1264,22 @@ impl Emitter<'_> {
                 return;
             }
         }
-        if let Some((returns_unit, ios)) = self.direct_inout_ret.clone() {
-            let (pre, mut vals) = self.with_vec3_pre(indent, |this| {
-                let mut vals = Vec::new();
-                if !returns_unit {
-                    vals.push(match arg {
-                        Some(a) => this.expr(a),
-                        None => "true".into(),
-                    });
-                }
-                vals
-            });
-            for io in ios {
-                vals.push(format!("v_{io}"));
-            }
-            if pre.is_empty() {
-                writeln!(out, "{indent}do return {} end", vals.join(", ")).unwrap();
+        let inner = format!("{indent}  ");
+        let (pre, mut vals) = self.with_vec3_pre(&inner, |this| {
+            if this.direct_inout_ret.as_ref().is_some_and(|(u, _)| *u) {
+                Vec::new()
             } else {
-                writeln!(out, "{indent}do").unwrap();
-                for line in pre.lines() {
-                    writeln!(out, "  {line}").unwrap();
-                }
-                writeln!(out, "{indent}  return {}", vals.join(", ")).unwrap();
-                writeln!(out, "{indent}end").unwrap();
+                vec![arg.map_or_else(|| "true".into(), |a| this.expr(a))]
             }
+        });
+        if let Some((_, ios)) = &self.direct_inout_ret {
+            vals.extend(ios.iter().map(|io| format!("v_{io}")));
+        }
+        let ret = vals.join(", ");
+        if pre.is_empty() {
+            emitln!(out, "{indent}do return {ret} end");
         } else {
-            let (pre, val) = self.with_vec3_pre(indent, |this| match arg {
-                Some(a) => this.expr(a),
-                None => "true".into(),
-            });
-            if pre.is_empty() {
-                writeln!(out, "{indent}do return {val} end").unwrap();
-            } else {
-                writeln!(out, "{indent}do").unwrap();
-                for line in pre.lines() {
-                    writeln!(out, "  {line}").unwrap();
-                }
-                writeln!(out, "{indent}  return {val}").unwrap();
-                writeln!(out, "{indent}end").unwrap();
-            }
+            emitln!(out, "{indent}do\n{pre}{inner}return {ret}\n{indent}end");
         }
     }
 
@@ -1710,28 +1292,17 @@ impl Emitter<'_> {
         }
         if mode == BlockMode::NativeLoop {
             if let ExprKind::LoopExit(stop) = &e.kind {
-                let keyword = if *stop { "break" } else { "continue" };
-                writeln!(out, "{indent}do {keyword} end").unwrap();
+                emitln!(out, "{indent}do {} end", if *stop { "break" } else { "continue" });
                 return;
             }
         }
         match &e.kind {
             ExprKind::If(c, yes, no) => {
-                self.write_if(
-                    out,
-                    indent,
-                    IfBranch { binding: None, cond: c, yes, no },
-                    mode,
-                );
+                self.write_if(out, indent, IfBranch { binding: None, cond: c, yes, no }, mode);
                 return;
             }
             ExprKind::IfLet(n, c, yes, no) => {
-                self.write_if(
-                    out,
-                    indent,
-                    IfBranch { binding: Some(n), cond: c, yes, no },
-                    mode,
-                );
+                self.write_if(out, indent, IfBranch { binding: Some(n), cond: c, yes, no }, mode);
                 return;
             }
             ExprKind::Block(b) => {
@@ -1740,9 +1311,9 @@ impl Emitter<'_> {
                 } else {
                     BlockMode::Discard
                 };
-                writeln!(out, "{indent}do").unwrap();
+                emitln!(out, "{indent}do");
                 out.push_str(&self.scoped_block(b, &format!("{indent}  "), inner_mode));
-                writeln!(out, "{indent}end").unwrap();
+                emitln!(out, "{indent}end");
                 return;
             }
             _ => {}
@@ -1762,179 +1333,173 @@ impl Emitter<'_> {
         let inner_pre = format!("{indent}  ");
         let (pre, val) = self.with_vec3_pre(&inner_pre, |this| this.expr(e));
         if pre.is_empty() {
-            writeln!(out, "{indent}do local _ = {val} end").unwrap();
+            emitln!(out, "{indent}do local _ = {val} end");
         } else {
-            writeln!(out, "{indent}do\n{pre}{inner_pre}local _ = {val}\n{indent}end").unwrap();
+            emitln!(out, "{indent}do\n{pre}{inner_pre}local _ = {val}\n{indent}end");
         }
     }
 
     pub(super) fn write_match(&mut self, out: &mut String, indent: &str, value: &Expr, arms: &[Arm], mode: BlockMode) {
-        let arm_mode = if mode == BlockMode::NativeLoop {
+        self.write_match_to(out, indent, value, arms, mode, None);
+    }
+
+    fn write_match_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        value: &Expr,
+        arms: &[Arm],
+        mode: BlockMode,
+        target: Option<ValueTarget<'_>>,
+    ) {
+        let arm_mode = if target.is_some() || mode == BlockMode::NativeLoop {
+            mode
+        } else {
+            BlockMode::Discard
+        };
+        let scrut_mode = if mode == BlockMode::NativeLoop {
             BlockMode::NativeLoop
         } else {
             BlockMode::Discard
         };
         let shape = Applied::of(value.ty.unwrap(), self.applied);
         let option = matches!(shape, Some(Applied::Option(_)));
+        let inner = format!("{indent}  ");
+        let branch_indent = format!("{inner}  ");
         let subj = self.fresh_tmp();
-        writeln!(out, "{indent}do").unwrap();
+        emitln!(out, "{indent}do");
         if self.is_liftable_value(value, false) {
-            let inner = format!("{indent}    ");
-            writeln!(
-                out,
-                "{inner}local {subj}: {}",
-                value.ty.unwrap().annotation(self.applied)
-            )
-            .unwrap();
-            self.emit_value_to(out, &inner, value, arm_mode, ValueTarget::Assign(&subj));
+            emitln!(out, "{inner}local {subj}: {}", value.ty.unwrap().annotation(self.applied));
+            self.emit_value_to(out, &inner, value, scrut_mode, ValueTarget::Assign(&subj));
         } else {
-            writeln!(out, "{indent}    local {subj} = {}", self.expr(value)).unwrap();
+            let val_s = self.expr(value);
+            emitln!(out, "{inner}local {subj} = {val_s}");
         }
-        let before = self.unfrozen_locals.clone();
-        let mut surviving = before.clone();
-        let before_frozen = self.frozen_locals.clone();
-        let mut surviving_frozen = before_frozen.clone();
+        let before_u = self.unfrozen_locals.clone();
+        let mut surviving_u = before_u.clone();
+        let before_f = self.frozen_locals.clone();
+        let mut surviving_f = before_f.clone();
         for (i, a) in arms.iter().enumerate() {
-            self.unfrozen_locals.clone_from(&before);
-            self.frozen_locals.clone_from(&before_frozen);
+            self.unfrozen_locals.clone_from(&before_u);
+            self.frozen_locals.clone_from(&before_f);
             if a.variant.text == "_" {
-                if i == 0 {
-                    writeln!(out, "{indent}    if true then").unwrap();
-                } else {
-                    writeln!(out, "{indent}    else").unwrap();
-                }
+                emitln!(out, "{inner}{}", if i == 0 { "if true then" } else { "else" });
             } else {
-                let condition = match (option, a.variant.text.as_str()) {
-                    (true, "Some") => format!("{subj} ~= nil"),
-                    (true, _) => format!("{subj} == nil"),
-                    _ => format!("{subj}.tag == '{}'", a.variant.text),
-                };
-                writeln!(
-                    out,
-                    "{indent}    {} {condition} then",
-                    if i == 0 { "if" } else { "elseif" }
-                )
-                .unwrap();
+                let cond = match_arm_condition(option, &subj, &a.variant.text);
+                emitln!(out, "{inner}{} {cond} then", if i == 0 { "if" } else { "elseif" });
             }
-            let before_vec3 = self.vec3_locals.clone();
+            let bound: Vec<&str> = a
+                .bindings
+                .iter()
+                .filter(|n| n.text != "_")
+                .map(|n| n.text.as_str())
+                .collect();
             for (bi, n) in a.bindings.iter().enumerate() {
-                if n.text == "_" {
-                    continue;
+                if n.text != "_" {
+                    let payload = match_binding_payload(shape.as_ref(), self.applied, &subj, &a.variant.text, bi);
+                    emitln!(out, "{branch_indent}local v_{} = {payload}", n.text);
                 }
-                self.vec3_locals.remove(&n.text);
-                let payload = if matches!(shape, Some(Applied::Admission(_) | Applied::Outcome(_))) {
-                    match a.variant.text.as_str() {
-                        "Done" => format!("{subj}.value"),
-                        "Panicked" => format!("{subj}.panic"),
-                        "Ok" => format!("{subj}.completion"),
-                        "Err" => format!("{subj}.work"),
-                        _ => unreachable!(),
-                    }
-                } else if option && !shape.as_ref().unwrap().boxed(self.applied) {
-                    subj.clone()
-                } else {
-                    format!("{subj}.p_{bi}")
-                };
-                writeln!(out, "{indent}  local v_{} = {payload}", n.text).unwrap();
             }
-            out.push_str(&self.scoped_block(&a.body, &format!("{indent}  "), arm_mode));
-            self.vec3_locals = before_vec3;
-            surviving.retain(|k| self.unfrozen_locals.contains(k));
-            surviving_frozen.retain(|k| self.frozen_locals.contains(k));
+            let body = self.with_vec3_shadow(&bound, |this| {
+                this.scoped_block_to(&a.body, &branch_indent, arm_mode, target)
+            });
+            out.push_str(&body);
+            surviving_u.retain(|k| self.unfrozen_locals.contains(k));
+            surviving_f.retain(|k| self.frozen_locals.contains(k));
         }
-        self.unfrozen_locals = surviving;
-        self.frozen_locals = surviving_frozen;
-        writeln!(out, "{indent}  end\n{indent}end").unwrap();
+        self.unfrozen_locals = surviving_u;
+        self.frozen_locals = surviving_f;
+        if target.is_some() && !arms.last().is_some_and(|a| a.variant.text == "_") {
+            emitln!(out, "{inner}else\n{branch_indent}error('invalid variant')");
+        }
+        emitln!(out, "{inner}end\n{indent}end");
     }
 
     pub(super) fn write_if(&mut self, out: &mut String, indent: &str, branch: IfBranch<'_>, mode: BlockMode) {
+        self.write_if_to(out, indent, branch, mode, None);
+    }
+
+    fn write_if_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        branch: IfBranch<'_>,
+        mode: BlockMode,
+        target: Option<ValueTarget<'_>>,
+    ) {
         let IfBranch { binding, cond: c, yes: a, no: b } = branch;
-        let branch_mode = if mode == BlockMode::NativeLoop {
+        let branch_mode = if target.is_some() || mode == BlockMode::NativeLoop {
             mode
         } else {
             BlockMode::Discard
         };
-        let empty_else = b.statements.is_empty() && b.value.is_none();
+        let empty_else = target.is_none() && b.statements.is_empty() && b.value.is_none();
         if let Some(n) = binding {
             self.need_attempt = true;
-            let before_c_u = self.unfrozen_locals.clone();
-            let before_c_f = self.frozen_locals.clone();
-            let c_emitted = self.expr(c);
-            self.unfrozen_locals.retain(|k| before_c_u.contains(k));
-            self.frozen_locals.retain(|k| before_c_f.contains(k));
-            writeln!(out, "{indent}do").unwrap();
-            writeln!(
-                out,
-                "{indent}  local ok, value = attempt(function() return {c_emitted} end)",
-            )
-            .unwrap();
-            let before = self.unfrozen_locals.clone();
-            let before_frozen = self.frozen_locals.clone();
-            let before_vec3 = self.vec3_locals.clone();
-            writeln!(out, "{indent}  if ok then").unwrap();
-            self.vec3_locals.remove(&n.text);
-            writeln!(
-                out,
-                "{indent}    local v_{} = value :: {}",
-                n.text,
-                c.ty.unwrap().annotation(self.applied)
-            )
-            .unwrap();
-            out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
-            self.vec3_locals = before_vec3;
-            let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
-            let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
+            let inner = format!("{indent}  ");
+            let branch_indent = format!("{inner}  ");
+            let init_s = self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(c)));
+            emitln!(out, "{indent}do");
+            emitln!(out, "{inner}local ok, value = attempt(function() return {init_s} end)");
+            let (yes_body, no_body) = self.with_branch_freeze(
+                |this| {
+                    this.with_vec3_shadow(&[&n.text], |this| {
+                        this.scoped_block_to(a, &branch_indent, branch_mode, target)
+                    })
+                },
+                |this| {
+                    if empty_else {
+                        String::new()
+                    } else {
+                        this.scoped_block_to(b, &branch_indent, branch_mode, target)
+                    }
+                },
+            );
+            emitln!(out, "{inner}if ok then");
+            emitln!(out, "{branch_indent}local v_{} = value :: {}", n.text, c.ty.unwrap().annotation(self.applied));
+            out.push_str(&yes_body);
             if !empty_else {
-                writeln!(out, "{indent}  else").unwrap();
-                out.push_str(&self.scoped_block(b, &format!("{indent}    "), branch_mode));
+                emitln!(out, "{inner}else");
+                out.push_str(&no_body);
             }
-            self.unfrozen_locals.retain(|k| after_a.contains(k));
-            self.frozen_locals.retain(|k| after_fa.contains(k));
-            writeln!(out, "{indent}  end\n{indent}end").unwrap();
+            emitln!(out, "{inner}end\n{indent}end");
         } else {
-            if self.emit_direct_inout_if(out, indent, c, a, b, branch_mode, empty_else) {
+            if target.is_none() && self.emit_direct_inout_if(out, indent, c, a, b, branch_mode, empty_else) {
                 return;
             }
             let inner_indent = format!("{indent}  ");
             let (pre, condition) = self.with_vec3_pre(&inner_indent, |this| this.expr(c));
-            let if_indent = if pre.is_empty() {
-                indent
-            } else {
-                writeln!(out, "{indent}do").unwrap();
-                out.push_str(&pre);
-                inner_indent.as_str()
-            };
-            let before = self.unfrozen_locals.clone();
-            let before_frozen = self.frozen_locals.clone();
-            writeln!(out, "{if_indent}if {condition} then").unwrap();
-            out.push_str(&self.scoped_block(a, &format!("{if_indent}  "), branch_mode));
-            let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
-            let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
-            if !empty_else {
-                writeln!(out, "{if_indent}else").unwrap();
-                out.push_str(&self.scoped_block(b, &format!("{if_indent}  "), branch_mode));
-            }
-            self.unfrozen_locals.retain(|k| after_a.contains(k));
-            self.frozen_locals.retain(|k| after_fa.contains(k));
-            writeln!(out, "{if_indent}end").unwrap();
-            if !pre.is_empty() {
-                writeln!(out, "{indent}end").unwrap();
-            }
+            emit_with_pre(out, indent, &pre, |out, if_indent| {
+                let body_indent = format!("{if_indent}  ");
+                let (yes_body, no_body) = self.with_branch_freeze(
+                    |this| this.scoped_block_to(a, &body_indent, branch_mode, target),
+                    |this| {
+                        if empty_else {
+                            String::new()
+                        } else {
+                            this.scoped_block_to(b, &body_indent, branch_mode, target)
+                        }
+                    },
+                );
+                emitln!(out, "{if_indent}if {condition} then");
+                out.push_str(&yes_body);
+                if !empty_else {
+                    emitln!(out, "{if_indent}else");
+                    out.push_str(&no_body);
+                }
+                emitln!(out, "{if_indent}end");
+            });
         }
     }
 
     pub(super) fn iteration(&mut self, body: &Block, indent: &str) -> String {
-        let before_unfrozen = self.unfrozen_locals.clone();
-        let before_frozen = self.frozen_locals.clone();
         let parent = self.finite_loop.replace(false);
         let mode = if iteration::plain_body(body) {
             BlockMode::NativeLoop
         } else {
             BlockMode::Ordinary
         };
-        let code = self.scoped_block(body, &format!("{indent}  "), mode);
-        self.unfrozen_locals.retain(|k| before_unfrozen.contains(k));
-        self.frozen_locals.retain(|k| before_frozen.contains(k));
+        let code = self.with_retain_freeze(|this| this.scoped_block(body, &format!("{indent}  "), mode));
         let exits = std::mem::replace(&mut self.finite_loop, parent) == Some(true);
         if exits {
             self.loop_runtime = true;
@@ -1946,83 +1511,38 @@ impl Emitter<'_> {
 
     pub(super) fn branch(&mut self, b: &Block) -> String {
         let Some(tail) = b.value.as_ref() else {
-            let saved_direct = std::mem::replace(&mut self.direct_return, false);
-            let saved_io_ret = self.direct_inout_ret.take();
-            let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-            let saved_pre = self.vec3_pre.take();
-            let body = self.scoped_block(b, "    ", BlockMode::Discard);
-            self.vec3_pre = saved_pre;
-            self.return_vec3 = saved_ret_v3;
-            self.direct_return = saved_direct;
-            self.direct_inout_ret = saved_io_ret;
+            let body = self.with_nested_fn(|this| this.scoped_block(b, "    ", BlockMode::Discard));
             return format!("(function(): any\n{body}end)()");
         };
         if b.statements.is_empty() {
-            let saved_pre = self.vec3_pre.take();
-            let out = self.expr(tail);
-            self.vec3_pre = saved_pre;
-            return out;
+            return self.expr_no_pre(tail);
         }
-        let saved_direct = std::mem::replace(&mut self.direct_return, false);
-        let saved_io_ret = self.direct_inout_ret.take();
-        let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
-        let saved_pre = self.vec3_pre.take();
-        let body = self.block(b, "    ");
-        self.vec3_pre = saved_pre;
-        self.return_vec3 = saved_ret_v3;
-        self.direct_return = saved_direct;
-        self.direct_inout_ret = saved_io_ret;
+        let body = self.with_nested_fn(|this| this.block(b, "    "));
         format!(
             "(function(): {}\n{body}end)()",
             tail.ty.unwrap().annotation(self.applied),
         )
     }
+
     pub(super) fn owned_expr(&mut self, e: &Expr) -> String {
-        if let ExprKind::Construct(Type::Nominal(id), None, fields, None) = &e.kind {
-            let fields = fields
-                .iter()
-                .map(|(f, v)| format!("f_{} = {}", f.as_ref().unwrap().text, self.owned_expr(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if self.needs_seal(Type::Nominal(*id)) {
-                self.mutation_runtime = true;
-                return format!("owned({id}, {{{fields}}})");
+        match &e.kind {
+            ExprKind::Construct(Type::Nominal(id), None, fields, None) => {
+                let fields = fields
+                    .iter()
+                    .map(|(f, v)| format!("f_{} = {}", f.as_ref().unwrap().text, self.owned_expr(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if self.needs_seal(Type::Nominal(*id)) {
+                    self.mutation_runtime = true;
+                    format!("owned({id}, {{{fields}}})")
+                } else {
+                    format!("{{{fields}}}")
+                }
             }
-            return format!("{{{fields}}}");
+            ExprKind::Array(items) => self.emit_array_lit(e, items, false),
+            ExprKind::ArrayRepeat(val, count) => self.emit_array_repeat(e, val, count, false),
+            _ => self.expr(e),
         }
-        if let ExprKind::Array(items) = &e.kind {
-            if items.is_empty() {
-                return "{}".into();
-            }
-            let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
-                unreachable!()
-            };
-            let elems = items
-                .iter()
-                .map(|x| {
-                    let s = self.expr(x);
-                    self.encode_array_item(item_ty, s)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            return format!("({{{elems}}} :: {})", e.ty.unwrap().annotation(self.applied));
-        }
-        if let ExprKind::ArrayRepeat(val, count) = &e.kind {
-            let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
-                unreachable!()
-            };
-            let val_s = self.expr(val);
-            let count_s = self.expr(count);
-            let val_enc = self.encode_array_item(item_ty, val_s);
-            let ann = e.ty.unwrap().annotation(self.applied);
-            if !self.is_cheap_pure(val) || !self.is_cheap_pure(count) {
-                return format!(
-                    "((function() local _v = {val_enc}; return table.create(math.max(0, {count_s}), _v) end)() :: {ann})"
-                );
-            }
-            return format!("(table.create(math.max(0, {count_s}), {val_enc}) :: {ann})");
-        }
-        self.expr(e)
     }
 
     #[inline(never)]
@@ -2036,21 +1556,13 @@ impl Emitter<'_> {
     ) -> bool {
         if expr::is_single_call_or_grouped(value, "chk_f") {
             let inner = &value[6..value.len() - 1];
-            writeln!(
-                out,
-                "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end");
             return true;
         }
         if expr::is_single_call_or_grouped(value, "chk_i") {
             let inner = &value[6..value.len() - 1];
             self.helpers.insert("MAX_INT".into());
-            writeln!(
-                out,
-                "{indent}local v_{name}: {ann} = ({inner}) + 0; if v_{name} < -MAX_INT or v_{name} > MAX_INT then error(\"R0001\", 0) end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}local v_{name}: {ann} = ({inner}) + 0; if v_{name} < -MAX_INT or v_{name} > MAX_INT then error(\"R0001\", 0) end");
             return true;
         }
         if value.starts_with("math.max(0e0, chk_f(")
@@ -2058,11 +1570,7 @@ impl Emitter<'_> {
             && expr::is_single_call_or_grouped(&value[14..value.len() - 1], "chk_f")
         {
             let inner = &value[20..value.len() - 2];
-            writeln!(
-                out,
-                "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end; if v_{name} <= 0e0 then v_{name} = 0e0 end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end; if v_{name} <= 0e0 then v_{name} = 0e0 end");
             return true;
         }
         false
@@ -2089,21 +1597,13 @@ impl Emitter<'_> {
     ) -> bool {
         if expr::is_single_call_or_grouped(rhs, "chk_f") {
             let inner = &rhs[6..rhs.len() - 1];
-            writeln!(
-                out,
-                "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; {lhs} = _v end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; {lhs} = _v end");
             return true;
         }
         if expr::is_single_call_or_grouped(rhs, "chk_i") {
             let inner = &rhs[6..rhs.len() - 1];
             self.helpers.insert("MAX_INT".into());
-            writeln!(
-                out,
-                "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; {lhs} = _v end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; {lhs} = _v end");
             return true;
         }
         false
@@ -2111,89 +1611,27 @@ impl Emitter<'_> {
 
     #[inline(never)]
     fn emit_direct_inout_discard(&mut self, out: &mut String, indent: &str, e: &Expr) -> bool {
-        let inner_call = match &e.kind {
-            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-            ExprKind::NumericUnary(
-                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
-                inner,
-            ) => match &inner.kind {
-                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((cname, cargs)) = inner_call else {
+        let Some((cname, cargs)) = extract_direct_inout_call(e) else {
             return false;
         };
+        let inner = format!("{indent}  ");
         let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
-            self.prepare_direct_inout(indent, cname, cargs)
+            self.prepare_direct_inout(&inner, cname, cargs)
         else {
             return false;
         };
-        let all_simple = io_places
-            .iter()
-            .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
-        if pre.is_empty() {
-            if returns_unit && all_simple {
-                let lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(out, "{indent}{lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
-            } else {
-                let mut tmps = Vec::new();
-                if !returns_unit {
-                    tmps.push("_r".to_owned());
-                }
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{indent}do local {} = {callee}({}); {} end",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; ")
-                )
-                .unwrap();
-            }
+        let call = format!("{callee}({})", arg_vals.join(", "));
+        if returns_unit && self.all_simple_places(&io_places, None) {
+            let lhs = simple_places_lhs(&io_places);
+            emit_with_pre(out, indent, &pre, |out, ind| emitln!(out, "{ind}{lhs} = {call}"));
         } else {
-            writeln!(out, "{indent}do").unwrap();
-            for line in pre.lines() {
-                writeln!(out, "  {line}").unwrap();
-            }
-            if returns_unit && all_simple {
-                let lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(out, "{indent}  {lhs} = {callee}({})", arg_vals.join(", ")).unwrap();
+            let (tmps, stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
+            let stmt = format!("local {} = {call}; {}", tmps.join(", "), stores.join("; "));
+            if pre.is_empty() {
+                emitln!(out, "{indent}do {stmt} end");
             } else {
-                let mut tmps = Vec::new();
-                if !returns_unit {
-                    tmps.push("_r".to_owned());
-                }
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{indent}  local {} = {callee}({}); {}",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; ")
-                )
-                .unwrap();
+                emitln!(out, "{indent}do\n{pre}{inner}{stmt}\n{indent}end");
             }
-            writeln!(out, "{indent}end").unwrap();
         }
         true
     }
@@ -2233,58 +1671,30 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        let all_simple = io_places
-            .iter()
-            .all(|p| p.fields.is_empty() && !self.inout.contains(&p.root.text));
-        writeln!(out, "{indent}do").unwrap();
+        let call = format!("{callee}({})", arg_vals.join(", "));
+        emitln!(out, "{indent}do");
         out.push_str(&pre);
-        if !returns_unit && all_simple {
-            let io_lhs = io_places
-                .iter()
-                .map(|p| format!("v_{}", p.root.text))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(out, "{indent}  local _c: boolean").unwrap();
-            writeln!(
-                out,
-                "{indent}  _c, {io_lhs} = {callee}({})",
-                arg_vals.join(", ")
-            )
-            .unwrap();
+        if !returns_unit && self.all_simple_places(&io_places, None) {
+            emitln!(out, "{inner}local _c: boolean");
+            emitln!(out, "{inner}_c, {} = {call}", simple_places_lhs(&io_places));
         } else {
-            let mut tmps = Vec::new();
-            if !returns_unit {
-                tmps.push("_c".to_owned());
-            }
-            tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-            let stores: Vec<_> = io_places
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                .collect();
-            writeln!(
-                out,
-                "{indent}  local {} = {callee}({})",
-                tmps.join(", "),
-                arg_vals.join(", ")
-            )
-            .unwrap();
-            writeln!(out, "{indent}  {}", stores.join("; ")).unwrap();
+            let (tmps, stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_c"), &io_places);
+            emitln!(out, "{inner}local {} = {call}", tmps.join(", "));
+            emitln!(out, "{inner}{}", stores.join("; "));
         }
         let cond_s = if neg { "(not _c)" } else { "_c" };
-        let before = self.unfrozen_locals.clone();
-        let before_frozen = self.frozen_locals.clone();
-        writeln!(out, "{indent}  if {cond_s} then").unwrap();
-        out.push_str(&self.scoped_block(a, &format!("{indent}    "), branch_mode));
-        let after_a = std::mem::replace(&mut self.unfrozen_locals, before);
-        let after_fa = std::mem::replace(&mut self.frozen_locals, before_frozen);
+        let body_indent = format!("{indent}    ");
+        let (yes_body, no_body) = self.with_branch_freeze(
+            |this| this.scoped_block(a, &body_indent, branch_mode),
+            |this| if empty_else { String::new() } else { this.scoped_block(b, &body_indent, branch_mode) },
+        );
+        emitln!(out, "{inner}if {cond_s} then");
+        out.push_str(&yes_body);
         if !empty_else {
-            writeln!(out, "{indent}  else").unwrap();
-            out.push_str(&self.scoped_block(b, &format!("{indent}    "), branch_mode));
+            emitln!(out, "{inner}else");
+            out.push_str(&no_body);
         }
-        self.unfrozen_locals.retain(|k| after_a.contains(k));
-        self.frozen_locals.retain(|k| after_fa.contains(k));
-        writeln!(out, "{indent}  end\n{indent}end").unwrap();
+        emitln!(out, "{inner}end\n{indent}end");
         true
     }
 
@@ -2293,22 +1703,9 @@ impl Emitter<'_> {
         let PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places } =
             self.prepare_direct_inout(" ", n, args)?;
         let ann = ty.annotation(self.applied);
-        let mut tmps = Vec::new();
-        if !returns_unit {
-            tmps.push("_r".to_owned());
-        }
-        tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-        let stores: Vec<_> = io_places
-            .iter()
-            .enumerate()
-            .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-            .collect();
+        let (tmps, stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
         let ret = if returns_unit { "true" } else { "_r" };
-        let pre_inline = if pre.is_empty() {
-            String::new()
-        } else {
-            format!("\n{pre} ")
-        };
+        let pre_inline = if pre.is_empty() { String::new() } else { format!("\n{pre} ") };
         Some(format!(
             "(function(): {ann}{pre_inline} local {} = {callee}({}); {}; return {ret} end)()",
             tmps.join(", "),
@@ -2327,146 +1724,31 @@ impl Emitter<'_> {
         is_var: bool,
         is_arr: bool,
     ) -> bool {
-        let inner_call = match &e.kind {
-            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-            ExprKind::NumericUnary(
-                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
-                inner,
-            ) => match &inner.kind {
-                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((cname, cargs)) = inner_call else {
+        let Some((cname, cargs)) = extract_direct_inout_call(e) else {
             return false;
         };
+        let inner = format!("{indent}  ");
         let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
-            self.prepare_direct_inout(indent, cname, cargs)
+            self.prepare_direct_inout(&inner, cname, cargs)
         else {
             return false;
         };
-        if is_var {
-            self.mutable.insert(n.text.clone());
-            if is_arr {
-                self.mutable_arrays.insert(n.text.clone());
-            } else {
-                self.mutable_arrays.remove(&n.text);
-            }
-        } else {
-            self.mutable_arrays.remove(&n.text);
-        }
-        self.vec3_locals.remove(&n.text);
-        self.unfrozen_locals.remove(&n.text);
-        self.frozen_locals.remove(&n.text);
+        self.finish_local_decl(&n.text, is_var, is_arr);
         let ann = e.ty.unwrap().annotation(self.applied);
-        let all_simple = io_places.iter().all(|p| {
-            p.fields.is_empty() && !self.inout.contains(&p.root.text) && p.root.text != n.text
-        });
-        if pre.is_empty() {
-            if !returns_unit && all_simple {
-                let io_lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-                writeln!(
-                    out,
-                    "{indent}v_{}, {io_lhs} = {callee}({})",
-                    n.text,
-                    arg_vals.join(", ")
-                )
-                .unwrap();
-            } else if returns_unit {
-                let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{indent}do local {} = {callee}({}); {} end",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; ")
-                )
-                .unwrap();
-                writeln!(out, "{indent}local v_{}: {ann} = true", n.text).unwrap();
-            } else {
-                let mut tmps = vec!["_r".to_owned()];
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-                writeln!(
-                    out,
-                    "{indent}do local {} = {callee}({}); {}; v_{} = _r end",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; "),
-                    n.text
-                )
-                .unwrap();
-            }
+        let call = format!("{callee}({})", arg_vals.join(", "));
+        emitln!(out, "{indent}local v_{}: {ann}", n.text);
+        if !returns_unit && self.all_simple_places(&io_places, Some(&n.text)) {
+            let io_lhs = simple_places_lhs(&io_places);
+            emit_with_pre(out, indent, &pre, |out, ind| emitln!(out, "{ind}v_{}, {io_lhs} = {call}", n.text));
         } else {
-            writeln!(out, "{indent}local v_{}: {ann}", n.text).unwrap();
-            writeln!(out, "{indent}do").unwrap();
-            for line in pre.lines() {
-                writeln!(out, "  {line}").unwrap();
-            }
-            if !returns_unit && all_simple {
-                let io_lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(
-                    out,
-                    "{indent}  v_{}, {io_lhs} = {callee}({})",
-                    n.text,
-                    arg_vals.join(", ")
-                )
-                .unwrap();
-            } else if returns_unit {
-                let tmps: Vec<_> = (0..io_places.len()).map(|i| format!("_io_{i}")).collect();
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{indent}  local {} = {callee}({}); {}; v_{} = true",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; "),
-                    n.text
-                )
-                .unwrap();
+            let (tmps, stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
+            let rhs = if returns_unit { "true" } else { "_r" };
+            let stmt = format!("local {} = {call}; {}; v_{} = {rhs}", tmps.join(", "), stores.join("; "), n.text);
+            if pre.is_empty() {
+                emitln!(out, "{indent}do {stmt} end");
             } else {
-                let mut tmps = vec!["_r".to_owned()];
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{indent}  local {} = {callee}({}); {}; v_{} = _r",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; "),
-                    n.text
-                )
-                .unwrap();
+                emitln!(out, "{indent}do\n{pre}{inner}{stmt}\n{indent}end");
             }
-            writeln!(out, "{indent}end").unwrap();
         }
         true
     }
@@ -2479,22 +1761,12 @@ impl Emitter<'_> {
         n: &Place,
         e: &Expr,
     ) -> bool {
-        let inner_call = match &e.kind {
-            ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-            ExprKind::NumericUnary(
-                numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber,
-                inner,
-            ) => match &inner.kind {
-                ExprKind::Call(cname, cargs) => Some((cname, cargs)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((cname, cargs)) = inner_call else {
+        let Some((cname, cargs)) = extract_direct_inout_call(e) else {
             return false;
         };
+        let inner = format!("{indent}  ");
         let Some(PreparedDirectInout { callee, returns_unit, pre, arg_vals, io_places }) =
-            self.prepare_direct_inout(indent, cname, cargs)
+            self.prepare_direct_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -2506,95 +1778,23 @@ impl Emitter<'_> {
         };
         let dst_simple =
             n.fields.is_empty() && !self.inout.contains(&n.root.text) && vec3_dst.is_none();
-        let all_simple = dst_simple
-            && io_places.iter().all(|p| {
-                p.fields.is_empty()
-                    && !self.inout.contains(&p.root.text)
-                    && p.root.text != n.root.text
-            });
-        if pre.is_empty() {
-            if !returns_unit && all_simple {
-                let io_lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(
-                    out,
-                    "{indent}v_{}, {io_lhs} = {callee}({})",
-                    n.root.text,
-                    arg_vals.join(", ")
-                )
-                .unwrap();
-            } else {
-                let mut tmps = Vec::new();
-                if !returns_unit {
-                    tmps.push("_r".to_owned());
-                }
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let mut stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                if let Some([bx, by, bz]) = vec3_dst {
-                    stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
-                } else {
-                    stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
-                }
-                writeln!(
-                    out,
-                    "{indent}do local {} = {callee}({}); {} end",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; ")
-                )
-                .unwrap();
-            }
+        let call = format!("{callee}({})", arg_vals.join(", "));
+        if !returns_unit && dst_simple && self.all_simple_places(&io_places, Some(&n.root.text)) {
+            let io_lhs = simple_places_lhs(&io_places);
+            emit_with_pre(out, indent, &pre, |out, ind| emitln!(out, "{ind}v_{}, {io_lhs} = {call}", n.root.text));
         } else {
-            writeln!(out, "{indent}do").unwrap();
-            for line in pre.lines() {
-                writeln!(out, "  {line}").unwrap();
-            }
-            if !returns_unit && all_simple {
-                let io_lhs = io_places
-                    .iter()
-                    .map(|p| format!("v_{}", p.root.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(
-                    out,
-                    "{indent}  v_{}, {io_lhs} = {callee}({})",
-                    n.root.text,
-                    arg_vals.join(", ")
-                )
-                .unwrap();
+            let (tmps, mut stores) = self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
+            if let Some([bx, by, bz]) = vec3_dst {
+                stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
             } else {
-                let mut tmps = Vec::new();
-                if !returns_unit {
-                    tmps.push("_r".to_owned());
-                }
-                tmps.extend((0..io_places.len()).map(|i| format!("_io_{i}")));
-                let mut stores: Vec<_> = io_places
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| self.store(p, &format!("_io_{i}")))
-                    .collect();
-                if let Some([bx, by, bz]) = vec3_dst {
-                    stores.push(format!("{bx}, {by}, {bz} = _r[1], _r[2], _r[3]"));
-                } else {
-                    stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
-                }
-                writeln!(
-                    out,
-                    "{indent}  local {} = {callee}({}); {}",
-                    tmps.join(", "),
-                    arg_vals.join(", "),
-                    stores.join("; ")
-                )
-                .unwrap();
+                stores.push(self.store(n, if returns_unit { "true" } else { "_r" }));
             }
-            writeln!(out, "{indent}end").unwrap();
+            let stmt = format!("local {} = {call}; {}", tmps.join(", "), stores.join("; "));
+            if pre.is_empty() {
+                emitln!(out, "{indent}do {stmt} end");
+            } else {
+                emitln!(out, "{indent}do\n{pre}{inner}{stmt}\n{indent}end");
+            }
         }
         true
     }
@@ -2621,7 +1821,7 @@ impl Emitter<'_> {
         let mut pre = String::new();
         let mut arg_vals = Vec::with_capacity(args.len() + 6);
         let mut io_places = Vec::new();
-        let mut unspilled_impure: Vec<usize> = Vec::new();
+        let mut unspilled_impure = Vec::new();
         for (i, (arg, &is_io)) in args.iter().zip(&inout_flags).enumerate() {
             let later_nested_io = args[i + 1..]
                 .iter()
@@ -2634,42 +1834,9 @@ impl Emitter<'_> {
                 arg_vals.push(self.raw(place));
                 io_places.push(place);
             } else if scalar_sig.as_ref().is_some_and(|s| s.param_vec3[i]) {
-                let mut step_pre = String::new();
-                let mut xyz = self.emit_vec3_components_any(&mut step_pre, indent, arg);
-                if !step_pre.is_empty() {
-                    for idx in unspilled_impure.drain(..) {
-                        let tmp = self.alloc_vec3_tmp();
-                        writeln!(pre, "{indent}local {tmp} = {}", arg_vals[idx]).unwrap();
-                        arg_vals[idx] = tmp;
-                    }
-                    pre.push_str(&step_pre);
-                }
-                if later_nested_io {
-                    xyz = self.snapshot_vec3(&mut pre, indent, xyz);
-                }
-                arg_vals.push(xyz[0].clone());
-                arg_vals.push(xyz[1].clone());
-                arg_vals.push(xyz[2].clone());
+                self.push_vec3_arg(&mut pre, indent, arg, later_nested_io, &mut arg_vals, &mut unspilled_impure);
             } else {
-                let (step_pre, val) = self.with_vec3_pre(indent, |this| this.expr(arg));
-                if !step_pre.is_empty() {
-                    for idx in unspilled_impure.drain(..) {
-                        let tmp = self.alloc_vec3_tmp();
-                        writeln!(pre, "{indent}local {tmp} = {}", arg_vals[idx]).unwrap();
-                        arg_vals[idx] = tmp;
-                    }
-                    pre.push_str(&step_pre);
-                }
-                if later_nested_io && !spatial_sroa::is_const_literal(arg) {
-                    let tmp = self.alloc_vec3_tmp();
-                    writeln!(pre, "{indent}local {tmp} = {val}").unwrap();
-                    arg_vals.push(tmp);
-                } else {
-                    if !spatial_sroa::is_pure_for_hoist(arg) {
-                        unspilled_impure.push(arg_vals.len());
-                    }
-                    arg_vals.push(val);
-                }
+                self.push_scalar_arg(&mut pre, indent, arg, later_nested_io, &mut arg_vals, &mut unspilled_impure);
             }
         }
         for place in &io_places {
@@ -2716,11 +1883,7 @@ impl Emitter<'_> {
             .collect();
         to_freeze.sort();
         for name in to_freeze {
-            writeln!(
-                out,
-                "{indent}if not table.isfrozen(v_{name}) then table.freeze(v_{name}) end"
-            )
-            .unwrap();
+            emitln!(out, "{indent}if not table.isfrozen(v_{name}) then table.freeze(v_{name}) end");
             self.unfrozen_locals.remove(&name);
             self.frozen_locals.insert(name);
         }
