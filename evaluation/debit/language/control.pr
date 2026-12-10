@@ -1,3 +1,0 @@
-pub fn debit(balance: int, price: int) -> int {
-    if balance >= price { balance - price } else { -1 }
-}

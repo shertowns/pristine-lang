@@ -165,8 +165,8 @@ fn evaluation_debit_contract_catches_exact_balance_mutation() {
         requires: &["domain"],
         ensures: &["debit_result"],
     };
-    let control = include_str!("../../../evaluation/debit/language/control.pr");
-    let mutant = include_str!("../../../evaluation/debit/language/mutant.pr");
+    let control = "pub fn debit(balance: int, price: int) -> int {\n    if balance >= price { balance - price } else { -1 }\n}\n";
+    let mutant = "pub fn debit(balance: int, price: int) -> int {\n    if balance > price { balance - price } else { -1 }\n}\n";
     let check = |src| {
         verify(
             &compile(&format!("{src}{contract_src}")).unwrap(),

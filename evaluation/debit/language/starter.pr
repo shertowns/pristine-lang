@@ -1,4 +1,0 @@
-pub fn debit(balance: int, price: int) -> int {
-    // Implement the debit here.
-    -1
-}
