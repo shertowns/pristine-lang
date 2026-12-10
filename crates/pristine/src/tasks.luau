@@ -68,7 +68,28 @@ local function cell<T>(enqueue: Enqueue): (() -> T, (T) -> ())
 	return read, publish
 end
 
-type ActiveTask = {checkpoint: Step, cancelled: () -> boolean, ctx: Context, mask: (boolean) -> boolean, onCancel: (Step?) -> ()}
+local function attachFault(primary: Panic?, fault: any): Panic
+	if primary then
+		table.insert(primary.attached, fault)
+		return primary
+	end
+	return fault
+end
+
+local function parkDetached(enqueue: Enqueue, register: (Step) -> Step)
+	local thread = coroutine.running()
+	local pending = true
+	local disconnect = register(function()
+		if pending then
+			pending = false
+			enqueue(function() resumeThread(thread) end)
+		end
+	end)
+	coroutine.yield()
+	disconnect()
+end
+
+type ActiveTask = {checkpoint: Step, ctx: Context, mask: (boolean) -> boolean, onCancel: (Step?) -> ()}
 local active: {[thread]: ActiveTask} = {}
 
 -- A ready notification never transfers a payload. The receiver checks for
@@ -138,8 +159,6 @@ local function protected(body: () -> any, cleanup: Step): any
 	return value
 end
 
-local nativeResources: {[any]: any} = setmetatable({}, {__mode="k"}) :: any
-
 -- Only buffers created by the ownership runtime may be drained in place.
 local payloadBuffer = table.freeze({})
 local function newPayloadBuffer(size: number): any
@@ -166,10 +185,7 @@ local function dropPayload(value: any, queueItems: boolean?)
 			else dropPayload(item) end
 			return true
 		end, capture)
-		if not ok then
-			if primary then table.insert(primary.attached, fault :: any)
-			else primary = fault :: any end
-		end
+		if not ok then primary = attachFault(primary, fault) end
 	end
 	if primary then error(primary, 0) end
 end
@@ -193,9 +209,7 @@ local function recordTicket(fields: any, ownedKeys: {string}, stamp: (any) -> ()
 			local primary: Panic? = nil
 			for i = #ownedKeys, 1, -1 do
 				local ok, fault = xpcall(function() fields[ownedKeys[i]].drop(); return true end, capture)
-				if not ok then
-					if primary then table.insert(primary.attached, fault :: any) else primary = fault :: any end
-				end
+				if not ok then primary = attachFault(primary, fault) end
 			end
 			if primary then error(primary, 0) end
 		end
@@ -261,10 +275,7 @@ local function captureWork<T>(handles: {any}, body: (Context, {any}) -> T): Work
 		while #captured > 0 do
 			local handle = table.remove(captured)
 			local ok, fault = xpcall(function() handle.drop(); return true end, capture)
-			if not ok then
-				if primary then table.insert(primary.attached, fault :: any)
-				else primary = fault :: any end
-			end
+			if not ok then primary = attachFault(primary, fault) end
 		end
 		if primary then error(primary, 0) end
 	end
@@ -327,18 +338,7 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 		if task then task.checkpoint() end
 		local function park(register: (Step) -> Step)
 			readyReceives[thread] = nil
-			if task then task.ctx.wait(register)
-			else
-				local pending = true
-				local disconnect = register(function()
-					if pending then
-						pending = false
-						enqueue(function() resumeThread(thread) end)
-					end
-				end)
-				coroutine.yield()
-				disconnect()
-			end
+			if task then task.ctx.wait(register) else parkDetached(enqueue, register) end
 		end
 		local suspended = false
 		if (first <= last or sealed or (one and sent)) and (readyReceives[thread] or 0) >= 63 then
@@ -382,8 +382,6 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 		local cleanup: Step = if owner.take then owner.take() else assert(payloadDrops[owner])
 		payloadDrops[owner] = nil
 		local token: any = {}
-		nativeResources[token] = nativeResources[owner]
-		nativeResources[owner] = nil
 		local function drop()
 			if payloadDrops[token] then
 				payloadDrops[token] = nil
@@ -548,7 +546,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 		table.insert(children, cancel)
 		local thread = coroutine.create(function()
 			local owner = coroutine.running()
-			active[owner] = {checkpoint = checkpoint, cancelled = function() return stopping and not cleaning end, ctx = ctx, onCancel = function(action)
+			active[owner] = {checkpoint = checkpoint, ctx = ctx, onCancel = function(action)
 				if not cleaning then
 					interrupt = action
 					if stopping and action then action() end
@@ -621,9 +619,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 		while #ownedResources > 0 do
 			local release = assert(table.remove(ownedResources))
 			local ok, reason = xpcall(function() release(); return true end, capture)
-			if not ok then
-				if first then table.insert(first.attached, reason :: any) else first = reason :: any end
-			end
+			if not ok then first = attachFault(first, reason) end
 		end
 		if current then current.mask(wasCleaning == true) end
 		if first then error(first, 0) end
@@ -812,21 +808,9 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		sleep = function(seconds: number, message: string): boolean
 			assert(seconds >= 0, message)
 			local schedule = assert(timer, "sleep requires a host timer")
+			local register = function(wake: Step) return schedule(seconds, wake) end
 			local current = active[coroutine.running()]
-			if current then
-				current.ctx.wait(function(wake) return schedule(seconds, wake) end)
-			else
-				local thread = coroutine.running()
-				local pending = true
-				local disconnect = schedule(seconds, function()
-					if pending then
-						pending = false
-						enqueue(function() resumeThread(thread) end)
-					end
-				end)
-				coroutine.yield()
-				disconnect()
-			end
+			if current then current.ctx.wait(register) else parkDetached(enqueue, register) end
 			return true
 		end,
         subscribe = function(register: (any) -> Step, callback: any, lifetime: any?): Step
@@ -875,18 +859,6 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		captureWork = captureWork,
 		forReceiver = forReceiver,
 		loopExit = function(stop: boolean): any error(controlExit(if stop then loopBreak else loopContinue), 0) end,
-		brandNative = function(token: any, kind: string, value: any)
-            assert(payloadDrops[token] and value ~= nil)
-            nativeResources[token] = {kind=kind, value=value}
-        end,
-        consumeNative = function(token: any, kind: string, use: (any) -> any)
-            return withPayload(token, function()
-                local entry = assert(nativeResources[token], "invalid native token")
-                assert(payloadDrops[token] and entry.kind == kind)
-                nativeResources[token] = nil
-                return use(entry.value)
-            end)
-        end,
 		withPayload = withPayload,
 		record = recordTicket,
 		recordFields = function(handle: any): any return assert(recordFields[handle], "record already consumed") end,
@@ -895,18 +867,8 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		withChannel = withChannel,
 		channel = function(one: boolean) return newChannel(enqueue, one) end,
 		owned = owned,
-		wait = function(register: (Step) -> Step)
-			local current = assert(active[coroutine.running()], "native wait requires a running task")
-			current.ctx.wait(register)
-		end,
 		engine = function<T>(call: () -> T, abandon: (T) -> ()): T
 			return engineCall(enqueue, call, abandon)
-		end,
-		cancelProbe = function(): () -> boolean
-			-- The library may poll on a different coroutine from its caller.
-			local current = active[coroutine.running()]
-			if current then return current.cancelled end
-			return function() return false end
 		end,
 	}
 end

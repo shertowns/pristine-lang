@@ -32,12 +32,16 @@ local function clientBindings(
         local gui = localGuiRaw()
         return gui ~= nil and (raw == gui or raw:IsDescendantOf(gui))
     end
-    local function isGuiClassName(class: string): boolean
-        return class == "GuiObject" or class == "GuiButton" or class == "Frame"
-            or class == "ScreenGui" or class == "TextLabel" or class == "TextButton"
-            or class == "ImageLabel" or class == "ImageButton" or class == "TextBox"
-            or class == "CanvasGroup" or class == "ScrollingFrame"
-    end
+    local GUI_CLASSES: {[string]: boolean} = {
+        GuiObject = true, GuiButton = true, Frame = true, ScreenGui = true,
+        TextLabel = true, TextButton = true, ImageLabel = true, ImageButton = true,
+        TextBox = true, CanvasGroup = true, ScrollingFrame = true,
+    }
+    local WORLD_OR_GUI_CLASSES: {[string]: boolean} = {
+        Model = true, BasePart = true, Part = true, MeshPart = true, Humanoid = true,
+        Highlight = true, ProximityPrompt = true, Sound = true, Folder = true, AudioPlayer = true,
+        Attachment = true, PointLight = true, SpotLight = true, SurfaceLight = true, ParticleEmitter = true,
+    }
     local function isWorldClientClass(raw: any): boolean
         return is(raw, "Folder") or is(raw, "Model") or is(raw, "Highlight")
             or is(raw, "ProximityPrompt") or is(raw, "Sound") or is(raw, "AudioPlayer")
@@ -48,9 +52,7 @@ local function clientBindings(
         if not raw or typeof(raw) ~= nativeType then return false end
         local world = workspaceRaw()
         if raw == world then return true end
-        if raw:IsDescendantOf(world) then
-            return isWorldClientClass(raw)
-        end
+        if raw:IsDescendantOf(world) then return isWorldClientClass(raw) end
         return localGuiMember(raw) and (is(raw, "GuiObject") or is(raw, "LayerCollector") or is(raw, "PlayerGui") or is(raw, "Folder"))
     end
     api.node = node
@@ -58,23 +60,14 @@ local function clientBindings(
         if typeof(raw) ~= nativeType then return false end
         if class == "CameraSubject" then
             return subject(raw) ~= nil and raw:IsDescendantOf(workspaceRaw())
-        end
-        if class == "Camera" then
+        elseif class == "Camera" then
             local world = workspaceRaw()
             return is(raw, "Camera") and (raw == world.CurrentCamera or raw:IsDescendantOf(world))
-        end
-        if isGuiClassName(class) then
+        elseif GUI_CLASSES[class] then
             return is(raw, class) and localGuiMember(raw)
-        end
-        if class == "Instance" then
+        elseif class == "Instance" then
             return node(raw)
-        end
-        if class == "Model" or class == "BasePart" or class == "Part" or class == "MeshPart"
-            or class == "Humanoid" or class == "Highlight" or class == "ProximityPrompt"
-            or class == "Sound" or class == "Folder" or class == "AudioPlayer"
-            or class == "Attachment" or class == "PointLight" or class == "SpotLight"
-            or class == "SurfaceLight" or class == "ParticleEmitter"
-        then
+        elseif WORLD_OR_GUI_CLASSES[class] then
             return is(raw, class) and (raw:IsDescendantOf(workspaceRaw()) or localGuiMember(raw))
         end
         return false
@@ -161,36 +154,19 @@ local function clientBindings(
     api.onCameraChanged = function(handler: any): any
         return connectSub(cameraChangedInstaller(), handler)
     end
-    api.onActivated = function(gui: EngineHandle, handler: any): any
-        local raw = checkedRaw(gui, "GuiButton")
-        return connectSub(function(invoke: any)
-            return listen(raw.Activated, function() if localGuiMember(raw) then invoke() end end)
-        end, handler)
+    local function guiEvent(class: string, signalName: string)
+        return function(gui: EngineHandle, handler: any): any
+            local raw = checkedRaw(gui, class)
+            return connectSub(function(invoke: any)
+                return listen(raw[signalName], function() if localGuiMember(raw) then invoke() end end)
+            end, handler)
+        end
     end
-    api.onMouseEnter = function(gui: EngineHandle, handler: any): any
-        local raw = checkedRaw(gui, "GuiObject")
-        return connectSub(function(invoke: any)
-            return listen(raw.MouseEnter, function() if localGuiMember(raw) then invoke() end end)
-        end, handler)
-    end
-    api.onMouseLeave = function(gui: EngineHandle, handler: any): any
-        local raw = checkedRaw(gui, "GuiObject")
-        return connectSub(function(invoke: any)
-            return listen(raw.MouseLeave, function() if localGuiMember(raw) then invoke() end end)
-        end, handler)
-    end
-    api.onMouseButton1Down = function(gui: EngineHandle, handler: any): any
-        local raw = checkedRaw(gui, "GuiButton")
-        return connectSub(function(invoke: any)
-            return listen(raw.MouseButton1Down, function() if localGuiMember(raw) then invoke() end end)
-        end, handler)
-    end
-    api.onMouseButton1Up = function(gui: EngineHandle, handler: any): any
-        local raw = checkedRaw(gui, "GuiButton")
-        return connectSub(function(invoke: any)
-            return listen(raw.MouseButton1Up, function() if localGuiMember(raw) then invoke() end end)
-        end, handler)
-    end
+    api.onActivated = guiEvent("GuiButton", "Activated")
+    api.onMouseEnter = guiEvent("GuiObject", "MouseEnter")
+    api.onMouseLeave = guiEvent("GuiObject", "MouseLeave")
+    api.onMouseButton1Down = guiEvent("GuiButton", "MouseButton1Down")
+    api.onMouseButton1Up = guiEvent("GuiButton", "MouseButton1Up")
     api.onTextChanged = function(box: EngineHandle, handler: any): any
         local raw = checkedRaw(box, "TextBox")
         local signal = raw:GetPropertyChangedSignal("Text")
@@ -214,22 +190,18 @@ local function clientBindings(
             return function() added(); removed() end
         end, handler)
     end
-    api.onInputBegan = function(handler: any): any
-        local signal = service("UserInputService").InputBegan
-        return connectSub(function(invoke: any)
-            return listen(signal, function(input: any, processed: boolean)
-                invoke(input.UserInputType.Name, input.KeyCode.Name, processed)
-            end)
-        end, handler)
+    local function inputEvent(signalName: string)
+        return function(handler: any): any
+            local signal = service("UserInputService")[signalName]
+            return connectSub(function(invoke: any)
+                return listen(signal, function(input: any, processed: boolean)
+                    invoke(input.UserInputType.Name, input.KeyCode.Name, processed)
+                end)
+            end, handler)
+        end
     end
-    api.onInputEnded = function(handler: any): any
-        local signal = service("UserInputService").InputEnded
-        return connectSub(function(invoke: any)
-            return listen(signal, function(input: any, processed: boolean)
-                invoke(input.UserInputType.Name, input.KeyCode.Name, processed)
-            end)
-        end, handler)
-    end
+    api.onInputBegan = inputEvent("InputBegan")
+    api.onInputEnded = inputEvent("InputEnded")
 
     local follows: {any} = {}
     local baseline: any = nil

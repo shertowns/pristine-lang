@@ -35,17 +35,6 @@ function array_ops.set(items: any, index: number, value: any): any
     return table.freeze(copy)
 end
 
-function array_ops.setInPlace(items: any, index: number, value: any): any
-    if index < 0 or index >= #items then
-        error("R0001: array index out of bounds", 0)
-    end
-    if table.isfrozen(items) then
-        items = table.clone(items)
-    end
-    items[index + 1] = value
-    return items
-end
-
 local function mergeSort(items: {any}, le: (any, any) -> boolean): {any}
     local n = #items
     if n <= 1 then return table.freeze(table.clone(items)) end

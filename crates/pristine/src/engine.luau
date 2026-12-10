@@ -113,6 +113,58 @@ local function playTween(h: EngineHandle, prop: string, nativeVal: any, duration
     return true
 end
 
+local function findChildOne(h: EngineHandle, name: string): EngineHandle?
+    local raw = anyInstanceRaw(h)
+    local want = text(name)
+    local child = if clientApi ~= nil then clientApi.child(raw, want)
+        elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
+        else nil
+    return if child ~= nil then wrap(child) else nil
+end
+
+local function wrapAll(list: {any}): {EngineHandle}
+    local out: {EngineHandle} = {}
+    for _, raw in list do
+        local h = wrap(raw)
+        if h ~= nil then table.insert(out, h) end
+    end
+    return table.freeze(out)
+end
+
+local function tweenSpatial(kind: string)
+    local key = "to" .. kind
+    return function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
+        return playTween(h, prop, assert(spatialApi and spatialApi[key](val), "invalid " .. kind), dur, style, dir)
+    end
+end
+
+local function subscribeWrapped(owner: any, h: EngineHandle, class: string, label: string, signalName: string, handler: (EngineHandle) -> any): true
+    local raw = anyInstanceRaw(h)
+    assert(raw:IsA(class), label .. " requires a " .. class .. " instance")
+    local disconnect = task_state.subscribe(function(invoke: any)
+        local c = raw[signalName]:Connect(function(arg: any)
+            local wrapped = wrap(arg)
+            if wrapped ~= nil then invoke(wrapped) end
+        end)
+        return function() c:Disconnect() end
+    end, handler, nil)
+    owner.own(disconnect)
+    return true
+end
+
+local function callNative(action: () -> (), fallback: (() -> ())?): true
+    if linkedRuntime then
+        action()
+    elseif not pcall(action) and fallback ~= nil then
+        fallback()
+    end
+    return true
+end
+
+local function dataStore(storeName: string): any
+    return engineService("DataStoreService"):GetDataStore(text(storeName))
+end
+
 return table.freeze({
     gameplaySeed = function(): number
         -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.
@@ -142,41 +194,22 @@ return table.freeze({
         if clientApi ~= nil then return clientApi.workspace() end
         return assert(wrap(engineService("Workspace")))
     end,
-    findChild = function(h: EngineHandle, name: string): EngineHandle?
-        local raw = anyInstanceRaw(h)
-        local want = text(name)
-        local child = if clientApi ~= nil then clientApi.child(raw, want)
-            elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
-            else nil
-        return if child ~= nil then wrap(child) else nil
-    end,
+    findChild = findChildOne,
     findChildPath = function(h: EngineHandle, path: {string}): EngineHandle?
         anyInstanceRaw(h)
         local cur: EngineHandle? = h
         for _, segment in ipairs(path) do
             if cur == nil then return nil end
-            local raw = anyInstanceRaw(cur)
-            local want = text(segment)
-            local child = if clientApi ~= nil then clientApi.child(raw, want)
-                elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
-                else nil
-            cur = if child ~= nil then wrap(child) else nil
+            cur = findChildOne(cur, segment)
         end
         return cur
     end,
     parent = function(h: EngineHandle): EngineHandle?
         local p = anyInstanceRaw(h).Parent
-        if p == nil then return nil end
-        return wrap(p)
+        return if p ~= nil then wrap(p) else nil
     end,
     getChildren = function(h: EngineHandle): {EngineHandle}
-        local raw = anyInstanceRaw(h)
-        local out: {EngineHandle} = {}
-        for _, child in raw:GetChildren() do
-            local wrapped = wrap(child)
-            if wrapped ~= nil then table.insert(out, wrapped) end
-        end
-        return table.freeze(out)
+        return wrapAll(anyInstanceRaw(h):GetChildren())
     end,
     narrow = function(h: EngineHandle, class: string): EngineHandle?
         return if valid(h, class) then h else nil
@@ -241,54 +274,21 @@ return table.freeze({
         return true
     end,
     getTagged = function(tag: string): {EngineHandle}
-        local out: {EngineHandle} = {}
-        for _, raw in engineService("CollectionService"):GetTagged(text(tag)) do
-            local h = wrap(raw)
-            if h ~= nil then table.insert(out, h) end
-        end
-        return table.freeze(out)
+        return wrapAll(engineService("CollectionService"):GetTagged(text(tag)))
     end,
     tweenNumber = function(h: EngineHandle, prop: string, val: number, dur: number, style: any, dir: any): true
         assert(type(val) == "number" and math.abs(val) < math.huge, "R0001: nonfinite tween value")
         return playTween(h, prop, val, dur, style, dir)
     end,
-    tweenColor = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
-        return playTween(h, prop, assert(spatialApi and spatialApi.toColor3(val), "invalid Color3"), dur, style, dir)
-    end,
-    tweenVector3 = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
-        return playTween(h, prop, assert(spatialApi and spatialApi.toVector3(val), "invalid Vector3"), dur, style, dir)
-    end,
-    tweenCFrame = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
-        return playTween(h, prop, assert(spatialApi and spatialApi.toCFrame(val), "invalid CFrame"), dur, style, dir)
-    end,
-    tweenUDim2 = function(h: EngineHandle, prop: string, val: any, dur: number, style: any, dir: any): true
-        return playTween(h, prop, assert(spatialApi and spatialApi.toUDim2(val), "invalid UDim2"), dur, style, dir)
-    end,
+    tweenColor = tweenSpatial("Color3"),
+    tweenVector3 = tweenSpatial("Vector3"),
+    tweenCFrame = tweenSpatial("CFrame"),
+    tweenUDim2 = tweenSpatial("UDim2"),
     onTouched = function(owner: any, part: EngineHandle, handler: (EngineHandle) -> any): true
-        local raw = anyInstanceRaw(part)
-        assert(raw:IsA("BasePart"), "onTouched requires a BasePart instance")
-        local disconnect = task_state.subscribe(function(invoke: any)
-            local c = raw.Touched:Connect(function(other: any)
-                local wrapped = wrap(other)
-                if wrapped ~= nil then invoke(wrapped) end
-            end)
-            return function() c:Disconnect() end
-        end, handler, nil)
-        owner.own(disconnect)
-        return true
+        return subscribeWrapped(owner, part, "BasePart", "onTouched", "Touched", handler)
     end,
     onPromptTriggered = function(owner: any, prompt: EngineHandle, handler: (EngineHandle) -> any): true
-        local raw = anyInstanceRaw(prompt)
-        assert(raw:IsA("ProximityPrompt"), "onPromptTriggered requires a ProximityPrompt instance")
-        local disconnect = task_state.subscribe(function(invoke: any)
-            local c = raw.Triggered:Connect(function(player: any)
-                local wrapped = wrap(player)
-                if wrapped ~= nil then invoke(wrapped) end
-            end)
-            return function() c:Disconnect() end
-        end, handler, nil)
-        owner.own(disconnect)
-        return true
+        return subscribeWrapped(owner, prompt, "ProximityPrompt", "onPromptTriggered", "Triggered", handler)
     end,
     httpGet = function(url: string, resId: number, sealValue: any): any
         local ok, body = pcall(function()
@@ -328,106 +328,62 @@ return table.freeze({
     end,
     datastoreGet = function(storeName: string, key: string, resId: number, sealValue: any): any
         local ok, value = pcall(function(): string?
-            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
-            local got = store:GetAsync(text(key))
-            if got == nil then return nil end
-            return text(got)
+            local got = dataStore(storeName):GetAsync(text(key))
+            return if got == nil then nil else text(got)
         end)
         return wrapResult(ok, value, resId, sealValue)
     end,
     datastoreSet = function(storeName: string, key: string, value: string, resId: number, sealValue: any): any
-        local ok, err = pcall(function()
-            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
-            store:SetAsync(text(key), text(value))
-            return true
-        end)
+        local ok, err = pcall(function() dataStore(storeName):SetAsync(text(key), text(value)); return true end)
         return wrapResult(ok, err, resId, sealValue)
     end,
     datastoreRemove = function(storeName: string, key: string, resId: number, sealValue: any): any
-        local ok, err = pcall(function()
-            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
-            store:RemoveAsync(text(key))
-            return true
-        end)
+        local ok, err = pcall(function() dataStore(storeName):RemoveAsync(text(key)); return true end)
         return wrapResult(ok, err, resId, sealValue)
     end,
     datastoreUpdate = function(storeName: string, key: string, transform: (string?) -> string?, resId: number, sealValue: any): any
         local ok, value = pcall(function(): string?
-            local store = engineService("DataStoreService"):GetDataStore(text(storeName))
-            local got = store:UpdateAsync(text(key), function(old: any): string?
-                local current: string? = if old == nil then nil else text(old)
-                local nextVal = transform(current)
-                if nextVal == nil then return nil end
-                return text(nextVal)
+            local got = dataStore(storeName):UpdateAsync(text(key), function(old: any): string?
+                local nextVal = transform(if old == nil then nil else text(old))
+                return if nextVal == nil then nil else text(nextVal)
             end)
-            if got == nil then return nil end
-            return text(got)
+            return if got == nil then nil else text(got)
         end)
         return wrapResult(ok, value, resId, sealValue)
     end,
     playSound = function(h: EngineHandle): true
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "Sound") or isClass(raw, "AudioPlayer"), "playSound requires a Sound or AudioPlayer")
-        if linkedRuntime then
-            raw:Play()
-        elseif not pcall(function() raw:Play() end) then
-            if isClass(raw, "Sound") then raw.Playing = true end
-        end
-        return true
+        return callNative(function() raw:Play() end, function() if isClass(raw, "Sound") then raw.Playing = true end end)
     end,
     stopSound = function(h: EngineHandle): true
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "Sound") or isClass(raw, "AudioPlayer"), "stopSound requires a Sound or AudioPlayer")
-        if linkedRuntime then
-            raw:Stop()
-        elseif not pcall(function() raw:Stop() end) then
-            if isClass(raw, "Sound") then raw.Playing = false end
-        end
-        return true
+        return callNative(function() raw:Stop() end, function() if isClass(raw, "Sound") then raw.Playing = false end end)
     end,
     emitParticles = function(h: EngineHandle, count: number): true
         assert(type(count) == "number" and count >= 0 and count == math.floor(count), "emitParticles count must be a non-negative integer")
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "ParticleEmitter"), "emitParticles requires a ParticleEmitter")
-        if linkedRuntime then
-            raw:Emit(count)
-        else
-            pcall(function() raw:Emit(count) end)
-        end
-        return true
+        return callNative(function() raw:Emit(count) end, nil)
     end,
     takeDamage = function(h: EngineHandle, amount: number): true
         assert(type(amount) == "number" and amount >= 0 and amount < math.huge, "takeDamage amount must be finite and non-negative")
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "Humanoid"), "takeDamage requires a Humanoid")
-        if linkedRuntime then
-            raw:TakeDamage(amount)
-        elseif not pcall(function() raw:TakeDamage(amount) end) then
-            raw.Health = math.max(0, raw.Health - amount)
-        end
-        return true
+        return callNative(function() raw:TakeDamage(amount) end, function() raw.Health = math.max(0, raw.Health - amount) end)
     end,
     moveTo = function(h: EngineHandle, target: any): true
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "Humanoid"), "moveTo requires a Humanoid")
         local nativeVec = assert(spatialApi and spatialApi.toVector3(target), "invalid Vector3")
-        if linkedRuntime then
-            raw:MoveTo(nativeVec)
-        else
-            pcall(function() raw:MoveTo(nativeVec) end)
-        end
-        return true
+        return callNative(function() raw:MoveTo(nativeVec) end, nil)
     end,
     applyImpulse = function(h: EngineHandle, impulse: any): true
         local raw = anyInstanceRaw(h)
         assert(isClass(raw, "BasePart"), "applyImpulse requires a BasePart")
         local nativeVec = assert(spatialApi and spatialApi.toVector3(impulse), "invalid Vector3")
-        if linkedRuntime then
-            raw:ApplyImpulse(nativeVec)
-        else
-            pcall(function() raw:ApplyImpulse(nativeVec) end)
-        end
-        return true
+        return callNative(function() raw:ApplyImpulse(nativeVec) end, nil)
     end,
     userOwnsGamePass = function(userId: number, passId: number, resId: number, sealValue: any): any
         local ok, owns = pcall(function()

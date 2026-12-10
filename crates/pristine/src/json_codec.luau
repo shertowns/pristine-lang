@@ -13,6 +13,11 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         ['\t'] = '\\t',
     }
 
+    local unescapes: {[string]: string} = {
+        ['"'] = '"', ['\\'] = '\\', ['/'] = '/',
+        b = '\b', f = '\f', n = '\n', r = '\r', t = '\t',
+    }
+
     local function escapeChar(ch: string): string
         local esc = escapes[ch]
         if esc ~= nil then return esc end
@@ -31,6 +36,19 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         local n = 0
 
         local encodeInto: (any, any) -> ()
+        local function encodeFields(fields: {any}, val: any, isEnum: boolean)
+            for i = 1, #fields do
+                if i > 1 then n += 1; out[n] = "," end
+                local field = fields[i]
+                local prefix = field._prefix
+                if prefix == nil then
+                    prefix = escapeString(field.name) .. ":"
+                    field._prefix = prefix
+                end
+                n += 1; out[n] = prefix
+                encodeInto(val[if isEnum then field.slot else field.key], field.schema)
+            end
+        end
         encodeInto = function(val: any, schema: any)
             local k = schema.k
             if k == "opt" then
@@ -87,18 +105,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 n += 1; out[n] = "}"
             elseif k == "rec" then
                 n += 1; out[n] = "{"
-                local fields = schema.fields
-                for i = 1, #fields do
-                    if i > 1 then n += 1; out[n] = "," end
-                    local field = fields[i]
-                    local prefix = field._prefix
-                    if prefix == nil then
-                        prefix = escapeString(field.name) .. ":"
-                        field._prefix = prefix
-                    end
-                    n += 1; out[n] = prefix
-                    encodeInto(val[field.key], field.schema)
-                end
+                encodeFields(schema.fields, val, false)
                 n += 1; out[n] = "}"
             elseif k == "enum" then
                 local tag = val.tag
@@ -108,17 +115,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     return
                 end
                 n += 1; out[n] = '{"tag":' .. escapeString(tag) .. ',"fields":{'
-                for i = 1, #variant do
-                    if i > 1 then n += 1; out[n] = "," end
-                    local field = variant[i]
-                    local prefix = field._prefix
-                    if prefix == nil then
-                        prefix = escapeString(field.name) .. ":"
-                        field._prefix = prefix
-                    end
-                    n += 1; out[n] = prefix
-                    encodeInto(val[field.slot], field.schema)
-                end
+                encodeFields(variant, val, true)
                 n += 1; out[n] = "}}"
             else
                 error("unsupported JSON schema kind", 0)
@@ -181,14 +178,9 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     if pos > len then return false, "unterminated string escape" end
                     local e = string.sub(src, pos, pos)
                     pos += 1
-                    if e == '"' then table.insert(out, '"')
-                    elseif e == '\\' then table.insert(out, '\\')
-                    elseif e == '/' then table.insert(out, '/')
-                    elseif e == 'b' then table.insert(out, '\b')
-                    elseif e == 'f' then table.insert(out, '\f')
-                    elseif e == 'n' then table.insert(out, '\n')
-                    elseif e == 'r' then table.insert(out, '\r')
-                    elseif e == 't' then table.insert(out, '\t')
+                    local ue = unescapes[e]
+                    if ue ~= nil then
+                        table.insert(out, ue)
                     elseif e == 'u' then
                         local code = parseHex4()
                         if code == nil then return false, "invalid unicode escape" end
@@ -292,88 +284,23 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             return true, n
         end
 
-        local skipValue: (number) -> (boolean, any)
-        skipValue = function(depth: number): (boolean, any)
-            if depth > 64 then return false, "JSON nesting exceeds maximum depth" end
+        local function parseKeyColon(): (boolean, any)
             skipWs()
-            if pos > len then return false, "unexpected end of JSON" end
-            local b = string.byte(src, pos)
-            if b == 34 then
-                local ok, err = parseString()
-                return ok, err
-            elseif b == 123 then
-                pos += 1
-                skipWs()
-                if pos <= len and string.byte(src, pos) == 125 then
-                    pos += 1
-                    return true, nil
-                end
-                while true do
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 34 then
-                        return false, "expected object key string"
-                    end
-                    local okK, errK = parseString()
-                    if not okK then return false, errK end
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 58 then
-                        return false, "expected ':' after object key"
-                    end
-                    pos += 1
-                    local okV, errV = skipValue(depth + 1)
-                    if not okV then return false, errV end
-                    skipWs()
-                    if pos > len then return false, "unterminated object" end
-                    local sep = string.byte(src, pos)
-                    if sep == 125 then
-                        pos += 1
-                        return true, nil
-                    elseif sep == 44 then
-                        pos += 1
-                    else
-                        return false, "expected ',' or '}' in object"
-                    end
-                end
-            elseif b == 91 then
-                pos += 1
-                skipWs()
-                if pos <= len and string.byte(src, pos) == 93 then
-                    pos += 1
-                    return true, nil
-                end
-                while true do
-                    local okV, errV = skipValue(depth + 1)
-                    if not okV then return false, errV end
-                    skipWs()
-                    if pos > len then return false, "unterminated array" end
-                    local sep = string.byte(src, pos)
-                    if sep == 93 then
-                        pos += 1
-                        return true, nil
-                    elseif sep == 44 then
-                        pos += 1
-                    else
-                        return false, "expected ',' or ']' in array"
-                    end
-                end
-            elseif b == 116 and string.sub(src, pos, pos + 3) == "true" then
-                pos += 4
-                return true, nil
-            elseif b == 102 and string.sub(src, pos, pos + 4) == "false" then
-                pos += 5
-                return true, nil
-            elseif b == 110 and string.sub(src, pos, pos + 3) == "null" then
-                pos += 4
-                return true, nil
-            elseif b == 45 or (b >= 48 and b <= 57) then
-                local ok, err = parseNumber()
-                return ok, err
+            if pos > len or string.byte(src, pos) ~= 34 then
+                return false, "expected object key string"
             end
-            return false, "unexpected token in JSON"
+            local okK, key = parseString()
+            if not okK then return false, key end
+            skipWs()
+            if pos > len or string.byte(src, pos) ~= 58 then
+                return false, "expected ':' after object key"
+            end
+            pos += 1
+            return true, key
         end
 
-        local parseRaw: (number) -> (boolean, any)
-        parseRaw = function(depth: number): (boolean, any)
+        local parseRaw: (number, boolean) -> (boolean, any)
+        parseRaw = function(depth: number, keep: boolean): (boolean, any)
             if depth > 64 then return false, "JSON nesting exceeds maximum depth" end
             skipWs()
             if pos > len then return false, "unexpected end of JSON" end
@@ -383,32 +310,23 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             elseif b == 123 then
                 pos += 1
                 skipWs()
-                local entries: {[string]: any} = {}
+                local entries: {[string]: any}? = if keep then {} else nil
                 if pos <= len and string.byte(src, pos) == 125 then
                     pos += 1
-                    return true, { __json_obj = true, entries = entries }
+                    return true, if keep then { __json_obj = true, entries = entries } else nil
                 end
                 while true do
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 34 then
-                        return false, "expected object key string"
-                    end
-                    local okK, key = parseString()
+                    local okK, key = parseKeyColon()
                     if not okK then return false, key end
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 58 then
-                        return false, "expected ':' after object key"
-                    end
-                    pos += 1
-                    local okV, val = parseRaw(depth + 1)
+                    local okV, val = parseRaw(depth + 1, keep)
                     if not okV then return false, val end
-                    entries[key] = val
+                    if entries ~= nil then entries[key] = val end
                     skipWs()
                     if pos > len then return false, "unterminated object" end
                     local sep = string.byte(src, pos)
                     if sep == 125 then
                         pos += 1
-                        return true, { __json_obj = true, entries = entries }
+                        return true, if keep then { __json_obj = true, entries = entries } else nil
                     elseif sep == 44 then
                         pos += 1
                     else
@@ -418,21 +336,21 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             elseif b == 91 then
                 pos += 1
                 skipWs()
-                local items: {any} = {}
+                local items: {any}? = if keep then {} else nil
                 if pos <= len and string.byte(src, pos) == 93 then
                     pos += 1
-                    return true, { __json_arr = true, items = items }
+                    return true, if keep then { __json_arr = true, items = items } else nil
                 end
                 while true do
-                    local okV, val = parseRaw(depth + 1)
+                    local okV, val = parseRaw(depth + 1, keep)
                     if not okV then return false, val end
-                    table.insert(items, val)
+                    if items ~= nil then table.insert(items, val) end
                     skipWs()
                     if pos > len then return false, "unterminated array" end
                     local sep = string.byte(src, pos)
                     if sep == 93 then
                         pos += 1
-                        return true, { __json_arr = true, items = items }
+                        return true, if keep then { __json_arr = true, items = items } else nil
                     elseif sep == 44 then
                         pos += 1
                     else
@@ -454,6 +372,30 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             return false, "unexpected token in JSON"
         end
 
+        local function validateNum(k: string, raw: any, schema: any): (boolean, any)
+            if k == "int" then
+                if type(raw) ~= "number" or raw % 1 ~= 0 or math.abs(raw) > MAX_INT then
+                    return false, "expected exact int"
+                end
+            elseif k == "u32" then
+                if type(raw) ~= "number" or raw % 1 ~= 0 or raw < 0 or raw > 4294967295 then
+                    return false, "expected u32"
+                end
+            elseif k == "i32" then
+                if type(raw) ~= "number" or raw % 1 ~= 0 or raw < -2147483648 or raw > 2147483647 then
+                    return false, "expected i32"
+                end
+            else
+                if type(raw) ~= "number" or math.abs(raw) == math.huge or raw ~= raw then
+                    return false, "expected finite number"
+                end
+                if k == "refined" and (raw < schema.lo or raw > schema.hi) then
+                    return false, "number outside refinement bounds"
+                end
+            end
+            return true, if raw == 0 then 0 else raw
+        end
+
         local coerce: (any, any) -> (boolean, any)
         coerce = function(raw: any, schema: any): (boolean, any)
             local k = schema.k
@@ -463,34 +405,8 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             elseif k == "bool" then
                 if type(raw) ~= "boolean" then return false, "expected boolean" end
                 return true, raw
-            elseif k == "int" then
-                if type(raw) ~= "number" or raw % 1 ~= 0 or math.abs(raw) > MAX_INT then
-                    return false, "expected exact int"
-                end
-                return true, if raw == 0 then 0 else raw
-            elseif k == "u32" then
-                if type(raw) ~= "number" or raw % 1 ~= 0 or raw < 0 or raw > 4294967295 then
-                    return false, "expected u32"
-                end
-                return true, if raw == 0 then 0 else raw
-            elseif k == "i32" then
-                if type(raw) ~= "number" or raw % 1 ~= 0 or raw < -2147483648 or raw > 2147483647 then
-                    return false, "expected i32"
-                end
-                return true, if raw == 0 then 0 else raw
-            elseif k == "number" then
-                if type(raw) ~= "number" or math.abs(raw) == math.huge or raw ~= raw then
-                    return false, "expected finite number"
-                end
-                return true, if raw == 0 then 0 else raw
-            elseif k == "refined" then
-                if type(raw) ~= "number" or math.abs(raw) == math.huge or raw ~= raw then
-                    return false, "expected finite number"
-                end
-                if raw < schema.lo or raw > schema.hi then
-                    return false, "number outside refinement bounds"
-                end
-                return true, if raw == 0 then 0 else raw
+            elseif k == "int" or k == "u32" or k == "i32" or k == "number" or k == "refined" then
+                return validateNum(k, raw, schema)
             elseif k == "string" then
                 if type(raw) ~= "string" then return false, "expected string" end
                 return true, raw
@@ -581,6 +497,19 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         end
 
         local syntaxErr = false
+        local function fallbackCoerce(objStart: number, depth: number, schema: any, err: any, fieldName: string?): (boolean, any)
+            if syntaxErr then
+                return false, if fieldName ~= nil then "field '" .. fieldName .. "': " .. err else err
+            end
+            pos = objStart
+            local okR, rawObj = parseRaw(depth, true)
+            if not okR then
+                syntaxErr = true
+                return false, rawObj
+            end
+            return coerce(rawObj, schema)
+        end
+
         local parseTyped: (any, number) -> (boolean, any)
         parseTyped = function(schema: any, depth: number): (boolean, any)
             if depth > 64 then return false, "JSON nesting exceeds maximum depth" end
@@ -603,35 +532,11 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     return true, false
                 end
                 return false, "expected boolean"
-            elseif k == "int" then
-                if b ~= 45 and (b < 48 or b > 57) then return false, "expected exact int" end
+            elseif k == "int" or k == "u32" or k == "i32" or k == "number" or k == "refined" then
+                if b ~= 45 and (b < 48 or b > 57) then return validateNum(k, nil, schema) end
                 local ok, n = parseNumber()
                 if not ok then return false, n end
-                if n % 1 ~= 0 or math.abs(n) > MAX_INT then return false, "expected exact int" end
-                return true, if n == 0 then 0 else n
-            elseif k == "u32" then
-                if b ~= 45 and (b < 48 or b > 57) then return false, "expected u32" end
-                local ok, n = parseNumber()
-                if not ok then return false, n end
-                if n % 1 ~= 0 or n < 0 or n > 4294967295 then return false, "expected u32" end
-                return true, if n == 0 then 0 else n
-            elseif k == "i32" then
-                if b ~= 45 and (b < 48 or b > 57) then return false, "expected i32" end
-                local ok, n = parseNumber()
-                if not ok then return false, n end
-                if n % 1 ~= 0 or n < -2147483648 or n > 2147483647 then return false, "expected i32" end
-                return true, if n == 0 then 0 else n
-            elseif k == "number" then
-                if b ~= 45 and (b < 48 or b > 57) then return false, "expected finite number" end
-                local ok, n = parseNumber()
-                if not ok then return false, n end
-                return true, if n == 0 then 0 else n
-            elseif k == "refined" then
-                if b ~= 45 and (b < 48 or b > 57) then return false, "expected finite number" end
-                local ok, n = parseNumber()
-                if not ok then return false, n end
-                if n < schema.lo or n > schema.hi then return false, "number outside refinement bounds" end
-                return true, if n == 0 then 0 else n
+                return validateNum(k, n, schema)
             elseif k == "string" then
                 if b ~= 34 then return false, "expected string" end
                 return parseString()
@@ -677,28 +582,10 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 end
                 local valSchema = schema.val
                 while true do
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 34 then
-                        return false, "expected object key string"
-                    end
-                    local okK, key = parseString()
+                    local okK, key = parseKeyColon()
                     if not okK then return false, key end
-                    skipWs()
-                    if pos > len or string.byte(src, pos) ~= 58 then
-                        return false, "expected ':' after object key"
-                    end
-                    pos += 1
                     local okV, v = parseTyped(valSchema, depth + 1)
-                    if not okV then
-                        if syntaxErr then return false, v end
-                        pos = objStart
-                        local okR, rawObj = parseRaw(depth)
-                        if not okR then
-                            syntaxErr = true
-                            return false, rawObj
-                        end
-                        return coerce(rawObj, schema)
-                    end
+                    if not okV then return fallbackCoerce(objStart, depth, schema, v, nil) end
                     if out[key] == nil then count += 1 end
                     out[key] = if v == nil then presentNone else v
                     skipWs()
@@ -734,20 +621,11 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     pos += 1
                 else
                     while true do
-                        skipWs()
-                        if pos > len or string.byte(src, pos) ~= 34 then
-                            return false, "expected object key string"
-                        end
-                        local okK, key = parseString()
+                        local okK, key = parseKeyColon()
                         if not okK then return false, key end
-                        skipWs()
-                        if pos > len or string.byte(src, pos) ~= 58 then
-                            return false, "expected ':' after object key"
-                        end
-                        pos += 1
                         local field = byName[key]
                         if field == nil then
-                            local okS, errS = skipValue(depth + 1)
+                            local okS, errS = parseRaw(depth + 1, false)
                             if not okS then return false, errS end
                         else
                             skipWs()
@@ -759,16 +637,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                                 out[field.key] = nil
                             else
                                 local okV, v = parseTyped(field.schema, depth + 1)
-                                if not okV then
-                                    if syntaxErr then return false, "field '" .. field.name .. "': " .. v end
-                                    pos = objStart
-                                    local okR, rawObj = parseRaw(depth)
-                                    if not okR then
-                                        syntaxErr = true
-                                        return false, rawObj
-                                    end
-                                    return coerce(rawObj, schema)
-                                end
+                                if not okV then return fallbackCoerce(objStart, depth, schema, v, field.name) end
                                 out[field.key] = v
                             end
                         end
@@ -793,7 +662,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 end
                 return true, sealFn(schema.id, out)
             elseif k == "enum" then
-                local okR, raw = parseRaw(depth)
+                local okR, raw = parseRaw(depth, true)
                 if not okR then return false, raw end
                 return coerce(raw, schema)
             end

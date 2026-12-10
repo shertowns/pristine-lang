@@ -169,26 +169,16 @@ local function wire_codec(schema: any, bytes: number, depth: number, elements: n
                     if build then return table.freeze(result) end
                 end
                 return nil
-            elseif k == "string" then
-                if not reading then assert(type(v) == "string", "string") end
+            elseif k == "string" or k == "bytes" then
+                if not reading then assert(type(v) == "string", k) end
                 local n = length(if reading then 0 else #v)
                 local at = reserve(n)
                 if reading then
                     if build then return buffer.readstring(data :: buffer, at, n) end
-                    wire_utf8(data :: buffer, at, at+n)
+                    if k == "string" then wire_utf8(data :: buffer, at, at + n) end
                 else
-                    assert(utf8.len(v) ~= nil, "utf8")
+                    if k == "string" then assert(utf8.len(v) ~= nil, "utf8") end
                     if data then buffer.writestring(data, at, v) end
-                end
-                return nil
-            elseif k == "bytes" then
-                if not reading then assert(type(v) == "string", "bytes") end
-                local n = length(if reading then 0 else #v)
-                local at = reserve(n)
-                if reading then
-                    if build then return buffer.readstring(data :: buffer, at, n) end
-                elseif data then
-                    buffer.writestring(data, at, v)
                 end
                 return nil
             elseif k == "vector3" then

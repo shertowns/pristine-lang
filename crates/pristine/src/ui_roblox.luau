@@ -16,6 +16,44 @@ local ui_host = (function()
     end
     local function toFont(f: any): any return assert(spatial().toFont(f), "invalid Font value") end
 
+    local NONE = table.freeze({})
+    local CLASSES: {[string]: string} = {
+        text = "TextLabel", button = "TextButton", text_input = "TextBox",
+        image = "ImageLabel", image_button = "ImageButton", canvas = "CanvasGroup", scroll = "ScrollingFrame",
+    }
+
+    local function syncProp(target: any, m: any, prop: string, val: any, default: any)
+        if val ~= nil then
+            target[prop] = val
+            m[prop] = true
+        elseif m[prop] then
+            target[prop] = default
+            m[prop] = nil
+        end
+    end
+    local function syncCapturedProp(target: any, m: any, prop: string, val: any, conv: (any) -> any)
+        if val then
+            if m[prop] == nil then
+                local cur = target[prop]
+                m[prop] = if cur == nil then NONE else cur
+            end
+            target[prop] = conv(val)
+        elseif m[prop] ~= nil then
+            target[prop] = if m[prop] == NONE then nil else m[prop]
+            m[prop] = nil
+        end
+    end
+    local function conn1(sig: any, cb: (...any) -> ()): () -> ()
+        local c = sig:Connect(cb)
+        return function() c:Disconnect() end
+    end
+    local function conn2(sig1: any, sig2: any, invoke: (...any) -> ()): () -> ()
+        local c1 = sig1:Connect(function() invoke(true) end)
+        local ok, c2 = pcall(function() return sig2:Connect(function() invoke(false) end) end)
+        if not ok then c1:Disconnect(); error(c2, 0) end
+        return function() c1:Disconnect(); c2:Disconnect() end
+    end
+
     local function applyScreen(screen: any, cfg: any)
         if not cfg then return end
         screen.Name = cfg.name
@@ -37,15 +75,7 @@ local ui_host = (function()
         end,
         updateScreen = applyScreen,
         create = function(kind: string, parent: any): any
-            local class = if kind == "text" then "TextLabel"
-                elseif kind == "button" then "TextButton"
-                elseif kind == "text_input" then "TextBox"
-                elseif kind == "image" then "ImageLabel"
-                elseif kind == "image_button" then "ImageButton"
-                elseif kind == "canvas" then "CanvasGroup"
-                elseif kind == "scroll" then "ScrollingFrame"
-                else "Frame"
-            local raw: any = Instance.new(class)
+            local raw: any = Instance.new(CLASSES[kind] or "Frame")
             raw.Name = kind
             raw.BackgroundTransparency = 1
             raw.BorderSizePixel = 0
@@ -84,39 +114,10 @@ local ui_host = (function()
                 raw.Size = UDim2.fromOffset(0, 0)
             end
 
-            if spec.position then
-                raw.Position = toUDim2(spec.position)
-                m.hadPos = true
-            elseif m.hadPos then
-                raw.Position = UDim2.fromOffset(0, 0)
-                m.hadPos = nil
-            end
-
-            if spec.anchor then
-                if not m.hadAnchor then m.defaultAnchor = raw.AnchorPoint end
-                raw.AnchorPoint = toVector2(spec.anchor)
-                m.hadAnchor = true
-            elseif m.hadAnchor then
-                raw.AnchorPoint = m.defaultAnchor
-                m.defaultAnchor = nil
-                m.hadAnchor = nil
-            end
-
-            if spec.zIndex ~= nil then
-                raw.ZIndex = spec.zIndex
-                m.hadZIndex = true
-            elseif m.hadZIndex then
-                raw.ZIndex = 1
-                m.hadZIndex = nil
-            end
-
-            if spec.clips ~= nil then
-                raw.ClipsDescendants = spec.clips
-                m.hadClips = true
-            elseif m.hadClips then
-                raw.ClipsDescendants = false
-                m.hadClips = nil
-            end
+            syncProp(raw, m, "Position", spec.position and toUDim2(spec.position), m.Position and UDim2.fromOffset(0, 0))
+            syncCapturedProp(raw, m, "AnchorPoint", spec.anchor, toVector2)
+            syncProp(raw, m, "ZIndex", spec.zIndex, 1)
+            syncProp(raw, m, "ClipsDescendants", spec.clips, false)
 
             if spec.background then
                 raw.BackgroundColor3 = toColor3(spec.background.color)
@@ -129,20 +130,8 @@ local ui_host = (function()
 
             if m.layout then
                 m.layout.Padding = UDim.new(0, spec.gap)
-                if spec.alignH then
-                    m.layout.HorizontalAlignment = toEnum("HorizontalAlignment", spec.alignH)
-                    m.hadAlignH = true
-                elseif m.hadAlignH then
-                    m.layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-                    m.hadAlignH = nil
-                end
-                if spec.alignV then
-                    m.layout.VerticalAlignment = toEnum("VerticalAlignment", spec.alignV)
-                    m.hadAlignV = true
-                elseif m.hadAlignV then
-                    m.layout.VerticalAlignment = Enum.VerticalAlignment.Top
-                    m.hadAlignV = nil
-                end
+                syncProp(m.layout, m, "HorizontalAlignment", spec.alignH and toEnum("HorizontalAlignment", spec.alignH), m.HorizontalAlignment and Enum.HorizontalAlignment.Left)
+                syncProp(m.layout, m, "VerticalAlignment", spec.alignV and toEnum("VerticalAlignment", spec.alignV), m.VerticalAlignment and Enum.VerticalAlignment.Top)
             end
 
             local pad = spec.padding
@@ -206,38 +195,14 @@ local ui_host = (function()
             end
 
             if raw:IsA("CanvasGroup") then
-                if spec.groupTransparency ~= nil then
-                    raw.GroupTransparency = spec.groupTransparency
-                    m.hadGroupTransparency = true
-                elseif m.hadGroupTransparency then
-                    raw.GroupTransparency = 0
-                    m.hadGroupTransparency = nil
-                end
+                syncProp(raw, m, "GroupTransparency", spec.groupTransparency, 0)
             end
 
             if raw:IsA("ImageLabel") or raw:IsA("ImageButton") then
                 raw.Image = if spec.image ~= nil then spec.image else ""
-                if spec.imageColor then
-                    raw.ImageColor3 = toColor3(spec.imageColor)
-                    m.hadImageColor = true
-                elseif m.hadImageColor then
-                    raw.ImageColor3 = Color3.fromRGB(255, 255, 255)
-                    m.hadImageColor = nil
-                end
-                if spec.imageTransparency ~= nil then
-                    raw.ImageTransparency = spec.imageTransparency
-                    m.hadImageTransparency = true
-                elseif m.hadImageTransparency then
-                    raw.ImageTransparency = 0
-                    m.hadImageTransparency = nil
-                end
-                if spec.scaleType then
-                    raw.ScaleType = toEnum("ScaleType", spec.scaleType)
-                    m.hadScaleType = true
-                elseif m.hadScaleType then
-                    raw.ScaleType = Enum.ScaleType.Stretch
-                    m.hadScaleType = nil
-                end
+                syncProp(raw, m, "ImageColor3", spec.imageColor and toColor3(spec.imageColor), m.ImageColor3 and Color3.fromRGB(255, 255, 255))
+                syncProp(raw, m, "ImageTransparency", spec.imageTransparency, 0)
+                syncProp(raw, m, "ScaleType", spec.scaleType and toEnum("ScaleType", spec.scaleType), m.ScaleType and Enum.ScaleType.Stretch)
             end
 
             if raw:IsA("TextLabel") or raw:IsA("TextButton") or raw:IsA("TextBox") then
@@ -246,120 +211,46 @@ local ui_host = (function()
                     if spec.value ~= nil and raw.Text ~= spec.value then
                         raw.Text = spec.value
                     end
-                    if spec.clearOnFocus ~= nil then
-                        raw.ClearTextOnFocus = spec.clearOnFocus
-                        m.hadClearOnFocus = true
-                    elseif m.hadClearOnFocus then
-                        raw.ClearTextOnFocus = true
-                        m.hadClearOnFocus = nil
-                    end
+                    syncProp(raw, m, "ClearTextOnFocus", spec.clearOnFocus, true)
                 else
                     raw.Text = spec.text
                 end
-                if spec.textColor then
-                    if not m.hadTextColor then m.defaultTextColor = raw.TextColor3 end
-                    raw.TextColor3 = toColor3(spec.textColor)
-                    m.hadTextColor = true
-                elseif m.hadTextColor then
-                    raw.TextColor3 = m.defaultTextColor
-                    m.defaultTextColor = nil
-                    m.hadTextColor = nil
-                end
-                if spec.textSize ~= nil then
-                    raw.TextSize = spec.textSize
-                    m.hadTextSize = true
-                elseif m.hadTextSize then
-                    raw.TextSize = 14
-                    m.hadTextSize = nil
-                end
-                if spec.font then
-                    if not m.hadFont then
-                        m.defaultFont = raw.FontFace
-                    end
-                    raw.FontFace = toFont(spec.font)
-                    m.hadFont = true
-                elseif m.hadFont then
-                    raw.FontFace = m.defaultFont
-                    m.defaultFont = nil
-                    m.hadFont = nil
-                end
-                if spec.textAlign then
-                    raw.TextXAlignment = toEnum("TextXAlignment", spec.textAlign)
-                    m.hadTextAlign = true
-                elseif m.hadTextAlign then
-                    raw.TextXAlignment = Enum.TextXAlignment.Center
-                    m.hadTextAlign = nil
-                end
-                if spec.textYAlign then
-                    raw.TextYAlignment = toEnum("TextYAlignment", spec.textYAlign)
-                    m.hadTextYAlign = true
-                elseif m.hadTextYAlign then
-                    raw.TextYAlignment = Enum.TextYAlignment.Center
-                    m.hadTextYAlign = nil
-                end
-                if spec.textWrapped ~= nil then
-                    raw.TextWrapped = spec.textWrapped
-                    m.hadTextWrapped = true
-                elseif m.hadTextWrapped then
-                    raw.TextWrapped = false
-                    m.hadTextWrapped = nil
-                end
-                if spec.textScaled ~= nil then
-                    raw.TextScaled = spec.textScaled
-                    m.hadTextScaled = true
-                elseif m.hadTextScaled then
-                    raw.TextScaled = false
-                    m.hadTextScaled = nil
-                end
-                if spec.textTransparency ~= nil then
-                    raw.TextTransparency = spec.textTransparency
-                    m.hadTextTransparency = true
-                elseif m.hadTextTransparency then
-                    raw.TextTransparency = 0
-                    m.hadTextTransparency = nil
-                end
+                syncCapturedProp(raw, m, "TextColor3", spec.textColor, toColor3)
+                syncProp(raw, m, "TextSize", spec.textSize, 14)
+                syncCapturedProp(raw, m, "FontFace", spec.font, toFont)
+                syncProp(raw, m, "TextXAlignment", spec.textAlign and toEnum("TextXAlignment", spec.textAlign), m.TextXAlignment and Enum.TextXAlignment.Center)
+                syncProp(raw, m, "TextYAlignment", spec.textYAlign and toEnum("TextYAlignment", spec.textYAlign), m.TextYAlignment and Enum.TextYAlignment.Center)
+                syncProp(raw, m, "TextWrapped", spec.textWrapped, false)
+                syncProp(raw, m, "TextScaled", spec.textScaled, false)
+                syncProp(raw, m, "TextTransparency", spec.textTransparency, 0)
             end
         end,
         connect = function(raw: any, event: string, invoke: (...any) -> ()): () -> ()
             if event == "input" then
                 raw.Active = true
-                local c = raw.InputBegan:Connect(function() invoke() end)
-                return function() c:Disconnect() end
+                return conn1(raw.InputBegan, function() invoke() end)
             elseif event == "click" then
                 if raw:IsA("GuiButton") or raw:IsA("TextButton") then
-                    local c = raw.Activated:Connect(function() invoke() end)
-                    return function() c:Disconnect() end
+                    return conn1(raw.Activated, function() invoke() end)
                 end
                 raw.Active = true
-                local c = raw.InputBegan:Connect(function() invoke() end)
-                return function() c:Disconnect() end
+                return conn1(raw.InputBegan, function() invoke() end)
             elseif event == "hover" then
-                local enter = raw.MouseEnter:Connect(function() invoke(true) end)
-                local ok, leave = pcall(function() return raw.MouseLeave:Connect(function() invoke(false) end) end)
-                if not ok then enter:Disconnect(); error(leave, 0) end
-                return function() enter:Disconnect(); leave:Disconnect() end
+                return conn2(raw.MouseEnter, raw.MouseLeave, invoke)
             elseif event == "press" then
                 if raw:IsA("GuiButton") or raw:IsA("TextButton") then
-                    local down = raw.MouseButton1Down:Connect(function() invoke(true) end)
-                    local ok, up = pcall(function() return raw.MouseButton1Up:Connect(function() invoke(false) end) end)
-                    if not ok then down:Disconnect(); error(up, 0) end
-                    return function() down:Disconnect(); up:Disconnect() end
+                    return conn2(raw.MouseButton1Down, raw.MouseButton1Up, invoke)
                 end
                 raw.Active = true
-                local down = raw.InputBegan:Connect(function() invoke(true) end)
-                local ok, up = pcall(function() return raw.InputEnded:Connect(function() invoke(false) end) end)
-                if not ok then down:Disconnect(); error(up, 0) end
-                return function() down:Disconnect(); up:Disconnect() end
+                return conn2(raw.InputBegan, raw.InputEnded, invoke)
             elseif event == "text_change" then
                 if raw:IsA("TextBox") then
-                    local c = raw:GetPropertyChangedSignal("Text"):Connect(function() invoke(raw.Text) end)
-                    return function() c:Disconnect() end
+                    return conn1(raw:GetPropertyChangedSignal("Text"), function() invoke(raw.Text) end)
                 end
                 return function() end
             elseif event == "submit" then
                 if raw:IsA("TextBox") then
-                    local c = raw.FocusLost:Connect(function(enterPressed: boolean) invoke(enterPressed == true) end)
-                    return function() c:Disconnect() end
+                    return conn1(raw.FocusLost, function(enterPressed: boolean) invoke(enterPressed == true) end)
                 end
                 return function() end
             end

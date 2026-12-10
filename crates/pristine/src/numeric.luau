@@ -93,11 +93,6 @@ local function n_lerp(a: number, b: number, t: number): number?
     return if r - r == 0 then r else nil
 end
 
---@helper clamp
-function numeric.clamp(x: number, lo: number, hi: number): number
-    return math.min(math.max(x, lo), hi)
-end
-
 --@helper noise
 local function n_noise(x: number, y: number, z: number): number
     if x < -16777216 or x > 16777216 then x = x % 256 end

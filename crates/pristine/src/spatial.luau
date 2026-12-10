@@ -47,6 +47,23 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         assert(time >= 0 and time <= 1 and math.abs(value) < math.huge
             and envelope >= 0 and envelope < math.huge, "R0001: invalid NumberSequenceKeypoint components")
     end
+    local function checkRigid(
+        r00: number, r01: number, r02: number,
+        r10: number, r11: number, r12: number,
+        r20: number, r21: number, r22: number
+    )
+        if not (
+            math.abs(r00*r00 + r01*r01 + r02*r02 - 1) <= 1e-4
+            and math.abs(r10*r10 + r11*r11 + r12*r12 - 1) <= 1e-4
+            and math.abs(r20*r20 + r21*r21 + r22*r22 - 1) <= 1e-4
+            and math.abs(r00*r10 + r01*r11 + r02*r12) <= 1e-4
+            and math.abs(r00*r20 + r01*r21 + r02*r22) <= 1e-4
+            and math.abs(r10*r20 + r11*r21 + r12*r22) <= 1e-4
+            and math.abs((r01*r12 - r02*r11)*r20 + (r02*r10 - r00*r12)*r21 + (r00*r11 - r01*r10)*r22 - 1) <= 1e-4
+        ) then
+            error("R0001: invalid CFrame rotation", 0)
+        end
+    end
     local function seal(kind: string, a: Components): Components
         if kind == "NumberSequenceKeypoint" then
             assert(#a == 3, "R0001: invalid NumberSequenceKeypoint components")
@@ -83,13 +100,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             end
             return table.freeze(setmetatable(a, MT_COLOR3) :: any)
         elseif kind == "CFrame" then
-            local x,y,z = a[4],a[5],a[6]
-            local u,v,w = a[7],a[8],a[9]
-            local i,j,k = a[10],a[11],a[12]
-            assert(math.abs(x*x+y*y+z*z-1)<=1e-4 and math.abs(u*u+v*v+w*w-1)<=1e-4
-                and math.abs(i*i+j*j+k*k-1)<=1e-4
-                and math.abs(x*u+y*v+z*w)<=1e-4 and math.abs(x*i+y*j+z*k)<=1e-4 and math.abs(u*i+v*j+w*k)<=1e-4
-                and math.abs((y*w-z*v)*i+(z*u-x*w)*j+(x*v-y*u)*k-1)<=1e-4, "invalid CFrame rotation")
+            checkRigid(a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12])
             return table.freeze(setmetatable(a, MT_CFRAME) :: any)
         elseif kind == "Vector3" then
             return table.freeze(setmetatable(a, MT_VEC3) :: any)
@@ -128,23 +139,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         return freezeDeepImpl(v, {})
     end
-    local function checkRigid(
-        r00: number, r01: number, r02: number,
-        r10: number, r11: number, r12: number,
-        r20: number, r21: number, r22: number
-    )
-        if not (
-            math.abs(r00*r00 + r01*r01 + r02*r02 - 1) <= 1e-4
-            and math.abs(r10*r10 + r11*r11 + r12*r12 - 1) <= 1e-4
-            and math.abs(r20*r20 + r21*r21 + r22*r22 - 1) <= 1e-4
-            and math.abs(r00*r10 + r01*r11 + r02*r12) <= 1e-4
-            and math.abs(r00*r20 + r01*r21 + r02*r22) <= 1e-4
-            and math.abs(r10*r20 + r11*r21 + r12*r22) <= 1e-4
-            and math.abs((r01*r12 - r02*r11)*r20 + (r02*r10 - r00*r12)*r21 + (r00*r11 - r01*r10)*r22 - 1) <= 1e-4
-        ) then
-            error("R0001: invalid CFrame rotation", 0)
-        end
-    end
     local function nativeEnum(kind: string, code: number): any
         return assert(geometryTypes().Enum[kind]:FromValue(code), "unknown Roblox enum value")
     end
@@ -161,59 +155,29 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local sx,cx,sy,cy,sz,cz = math.sin(x),math.cos(x),math.sin(y),math.cos(y),math.sin(z),math.cos(z)
         return setmetatable({p[1],p[2],p[3],cy*cz,-cy*sz,sy,sx*sy*cz+cx*sz,cx*cz-sx*sy*sz,-sx*cy,sx*sz-cx*sy*cz,cx*sy*sz+sx*cz,cx*cy}, MT_CFRAME) :: any
     end
-    local function position(p: Components): Components
-        return setmetatable({p[1], p[2], p[3]}, MT_VEC3) :: any
-    end
-    local function transformVector(p: Components, v: Components, inverse: boolean, point: boolean): Components
-        local x, y, z = v[1], v[2], v[3]
-        if inverse then
-            if point then x, y, z = x - p[1], y - p[2], z - p[3] end
-            local a = p[4]*x + p[7]*y + p[10]*z
-            local b = p[5]*x + p[8]*y + p[11]*z
-            local c = p[6]*x + p[9]*y + p[12]*z
-            if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then
-                error("R0001: nonfinite spatial component", 0)
-            end
-            return setmetatable({a, b, c}, MT_VEC3) :: any
-        end
-        local a = p[4]*x + p[5]*y + p[6]*z
-        local b = p[7]*x + p[8]*y + p[9]*z
-        local c = p[10]*x + p[11]*y + p[12]*z
-        if point then a, b, c = a + p[1], b + p[2], c + p[3] end
-        if a - a ~= 0 or b - b ~= 0 or c - c ~= 0 then
-            error("R0001: nonfinite spatial component", 0)
-        end
-        return setmetatable({a, b, c}, MT_VEC3) :: any
-    end
     local function transformPose(base: Components, frame: Components, inverse: boolean): Components
         local b00, b01, b02 = base[4], base[5], base[6]
         local b10, b11, b12 = base[7], base[8], base[9]
         local b20, b21, b22 = base[10], base[11], base[12]
-        local f00, f01, f02 = frame[4], frame[5], frame[6]
-        local f10, f11, f12 = frame[7], frame[8], frame[9]
-        local f20, f21, f22 = frame[10], frame[11], frame[12]
+        local fx, fy, fz = frame[1], frame[2], frame[3]
         local px, py, pz
         if inverse then
-            local dx, dy, dz = frame[1] - base[1], frame[2] - base[2], frame[3] - base[3]
-            px = b00*dx + b10*dy + b20*dz
-            py = b01*dx + b11*dy + b21*dz
-            pz = b02*dx + b12*dy + b22*dz
-            if px - px ~= 0 or py - py ~= 0 or pz - pz ~= 0 then
-                error("R0001: nonfinite spatial component", 0)
-            end
-            local r00, r01, r02 = b00*f00 + b10*f10 + b20*f20, b00*f01 + b10*f11 + b20*f21, b00*f02 + b10*f12 + b20*f22
-            local r10, r11, r12 = b01*f00 + b11*f10 + b21*f20, b01*f01 + b11*f11 + b21*f21, b01*f02 + b11*f12 + b21*f22
-            local r20, r21, r22 = b02*f00 + b12*f10 + b22*f20, b02*f01 + b12*f11 + b22*f21, b02*f02 + b12*f12 + b22*f22
-            checkRigid(r00, r01, r02, r10, r11, r12, r20, r21, r22)
-            return setmetatable({px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22}, MT_CFRAME) :: any
+            b01, b10, b02, b20, b12, b21 = b10, b01, b20, b02, b21, b12
+            fx, fy, fz = fx - base[1], fy - base[2], fz - base[3]
+            px = b00*fx + b01*fy + b02*fz
+            py = b10*fx + b11*fy + b12*fz
+            pz = b20*fx + b21*fy + b22*fz
+        else
+            px = b00*fx + b01*fy + b02*fz + base[1]
+            py = b10*fx + b11*fy + b12*fz + base[2]
+            pz = b20*fx + b21*fy + b22*fz + base[3]
         end
-        local fx, fy, fz = frame[1], frame[2], frame[3]
-        px = b00*fx + b01*fy + b02*fz + base[1]
-        py = b10*fx + b11*fy + b12*fz + base[2]
-        pz = b20*fx + b21*fy + b22*fz + base[3]
         if px - px ~= 0 or py - py ~= 0 or pz - pz ~= 0 then
             error("R0001: nonfinite spatial component", 0)
         end
+        local f00, f01, f02 = frame[4], frame[5], frame[6]
+        local f10, f11, f12 = frame[7], frame[8], frame[9]
+        local f20, f21, f22 = frame[10], frame[11], frame[12]
         local r00, r01, r02 = b00*f00 + b01*f10 + b02*f20, b00*f01 + b01*f11 + b02*f21, b00*f02 + b01*f12 + b02*f22
         local r10, r11, r12 = b10*f00 + b11*f10 + b12*f20, b10*f01 + b11*f11 + b12*f21, b10*f02 + b11*f12 + b12*f22
         local r20, r21, r22 = b20*f00 + b21*f10 + b22*f20, b20*f01 + b21*f11 + b22*f21, b20*f02 + b21*f12 + b22*f22
@@ -262,6 +226,23 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     end
     local toVector3 = exportNative("Vector3", nativeVector)
     local toCFrame = exportNative("CFrame", nativeFrame)
+    local function makeExcludeParams(exclude: EngineHandle): any
+        local types = geometryTypes()
+        local params = types.RaycastParams.new()
+        params.FilterType = types.Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {rawHandle(exclude, "Model")}
+        return params
+    end
+    local function wrapHit(hit: any, label: string): Components?
+        if hit == nil then return nil end
+        assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid " .. label .. " distance")
+        local out = seal("SpatialHit", {hit.Distance, finite(hit.Position.X), finite(hit.Position.Y), finite(hit.Position.Z), finite(hit.Normal.X), finite(hit.Normal.Y), finite(hit.Normal.Z)})
+        if hit.Instance ~= nil then
+            local wrapped = wrap(hit.Instance)
+            if wrapped ~= nil then hitInstances[out] = wrapped end
+        end
+        return out
+    end
     local function blockcast(p: Components, size: Components, d: Components, exclude: EngineHandle): Components?
         for _, s in size do assert(s > 0 and s <= 512, "invalid blockcast dimensions or direction") end
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
@@ -269,43 +250,18 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local nativeSize, nativeDirection = nativeVector(size), nativeVector(d)
         assert(nativeSize.X > 0 and nativeSize.Y > 0 and nativeSize.Z > 0,"blockcast size below engine precision")
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
-        local types = geometryTypes()
-        local params = types.RaycastParams.new()
-        params.FilterType = types.Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {rawHandle(exclude,"Model")}
-        local hit = service("Workspace"):Blockcast(nativeFrame(p),nativeSize,nativeDirection,params)
-        if hit == nil then return nil end
-        assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid blockcast distance")
-        local out = seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
-        if hit.Instance ~= nil then
-            local wrapped = wrap(hit.Instance)
-            if wrapped ~= nil then hitInstances[out] = wrapped end
-        end
-        return out
+        local hit = service("Workspace"):Blockcast(nativeFrame(p), nativeSize, nativeDirection, makeExcludeParams(exclude))
+        return wrapHit(hit, "blockcast")
     end
     local function raycast(origin: Components, d: Components, exclude: EngineHandle?): Components?
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
         assert(length <= 15000, "invalid raycast direction")
         local nativeOrigin, nativeDirection = nativeVector(origin), nativeVector(d)
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
-        local hit: any
-        if exclude ~= nil then
-            local types = geometryTypes()
-            local params = types.RaycastParams.new()
-            params.FilterType = types.Enum.RaycastFilterType.Exclude
-            params.FilterDescendantsInstances = {rawHandle(exclude, "Model")}
-            hit = service("Workspace"):Raycast(nativeOrigin, nativeDirection, params)
-        else
-            hit = service("Workspace"):Raycast(nativeOrigin, nativeDirection)
-        end
-        if hit == nil then return nil end
-        assert(type(hit.Distance) == "number" and hit.Distance >= 0, "invalid raycast distance")
-        local out = seal("SpatialHit",{hit.Distance,finite(hit.Position.X),finite(hit.Position.Y),finite(hit.Position.Z),finite(hit.Normal.X),finite(hit.Normal.Y),finite(hit.Normal.Z)})
-        if hit.Instance ~= nil then
-            local wrapped = wrap(hit.Instance)
-            if wrapped ~= nil then hitInstances[out] = wrapped end
-        end
-        return out
+        local hit = if exclude ~= nil
+            then service("Workspace"):Raycast(nativeOrigin, nativeDirection, makeExcludeParams(exclude))
+            else service("Workspace"):Raycast(nativeOrigin, nativeDirection)
+        return wrapHit(hit, "raycast")
     end
     local function wrapList(rawList: {any}): {EngineHandle}
         local out: {EngineHandle} = {}
@@ -322,9 +278,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local function partsInRadius(center: Components, radius: number): {EngineHandle}
         assert(finite(radius) > 0 and radius <= 512, "invalid overlap radius")
         return wrapList(service("Workspace"):GetPartBoundsInRadius(nativeVector(center), radius))
-    end
-    local function crossVec(a: Components, b: Components): Components
-        return vector(a[2]*b[3]-a[3]*b[2], a[3]*b[1]-a[1]*b[3], a[1]*b[2]-a[2]*b[1])
     end
     local function unitVec(v: Components): Components?
         local m = math.sqrt(v[1]*v[1] + v[2]*v[2] + v[3]*v[3])
@@ -427,7 +380,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             return nativeFrame(p)
         end),
         mtVec3 = MT_VEC3,
-        mtCFrame = MT_CFRAME,
         freeze = freezeOne,
         freezeDeep = freezeDeep,
         valid = function(v: any, k: string): boolean return kindOf(v) == k end,
@@ -473,17 +425,6 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
             end
             return seal("NumberSequence", parts)
         end,
-        toNumberSequenceKeypoint = exportNative("NumberSequenceKeypoint", function(p: Components)
-            return geometryTypes().NumberSequenceKeypoint.new(p[1], p[2], p[3])
-        end),
-        toNumberSequence = exportNative("NumberSequence", function(parts: Components)
-            local native = geometryTypes()
-            local points = {}
-            for i = 1, #parts, 3 do
-                table.insert(points, native.NumberSequenceKeypoint.new(parts[i], parts[i+1], parts[i+2]))
-            end
-            return native.NumberSequence.new(points)
-        end),
         rgb = function(r: number, g: number, b: number) return seal("Color3", {r,g,b}) end,
         toColor3 = exportNative("Color3", function(rgb: Components)
             local colors = assert(geometryTypes().Color3, "native Color3 construction requires the host Color3 datatype")
@@ -495,46 +436,10 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end,
         toVector3 = toVector3,
         toCFrame = toCFrame,
-        vector = vector, pose = pose, position = position,
-        literal = seal, fromFrame = fromFrame, nativeFrame = nativeFrame,
-        delta = function(a: Components, b: Components) return vector(a[1]-b[1], a[2]-b[2], a[3]-b[3]) end,
-        add = function(a: Components, b: Components) return vector(a[1]+b[1], a[2]+b[2], a[3]+b[3]) end,
-        scale = function(v: Components, s: number) return vector(v[1]*s, v[2]*s, v[3]*s) end,
-        dot = function(a: Components, b: Components)
-            local r = a[1]*b[1] + a[2]*b[2] + a[3]*b[3]
-            if r - r ~= 0 then error("R0001: nonfinite spatial component", 0) end
-            return r
-        end,
-        cross = crossVec,
-        magnitude = function(v: Components)
-            local r = math.sqrt(v[1]*v[1] + v[2]*v[2] + v[3]*v[3])
-            if r - r ~= 0 then error("R0001: nonfinite spatial component", 0) end
-            return r
-        end,
-        distance = function(a: Components, b: Components)
-            local dx, dy, dz = a[1]-b[1], a[2]-b[2], a[3]-b[3]
-            local r = math.sqrt(dx*dx + dy*dy + dz*dz)
-            if r - r ~= 0 then error("R0001: nonfinite spatial component", 0) end
-            return r
-        end,
-        unit = unitVec,
-        lerpVector = function(a: Components, b: Components, t: number)
-            return vector(a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t, a[3]+(b[3]-a[3])*t)
-        end,
-        lookAt = lookAtPose,
-        lerpPose = lerpPose,
-        rightVector = function(p: Components) return setmetatable({p[4], p[7], p[10]}, MT_VEC3) :: any end,
-        upVector = function(p: Components) return setmetatable({p[5], p[8], p[11]}, MT_VEC3) :: any end,
-        lookVector = function(p: Components) return setmetatable({-p[6], -p[9], -p[12]}, MT_VEC3) :: any end,
-        x = function(v: Components) return v[1] end,
-        y = function(v: Components) return v[2] end,
-        z = function(v: Components) return v[3] end,
+        vector = vector, pose = pose, literal = seal,
+        unit = unitVec, lookAt = lookAtPose, lerpPose = lerpPose,
         toWorld = function(a: Components, b: Components) return transformPose(a, b, false) end,
         toLocal = function(a: Components, b: Components) return transformPose(a, b, true) end,
-        pointToWorld = function(a: Components, b: Components) return transformVector(a, b, false, true) end,
-        directionToWorld = function(a: Components, b: Components) return transformVector(a, b, false, false) end,
-        pointToLocal = function(a: Components, b: Components) return transformVector(a, b, true, true) end,
-        directionToLocal = function(a: Components, b: Components) return transformVector(a, b, true, false) end,
         pivot = function(m: EngineHandle)
             return fromFrame(rawHandle(m,"Model"):GetPivot())
         end,

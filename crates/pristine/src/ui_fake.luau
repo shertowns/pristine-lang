@@ -7,6 +7,18 @@ local ui_host = (function()
         live[raw.id] = raw
         return raw
     end
+    local COPY_KEYS: {string} = {
+        "text", "gap", "size", "spacerSize", "position", "anchor", "visible", "zIndex", "clips",
+        "background", "corner", "textColor", "textSize", "font", "textAlign", "textYAlign",
+        "textWrapped", "textScaled", "textTransparency", "image", "imageColor", "imageTransparency",
+        "scaleType", "groupTransparency", "alignH", "alignV", "placeholder", "value", "clearOnFocus",
+    }
+    local STROKE_KEYS: {string} = {"color", "thickness", "transparency", "mode", "position"}
+    local function updateScreen(screen: any, cfg: any)
+        screen.name = cfg.name
+        screen.displayOrder = cfg.displayOrder
+        screen.resetOnSpawn = cfg.resetOnSpawn
+    end
     local ready = true
     return {
         stats = stats, live = live,
@@ -14,64 +26,24 @@ local ui_host = (function()
         screen = function(cfg: any): any
             if not ready then return nil end
             local s = create("screen", nil)
-            if cfg then
-                s.name = cfg.name
-                s.displayOrder = cfg.displayOrder
-                s.resetOnSpawn = cfg.resetOnSpawn
-            end
+            if cfg then updateScreen(s, cfg) end
             return s
         end,
-        updateScreen = function(screen: any, cfg: any)
-            screen.name = cfg.name
-            screen.displayOrder = cfg.displayOrder
-            screen.resetOnSpawn = cfg.resetOnSpawn
-        end,
+        updateScreen = updateScreen,
         create = create,
         update = function(raw: any, spec: any, order: number)
             raw.name = if spec.name ~= nil then spec.name else spec.kind
-            raw.text = spec.text
             raw.order = order
             raw.padding = spec.padding.top
             raw.paddingEdges = spec.padding
-            raw.gap = spec.gap
-            raw.size = spec.size
-            raw.spacerSize = spec.spacerSize
-            raw.position = spec.position
-            raw.anchor = spec.anchor
-            raw.visible = spec.visible
-            raw.zIndex = spec.zIndex
-            raw.clips = spec.clips
-            raw.background = spec.background
-            raw.corner = spec.corner
+            for _, k in COPY_KEYS do raw[k] = spec[k] end
             if spec.stroke then
                 if not raw.stroke then raw.stroke = {} end
                 raw.stroke.name = if spec.strokeName ~= nil then spec.strokeName else "UIStroke"
-                raw.stroke.color = spec.stroke.color
-                raw.stroke.thickness = spec.stroke.thickness
-                raw.stroke.transparency = spec.stroke.transparency
-                raw.stroke.mode = spec.stroke.mode
-                raw.stroke.position = spec.stroke.position
+                for _, k in STROKE_KEYS do raw.stroke[k] = spec.stroke[k] end
             else
                 raw.stroke = nil
             end
-            raw.textColor = spec.textColor
-            raw.textSize = spec.textSize
-            raw.font = spec.font
-            raw.textAlign = spec.textAlign
-            raw.textYAlign = spec.textYAlign
-            raw.textWrapped = spec.textWrapped
-            raw.textScaled = spec.textScaled
-            raw.textTransparency = spec.textTransparency
-            raw.image = spec.image
-            raw.imageColor = spec.imageColor
-            raw.imageTransparency = spec.imageTransparency
-            raw.scaleType = spec.scaleType
-            raw.groupTransparency = spec.groupTransparency
-            raw.alignH = spec.alignH
-            raw.alignV = spec.alignV
-            raw.placeholder = spec.placeholder
-            raw.value = spec.value
-            raw.clearOnFocus = spec.clearOnFocus
         end,
         connect = function(raw: any, event: string, invoke: (...any) -> ()): () -> ()
             stats.connected += 1

@@ -34,30 +34,25 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         return brand("View", copy)
     end
 
-    api.box = function(_: any) return view("box", "") end
-    api.row = function(_: any) return view("row", "") end
-    api.column = function(_: any) return view("column", "") end
-    api.scroll = function(_: any) return view("scroll", "") end
-    api.canvas = function(_: any) return view("canvas", "") end
-    api.text = function(_: any, label: string) return view("text", label) end
-    api.button = function(_: any, label: string) return view("button", label) end
-    api.text_input = function(_: any, placeholder: string)
-        return withField(view("text_input", ""), "placeholder", placeholder)
+    for _, kind in ({"box", "row", "column", "scroll", "canvas"} :: {string}) do
+        api[kind] = function(_: any) return view(kind, "") end
     end
-    api.image = function(_: any, uri: string)
-        return withField(view("image", ""), "image", uri)
+    for _, kind in ({"text", "button"} :: {string}) do
+        api[kind] = function(_: any, label: string) return view(kind, label) end
     end
-    api.image_url = function(_: any, uri: string)
-        return withField(view("image", ""), "image", uri)
-    end
-    api.image_button = function(_: any, uri: string)
-        return withField(view("image_button", ""), "image", uri)
+    for method, spec in ({
+        text_input = {"text_input", "placeholder"},
+        image = {"image", "image"},
+        image_url = {"image", "image"},
+        image_button = {"image_button", "image"},
+    } :: {[string]: {string}}) do
+        local kind, field = spec[1], spec[2]
+        api[method] = function(_: any, value: string) return withField(view(kind, ""), field, value) end
     end
     api.spacer = function(_: any, width: number, height: number)
         return view("spacer", "", table.freeze({math.clamp(width, 0, 4096), math.clamp(height, 0, 4096)}))
     end
 
-    api.name = function(base: any, value: string): any return withField(base, "name", value) end
     api.child = function(base: any, child: any): any
         local children = table.clone(base.children)
         table.insert(children, table.freeze({view = child}))
@@ -70,14 +65,6 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         end
         return withField(base, "children", table.freeze(children))
     end
-    api.padding = function(base: any, pixels: number): any
-        local p = math.clamp(pixels, 0, 1024)
-        return withField(base, "padding", table.freeze({top = p, right = p, bottom = p, left = p}))
-    end
-    api.padding_xy = function(base: any, x: number, y: number): any
-        local px, py = math.clamp(x, 0, 1024), math.clamp(y, 0, 1024)
-        return withField(base, "padding", table.freeze({top = py, right = px, bottom = py, left = px}))
-    end
     api.padding_edges = function(base: any, top: number, right: number, bottom: number, left: number): any
         return withField(base, "padding", table.freeze({
             top = math.clamp(top, 0, 1024),
@@ -86,19 +73,15 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             left = math.clamp(left, 0, 1024),
         }))
     end
-    api.gap = function(base: any, pixels: number): any
-        return withField(base, "gap", math.clamp(pixels, 0, 1024))
+    api.padding = function(base: any, pixels: number): any
+        return api.padding_edges(base, pixels, pixels, pixels, pixels)
     end
-    api.size = function(base: any, value: any): any return withField(base, "size", value) end
-    api.position = function(base: any, value: any): any return withField(base, "position", value) end
-    api.anchor = function(base: any, value: any): any return withField(base, "anchor", value) end
-    api.visible = function(base: any, value: boolean): any return withField(base, "visible", value) end
-    api.z_index = function(base: any, value: number): any return withField(base, "zIndex", value) end
-    api.clips = function(base: any, value: boolean): any return withField(base, "clips", value) end
+    api.padding_xy = function(base: any, x: number, y: number): any
+        return api.padding_edges(base, y, x, y, x)
+    end
     api.background = function(base: any, color: any, transparency: number): any
         return withField(base, "background", table.freeze({color = color, transparency = math.clamp(transparency, 0, 1)}))
     end
-    api.corner = function(base: any, radius: any): any return withField(base, "corner", radius) end
     api.stroke = function(base: any, color: any, thickness: number, transparency: number, mode: any, position: any): any
         return withField(base, "stroke", table.freeze({
             color = color,
@@ -108,41 +91,35 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             position = position,
         }))
     end
-    api.stroke_name = function(base: any, value: string): any return withField(base, "strokeName", value) end
-    api.text_color = function(base: any, color: any): any return withField(base, "textColor", color) end
-    api.text_size = function(base: any, size: number): any return withField(base, "textSize", math.clamp(size, 1, 100)) end
-    api.font = function(base: any, font: any): any return withField(base, "font", font) end
-    api.text_align = function(base: any, align: any): any return withField(base, "textAlign", align) end
-    api.text_y_align = function(base: any, align: any): any return withField(base, "textYAlign", align) end
-    api.text_wrapped = function(base: any, wrapped: boolean): any return withField(base, "textWrapped", wrapped) end
-    api.text_scaled = function(base: any, scaled: boolean): any return withField(base, "textScaled", scaled) end
-    api.text_transparency = function(base: any, transparency: number): any
-        return withField(base, "textTransparency", math.clamp(transparency, 0, 1))
+    for method, field in ({
+        name = "name", size = "size", position = "position", anchor = "anchor",
+        visible = "visible", z_index = "zIndex", clips = "clips", corner = "corner",
+        stroke_name = "strokeName", text_color = "textColor", font = "font",
+        text_align = "textAlign", text_y_align = "textYAlign", text_wrapped = "textWrapped",
+        text_scaled = "textScaled", image_color = "imageColor", scale_type = "scaleType",
+        align_h = "alignH", align_v = "alignV", value = "value", clear_on_focus = "clearOnFocus",
+    } :: {[string]: string}) do
+        api[method] = function(base: any, v: any): any return withField(base, field, v) end
     end
-    api.image_color = function(base: any, color: any): any return withField(base, "imageColor", color) end
-    api.image_transparency = function(base: any, transparency: number): any
-        return withField(base, "imageTransparency", math.clamp(transparency, 0, 1))
+    for method, spec in ({
+        gap = {"gap", 0, 1024},
+        text_size = {"textSize", 1, 100},
+        text_transparency = {"textTransparency", 0, 1},
+        image_transparency = {"imageTransparency", 0, 1},
+        group_transparency = {"groupTransparency", 0, 1},
+    } :: {[string]: {any}}) do
+        local field: string, lo: number, hi: number = spec[1], spec[2], spec[3]
+        api[method] = function(base: any, v: number): any return withField(base, field, math.clamp(v, lo, hi)) end
     end
-    api.scale_type = function(base: any, mode: any): any return withField(base, "scaleType", mode) end
-    api.group_transparency = function(base: any, transparency: number): any
-        return withField(base, "groupTransparency", math.clamp(transparency, 0, 1))
-    end
-    api.align_h = function(base: any, align: any): any return withField(base, "alignH", align) end
-    api.align_v = function(base: any, align: any): any return withField(base, "alignV", align) end
-    api.value = function(base: any, textValue: string): any return withField(base, "value", textValue) end
-    api.clear_on_focus = function(base: any, clear: boolean): any return withField(base, "clearOnFocus", clear) end
 
     local function withHandler(base: any, event: string, handler: any): any
         local handlers = table.clone(base.handlers)
         handlers[event] = handler
         return withField(base, "handlers", table.freeze(handlers))
     end
-    api.on_input = function(base: any, handler: any): any return withHandler(base, "input", handler) end
-    api.on_click = function(base: any, handler: any): any return withHandler(base, "click", handler) end
-    api.on_hover = function(base: any, handler: any): any return withHandler(base, "hover", handler) end
-    api.on_press = function(base: any, handler: any): any return withHandler(base, "press", handler) end
-    api.on_text_change = function(base: any, handler: any): any return withHandler(base, "text_change", handler) end
-    api.on_submit = function(base: any, handler: any): any return withHandler(base, "submit", handler) end
+    for _, event in EVENTS do
+        api["on_" .. event] = function(base: any, handler: any): any return withHandler(base, event, handler) end
+    end
 
     local function unique(spec: any): boolean
         local seen: {[any]: boolean} = {}
@@ -223,19 +200,18 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     end
     api.surface = function(_: any): any return makeSurface("PristineUI") end
     api.surface_named = function(_: any, name: string): any return makeSurface(name) end
-    api.display_order = function(surface: any, order: number): any
-        local cfg = surfaceMeta[surface]
-        cfg.displayOrder = math.clamp(order, -2147483648, 2147483647)
+    local function setSurfaceCfg(surface: any, key: string, value: any): any
+        local cfg: any = surfaceMeta[surface]
+        cfg[key] = value
         local mount = surfaces[surface]
         if mount and mount.screen and host.updateScreen then host.updateScreen(mount.screen, cfg) end
         return surface
     end
+    api.display_order = function(surface: any, order: number): any
+        return setSurfaceCfg(surface, "displayOrder", math.clamp(order, -2147483648, 2147483647))
+    end
     api.reset_on_spawn = function(surface: any, reset: boolean): any
-        local cfg = surfaceMeta[surface]
-        cfg.resetOnSpawn = reset
-        local mount = surfaces[surface]
-        if mount and mount.screen and host.updateScreen then host.updateScreen(mount.screen, cfg) end
-        return surface
+        return setSurfaceCfg(surface, "resetOnSpawn", reset)
     end
     api.is_mounted = function(surface: any): boolean
         return surfaces[surface] ~= nil

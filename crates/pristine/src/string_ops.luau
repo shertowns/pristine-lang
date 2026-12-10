@@ -8,12 +8,6 @@ function text_ops.truncate_bytes(value: string, limit: number): string
     return string.sub(value, 1, next_start - 1)
 end
 
-function text_ops.int_text(value: number): string
-    if value == 0 then return "0" end
-    if value >= -9999999999999 and value <= 9999999999999 then return tostring(value) end
-    return string.format("%.0f", value)
-end
-
 function text_ops.starts_with(value: string, prefix: string): boolean
     return #prefix <= #value and string.sub(value, 1, #prefix) == prefix
 end

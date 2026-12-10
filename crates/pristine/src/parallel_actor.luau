@@ -11,26 +11,14 @@ actor:BindToMessage("pristine_parallel_release", function(moduleScript: ModuleSc
     local byMod = jobShared[moduleScript]
     if byMod ~= nil then
         byMod[jobId] = nil
-        if next(byMod) == nil then
-            jobShared[moduleScript] = nil
-        end
+        if next(byMod) == nil then jobShared[moduleScript] = nil end
     end
 end)
 
 actor:BindToMessageParallel("pristine_parallel_chunk", function(
-    moduleScript: ModuleScript,
-    actorIdx: number,
-    workerId: string,
-    mode: string,
-    items: any,
-    inMask: any,
-    shared: any,
-    startIdx: number,
-    endIdx: number,
-    reply: BindableEvent,
-    jobId: number,
-    hasOutSentinel: boolean,
-    hasShared: boolean?
+    moduleScript: ModuleScript, actorIdx: number, workerId: string, mode: string,
+    items: any, inMask: any, shared: any, startIdx: number, endIdx: number,
+    reply: BindableEvent, jobId: number, hasOutSentinel: boolean, hasShared: boolean?
 )
     local ok, chunkOut, outMask = pcall(function()
         local mod = moduleCache[moduleScript]
@@ -41,9 +29,7 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
             g.__pristine_actor_vm = true
             local reqOk, reqRes = pcall(require, moduleScript)
             g.__pristine_actor_vm = prevActor
-            if not reqOk then
-                error(reqRes, 0)
-            end
+            if not reqOk then error(reqRes, 0) end
             mod = reqRes :: any
             moduleCache[moduleScript] = mod
             task.desynchronize()
@@ -51,9 +37,7 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
         local par = mod["$parallel"]
         local effectiveShared = shared
         if hasShared then
-            if par.decodeShared ~= nil then
-                effectiveShared = par.decodeShared(workerId, shared)
-            end
+            if par.decodeShared ~= nil then effectiveShared = par.decodeShared(workerId, shared) end
             local byMod = jobShared[moduleScript]
             if byMod == nil then
                 byMod = {}
@@ -62,20 +46,9 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
             byMod[jobId] = effectiveShared
         elseif effectiveShared == nil then
             local byMod = jobShared[moduleScript]
-            if byMod ~= nil then
-                effectiveShared = byMod[jobId]
-            end
+            if byMod ~= nil then effectiveShared = byMod[jobId] end
         end
-        return par.runChunk(
-            workerId,
-            mode,
-            items,
-            inMask,
-            effectiveShared,
-            startIdx,
-            endIdx,
-            hasOutSentinel
-        )
+        return par.runChunk(workerId, mode, items, inMask, effectiveShared, startIdx, endIdx, hasOutSentinel)
     end)
     task.synchronize()
     reply:Fire(jobId, actorIdx, startIdx, endIdx, ok, chunkOut, outMask)

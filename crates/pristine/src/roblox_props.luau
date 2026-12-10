@@ -2,6 +2,9 @@ local function finiteRobloxProp(value: any, label: string): number
     assert(type(value) == "number" and value > -math.huge and value < math.huge, "nonfinite " .. label)
     return value
 end
+local function assertType(value: any, expected: string, name: string)
+    assert(typeof(value) == expected, "expected " .. expected .. " " .. name)
+end
 local function readRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, spatial: any): any
     local value: any = raw[name]
     if kind == "bool" then
@@ -17,36 +20,32 @@ local function readRobloxProp(raw: any, name: string, kind: string, isEnum: bool
         assert(type(value) == "string" and utf8.len(value) ~= nil, "invalid UTF-8 " .. name)
         return value
     elseif isEnum then
-        local enumType: string = "EnumItem"
-        assert(typeof(value) == enumType and type(value.Value) == "number", "expected EnumItem " .. name)
+        assertType(value, "EnumItem", name)
+        assert(type(value.Value) == "number", "expected EnumItem " .. name)
         return spatial.literal(kind, {value.Value})
     elseif kind == "Color3" then
-        local colorType: string = "Color3"
-        assert(typeof(value) == colorType, "expected Color3 " .. name)
+        assertType(value, "Color3", name)
         return spatial.rgb(
             math.clamp(math.round(value.R * 255), 0, 255),
             math.clamp(math.round(value.G * 255), 0, 255),
             math.clamp(math.round(value.B * 255), 0, 255)
         )
     elseif kind == "Vector2" then
-        local v2Type: string = "Vector2"
-        assert(typeof(value) == v2Type, "expected Vector2 " .. name)
+        assertType(value, "Vector2", name)
         return spatial.vector2(value.X, value.Y)
     elseif kind == "Vector3" then
         return assert(spatial.fromVector3(value), "expected Vector3 " .. name)
     elseif kind == "CFrame" then
         return assert(spatial.fromCFrame(value), "expected CFrame " .. name)
     elseif kind == "UDim" then
-        local uType: string = "UDim"
-        assert(typeof(value) == uType, "expected UDim " .. name)
+        assertType(value, "UDim", name)
         return spatial.udim(value.Scale, math.round(value.Offset))
     elseif kind == "UDim2" then
-        local u2Type: string = "UDim2"
-        assert(typeof(value) == u2Type, "expected UDim2 " .. name)
+        assertType(value, "UDim2", name)
         return spatial.udim2(value.X.Scale, math.round(value.X.Offset), value.Y.Scale, math.round(value.Y.Offset))
     elseif kind == "Font" then
-        local fType: string = "Font"
-        assert(typeof(value) == fType and type(value.Family) == "string" and utf8.len(value.Family) ~= nil, "expected Font " .. name)
+        assertType(value, "Font", name)
+        assert(type(value.Family) == "string" and utf8.len(value.Family) ~= nil, "expected Font " .. name)
         return spatial.font(
             value.Family,
             spatial.literal("FontWeight", {value.Weight.Value}),
@@ -61,20 +60,11 @@ local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boo
         assert(type(value) == "string" and utf8.len(value) ~= nil, "invalid UTF-8 " .. name)
     elseif isEnum then
         out = assert(spatial.toEnum(kind, value), "invalid EnumItem for " .. name)
-    elseif kind == "Color3" then
-        out = assert(spatial.toColor3(value), "invalid Color3 for " .. name)
-    elseif kind == "Vector2" then
-        out = assert(spatial.toVector2(value), "invalid Vector2 for " .. name)
-    elseif kind == "Vector3" then
-        out = assert(spatial.toVector3(value), "invalid Vector3 for " .. name)
-    elseif kind == "CFrame" then
-        out = assert(spatial.toCFrame(value), "invalid CFrame for " .. name)
-    elseif kind == "UDim" then
-        out = assert(spatial.toUDim(value), "invalid UDim for " .. name)
-    elseif kind == "UDim2" then
-        out = assert(spatial.toUDim2(value), "invalid UDim2 for " .. name)
-    elseif kind == "Font" then
-        out = assert(spatial.toFont(value), "invalid Font for " .. name)
+    elseif spatial ~= nil then
+        local conv = spatial["to" .. kind]
+        if conv ~= nil then
+            out = assert(conv(value), "invalid " .. kind .. " for " .. name)
+        end
     end
     raw[name] = out
     return true
