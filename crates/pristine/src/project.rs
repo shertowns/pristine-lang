@@ -263,22 +263,31 @@ impl GeneratedSource {
         }
     }
 
-    pub(super) fn location_parts(&self, byte: usize) -> (String, usize, usize) {
-        let (path, text, line_starts, offset) = if !self.segments.is_empty() {
+    fn resolve_segment(&self, byte: usize) -> (&str, &str, &[usize], usize) {
+        if !self.segments.is_empty() {
             let idx = self.segments.partition_point(|seg| seg.end <= byte);
             if let Some(seg) = self.segments.get(idx) {
                 if byte >= seg.start && byte <= seg.end {
                     let real = seg.file_offset + (byte - seg.start);
-                    (seg.path.as_str(), seg.source.text.as_str(), seg.line_starts.as_slice(), real)
-                } else {
-                    (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
+                    return (
+                        seg.path.as_str(),
+                        seg.source.text.as_str(),
+                        seg.line_starts.as_slice(),
+                        real,
+                    );
                 }
-            } else {
-                (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
             }
-        } else {
-            (self.path.as_str(), self.source.text.as_str(), self.line_starts.as_slice(), byte)
-        };
+        }
+        (
+            self.path.as_str(),
+            self.source.text.as_str(),
+            self.line_starts.as_slice(),
+            byte,
+        )
+    }
+
+    pub(super) fn location_parts(&self, byte: usize) -> (String, usize, usize) {
+        let (path, text, line_starts, offset) = self.resolve_segment(byte);
         let clamped = offset.min(text.len());
         let line = line_starts.partition_point(|&start| start <= clamped).max(1);
         let col = text
@@ -288,45 +297,32 @@ impl GeneratedSource {
     }
 
     pub(super) fn location(&self, byte: usize) -> String {
-        if !self.segments.is_empty() {
-            let idx = self.segments.partition_point(|seg| seg.end <= byte);
-            if let Some(seg) = self.segments.get(idx) {
-                if byte >= seg.start && byte <= seg.end {
-                    let real = seg.file_offset + (byte - seg.start);
-                    return Self::format_in(&seg.path, &seg.source.text, &seg.line_starts, real);
-                }
-            }
-        }
-        Self::format_in(&self.path, &self.source.text, &self.line_starts, byte)
+        let (path, text, line_starts, offset) = self.resolve_segment(byte);
+        Self::format_in(path, text, line_starts, offset)
     }
 }
 
 impl Diagnostic {
-    pub(super) fn at(mut self, source: &Option<Arc<SourceFile>>) -> Self {
+    fn attach_source(&mut self, src: &Arc<SourceFile>) {
         if self.source.is_none() {
-            if let Some(src) = source {
-                if let Some((real_file, real_span)) = src.resolve(self.span) {
-                    self.source = Some(real_file);
-                    self.span = real_span;
-                } else {
-                    self.source = Some(src.clone());
-                }
+            if let Some((real_file, real_span)) = src.resolve(self.span) {
+                self.source = Some(real_file);
+                self.span = real_span;
+            } else {
+                self.source = Some(src.clone());
             }
         }
         for note in &mut self.attached {
-            if note.source.is_none() {
-                if let Some(src) = source {
-                    if let Some((real_file, real_span)) = src.resolve(note.span) {
-                        note.source = Some(real_file);
-                        note.span = real_span;
-                    } else {
-                        note.source = Some(src.clone());
-                    }
-                }
-            }
+            note.attach_source(src);
         }
         for peer in &mut self.peers {
-            *peer = std::mem::replace(peer, error("", Span { start: 0, end: 0 }, "")).at(source);
+            peer.attach_source(src);
+        }
+    }
+
+    pub(super) fn at(mut self, source: &Option<Arc<SourceFile>>) -> Self {
+        if let Some(src) = source {
+            self.attach_source(src);
         }
         self
     }

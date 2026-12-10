@@ -1,7 +1,7 @@
 {
   "build": "version-7f4fdf0456f844a4",
   "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "9cdc6777e347be1a6e3c4a601ecad5e55e3b10c3b967d8002a423ed5c109d255",
+  "excerpt_sha256": "e56f6429b485c95b3d0b70df12b8951dea6f161467e84b878196c7b801a481a4",
   "classes": {
     "ValueBase": "unprotected",
     "ObjectValue": "world",

@@ -18,25 +18,28 @@ fn digest(slot: &str, body: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
+fn split_directives(source: &str) -> (&str, &str, bool) {
+    let mut rest = source;
+    let mut has_strict = false;
+    while let Some((raw_line, tail)) = rest.split_once('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with("--!") {
+            has_strict |= line == "--!strict";
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    (&source[..source.len() - rest.len()], rest, has_strict)
+}
+
 pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
     if let Some(slot) = source.trim().strip_prefix(SLOT) {
         if !slot.contains(['\n', '\r']) {
             return Ok(Some(slot));
         }
     }
-    let mut rest = source;
-    let mut has_strict = false;
-    while let Some((raw_line, tail)) = rest.split_once('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.starts_with("--!") {
-            if line == "--!strict" {
-                has_strict = true;
-            }
-            rest = tail;
-        } else {
-            break;
-        }
-    }
+    let (_, rest, has_strict) = split_directives(source);
     let mut header = rest.splitn(3, '\n');
     let mut next_line = || {
         let line = header.next().unwrap_or("");
@@ -70,25 +73,10 @@ pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
 
 pub(super) fn render(script: &LinkedScript) -> Result<String, String> {
     let code = script.code.replace("\r\n", "\n");
-    let mut rest = code.as_str();
-    let mut directives = String::new();
-    let mut has_strict = false;
-    while let Some((line, tail)) = rest.split_once('\n') {
-        if line.starts_with("--!") {
-            if line == "--!strict" {
-                has_strict = true;
-            }
-            directives.push_str(line);
-            directives.push('\n');
-            rest = tail;
-        } else {
-            break;
-        }
-    }
+    let (directives, body, has_strict) = split_directives(&code);
     if !has_strict {
         return Err("linked script is missing --!strict".into());
     }
-    let body = rest;
     let slot = &script.marker;
     let checksum = digest(slot, body);
     Ok(format!(

@@ -64,8 +64,29 @@ impl<'a> Reader<'a> {
         Ok(self.take(N)?.try_into().unwrap())
     }
 
+    fn u32(&mut self) -> WireResult<u32> {
+        Ok(u32::from_le_bytes(self.word()?))
+    }
+
+    fn i32(&mut self) -> WireResult<i32> {
+        Ok(i32::from_le_bytes(self.word()?))
+    }
+
+    fn f64(&mut self) -> WireResult<f64> {
+        Ok(f64::from_le_bytes(self.word()?))
+    }
+
+    fn f32_range(&mut self, err: &'static str) -> WireResult<f64> {
+        let v = self.f64()?;
+        if v.is_finite() && v.abs() <= f64::from(f32::MAX) {
+            Ok(v)
+        } else {
+            Err(err)
+        }
+    }
+
     fn text(&mut self) -> WireResult<&'a str> {
-        let n = u32::from_le_bytes(self.word()?) as usize;
+        let n = self.u32()? as usize;
         std::str::from_utf8(self.take(n)?).map_err(|_| "utf8")
     }
 
@@ -74,7 +95,7 @@ impl<'a> Reader<'a> {
             return self.text().map(Key::Text);
         }
         if ty == Type::Bytes {
-            let n = u32::from_le_bytes(self.word()?) as usize;
+            let n = self.u32()? as usize;
             return self.take(n).map(Key::Bytes);
         }
         match self.read(module, ty, level)? {
@@ -93,7 +114,7 @@ impl<'a> Reader<'a> {
                 let (tag, fields) = match &decl.shape {
                     Shape::Record(fs) => (None, fs),
                     Shape::Enum(variants) => {
-                        let index = u32::from_le_bytes(self.word()?) as usize;
+                        let index = self.u32()? as usize;
                         let (tag, fs) = variants.get(index).ok_or("variant")?;
                         (Some(&tag.text), fs)
                     }
@@ -117,7 +138,7 @@ impl<'a> Reader<'a> {
             }
             Type::Applied(id) => match &module.applied[id] {
                 Applied::Array(child) => {
-                    let n = u32::from_le_bytes(self.word()?) as usize;
+                    let n = self.u32()? as usize;
                     self.budget.children(n, level)?;
                     let mut items = self.build.then(|| Vec::with_capacity(n));
                     for _ in 0..n {
@@ -140,7 +161,7 @@ impl<'a> Reader<'a> {
                     Ok(items.map(|items| module.tuple_value(ty, items)))
                 }
                 Applied::Map(k, v) => {
-                    let n = u32::from_le_bytes(self.word()?) as usize;
+                    let n = self.u32()? as usize;
                     self.budget
                         .children(n.checked_mul(2).ok_or("elements")?, level)?;
                     let mut entries = self.build.then(std::collections::BTreeMap::new);
@@ -184,9 +205,7 @@ impl<'a> Reader<'a> {
             },
             Type::Spatial(kind) => match kind {
                 spatial::Kind::Vector => {
-                    let x = f64::from_le_bytes(self.word()?);
-                    let y = f64::from_le_bytes(self.word()?);
-                    let z = f64::from_le_bytes(self.word()?);
+                    let (x, y, z) = (self.f64()?, self.f64()?, self.f64()?);
                     if !(x.is_finite() && y.is_finite() && z.is_finite()) {
                         return Err("vector3");
                     }
@@ -197,7 +216,7 @@ impl<'a> Reader<'a> {
                 spatial::Kind::Pose => {
                     let mut c = [0.0f64; 12];
                     for slot in &mut c {
-                        *slot = f64::from_le_bytes(self.word()?);
+                        *slot = self.f64()?;
                     }
                     let pose = spatial::Pose {
                         position: [c[0], c[1], c[2]],
@@ -217,47 +236,26 @@ impl<'a> Reader<'a> {
                         .then(|| Value::Spatial(spatial::SpatialValue::Color(rgb))))
                 }
                 spatial::Kind::Vector2 => {
-                    let x = f64::from_le_bytes(self.word()?);
-                    let y = f64::from_le_bytes(self.word()?);
-                    if !(x.is_finite()
-                        && y.is_finite()
-                        && x.abs() <= f64::from(f32::MAX)
-                        && y.abs() <= f64::from(f32::MAX))
-                    {
-                        return Err("vector2");
-                    }
+                    let (x, y) = (self.f32_range("vector2")?, self.f32_range("vector2")?);
                     Ok(self
                         .build
                         .then(|| Value::Spatial(spatial::SpatialValue::Vector2([x, y]))))
                 }
                 spatial::Kind::UDim => {
-                    let scale = f64::from_le_bytes(self.word()?);
-                    let offset = i32::from_le_bytes(self.word()?);
-                    if !(scale.is_finite() && scale.abs() <= f64::from(f32::MAX)) {
-                        return Err("udim");
-                    }
+                    let (scale, offset) = (self.f32_range("udim")?, self.i32()?);
                     Ok(self
                         .build
                         .then(|| Value::Spatial(spatial::SpatialValue::UDim(scale, offset))))
                 }
                 spatial::Kind::UDim2 => {
-                    let xs = f64::from_le_bytes(self.word()?);
-                    let xo = i32::from_le_bytes(self.word()?);
-                    let ys = f64::from_le_bytes(self.word()?);
-                    let yo = i32::from_le_bytes(self.word()?);
-                    if !(xs.is_finite()
-                        && ys.is_finite()
-                        && xs.abs() <= f64::from(f32::MAX)
-                        && ys.abs() <= f64::from(f32::MAX))
-                    {
-                        return Err("udim2");
-                    }
+                    let (xs, xo) = (self.f32_range("udim2")?, self.i32()?);
+                    let (ys, yo) = (self.f32_range("udim2")?, self.i32()?);
                     Ok(self.build.then(|| {
                         Value::Spatial(spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)]))
                     }))
                 }
                 enum_kind if spatial::Kind::enum_family(enum_kind.name()).is_some() => {
-                    let code = i32::from_le_bytes(self.word()?);
+                    let code = self.i32()?;
                     if !enum_kind.has_enum_code(code) {
                         return Err("enum");
                     }
@@ -268,7 +266,7 @@ impl<'a> Reader<'a> {
                 _ => unreachable!(),
             },
             Type::Bytes => {
-                let n = u32::from_le_bytes(self.word()?) as usize;
+                let n = self.u32()? as usize;
                 let raw = self.take(n)?;
                 Ok(self.build.then(|| Value::Bytes(raw.to_vec())))
             }
@@ -289,10 +287,10 @@ impl<'a> Reader<'a> {
                 }
                 Ok(Some(Value::Bool(b == 1)))
             }
-            Type::U32 => Ok(Some(Value::U32(u32::from_le_bytes(self.word()?)))),
-            Type::I32 => Ok(Some(Value::I32(i32::from_le_bytes(self.word()?)))),
+            Type::U32 => Ok(Some(Value::U32(self.u32()?))),
+            Type::I32 => Ok(Some(Value::I32(self.i32()?))),
             Type::Number | Type::Refined(_) | Type::Int => {
-                let x = f64::from_le_bytes(self.word()?);
+                let x = self.f64()?;
                 if !x.is_finite() {
                     return Err("number");
                 }

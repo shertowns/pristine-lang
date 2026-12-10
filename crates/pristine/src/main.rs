@@ -95,18 +95,17 @@ fn format_single_diagnostic(input: &Path, d: &Diagnostic) -> String {
 }
 
 fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
-    if json {
-        let mut lines = vec![diagnostic_json(input, &d).to_string()];
-        for peer in &d.peers {
-            lines.push(diagnostic_json(input, peer).to_string());
-        }
-        return lines.join("\n");
-    }
-    let mut parts = vec![format_single_diagnostic(input, &d)];
-    for peer in &d.peers {
-        parts.push(format_single_diagnostic(input, peer));
-    }
-    parts.join("\n")
+    std::iter::once(&d)
+        .chain(&d.peers)
+        .map(|item| {
+            if json {
+                diagnostic_json(input, item).to_string()
+            } else {
+                format_single_diagnostic(input, item)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
@@ -455,32 +454,29 @@ fn execute() -> std::result::Result<(), String> {
             }
         }
         "emit" => {
-            let code = if let Some(map_path) = sourcemap_out {
-                if copy_report {
-                    let (_, copies) = m
-                        .emit_with_copy_report_options(EmitTarget::Module, emit_options)
-                        .map_err(diag)?;
-                    for site in copies {
-                        eprintln!("{site}");
-                    }
-                }
+            let (code, copies) = if let Some(map_path) = sourcemap_out {
+                let copies = if copy_report {
+                    m.emit_with_copy_report_options(EmitTarget::Module, emit_options)
+                        .map_err(diag)?
+                        .1
+                } else {
+                    Vec::new()
+                };
                 let (code, map) = m
                     .emit_with_sourcemap_options(EmitTarget::Module, emit_options)
                     .map_err(diag)?;
                 let encoded = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
                 fs::write(&map_path, encoded).map_err(|e| format!("{map_path}: {e}"))?;
-                code
+                (code, copies)
             } else {
-                let (code, copies) = m
-                    .emit_with_copy_report_options(EmitTarget::Module, emit_options)
-                    .map_err(diag)?;
-                if copy_report {
-                    for site in copies {
-                        eprintln!("{site}");
-                    }
-                }
-                code
+                m.emit_with_copy_report_options(EmitTarget::Module, emit_options)
+                    .map_err(diag)?
             };
+            if copy_report {
+                for site in copies {
+                    eprintln!("{site}");
+                }
+            }
             if let Some(p) = output {
                 fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
             } else {
@@ -490,6 +486,16 @@ fn execute() -> std::result::Result<(), String> {
         "test" => {
             let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
             let backend = if use_lune { "lune" } else { "reference" };
+            let replay_cmd = |include_filter: bool| {
+                let input = path.to_string_lossy().replace('\'', "'\\''");
+                let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
+                let flt = filter
+                    .as_deref()
+                    .filter(|_| include_filter)
+                    .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
+                    .unwrap_or_default();
+                format!("Replay: pristine test '{input}' --backend {backend} --seed {seed}{level}{flt}")
+            };
             let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> = Vec::new();
             if use_lune {
                 let (script, map) = m
@@ -518,8 +524,6 @@ fn execute() -> std::result::Result<(), String> {
                     if !stderr.is_empty() && !json {
                         let _ = std::io::stderr().write_all(stderr.as_bytes());
                     }
-                    let input = path.to_string_lossy().replace('\'', "'\\''");
-                    let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
                     let msg = if stderr.is_empty() {
                         format!("Lune exited with {}", output.status)
                     } else {
@@ -535,9 +539,7 @@ fn execute() -> std::result::Result<(), String> {
                         })
                         .to_string());
                     }
-                    return Err(format!(
-                        "{msg}\nReplay: pristine test '{input}' --backend {backend} --seed {seed}{level}"
-                    ));
+                    return Err(format!("{msg}\n{}", replay_cmd(false)));
                 }
             } else {
                 for outcome in m.run_tests_filtered(seed, filter.as_deref()) {
@@ -586,16 +588,8 @@ fn execute() -> std::result::Result<(), String> {
                         }
                     }
                 }
-                let input = path.to_string_lossy().replace('\'', "'\\''");
-                let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
-                let flt = filter
-                    .as_deref()
-                    .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
-                    .unwrap_or_default();
                 report.push(format!("{passed} passed, {failed} failed"));
-                report.push(format!(
-                    "Replay: pristine test '{input}' --backend {backend} --seed {seed}{level}{flt}"
-                ));
+                report.push(replay_cmd(true));
                 return Err(report.join("\n"));
             } else {
                 println!("{passed} tests passed");

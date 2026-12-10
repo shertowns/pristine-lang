@@ -44,6 +44,14 @@ impl PropertyType {
     pub fn is_enum(self) -> bool {
         matches!(self, Self::Spatial(kind) if Kind::enum_family(kind.name()).is_some())
     }
+
+    pub fn display_name(self) -> std::borrow::Cow<'static, str> {
+        if self.is_enum() {
+            format!("Enum.{}", self.runtime_tag()).into()
+        } else {
+            self.runtime_tag().into()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,19 +138,25 @@ fn table() -> &'static PropertyTable {
     })
 }
 
+fn ancestors<'a>(tbl: &'static PropertyTable, class: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut next = Some(class);
+    let mut hops = 0;
+    std::iter::from_fn(move || {
+        let current = next.filter(|&c| c != "<<<ROOT>>>" && hops < 32)?;
+        hops += 1;
+        next = tbl.superclass.get(current).copied();
+        Some(current)
+    })
+}
+
 /// Look up a Roblox property by receiver class (walking its superclass chain).
 pub fn lookup(class: &str, name: &str) -> Option<&'static PropertySpec> {
     let tbl = table();
-    let mut current = class;
-    let mut hops = 0;
-    while current != "<<<ROOT>>>" && hops < 32 {
-        if let Some(&id) = tbl.by_class_name.get(&(current, name)) {
-            return Some(&tbl.specs[usize::from(id.0)]);
-        }
-        current = tbl.superclass.get(current).copied()?;
-        hops += 1;
-    }
-    None
+    ancestors(tbl, class).find_map(|current| {
+        tbl.by_class_name
+            .get(&(current, name))
+            .map(|&id| &tbl.specs[usize::from(id.0)])
+    })
 }
 
 pub fn get(id: PropertyId) -> &'static PropertySpec {
@@ -155,23 +169,7 @@ pub fn all() -> &'static [PropertySpec] {
 
 /// True if `class` equals `ancestor` or inherits from `ancestor` in the dump catalog.
 pub fn is_a(class: &str, ancestor: &str) -> bool {
-    if class == ancestor {
-        return true;
-    }
-    let tbl = table();
-    let mut current = class;
-    let mut hops = 0;
-    while current != "<<<ROOT>>>" && hops < 32 {
-        let Some(&parent) = tbl.superclass.get(current) else {
-            return false;
-        };
-        if parent == ancestor {
-            return true;
-        }
-        current = parent;
-        hops += 1;
-    }
-    false
+    class == ancestor || ancestors(table(), class).any(|c| c == ancestor)
 }
 
 /// Sorted list of all Roblox classes present in the dump property catalog.
@@ -187,17 +185,7 @@ pub fn class_properties(class: &str) -> Option<Vec<&'static PropertySpec>> {
     if !tbl.superclass.contains_key(class) {
         return None;
     }
-    let mut chain = Vec::new();
-    let mut current = class;
-    let mut hops = 0;
-    while current != "<<<ROOT>>>" && hops < 32 {
-        chain.push(current);
-        let Some(&parent) = tbl.superclass.get(current) else {
-            break;
-        };
-        current = parent;
-        hops += 1;
-    }
+    let chain: Vec<_> = ancestors(tbl, class).collect();
     let mut by_name: std::collections::BTreeMap<&'static str, &'static PropertySpec> =
         std::collections::BTreeMap::new();
     for ancestor in chain.into_iter().rev() {

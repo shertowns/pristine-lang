@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "3b372a6d6cbc0839574cf44c8fbfdb4cccf84b2d0d7010c1f765e97cbf5e453b";
+const REVIEW_SHA256: &str = "3c1daaa3bbb250400e8be0a53c1ba63b616d42a1fdb89a93f88f2b693c349069";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -233,52 +233,30 @@ impl Binding {
             types.extend(signature.arguments.iter().chain(&signature.returns));
         }
         if let Some(callback) = &self.callback {
-            if self.access == "install" {
-                if callback.context != "serial" || callback.argument != 0
-                    || callback.effects != ["io(datastore)", "yields"]
-                    || callback.invocation != "redelivered_receipt"
-                    || callback.nil != "defer_until_confirmed"
-                    || callback.arguments != ["ReceiptInfo"]
-                    || callback.returns != [vec!["ProductPurchaseDecision".to_owned()]]
-                {
-                    return Err("unreviewed marketplace receipt callback".into());
-                }
+            let check = |arg, ctx, fx: &[&str], inv, nil, args: &[&[&str]], ret: &[&str]| {
+                callback.argument == arg
+                    && callback.context == ctx
+                    && callback.effects == fx
+                    && callback.invocation == inv
+                    && callback.nil == nil
+                    && args.iter().any(|allowed| callback.arguments == *allowed)
+                    && callback.returns.len() == 1
+                    && callback.returns[0] == ret
+            };
+            let (ok, kind) = if self.access == "install" {
+                (check(0, "serial", &["io(datastore)", "yields"], "redelivered_receipt", "defer_until_confirmed", &[&["ReceiptInfo"]], &["ProductPurchaseDecision"]), "marketplace receipt")
             } else if self.declared_on == "RunService" {
-                let position = if self.member == "BindToRenderStep" {2} else {0};
-                if callback.context != "frame" || callback.argument != position || callback.effects != ["reads","writes"]
-                    || callback.arguments != ["number"] || callback.invocation != "frame" || callback.nil != "unit"
-                    || callback.returns != [Vec::<String>::new()] {
-                    return Err("unreviewed frame callback".into());
-                }
+                let pos = if self.member == "BindToRenderStep" { 2 } else { 0 };
+                (check(pos, "frame", &["reads", "writes"], "frame", "unit", &[&["number"]], &[]), "frame")
             } else if self.access == "connect" {
-                if callback.context != "no_yield"
-                    || callback.argument != 0
-                    || callback.effects != ["reads", "writes"]
-                    || callback.nil != "unit"
-                    || callback.invocation != "signal"
-                    || !(callback.arguments == ["Player"] || callback.arguments == ["Instance"])
-                    || callback.returns != [Vec::<String>::new()]
-                {
-                    return Err("unreviewed event callback".into());
-                }
+                (check(0, "no_yield", &["reads", "writes"], "signal", "unit", &[&["Player"], &["Instance"]], &[]), "event")
             } else if self.declared_on == "MessagingService" && self.member == "SubscribeAsync" {
-                if callback.context != "no_yield"
-                    || callback.argument != 1
-                    || callback.effects != ["reads", "writes"]
-                    || callback.nil != "unit"
-                    || callback.invocation != "signal"
-                    || callback.arguments != ["string"]
-                    || callback.returns != [Vec::<String>::new()]
-                {
-                    return Err("unreviewed messaging callback".into());
-                }
-            } else if callback.context != "no_yield"
-                || callback.invocation != "retry_on_conflict"
-                || !callback.effects.is_empty()
-                || callback.nil != "cancel_without_write"
-                || callback.returns.is_empty()
-            {
-                return Err("unreviewed transform callback".into());
+                (check(1, "no_yield", &["reads", "writes"], "signal", "unit", &[&["string"]], &[]), "messaging")
+            } else {
+                (callback.context == "no_yield" && callback.invocation == "retry_on_conflict" && callback.effects.is_empty() && callback.nil == "cancel_without_write" && !callback.returns.is_empty(), "transform")
+            };
+            if !ok {
+                return Err(format!("unreviewed {kind} callback"));
             }
             types.extend(callback.arguments.iter());
             types.extend(callback.returns.iter().flatten());
@@ -663,14 +641,9 @@ pub fn cli(args: Vec<String>) -> Result<()> {
                 let rows: Vec<_> = specs
                     .iter()
                     .map(|s| {
-                        let ty_str = if s.ty.is_enum() {
-                            format!("Enum.{}", s.ty.runtime_tag())
-                        } else {
-                            s.ty.runtime_tag().to_owned()
-                        };
                         serde_json::json!({
                             "name": s.name,
-                            "type": ty_str,
+                            "type": s.ty.display_name(),
                             "writable": s.writable,
                             "declared_on": s.declared_on,
                         })
@@ -686,13 +659,8 @@ pub fn cli(args: Vec<String>) -> Result<()> {
                 );
             } else {
                 for s in specs {
-                    let ty_str = if s.ty.is_enum() {
-                        format!("Enum.{}", s.ty.runtime_tag())
-                    } else {
-                        s.ty.runtime_tag().to_owned()
-                    };
                     let mode = if s.writable { "rw" } else { "ro" };
-                    println!("{}: {} ({}, {})", s.name, ty_str, mode, s.declared_on);
+                    println!("{}: {} ({}, {})", s.name, s.ty.display_name(), mode, s.declared_on);
                 }
             }
         }

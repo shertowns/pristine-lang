@@ -45,47 +45,44 @@ fn equal_fields(
 }
 
 fn equal_types(left: &Module, a: Type, right: &Module, b: Type, visited: &mut Compared) -> bool {
-    let first_visit = match (a, b) {
-        (Type::Nominal(x), Type::Nominal(y)) => visited.records_and_enums.insert((x, y)),
-        (Type::Applied(x), Type::Applied(y)) => visited.containers.insert((x, y)),
-        _ => return a == b,
-    };
-    if !first_visit {
-        return true;
-    }
     match (a, b) {
         (Type::Nominal(x), Type::Nominal(y)) => {
-            match (&left.declarations[x].shape, &right.declarations[y].shape) {
-                (Shape::Record(xs), Shape::Record(ys)) => {
-                    equal_fields(left, xs, right, ys, visited)
+            !visited.records_and_enums.insert((x, y))
+                || match (&left.declarations[x].shape, &right.declarations[y].shape) {
+                    (Shape::Record(xs), Shape::Record(ys)) => {
+                        equal_fields(left, xs, right, ys, visited)
+                    }
+                    (Shape::Enum(xs), Shape::Enum(ys)) => {
+                        xs.len() == ys.len()
+                            && xs.iter().zip(ys).all(|((xn, xf), (yn, yf))| {
+                                xn.text == yn.text && equal_fields(left, xf, right, yf, visited)
+                            })
+                    }
+                    _ => false,
                 }
-                (Shape::Enum(xs), Shape::Enum(ys)) => {
-                    xs.len() == ys.len()
-                        && xs.iter().zip(ys).all(|((xn, xf), (yn, yf))| {
-                            xn.text == yn.text && equal_fields(left, xf, right, yf, visited)
-                        })
-                }
-                _ => false,
-            }
         }
-        (Type::Applied(x), Type::Applied(y)) => match (&left.applied[x], &right.applied[y]) {
-            (Applied::Array(x), Applied::Array(y)) | (Applied::Option(x), Applied::Option(y)) => {
-                equal_types(left, *x, right, *y, visited)
-            }
-            (Applied::Map(a, b), Applied::Map(c, d))
-            | (Applied::Result(a, b), Applied::Result(c, d)) => {
-                equal_types(left, *a, right, *c, visited)
-                    && equal_types(left, *b, right, *d, visited)
-            }
-            (Applied::Tuple(xs), Applied::Tuple(ys)) => {
-                xs.len() == ys.len()
-                    && xs
-                        .iter()
-                        .zip(ys)
-                        .all(|(x, y)| equal_types(left, *x, right, *y, visited))
-            }
-            _ => false,
-        },
+        (Type::Applied(x), Type::Applied(y)) => {
+            !visited.containers.insert((x, y))
+                || match (&left.applied[x], &right.applied[y]) {
+                    (Applied::Array(x), Applied::Array(y))
+                    | (Applied::Option(x), Applied::Option(y)) => {
+                        equal_types(left, *x, right, *y, visited)
+                    }
+                    (Applied::Map(a, b), Applied::Map(c, d))
+                    | (Applied::Result(a, b), Applied::Result(c, d)) => {
+                        equal_types(left, *a, right, *c, visited)
+                            && equal_types(left, *b, right, *d, visited)
+                    }
+                    (Applied::Tuple(xs), Applied::Tuple(ys)) => {
+                        xs.len() == ys.len()
+                            && xs
+                                .iter()
+                                .zip(ys)
+                                .all(|(x, y)| equal_types(left, *x, right, *y, visited))
+                    }
+                    _ => false,
+                }
+        }
         _ => a == b,
     }
 }

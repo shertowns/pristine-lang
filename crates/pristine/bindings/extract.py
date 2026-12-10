@@ -162,6 +162,11 @@ def property_catalog(dump):
     return "".join(lines)
 
 
+def format_excerpt(version, classes):
+    rows = ",\n".join(json.dumps(cls, separators=(",", ":"), sort_keys=True) for cls in classes)
+    return f'{{"Classes":[\n{rows}\n],"Version":{json.dumps(version)}}}\n'
+
+
 def extract(raw):
     if hashlib.sha256(raw).hexdigest() != DIGEST:
         raise ValueError(f"expected pinned Studio dump from {URL} ({DIGEST})")
@@ -174,7 +179,7 @@ def extract(raw):
             if {m["Name"] for m in members} != MEMBERS[name]:
                 raise ValueError(f"missing reviewed member in {name}")
             classes.append(dict(Name=name, Superclass=cls["Superclass"], Members=members))
-    return json.dumps(dict(Version=dump["Version"], Classes=classes), indent=2, sort_keys=True) + "\n"
+    return format_excerpt(dump["Version"], classes)
 
 
 def fetch_latest_dump(cache_dir=None, timeout=5):

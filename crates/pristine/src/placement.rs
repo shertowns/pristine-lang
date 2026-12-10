@@ -413,25 +413,6 @@ fn replace_source(xml: &mut String, range: Range<usize>, code: &str) {
     );
 }
 
-/// Compile one running realm and link exactly the Rojo-built place that was
-/// checked. With no destination, perform the same link without publishing.
-pub fn build(
-    project: &Path,
-    rojo_project: &Path,
-    output: Option<&Path>,
-) -> std::result::Result<(), InputError> {
-    build_with_diagnostics(project, rojo_project, output, None)
-}
-
-pub fn build_with_diagnostics(
-    project: &Path,
-    rojo_project: &Path,
-    output: Option<&Path>,
-    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
-) -> std::result::Result<(), InputError> {
-    build_realms(project, None, rojo_project, output, dev_blocked_wait_ms)
-}
-
 struct CompiledRealm {
     graph: packages::Resolution,
     module: crate::Module,
@@ -580,24 +561,6 @@ fn link_realm(
     let target = slots[&root.name].require_from(root.realm).map_err(err)?;
     replacements.push(bootstrap.linked(format!("--!strict\nrequire({target})\n")));
     Ok(replacements)
-}
-
-/// Resolve the authored tree once, check each root's private package graph,
-/// then replace all marked scripts in the same output transaction.
-pub fn build_realms(
-    first: &Path,
-    client: Option<&Path>,
-    rojo_project: &Path,
-    output: Option<&Path>,
-    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
-) -> std::result::Result<(), InputError> {
-    link_realms(
-        first,
-        client,
-        rojo_project,
-        output.map_or(LinkOutput::Check, LinkOutput::Place),
-        dev_blocked_wait_ms,
-    )
 }
 
 pub enum LinkOutput<'a> {
