@@ -1,8 +1,8 @@
 mod support;
 
 use pristine::bindings::lookup;
-use pristine_packages::effects::{Context, Effect, Effects};
-use pristine_packages::Realm;
+use pristine::packages::effects::{Context, Effect, Effects};
+use pristine::packages::Realm;
 use std::fs;
 use std::path::Path;
 use std::process::Command;

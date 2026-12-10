@@ -1,6 +1,6 @@
 //! Reviewed descriptions for native adapter authors. Looking up a row grants no
 //! source-level extern, raw engine handle, or native package admission.
-use pristine_packages::effects::{Context, Contract, Effect, Effects};
+use crate::packages::effects::{Context, Contract, Effect, Effects};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -301,7 +301,7 @@ impl Binding {
 
     /// Metadata eligibility for a checked ordinary wrapper. An adapter still has to
     /// validate the dynamic receiver and enforce the indicated result handling.
-    pub fn check_ordinary(&self, realm: pristine_packages::Realm) -> Result<()> {
+    pub fn check_ordinary(&self, realm: crate::packages::Realm) -> Result<()> {
         if self.result_handling == "spatial_adapter" {return Err("requires the pinned spatial adapter".into());}
         if matches!(self.result_handling.as_str(), "world_adapter" | "service_adapter" | "service_result") {
             return Err(format!("requires the pinned {} adapter", self.result_handling));
@@ -319,7 +319,7 @@ impl Binding {
             ));
         }
         if self.realm != "shared"
-            && !(self.realm == "server" && realm == pristine_packages::Realm::Server)
+            && !(self.realm == "server" && realm == crate::packages::Realm::Server)
         {
             return Err(format!("requires {} realm", self.realm));
         }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pristine", "crates/pristine-packages"]
+members = ["crates/pristine"]
 resolver = "2"
 
 # Proof-cache lookups fingerprint the compiler and solver executables.

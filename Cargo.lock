@@ -146,20 +146,11 @@ name = "pristine"
 version = "0.2.0"
 dependencies = [
  "memchr",
- "pristine-packages",
  "roxmltree",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "pristine-packages"
-version = "0.2.0"
-dependencies = [
- "semver",
- "serde",
  "tempfile",
  "toml",
 ]

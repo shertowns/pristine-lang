@@ -1,6 +1,6 @@
 //! Stage 1 package graph. Each dependency alias resolves relative to its declaring crate.
-pub mod effects;
-use effects::Effects;
+pub use crate::effects;
+use crate::effects::Effects;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
