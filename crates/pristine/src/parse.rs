@@ -148,6 +148,7 @@ pub(crate) fn top_level_mods(src: &str) -> Result<Vec<(String, Span, Span)>> {
 
 const PREFIX_PRECEDENCE: u8 = 11;
 
+#[derive(Default)]
 struct Parser<'a> {
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
@@ -379,32 +380,8 @@ impl<'a> Parser<'a> {
                 if alias.params == 0 {
                     return Ok(alias.body);
                 }
-                self.expect("<")?;
-                let first_start = self.peek().span.start;
-                let mut args = Vec::new();
-                let mut spans = Vec::new();
-                loop {
-                    let arg_start = self.peek().span.start;
-                    let arg = self.ty()?;
-                    let arg_span = Span {
-                        start: arg_start,
-                        end: self.tokens[self.at - 1].span.end,
-                    };
-                    args.push(arg);
-                    spans.push(arg_span);
-                    if !self.take(",") {
-                        break;
-                    }
-                    if matches!(self.peek().s, ">" | ">=") {
-                        break;
-                    }
-                }
-                let span = Span {
-                    start: first_start,
-                    end: self.tokens[self.at - 1].span.end,
-                };
-                self.close_angle()?;
-                if args.len() != alias.params as usize {
+                let (type_args, span) = self.type_args()?;
+                if type_args.len() != alias.params as usize {
                     return Err(error(
                         "E0201",
                         span,
@@ -412,11 +389,11 @@ impl<'a> Parser<'a> {
                             "type alias '{}' expects {} type argument(s), found {}",
                             n.text,
                             alias.params,
-                            args.len()
+                            type_args.len()
                         ),
                     ));
                 }
-                for (i, (&arg, &arg_span)) in args.iter().zip(&spans).enumerate() {
+                for (i, &(arg, arg_span)) in type_args.iter().enumerate() {
                     if (alias.dense & (1u8 << i)) != 0 {
                         generic::element(arg, &self.applied, arg_span)?;
                         if let Type::Param(j) = arg {
@@ -424,6 +401,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
+                let args: Vec<Type> = type_args.into_iter().map(|(ty, _)| ty).collect();
                 let first = self.applied.len();
                 let ty = generic::substitute(alias.body, &args, &mut self.applied, span)?;
                 if !self.in_alias {
@@ -492,30 +470,10 @@ pub(super) fn module_at(
     let mut declarations = Vec::new();
     let mut p = Parser {
         module_id,
-        signals: Default::default(),
-        has_ui: false,
-        has_analytics: false,
-        has_asset_types: false,
-        has_spatial: false,
-        has_engine: false,
-        has_client_engine: false,
-        has_realm: false,
-        has_scopes: false,
-        has_scheduler: false,
-        branches: false,
-        activation: 0,
-        scope_names: Vec::new(),
-        resources: Default::default(),
-        map_keys: vec![],
-        shared_types: vec![],
-        aliases: Default::default(),
-        declared_aliases: Default::default(),
-        in_alias: false,
-        dense: 0,
         applied,
         types,
         tokens,
-        at: 0,
+        ..Default::default()
     };
     let mut constants = Vec::new();
     let mut remotes = Vec::new();
@@ -710,28 +668,18 @@ pub(super) fn module_at(
                 p.types.remove(&param.text);
             }
             functions.push(Function {
-                references: Vec::new(),
-                deinit: false, acquires: false,
                 explicit_authority,
                 bounds,
                 type_params: type_params.len() as u8,
                 dense: p.dense,
                 requires,
                 ensures,
-                propagates: false,
-                early_returns: false,
-                guard_arguments: false,
-                checked_entry: false,
-                checked_return: false,
-                snapshots: Vec::new(),
                 effects,
-                source: None,
                 public,
-                name,
                 params,
                 inout,
                 result,
-                body,
+                ..Function::new(name, body)
             });
         }
     }
@@ -739,42 +687,23 @@ pub(super) fn module_at(
         Module {
             constants,
             has_asset_types: p.has_asset_types,
-            assets: Default::default(),
-            generated_sources: Default::default(),
-            source_routes: Default::default(),
-            release: false,
-            remotes, remote_uses: Default::default(), transport_realm: None, remote_targets: Default::default(), remote_outbox: Default::default(),
-            proof_inputs: Default::default(),
-            proof_assumptions: Default::default(),
+            remotes,
             has_client_engine: p.has_client_engine,
-            player_handlers: Default::default(),
             has_ui: p.has_ui,
             has_analytics: p.has_analytics,
-            analytics_events: Default::default(),
-            model_blockcast: Default::default(),
-            model_scene: Default::default(),
-            profile_events: Default::default(),
-            gameplay_seeds: Default::default(),
-            model_players: Default::default(),
-            model_services: Default::default(),
-            resource_counts: Default::default(),
-            signal_handlers: Default::default(),
             has_spatial: p.has_spatial,
             has_engine: p.has_engine,
             has_realm: p.has_realm,
-            initializers: Default::default(),
             has_scopes: p.has_scopes,
             has_scheduler: p.has_scheduler,
             applied: p.applied,
             map_keys: p.map_keys,
             shared_types: p.shared_types,
             aliases: p.declared_aliases,
-            identity: Arc::default(),
             declarations,
-            project: false,
             functions,
             tests,
-            order: Vec::new(),
+            ..Module::default()
         },
         imports,
     ))

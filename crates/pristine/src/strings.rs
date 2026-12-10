@@ -1,110 +1,61 @@
 use super::{error, Applied, Result, Span, Type, Value};
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Op {
-    Concat,
-    AsciiUpper,
-    AsciiLowerStr,
-    AsciiAlnum,
-    ByteLen,
-    TruncateBytes,
-    IntText,
-    BoolText,
-    StrContains,
-    StartsWith,
-    EndsWith,
-    StrTrim,
-    StrSlice,
-    StrSplit,
-    StrReplace,
-    StrJoin,
-    AsBytes,
-    BytesConcat,
-    BytesLen,
-    BytesContains,
-    AsciiLower,
-    BytesTrim,
+macro_rules! string_ops {
+    (@ty $applied:ident, StrArray) => { Applied::intern($applied, Applied::Array(Type::String)) };
+    (@ty $applied:ident, $t:ident) => { Type::$t };
+    (@fixed StrArray) => { None };
+    (@fixed $t:ident) => { Some(Type::$t) };
+    (@fixed $t:ident, dynamic) => { None };
+    ($($variant:ident => $name:expr, [$($param:ident),*] -> $ret:ident $(, $dyn:ident)?);+ $(;)?) => {
+        #[derive(Clone, Copy, Debug)]
+        pub(super) enum Op { $($variant),+ }
+        impl Op {
+            pub fn named(name: &str) -> Option<Self> {
+                const TABLE: &[(Option<&str>, Op)] = &[$(($name, Op::$variant)),+];
+                TABLE.iter().find_map(|&(n, op)| (n == Some(name)).then_some(op))
+            }
+            pub fn fixed_result(self) -> Option<Type> {
+                match self { $(Self::$variant => string_ops!(@fixed $ret $(, $dyn)?),)+ }
+            }
+            pub fn signature(self, applied: &mut Vec<Applied>) -> (Vec<Type>, Type) {
+                match self {
+                    $(Self::$variant => (
+                        vec![$(string_ops!(@ty applied, $param)),*],
+                        string_ops!(@ty applied, $ret),
+                    ),)+
+                }
+            }
+        }
+    };
+}
+
+string_ops! {
+    AsBytes       => Some("as_bytes"),       [String]                 -> Bytes;
+    BytesConcat   => Some("bytes_concat"),   [Bytes, Bytes]           -> Bytes;
+    BytesLen      => Some("bytes_len"),      [Bytes]                  -> Int;
+    BytesContains => Some("bytes_contains"), [Bytes, Bytes]           -> Bool;
+    AsciiLower    => Some("ascii_lower"),    [Bytes]                  -> Bytes, dynamic;
+    BytesTrim     => Some("bytes_trim"),     [Bytes]                  -> Bytes;
+    Concat        => Some("concat"),         [String, String]         -> String;
+    AsciiUpper    => Some("ascii_upper"),    [String]                 -> String;
+    AsciiLowerStr => None,                   [String]                 -> String;
+    AsciiAlnum    => Some("ascii_alnum"),    [String]                 -> String;
+    ByteLen       => Some("byte_len"),       [String]                 -> Int;
+    TruncateBytes => Some("truncate_bytes"), [String, Int]            -> String;
+    IntText       => Some("int_text"),       [Int]                    -> String;
+    BoolText      => Some("bool_text"),      [Bool]                   -> String;
+    StrContains   => Some("str_contains"),   [String, String]         -> Bool;
+    StartsWith    => Some("starts_with"),    [String, String]         -> Bool;
+    EndsWith      => Some("ends_with"),      [String, String]         -> Bool;
+    StrTrim       => Some("str_trim"),       [String]                 -> String;
+    StrSlice      => Some("str_slice"),      [String, Int, Int]       -> String;
+    StrSplit      => Some("str_split"),      [String, String]         -> StrArray, dynamic;
+    StrReplace    => Some("str_replace"),    [String, String, String] -> String;
+    StrJoin       => Some("str_join"),       [StrArray, String]       -> String;
 }
 
 impl Op {
-    pub fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "as_bytes" => Self::AsBytes,
-            "bytes_concat" => Self::BytesConcat,
-            "bytes_len" => Self::BytesLen,
-            "bytes_contains" => Self::BytesContains,
-            "ascii_lower" => Self::AsciiLower,
-            "bytes_trim" => Self::BytesTrim,
-            "concat" => Self::Concat,
-            "ascii_upper" => Self::AsciiUpper,
-            "ascii_alnum" => Self::AsciiAlnum,
-            "byte_len" => Self::ByteLen,
-            "truncate_bytes" => Self::TruncateBytes,
-            "int_text" => Self::IntText,
-            "bool_text" => Self::BoolText,
-            "str_contains" => Self::StrContains,
-            "starts_with" => Self::StartsWith,
-            "ends_with" => Self::EndsWith,
-            "str_trim" => Self::StrTrim,
-            "str_slice" => Self::StrSlice,
-            "str_split" => Self::StrSplit,
-            "str_replace" => Self::StrReplace,
-            "str_join" => Self::StrJoin,
-            _ => return None,
-        })
-    }
-
-    pub fn fixed_result(self) -> Option<Type> {
-        use Type::{Bool, Bytes, Int, String};
-        Some(match self {
-            Self::AsBytes | Self::BytesConcat | Self::BytesTrim => Bytes,
-            Self::BytesLen | Self::ByteLen => Int,
-            Self::BytesContains | Self::StrContains | Self::StartsWith | Self::EndsWith => Bool,
-            Self::Concat
-            | Self::AsciiUpper
-            | Self::AsciiLowerStr
-            | Self::AsciiAlnum
-            | Self::TruncateBytes
-            | Self::IntText
-            | Self::BoolText
-            | Self::StrTrim
-            | Self::StrSlice
-            | Self::StrReplace
-            | Self::StrJoin => String,
-            Self::AsciiLower | Self::StrSplit => return None,
-        })
-    }
-
-    pub fn signature(self, applied: &mut Vec<Applied>) -> (Vec<Type>, Type) {
-        use Type::{Bool, Bytes, Int, String};
-        match self {
-            Self::AsBytes => (vec![String], Bytes),
-            Self::BytesConcat => (vec![Bytes, Bytes], Bytes),
-            Self::BytesLen => (vec![Bytes], Int),
-            Self::BytesContains => (vec![Bytes, Bytes], Bool),
-            Self::AsciiLower | Self::BytesTrim => (vec![Bytes], Bytes),
-            Self::AsciiLowerStr | Self::AsciiUpper | Self::AsciiAlnum | Self::StrTrim => {
-                (vec![String], String)
-            }
-            Self::Concat => (vec![String, String], String),
-            Self::ByteLen => (vec![String], Int),
-            Self::TruncateBytes => (vec![String, Int], String),
-            Self::IntText => (vec![Int], String),
-            Self::BoolText => (vec![Bool], String),
-            Self::StrContains | Self::StartsWith | Self::EndsWith => (vec![String, String], Bool),
-            Self::StrSlice => (vec![String, Int, Int], String),
-            Self::StrSplit => {
-                let arr = Applied::intern(applied, Applied::Array(String));
-                (vec![String, String], arr)
-            }
-            Self::StrReplace => (vec![String, String, String], String),
-            Self::StrJoin => {
-                let arr = Applied::intern(applied, Applied::Array(String));
-                (vec![arr, String], String)
-            }
-        }
-    }
 
     pub fn apply(self, args: &[Value]) -> Value {
         match (self, args) {
@@ -268,27 +219,20 @@ pub(super) fn literal(src: &str, start: usize) -> Result<(String, usize)> {
 }
 
 // Fixed-width byte escapes also protect a zero byte followed by a digit.
-pub(super) fn luau_contents(text: &str) -> String {
-    escaped_bytes(text.as_bytes())
-}
-
 pub(super) fn luau_bytes_literal(bytes: &[u8]) -> String {
-    format!("\"{}\"", escaped_bytes(bytes))
-}
-
-fn escaped_bytes(bytes: &[u8]) -> String {
-    let mut out = String::new();
+    let mut out = String::from('"');
     for &byte in bytes {
         match byte {
             b' '..=b'~' if !matches!(byte, b'"' | b'\\') => out.push(char::from(byte)),
             _ => write!(out, "\\{byte:03}").unwrap(),
         }
     }
+    out.push('"');
     out
 }
 
 pub(super) fn luau_literal(text: &str) -> String {
-    format!("\"{}\"", luau_contents(text))
+    luau_bytes_literal(text.as_bytes())
 }
 
 pub(super) fn luau_hex_display(value: &str) -> String {

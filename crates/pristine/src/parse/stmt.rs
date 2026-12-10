@@ -378,20 +378,11 @@ impl<'a> Parser<'a> {
                     statements.push(Statement::Discard(e));
                 } else {
                     let statement_position = self.peek().s != "}";
-                    match e.kind {
-                        ExprKind::If(c, mut a, mut b)
-                            if Self::statement_branches(&a, &b, statement_position) =>
+                    match &e.kind {
+                        ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b)
+                            if Self::statement_branches(a, b, statement_position) =>
                         {
-                            Self::discard_tail(&mut a);
-                            Self::discard_tail(&mut b);
-                            statements.push(Statement::If(None, *c, a, b))
-                        }
-                        ExprKind::IfLet(n, c, mut a, mut b)
-                            if Self::statement_branches(&a, &b, statement_position) =>
-                        {
-                            Self::discard_tail(&mut a);
-                            Self::discard_tail(&mut b);
-                            statements.push(Statement::If(Some(n), *c, a, b))
+                            statements.push(Self::into_statement_if(e));
                         }
                         _ => {
                             value = Some(Box::new(e));

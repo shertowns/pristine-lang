@@ -137,6 +137,29 @@ impl Parser<'_> {
         Ok(if negative { -value } else { value })
     }
 
+    pub(super) fn type_args(&mut self) -> Result<(Vec<(Type, Span)>, Span)> {
+        self.expect("<")?;
+        let first_start = self.peek().span.start;
+        let mut args = Vec::new();
+        loop {
+            let arg_start = self.peek().span.start;
+            let arg = self.ty()?;
+            let arg_span = Span {
+                start: arg_start,
+                end: self.tokens[self.at - 1].span.end,
+            };
+            args.push((arg, arg_span));
+            if !self.take(",") || matches!(self.peek().s, ">" | ">=") {
+                break;
+            }
+        }
+        let span = Span {
+            start: first_start,
+            end: self.tokens[self.at - 1].span.end,
+        };
+        self.close_angle()?;
+        Ok((args, span))
+    }
     pub(super) fn close_angle(&mut self) -> Result<()> {
         if self.peek().s == ">=" {
             let t = &mut self.tokens[self.at];

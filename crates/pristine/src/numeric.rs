@@ -3,84 +3,43 @@
 pub const LUAU: &str = include_str!("numeric.luau");
 pub const MAX_INT: i64 = (1 << 53) - 1;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Unary {
-    Sin,
-    Cos,
-    Atan,
-    Rad,
-    LowU32,
-    U32ToInt,
-    LowI32,
-    I32ToInt,
-    ToNumber,
+macro_rules! op_table {
+    ($vis:vis enum $name:ident, $method:ident -> $ret:ty { $($variant:ident => ($lit:literal, $val:expr)),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        $vis enum $name { $($variant),+ }
+        impl $name {
+            $vis fn named(name: &str) -> Option<Self> {
+                match name { $($lit => Some(Self::$variant),)+ _ => None }
+            }
+            $vis fn $method(self) -> $ret {
+                match self { $(Self::$variant => $val,)+ }
+            }
+        }
+    };
 }
 
-impl Unary {
-    pub(super) fn named(name: &str) -> Option<Self> {
-        match name {
-            "sin" => Some(Self::Sin),
-            "cos" => Some(Self::Cos),
-            "atan" => Some(Self::Atan),
-            "rad" => Some(Self::Rad),
-            "low_u32" => Some(Self::LowU32),
-            "u32_to_int" => Some(Self::U32ToInt),
-            "low_i32" => Some(Self::LowI32),
-            "i32_to_int" => Some(Self::I32ToInt),
-            "to_number" => Some(Self::ToNumber),
-            _ => None,
-        }
-    }
+op_table!(pub(super) enum Unary, types -> (super::Type, super::Type) {
+    Sin      => ("sin",        (super::Type::Number, super::Type::Number)),
+    Cos      => ("cos",        (super::Type::Number, super::Type::Number)),
+    Atan     => ("atan",       (super::Type::Number, super::Type::Number)),
+    Rad      => ("rad",        (super::Type::Number, super::Type::Number)),
+    LowU32   => ("low_u32",    (super::Type::Int, super::Type::U32)),
+    U32ToInt => ("u32_to_int", (super::Type::U32, super::Type::Int)),
+    LowI32   => ("low_i32",    (super::Type::Int, super::Type::I32)),
+    I32ToInt => ("i32_to_int", (super::Type::I32, super::Type::Int)),
+    ToNumber => ("to_number",  (super::Type::Int, super::Type::Number)),
+});
 
-    pub(super) fn types(self) -> (super::Type, super::Type) {
-        use super::Type::*;
-        match self {
-            Self::Sin | Self::Cos | Self::Atan | Self::Rad => (Number, Number),
-            Self::LowU32 => (Int, U32),
-            Self::U32ToInt => (U32, Int),
-            Self::LowI32 => (Int, I32),
-            Self::I32ToInt => (I32, Int),
-            Self::ToNumber => (Int, Number),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum MathOp {
-    Abs,
-    Sign,
-    Min,
-    Max,
-    Clamp,
-    Atan2,
-    Pi,
-    Noise,
-}
-
-impl MathOp {
-    pub(super) fn named(name: &str) -> Option<Self> {
-        match name {
-            "abs" => Some(Self::Abs),
-            "sign" => Some(Self::Sign),
-            "min" => Some(Self::Min),
-            "max" => Some(Self::Max),
-            "clamp" => Some(Self::Clamp),
-            "atan2" => Some(Self::Atan2),
-            "pi" => Some(Self::Pi),
-            "noise" => Some(Self::Noise),
-            _ => None,
-        }
-    }
-
-    pub(super) fn arity(self) -> usize {
-        match self {
-            Self::Pi => 0,
-            Self::Abs | Self::Sign => 1,
-            Self::Min | Self::Max | Self::Atan2 => 2,
-            Self::Clamp | Self::Noise => 3,
-        }
-    }
-}
+op_table!(pub(super) enum MathOp, arity -> usize {
+    Abs   => ("abs",   1),
+    Sign  => ("sign",  1),
+    Min   => ("min",   2),
+    Max   => ("max",   2),
+    Clamp => ("clamp", 3),
+    Atan2 => ("atan2", 2),
+    Pi    => ("pi",    0),
+    Noise => ("noise", 3),
+});
 
 const PERLIN_PERM: [u8; 256] = [
     151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225,

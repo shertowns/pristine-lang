@@ -30,13 +30,7 @@ impl Module {
                     [maps::Component::Player(p)] => Value::Engine(p.0.clone()),
                     [maps::Component::Tag(t)] => {
                         let Type::Nominal(id) = key_ty else { unreachable!() };
-                        Value::Aggregate(Rc::new(Aggregate {
-                            module: self.identity.clone(),
-                            name: self.declarations[id].name.text.clone(),
-                            ty: key_ty,
-                            tag: Some(t.clone()),
-                            fields: Vec::new(),
-                        }))
+                        self.model_nominal(&self.declarations[id], Some(t.clone()), Vec::new())
                     }
                     _ => unreachable!("checked flat map key"),
                 };
@@ -70,15 +64,7 @@ impl Module {
                 keyed.sort_by(|a, b| a.0.cmp(&b.0));
                 items = keyed.into_iter().map(|(_, v)| v).collect();
             } else {
-                items.sort_by(|a, b| match (a, b) {
-                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                    (Value::I32(x), Value::I32(y)) => x.cmp(y),
-                    (Value::U32(x), Value::U32(y)) => x.cmp(y),
-                    (Value::String(x), Value::String(y)) => x.cmp(y),
-                    (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-                    (Value::Engine(x), Value::Engine(y)) => x.identity().cmp(&y.identity()),
-                    _ => std::cmp::Ordering::Equal,
-                });
+                items.sort_by(|a, b| a.cmp_scalar(b).unwrap_or(std::cmp::Ordering::Equal));
             }
             for value in items {
                 if self.iteration([(item, value)], body, env).await? {

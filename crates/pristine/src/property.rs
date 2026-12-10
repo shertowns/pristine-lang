@@ -194,16 +194,7 @@ impl Input {
                 i + 1
             ),
             Self::Record(_, name, fs) if display => {
-                let mut parts = vec![strings::luau_literal(&format!("{name} {{ "))];
-                for (i, (n, v)) in fs.iter().enumerate() {
-                    parts.push(strings::luau_literal(&format!(
-                        "{}{n} = ",
-                        if i == 0 { "" } else { ", " }
-                    )));
-                    parts.push(v.luau(true));
-                }
-                parts.push(strings::luau_literal(" }"));
-                parts.join(" .. ")
+                luau_named_list(&format!("{name} {{ "), fs.iter().map(|(n, v)| (n.as_str(), v)), " }")
             }
             Self::Record(id, _, fs) => format!(
                 "seal({id}, {{{}}})",
@@ -365,22 +356,27 @@ impl Cases {
             let file = t.source.as_ref().and_then(|s| s.path.file_name());
             file_location(file.map(std::path::Path::new), t.name.span.start)
         });
-        let mut parts = vec![strings::luau_literal(&format!("{} (", heading(t, seed, location)))];
-        for (i, ((n, _), v)) in params.iter().zip(&self.inputs).enumerate() {
-            parts.push(strings::luau_literal(&format!(
-                "{}{} = ",
-                if i == 0 { "" } else { ", " },
-                n.text
-            )));
-            parts.push(v.luau(true));
-        }
-        writeln!(
-            out,
-            "        error({} .. ')' .. ': ' .. tostring(failure), 0)\n    end\nend\nend",
-            parts.join(" .. ")
-        )
-        .unwrap();
+        let msg = luau_named_list(
+            &format!("{} (", heading(t, seed, location)),
+            params.iter().zip(&self.inputs).map(|((n, _), v)| (n.text.as_str(), v)),
+            "): ",
+        );
+        writeln!(out, "        error({msg} .. tostring(failure), 0)\n    end\nend\nend").unwrap();
     }
+}
+
+fn luau_named_list<'a>(
+    prefix: &str,
+    items: impl IntoIterator<Item = (&'a str, &'a Input)>,
+    suffix: &str,
+) -> String {
+    let mut parts = vec![strings::luau_literal(prefix)];
+    for (i, (n, v)) in items.into_iter().enumerate() {
+        parts.push(strings::luau_literal(&format!("{}{n} = ", if i == 0 { "" } else { ", " })));
+        parts.push(v.luau(true));
+    }
+    parts.push(strings::luau_literal(suffix));
+    parts.join(" .. ")
 }
 
 fn file_location(file: Option<&std::path::Path>, byte: usize) -> String {

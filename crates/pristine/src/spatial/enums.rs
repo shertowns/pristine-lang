@@ -1,27 +1,6 @@
 use super::Kind;
 use std::sync::OnceLock;
 
-const FAMILIES: &[Kind] = &[
-    Kind::EasingStyle,
-    Kind::EasingDirection,
-    Kind::KeyCode,
-    Kind::FontWeight,
-    Kind::FontStyle,
-    Kind::Material,
-    Kind::HighlightDepthMode,
-    Kind::TextXAlignment,
-    Kind::ApplyStrokeMode,
-    Kind::BorderStrokePosition,
-    Kind::TextYAlignment,
-    Kind::HorizontalAlignment,
-    Kind::VerticalAlignment,
-    Kind::FillDirection,
-    Kind::ScaleType,
-    Kind::AutomaticSize,
-    Kind::PartType,
-    Kind::HumanoidStateType,
-];
-
 struct Item {
     family: Kind,
     code: i32,
@@ -46,10 +25,6 @@ fn items() -> &'static [Item] {
 }
 
 impl Kind {
-    pub(crate) fn enum_family(name: &str) -> Option<Self> {
-        FAMILIES.iter().copied().find(|family| family.name() == name)
-    }
-
     pub(crate) fn enum_code(self, name: &str) -> Option<i32> {
         items()
             .iter()

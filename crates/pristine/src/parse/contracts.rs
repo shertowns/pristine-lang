@@ -68,37 +68,22 @@ impl Parser<'_> {
         };
         self.expect(";")?;
         Ok(Function {
-            references: Vec::new(),
-            deinit: false,
-            acquires: false,
             explicit_authority: true,
-            bounds: Vec::new(),
-            type_params: 0,
-            dense: 0,
-            source: None,
             public,
-            name,
-            params: vec![],
-            inout: vec![],
             result,
-            requires: vec![],
-            ensures: vec![],
-            propagates: false,
-            early_returns: false,
-            guard_arguments: false,
-            checked_entry: false,
-            checked_return: false,
-            snapshots: vec![],
             effects,
-            body: Block {
-                statements: vec![],
-                value: Some(Box::new(Expr {
-                    kind,
-                    ty: None,
+            ..Function::new(
+                name,
+                Block {
+                    statements: vec![],
+                    value: Some(Box::new(Expr {
+                        kind,
+                        ty: None,
+                        span,
+                    })),
                     span,
-                })),
-                span,
-            },
+                },
+            )
         })
     }
 }

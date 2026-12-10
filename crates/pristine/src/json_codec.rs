@@ -87,92 +87,62 @@ pub(crate) fn validate_type(
     check(ty, applied, declarations, span, &mut Vec::new())
 }
 
-/// Emit a Luau schema descriptor literal for a validated JSON type.
-pub(crate) fn luau_schema(
-    ty: Type,
+fn schema_field(
+    name: &str,
+    slot_kv: &str,
+    fty: Type,
     applied: &[Applied],
     declarations: &[Declaration],
 ) -> String {
-    fn build(ty: Type, applied: &[Applied], declarations: &[Declaration]) -> String {
-        match ty {
-            Type::Bool => "{k='bool'}".into(),
-            Type::Int => "{k='int'}".into(),
-            Type::U32 => "{k='u32'}".into(),
-            Type::I32 => "{k='i32'}".into(),
-            Type::Number => "{k='number'}".into(),
-            Type::Refined(bounds) => {
-                format!("{{k='refined',lo={:?},hi={:?}}}", bounds.lower(), bounds.upper())
+    let opt = matches!(Applied::of(fty, applied), Some(Applied::Option(_)));
+    let schema = luau_schema(fty, applied, declarations);
+    format!("{{name={name:?},{slot_kv},schema=({schema} :: any),opt={opt}}}")
+}
+
+/// Emit a Luau schema descriptor literal for a validated JSON type.
+pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declaration]) -> String {
+    match ty {
+        Type::Bool => "{k='bool'}".into(),
+        Type::Int => "{k='int'}".into(),
+        Type::U32 => "{k='u32'}".into(),
+        Type::I32 => "{k='i32'}".into(),
+        Type::Number => "{k='number'}".into(),
+        Type::Refined(b) => format!("{{k='refined',lo={:?},hi={:?}}}", b.lower(), b.upper()),
+        Type::String => "{k='string'}".into(),
+        Type::Applied(id) => match applied[id] {
+            Applied::Option(inner) => format!("{{k='opt',inner={}}}", luau_schema(inner, applied, declarations)),
+            Applied::Array(item) => format!("{{k='arr',item={}}}", luau_schema(item, applied, declarations)),
+            Applied::Map(Type::String, val) => {
+                let opt = matches!(Applied::of(val, applied), Some(Applied::Option(_)));
+                format!("{{k='map',id=-{},val={},optVal={opt}}}", id + 1, luau_schema(val, applied, declarations))
             }
-            Type::String => "{k='string'}".into(),
-            Type::Applied(id) => match applied[id] {
-                Applied::Option(inner) => {
-                    format!("{{k='opt',inner={}}}", build(inner, applied, declarations))
-                }
-                Applied::Array(item) => {
-                    format!("{{k='arr',item={}}}", build(item, applied, declarations))
-                }
-                Applied::Map(Type::String, val) => {
-                    let opt = matches!(Applied::of(val, applied), Some(Applied::Option(_)));
-                    let tag = id + 1;
-                    format!(
-                        "{{k='map',id=-{tag},val={},optVal={opt}}}",
-                        build(val, applied, declarations)
-                    )
-                }
-                _ => unreachable!("validated JSON applied type"),
-            },
-            Type::Nominal(id) => {
-                let decl = declarations
+            _ => unreachable!("validated JSON applied type"),
+        },
+        Type::Nominal(id) => match &declarations.get(id).expect("nominal declaration").shape {
+            Shape::Record(fields) => {
+                let entries: Vec<_> = fields
                     .iter()
-                    .find(|d| d.id == Type::Nominal(id))
-                    .expect("nominal declaration");
-                match &decl.shape {
-                    Shape::Record(fields) => {
-                        let entries: Vec<String> = fields
-                            .iter()
-                            .map(|(n, fty)| {
-                                let opt =
-                                    matches!(Applied::of(*fty, applied), Some(Applied::Option(_)));
-                                format!(
-                                    "{{name={:?},key='f_{}',schema=({} :: any),opt={opt}}}",
-                                    n.text,
-                                    n.text,
-                                    build(*fty, applied, declarations)
-                                )
-                            })
-                            .collect();
-                        format!("{{k='rec',id={id},fields={{{}}}}}", entries.join(","))
-                    }
-                    Shape::Enum(variants) => {
-                        let entries: Vec<String> = variants
-                            .iter()
-                            .map(|(vname, fields)| {
-                                let fitems: Vec<String> = fields
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, (fnm, fty))| {
-                                        let opt = matches!(
-                                            Applied::of(*fty, applied),
-                                            Some(Applied::Option(_))
-                                        );
-                                        format!(
-                                            "{{name={:?},slot='p_{i}',schema=({} :: any),opt={opt}}}",
-                                            fnm.text,
-                                            build(*fty, applied, declarations)
-                                        )
-                                    })
-                                    .collect();
-                                format!("[{:?}]={{{}}}", vname.text, fitems.join(","))
-                            })
-                            .collect();
-                        format!("{{k='enum',id={id},variants=({{{}}} :: any)}}", entries.join(","))
-                    }
-                }
+                    .map(|(n, fty)| schema_field(&n.text, &format!("key='f_{}'", n.text), *fty, applied, declarations))
+                    .collect();
+                format!("{{k='rec',id={id},fields={{{}}}}}", entries.join(","))
             }
-            _ => unreachable!("validated JSON type"),
-        }
+            Shape::Enum(variants) => {
+                let entries: Vec<_> = variants
+                    .iter()
+                    .map(|(vname, fields)| {
+                        let fitems: Vec<_> = fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (fnm, fty))| schema_field(&fnm.text, &format!("slot='p_{i}'"), *fty, applied, declarations))
+                            .collect();
+                        format!("[{:?}]={{{}}}", vname.text, fitems.join(","))
+                    })
+                    .collect();
+                format!("{{k='enum',id={id},variants=({{{}}} :: any)}}", entries.join(","))
+            }
+        },
+        _ => unreachable!("validated JSON type"),
     }
-    build(ty, applied, declarations)
 }
 
 /// Encode a checked Pristine runtime `Value` into canonical JSON text.
@@ -181,89 +151,47 @@ pub(crate) fn encode_value(
     ty: Type,
     value: &Value,
 ) -> std::result::Result<String, String> {
-    fn to_json(
-        module: &Module,
-        ty: Type,
-        value: &Value,
-    ) -> std::result::Result<serde_json::Value, String> {
-        match ty {
-            Type::Bool => match value {
-                Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-                _ => Err("expected bool".into()),
-            },
-            Type::Int => match value {
-                Value::Int(n) => Ok(serde_json::Value::Number((*n).into())),
-                _ => Err("expected int".into()),
-            },
-            Type::U32 => match value {
-                Value::U32(n) => Ok(serde_json::Value::Number((*n).into())),
-                _ => Err("expected u32".into()),
-            },
-            Type::I32 => match value {
-                Value::I32(n) => Ok(serde_json::Value::Number((*n).into())),
-                _ => Err("expected i32".into()),
-            },
-            Type::Number | Type::Refined(_) => match value {
-                Value::Number(n) => {
-                    let clean = if *n == 0.0 { 0.0 } else { *n };
-                    serde_json::Number::from_f64(clean)
-                        .map(serde_json::Value::Number)
-                        .ok_or_else(|| "nonfinite number".into())
+    fn to_json(module: &Module, ty: Type, value: &Value) -> std::result::Result<serde_json::Value, String> {
+        use serde_json::Value as J;
+        match (ty, value) {
+            (Type::Bool, Value::Bool(b)) => Ok(J::Bool(*b)),
+            (Type::Int, Value::Int(n)) => Ok(J::Number((*n).into())),
+            (Type::U32, Value::U32(n)) => Ok(J::Number((*n).into())),
+            (Type::I32, Value::I32(n)) => Ok(J::Number((*n).into())),
+            (Type::Number | Type::Refined(_), Value::Number(n)) => {
+                let clean = if *n == 0.0 { 0.0 } else { *n };
+                serde_json::Number::from_f64(clean)
+                    .map(J::Number)
+                    .ok_or_else(|| "nonfinite number".into())
+            }
+            (Type::String, Value::String(s)) => Ok(J::String(s.clone())),
+            (Type::Applied(id), _) => match (&module.applied[id], value) {
+                (Applied::Option(_), Value::Aggregate(agg)) if agg.tag() == Some("None") => Ok(J::Null),
+                (Applied::Option(inner), Value::Aggregate(agg)) if agg.tag() == Some("Some") => {
+                    to_json(module, *inner, &agg.fields()[0].1)
                 }
-                _ => Err("expected number".into()),
-            },
-            Type::String => match value {
-                Value::String(s) => Ok(serde_json::Value::String(s.clone())),
-                _ => Err("expected string".into()),
-            },
-            Type::Applied(id) => match module.applied[id] {
-                Applied::Option(inner) => match value {
-                    Value::Aggregate(agg) if agg.tag() == Some("None") => {
-                        Ok(serde_json::Value::Null)
+                (Applied::Option(_), _) => Err("expected Option".into()),
+                (Applied::Array(item), Value::Array(items)) => items
+                    .iter()
+                    .map(|el| to_json(module, *item, el))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map(J::Array),
+                (Applied::Array(_), _) => Err("expected Array".into()),
+                (Applied::Map(Type::String, val_ty), Value::Map(map)) => {
+                    let mut obj = serde_json::Map::new();
+                    for (path, v) in &map.entries {
+                        let [maps::Component::Text(k)] = path.as_slice() else {
+                            return Err("expected string map key".into());
+                        };
+                        obj.insert(k.clone(), to_json(module, *val_ty, v)?);
                     }
-                    Value::Aggregate(agg) if agg.tag() == Some("Some") => {
-                        to_json(module, inner, &agg.fields()[0].1)
-                    }
-                    _ => Err("expected Option".into()),
-                },
-                Applied::Array(item) => match value {
-                    Value::Array(items) => {
-                        let mut out = Vec::with_capacity(items.len());
-                        for el in items {
-                            out.push(to_json(module, item, el)?);
-                        }
-                        Ok(serde_json::Value::Array(out))
-                    }
-                    _ => Err("expected Array".into()),
-                },
-                Applied::Map(Type::String, val_ty) => match value {
-                    Value::Map(map) => {
-                        let mut sorted = BTreeMap::new();
-                        for (path, v) in &map.entries {
-                            let [maps::Component::Text(k)] = path.as_slice() else {
-                                return Err("expected string map key".into());
-                            };
-                            sorted.insert(k.clone(), to_json(module, val_ty, v)?);
-                        }
-                        let mut obj = serde_json::Map::new();
-                        for (k, v) in sorted {
-                            obj.insert(k, v);
-                        }
-                        Ok(serde_json::Value::Object(obj))
-                    }
-                    _ => Err("expected Map".into()),
-                },
+                    Ok(J::Object(obj))
+                }
+                (Applied::Map(Type::String, _), _) => Err("expected Map".into()),
                 _ => Err("unsupported JSON type".into()),
             },
-            Type::Nominal(id) => {
-                let decl = module
-                    .declarations
-                    .iter()
-                    .find(|d| d.id == Type::Nominal(id))
-                    .ok_or_else(|| "unknown nominal type".to_string())?;
-                let Value::Aggregate(agg) = value else {
-                    return Err("expected nominal aggregate".into());
-                };
+            (Type::Nominal(id), Value::Aggregate(agg)) => {
+                let decl = module.declarations.get(id).ok_or_else(|| "unknown nominal type".to_string())?;
                 match &decl.shape {
                     Shape::Record(fields) => {
                         let mut obj = serde_json::Map::new();
@@ -275,7 +203,7 @@ pub(crate) fn encode_value(
                                 .ok_or_else(|| format!("missing record field '{}'", fname.text))?;
                             obj.insert(fname.text.clone(), to_json(module, *fty, fval)?);
                         }
-                        Ok(serde_json::Value::Object(obj))
+                        Ok(J::Object(obj))
                     }
                     Shape::Enum(variants) => {
                         let tag = agg.tag().ok_or_else(|| "expected enum tag".to_string())?;
@@ -284,23 +212,38 @@ pub(crate) fn encode_value(
                             .find(|(vn, _)| vn.text == tag)
                             .ok_or_else(|| format!("unknown enum variant '{tag}'"))?;
                         let mut obj = serde_json::Map::new();
-                        obj.insert("tag".into(), serde_json::Value::String(tag.into()));
+                        obj.insert("tag".into(), J::String(tag.into()));
                         if !vfields.is_empty() {
                             let mut fobj = serde_json::Map::new();
                             for ((fnm, fty), (_, fval)) in vfields.iter().zip(agg.fields()) {
                                 fobj.insert(fnm.text.clone(), to_json(module, *fty, fval)?);
                             }
-                            obj.insert("fields".into(), serde_json::Value::Object(fobj));
+                            obj.insert("fields".into(), J::Object(fobj));
                         }
-                        Ok(serde_json::Value::Object(obj))
+                        Ok(J::Object(obj))
                     }
                 }
             }
+            (Type::Nominal(_), _) => Err("expected nominal aggregate".into()),
+            (Type::Bool, _) => Err("expected bool".into()),
+            (Type::Int, _) => Err("expected int".into()),
+            (Type::U32, _) => Err("expected u32".into()),
+            (Type::I32, _) => Err("expected i32".into()),
+            (Type::Number | Type::Refined(_), _) => Err("expected number".into()),
+            (Type::String, _) => Err("expected string".into()),
             _ => Err("unsupported JSON type".into()),
         }
     }
     let jv = to_json(module, ty, value)?;
     serde_json::to_string(&jv).map_err(|e| e.to_string())
+}
+
+fn decode_int(raw: &serde_json::Value, lo: f64, hi: f64, msg: &str) -> std::result::Result<f64, String> {
+    let n = raw.as_f64().ok_or_else(|| msg.to_string())?;
+    if !n.is_finite() || n.fract() != 0.0 || !(lo..=hi).contains(&n) {
+        return Err(msg.into());
+    }
+    Ok(n)
 }
 
 /// Decode JSON text into a checked Pristine runtime `Value`, returning `Ok(val)` or `Err(msg)`.
@@ -312,90 +255,56 @@ pub(crate) fn decode_value(
     let root: serde_json::Value =
         serde_json::from_str(src).map_err(|e| format!("invalid JSON: {e}"))?;
 
-    fn from_json(
+    fn decode_field(
         module: &Module,
-        ty: Type,
-        raw: &serde_json::Value,
+        obj: &serde_json::Map<String, serde_json::Value>,
+        name: &str,
+        fty: Type,
+        missing: &str,
+        prefix: &str,
     ) -> std::result::Result<Value, String> {
+        let is_opt = matches!(Applied::of(fty, &module.applied), Some(Applied::Option(_)));
+        match obj.get(name) {
+            None | Some(serde_json::Value::Null) if is_opt => Ok(module.option_value(fty, None)),
+            None | Some(serde_json::Value::Null) => Err(format!("{missing} '{name}'")),
+            Some(rv) => from_json(module, fty, rv).map_err(|e| format!("{prefix} '{name}': {e}")),
+        }
+    }
+
+    fn from_json(module: &Module, ty: Type, raw: &serde_json::Value) -> std::result::Result<Value, String> {
         match ty {
-            Type::Bool => raw
-                .as_bool()
-                .map(Value::Bool)
-                .ok_or_else(|| "expected boolean".into()),
-            Type::Int => {
-                let n = raw.as_f64().ok_or_else(|| "expected exact int".to_string())?;
-                if !n.is_finite() || n.fract() != 0.0 || n.abs() > MAX_INT as f64 {
-                    return Err("expected exact int".into());
-                }
-                Ok(Value::Int(n as i64))
-            }
-            Type::U32 => {
-                let n = raw.as_f64().ok_or_else(|| "expected u32".to_string())?;
-                if !n.is_finite() || n.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&n) {
-                    return Err("expected u32".into());
-                }
-                Ok(Value::U32(n as u32))
-            }
-            Type::I32 => {
-                let n = raw.as_f64().ok_or_else(|| "expected i32".to_string())?;
-                if !n.is_finite()
-                    || n.fract() != 0.0
-                    || !(i32::MIN as f64..=i32::MAX as f64).contains(&n)
-                {
-                    return Err("expected i32".into());
-                }
-                Ok(Value::I32(n as i32))
-            }
-            Type::Number => {
-                let n = raw
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| "expected finite number".to_string())?;
-                Ok(Value::Number(if n == 0.0 { 0.0 } else { n }))
-            }
-            Type::Refined(bounds) => {
-                let n = raw
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| "expected finite number".to_string())?;
-                if n < bounds.lower() || n > bounds.upper() {
-                    return Err("number outside refinement bounds".into());
+            Type::Bool => raw.as_bool().map(Value::Bool).ok_or_else(|| "expected boolean".into()),
+            Type::Int => Ok(Value::Int(decode_int(raw, -(MAX_INT as f64), MAX_INT as f64, "expected exact int")? as i64)),
+            Type::U32 => Ok(Value::U32(decode_int(raw, 0.0, u32::MAX as f64, "expected u32")? as u32)),
+            Type::I32 => Ok(Value::I32(decode_int(raw, i32::MIN as f64, i32::MAX as f64, "expected i32")? as i32)),
+            Type::Number | Type::Refined(_) => {
+                let n = raw.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "expected finite number".to_string())?;
+                if let Type::Refined(b) = ty {
+                    if n < b.lower() || n > b.upper() {
+                        return Err("number outside refinement bounds".into());
+                    }
                 }
                 Ok(Value::Number(if n == 0.0 { 0.0 } else { n }))
             }
-            Type::String => raw
-                .as_str()
-                .map(|s| Value::String(s.to_owned()))
-                .ok_or_else(|| "expected string".into()),
+            Type::String => raw.as_str().map(|s| Value::String(s.to_owned())).ok_or_else(|| "expected string".into()),
             Type::Applied(id) => match module.applied[id] {
                 Applied::Option(inner) => {
-                    if raw.is_null() {
-                        Ok(module.option_value(ty, None))
-                    } else {
-                        Ok(module.option_value(ty, Some(from_json(module, inner, raw)?)))
-                    }
+                    let payload = (!raw.is_null()).then(|| from_json(module, inner, raw)).transpose()?;
+                    Ok(module.option_value(ty, payload))
                 }
-                Applied::Array(item) => {
-                    let arr = raw
-                        .as_array()
-                        .ok_or_else(|| "expected JSON array".to_string())?;
-                    let mut out = Vec::with_capacity(arr.len());
-                    for el in arr {
-                        out.push(from_json(module, item, el)?);
-                    }
-                    Ok(Value::Array(out))
-                }
+                Applied::Array(item) => raw
+                    .as_array()
+                    .ok_or_else(|| "expected JSON array".to_string())?
+                    .iter()
+                    .map(|el| from_json(module, item, el))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map(Value::Array),
                 Applied::Map(Type::String, val_ty) => {
-                    let obj = raw
-                        .as_object()
-                        .ok_or_else(|| "expected JSON object for Map".to_string())?;
+                    let obj = raw.as_object().ok_or_else(|| "expected JSON object for Map".to_string())?;
                     #[allow(clippy::mutable_key_type)]
                     let mut entries = BTreeMap::new();
                     for (k, v) in obj {
-                        entries.insert(
-                            vec![maps::Component::Text(k.clone())],
-                            from_json(module, val_ty, v)?,
-                        );
+                        entries.insert(vec![maps::Component::Text(k.clone())], from_json(module, val_ty, v)?);
                     }
                     Ok(Value::Map(std::rc::Rc::new(maps::MapValue {
                         ty,
@@ -406,72 +315,33 @@ pub(crate) fn decode_value(
                 _ => Err("unsupported JSON type".into()),
             },
             Type::Nominal(id) => {
-                let decl = module
-                    .declarations
-                    .iter()
-                    .find(|d| d.id == Type::Nominal(id))
-                    .ok_or_else(|| "unknown nominal type".to_string())?;
-                let obj = raw
-                    .as_object()
-                    .ok_or_else(|| "expected JSON object".to_string())?;
+                let decl = module.declarations.get(id).ok_or_else(|| "unknown nominal type".to_string())?;
+                let obj = raw.as_object().ok_or_else(|| "expected JSON object".to_string())?;
                 match &decl.shape {
                     Shape::Record(fields) => {
-                        let mut built = Vec::with_capacity(fields.len());
-                        for (fname, fty) in fields {
-                            let is_opt = matches!(
-                                Applied::of(*fty, &module.applied),
-                                Some(Applied::Option(_))
-                            );
-                            let val = match obj.get(&fname.text) {
-                                None | Some(serde_json::Value::Null) if is_opt => {
-                                    module.option_value(*fty, None)
-                                }
-                                None | Some(serde_json::Value::Null) => {
-                                    return Err(format!("missing required field '{}'", fname.text));
-                                }
-                                Some(rv) => from_json(module, *fty, rv)
-                                    .map_err(|e| format!("field '{}': {e}", fname.text))?,
-                            };
-                            built.push((fname.text.clone(), val));
-                        }
-                        Ok(module.record_value(ty, &decl.name.text, built))
+                        let built = fields
+                            .iter()
+                            .map(|(fname, fty)| {
+                                Ok((fname.text.clone(), decode_field(module, obj, &fname.text, *fty, "missing required field", "field")?))
+                            })
+                            .collect::<std::result::Result<Vec<_>, String>>()?;
+                        Ok(module.model_record(decl, built))
                     }
                     Shape::Enum(variants) => {
-                        let tag = obj
-                            .get("tag")
-                            .and_then(serde_json::Value::as_str)
-                            .ok_or_else(|| "expected string 'tag' for enum".to_string())?;
+                        let tag = obj.get("tag").and_then(serde_json::Value::as_str).ok_or_else(|| "expected string 'tag' for enum".to_string())?;
                         let (_, vfields) = variants
                             .iter()
                             .find(|(vn, _)| vn.text == tag)
                             .ok_or_else(|| format!("unknown enum variant '{tag}'"))?;
                         let mut built = Vec::with_capacity(vfields.len());
                         if !vfields.is_empty() {
-                            let fobj = obj
-                                .get("fields")
-                                .and_then(serde_json::Value::as_object)
-                                .ok_or_else(|| {
-                                    format!("expected 'fields' object for enum variant '{tag}'")
-                                })?;
+                            let fobj = obj.get("fields").and_then(serde_json::Value::as_object)
+                                .ok_or_else(|| format!("expected 'fields' object for enum variant '{tag}'"))?;
                             for (idx, (fnm, fty)) in vfields.iter().enumerate() {
-                                let is_opt = matches!(
-                                    Applied::of(*fty, &module.applied),
-                                    Some(Applied::Option(_))
-                                );
-                                let val = match fobj.get(&fnm.text) {
-                                    None | Some(serde_json::Value::Null) if is_opt => {
-                                        module.option_value(*fty, None)
-                                    }
-                                    None | Some(serde_json::Value::Null) => {
-                                        return Err(format!("missing enum field '{}'", fnm.text));
-                                    }
-                                    Some(rv) => from_json(module, *fty, rv)
-                                        .map_err(|e| format!("enum field '{}': {e}", fnm.text))?,
-                                };
-                                built.push((idx.to_string(), val));
+                                built.push((idx.to_string(), decode_field(module, fobj, &fnm.text, *fty, "missing enum field", "enum field")?));
                             }
                         }
-                        Ok(module.enum_value(ty, &decl.name.text, tag, built))
+                        Ok(module.model_nominal(decl, Some(tag.into()), built))
                     }
                 }
             }

@@ -230,29 +230,12 @@ impl Parser<'_> {
         let body = self.block()?;
         self.expect("}")?;
         Ok(Function {
-            references: Vec::new(),
             deinit: !asynchronous,
-            acquires: false,
-            public: false,
-            source: None,
-            name,
             inout: vec![false; fields.len()],
             params: fields,
-            body,
             effects,
             explicit_authority: true,
-            type_params: 0,
-            dense: 0,
-            bounds: Vec::new(),
-            requires: vec![],
-            ensures: vec![],
-            result: Type::Unit,
-            propagates: false,
-            early_returns: false,
-            guard_arguments: false,
-            checked_entry: false,
-            checked_return: false,
-            snapshots: Vec::new(),
+            ..Function::new(name, body)
         })
     }
 

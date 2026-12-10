@@ -303,7 +303,26 @@ impl Value {
         }
     }
 
+    pub(super) fn cmp_scalar(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(match (self, other) {
+            (Self::Int(x), Self::Int(y)) => x.cmp(y),
+            (Self::U32(x), Self::U32(y)) => x.cmp(y),
+            (Self::I32(x), Self::I32(y)) => x.cmp(y),
+            (Self::Number(x), Self::Number(y)) => x.total_cmp(y),
+            (Self::String(x), Self::String(y)) => x.cmp(y),
+            (Self::Bool(x), Self::Bool(y)) => x.cmp(y),
+            (Self::Engine(x), Self::Engine(y)) => x.identity().cmp(&y.identity()),
+            _ => return None,
+        })
+    }
+
     pub(super) fn valid(&self, ty: Type, module: &Module) -> bool {
+        let valid_callable = |owner: &Arc<()>, actual: Type| {
+            Arc::ptr_eq(&module.identity, owner)
+                && Callable::of(actual, &module.applied)
+                    .zip(Callable::of(ty, &module.applied))
+                    .is_some_and(|(actual, target)| actual.compatible(&target).is_ok())
+        };
         match (self, ty) {
             (Self::SourceTask(v), ty) => v.valid(module, ty),
             (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => token.0.valid_connection(&module.identity),
@@ -312,18 +331,8 @@ impl Value {
             (Self::Spatial(v), Type::Spatial(k)) => v.valid(k),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
-            (Self::Callable(v), _) => {
-                Arc::ptr_eq(&module.identity, &v.module)
-                    && Callable::of(v.ty, &module.applied)
-                        .zip(Callable::of(ty, &module.applied))
-                        .is_some_and(|(actual, target)| actual.compatible(&target).is_ok())
-            }
-            (Self::Closure(v), _) => {
-                Arc::ptr_eq(&module.identity, &v.module)
-                    && Callable::of(v.ty, &module.applied)
-                        .zip(Callable::of(ty, &module.applied))
-                        .is_some_and(|(actual, target)| actual.compatible(&target).is_ok())
-            }
+            (Self::Callable(v), _) => valid_callable(&v.module, v.ty),
+            (Self::Closure(v), _) => valid_callable(&v.module, v.ty),
             (Self::Array(items), Type::Applied(id)) => {
                 matches!(module.applied[id],Applied::Array(t) if items.iter().all(|v|v.valid(t,module)))
             }
@@ -613,47 +622,31 @@ impl Module {
         self.profile_events.take()
     }
 
-    pub(super) fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
-        Value::Aggregate(Rc::new(Aggregate {
-            module: self.identity.clone(),
-            name: String::new(),
-            ty,
-            tag: Some(tag.into()),
-            fields: payload.map(|v| ("0".into(), v)).into_iter().collect(),
-        }))
-    }
-    pub(crate) fn option_value(&self, ty: Type, payload: Option<Value>) -> Value {
-        self.variant_value(ty, if payload.is_some() { "Some" } else { "None" }, payload)
-    }
-    pub(crate) fn record_value(
+    fn aggregate(
         &self,
         ty: Type,
         name: &str,
-        mut fields: Vec<(String, Value)>,
-    ) -> Value {
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        Value::Aggregate(Rc::new(Aggregate {
-            module: self.identity.clone(),
-            name: name.into(),
-            ty,
-            tag: None,
-            fields,
-        }))
-    }
-    pub(crate) fn enum_value(
-        &self,
-        ty: Type,
-        name: &str,
-        tag: &str,
+        tag: Option<String>,
         fields: Vec<(String, Value)>,
     ) -> Value {
         Value::Aggregate(Rc::new(Aggregate {
             module: self.identity.clone(),
             name: name.into(),
             ty,
-            tag: Some(tag.into()),
+            tag,
             fields,
         }))
+    }
+    pub(super) fn variant_value(&self, ty: Type, tag: &str, payload: Option<Value>) -> Value {
+        self.aggregate(
+            ty,
+            "",
+            Some(tag.into()),
+            payload.map(|v| ("0".into(), v)).into_iter().collect(),
+        )
+    }
+    pub(crate) fn option_value(&self, ty: Type, payload: Option<Value>) -> Value {
+        self.variant_value(ty, if payload.is_some() { "Some" } else { "None" }, payload)
     }
 }
 
@@ -871,28 +864,30 @@ impl Module {
         Ok((result, post))
     }
     pub(super) fn tuple_value(&self, ty: Type, items: Vec<Value>) -> Value {
-        Value::Aggregate(Rc::new(Aggregate {
-            module: self.identity.clone(),
+        self.aggregate(
             ty,
-            name: "tuple".into(),
-            tag: None,
-            fields: items.into_iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
-        }))
+            "tuple",
+            None,
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect(),
+        )
     }
-    pub(super) fn model_record(&self, decl: &Declaration, fields: Vec<(String, Value)>) -> Value {
+    pub(crate) fn model_record(&self, decl: &Declaration, fields: Vec<(String, Value)>) -> Value {
         self.model_nominal(decl, None, fields)
     }
-    pub(super) fn model_nominal(&self, decl: &Declaration, tag: Option<String>, mut fields: Vec<(String, Value)>) -> Value {
+    pub(crate) fn model_nominal(
+        &self,
+        decl: &Declaration,
+        tag: Option<String>,
+        mut fields: Vec<(String, Value)>,
+    ) -> Value {
         if tag.is_none() {
             fields.sort_by(|a, b| a.0.cmp(&b.0));
         }
-        Value::Aggregate(Rc::new(Aggregate {
-            module: self.identity.clone(),
-            name: decl.name.text.clone(),
-            ty: decl.id,
-            tag,
-            fields,
-        }))
+        self.aggregate(decl.id, &decl.name.text, tag, fields)
     }
     pub(super) fn check_entry(&self, name: &str, args: &[Value]) -> Result<()> {
         self.entry(name, args).map(|_| ())

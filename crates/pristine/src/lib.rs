@@ -792,6 +792,35 @@ struct Function {
     effects: EffectContract,
     body: Block,
 }
+impl Function {
+    fn new(name: Name, body: Block) -> Self {
+        Self {
+            references: Vec::new(),
+            deinit: false,
+            acquires: false,
+            explicit_authority: false,
+            bounds: Vec::new(),
+            type_params: 0,
+            dense: 0,
+            source: None,
+            public: false,
+            name,
+            params: Vec::new(),
+            inout: Vec::new(),
+            result: Type::Unit,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            propagates: false,
+            early_returns: false,
+            guard_arguments: false,
+            checked_entry: false,
+            checked_return: false,
+            snapshots: Vec::new(),
+            effects: EffectContract::default(),
+            body,
+        }
+    }
+}
 #[derive(Debug)]
 struct Test {
     params: Option<Vec<(Name, Type)>>,

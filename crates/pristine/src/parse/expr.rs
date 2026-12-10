@@ -233,29 +233,7 @@ impl<'a> Parser<'a> {
             } else if let Some(&ty @ Type::Nominal(_)) = self.types.get(&name.text) {
                 self.construct(ty)?
             } else if self.explicit_call() {
-                self.expect("<")?;
-                let first_start = self.peek().span.start;
-                let mut type_args = Vec::new();
-                loop {
-                    let arg_start = self.peek().span.start;
-                    let arg = self.ty()?;
-                    let arg_span = Span {
-                        start: arg_start,
-                        end: self.tokens[self.at - 1].span.end,
-                    };
-                    type_args.push((arg, arg_span));
-                    if !self.take(",") {
-                        break;
-                    }
-                    if self.peek().s == ">" {
-                        break;
-                    }
-                }
-                let span = Span {
-                    start: first_start,
-                    end: self.tokens[self.at - 1].span.end,
-                };
-                self.expect(">")?;
+                let (type_args, span) = self.type_args()?;
                 self.expect("(")?;
                 ExprKind::Instantiate(name, type_args, span, self.list(")", |p| p.expr(0))?)
             } else if !self.peek().newline_before && self.take("(") {
@@ -444,21 +422,24 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn event_handler(&mut self) -> Result<Expr> {
-        let params = if self.take("||") {
-            Vec::new()
-        } else {
-            self.expect("|")?;
-            let mut params = Vec::new();
-            while !self.take("|") {
-                params.push(self.name()?);
-                if !self.take(",") {
-                    self.expect("|")?;
-                    break;
-                }
+    fn closure_params(&mut self) -> Result<Vec<Name>> {
+        if self.take("||") {
+            return Ok(Vec::new());
+        }
+        self.expect("|")?;
+        let mut params = Vec::new();
+        while !self.take("|") {
+            params.push(self.name()?);
+            if !self.take(",") {
+                self.expect("|")?;
+                break;
             }
-            params
-        };
+        }
+        Ok(params)
+    }
+
+    fn event_handler(&mut self) -> Result<Expr> {
+        let params = self.closure_params()?;
         let body = self.block()?;
         Ok(Expr {
             span: body.span,
@@ -468,20 +449,7 @@ impl<'a> Parser<'a> {
     }
 
     fn inline_closure(&mut self) -> Result<ExprKind> {
-        let params = if self.take("||") {
-            Vec::new()
-        } else {
-            self.expect("|")?;
-            let mut params = Vec::new();
-            while !self.take("|") {
-                params.push(self.name()?);
-                if !self.take(",") {
-                    self.expect("|")?;
-                    break;
-                }
-            }
-            params
-        };
+        let params = self.closure_params()?;
         let body = if self.peek().s == "{" {
             self.block()?
         } else {

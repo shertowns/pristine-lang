@@ -1,80 +1,74 @@
 //! Finite value types shared by the compiled engine ABI and reference host.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind {
-    EasingStyle,
-    EasingDirection,
-    KeyCode,
-    FontWeight,
-    FontStyle,
-    Material,
-    HighlightDepthMode,
-    TextXAlignment,
-    ApplyStrokeMode,
-    BorderStrokePosition,
-    TextYAlignment,
-    HorizontalAlignment,
-    VerticalAlignment,
-    FillDirection,
-    ScaleType,
-    AutomaticSize,
-    PartType,
-    HumanoidStateType,
-    Font,
-    Vector2,
-    UDim,
-    UDim2,
-    NumberSequenceKeypoint,
-    NumberSequence,
-    Color,
-    Vector,
-    Pose,
-    Hit,
+macro_rules! kinds {
+    (
+        enums { $($efam:ident),+ $(,)? }
+        values { $($val:ident => $vname:literal),+ $(,)? }
+    ) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Kind {
+            $($efam,)+
+            $($val,)+
+        }
+        impl Kind {
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$efam => stringify!($efam),)+
+                    $(Self::$val => $vname,)+
+                }
+            }
+            pub(crate) fn named(s: &str) -> Option<Self> {
+                match s {
+                    $($vname => Some(Self::$val),)+
+                    $(stringify!($efam) => Some(Self::$efam),)+
+                    _ => None,
+                }
+            }
+            pub(crate) fn enum_family(s: &str) -> Option<Self> {
+                match s {
+                    $(stringify!($efam) => Some(Self::$efam),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+kinds! {
+    enums {
+        EasingStyle,
+        EasingDirection,
+        KeyCode,
+        FontWeight,
+        FontStyle,
+        Material,
+        HighlightDepthMode,
+        TextXAlignment,
+        ApplyStrokeMode,
+        BorderStrokePosition,
+        TextYAlignment,
+        HorizontalAlignment,
+        VerticalAlignment,
+        FillDirection,
+        ScaleType,
+        AutomaticSize,
+        PartType,
+        HumanoidStateType,
+    }
+    values {
+        Font => "Font",
+        Vector2 => "Vector2",
+        UDim => "UDim",
+        UDim2 => "UDim2",
+        NumberSequenceKeypoint => "NumberSequenceKeypoint",
+        NumberSequence => "NumberSequence",
+        Color => "Color3",
+        Vector => "Vector3",
+        Pose => "CFrame",
+        Hit => "SpatialHit",
+    }
 }
 mod enums;
-
-impl Kind {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::EasingStyle => "EasingStyle",
-            Self::EasingDirection => "EasingDirection",
-            Self::KeyCode => "KeyCode",
-            Self::FontWeight => "FontWeight",
-            Self::FontStyle => "FontStyle",
-            Self::Material => "Material",
-            Self::HighlightDepthMode => "HighlightDepthMode",
-            Self::TextXAlignment => "TextXAlignment",
-            Self::ApplyStrokeMode => "ApplyStrokeMode",
-            Self::BorderStrokePosition => "BorderStrokePosition",
-            Self::TextYAlignment => "TextYAlignment",
-            Self::HorizontalAlignment => "HorizontalAlignment",
-            Self::VerticalAlignment => "VerticalAlignment",
-            Self::FillDirection => "FillDirection",
-            Self::ScaleType => "ScaleType",
-            Self::AutomaticSize => "AutomaticSize",
-            Self::PartType => "PartType",
-            Self::HumanoidStateType => "HumanoidStateType",
-            Self::Vector2 => "Vector2",
-            Self::UDim => "UDim",
-            Self::UDim2 => "UDim2",
-            Self::NumberSequenceKeypoint => "NumberSequenceKeypoint",
-            Self::NumberSequence => "NumberSequence",
-            Self::Color => "Color3",
-            Self::Font => "Font",
-            Self::Vector => "Vector3",
-            Self::Pose => "CFrame",
-            Self::Hit => "SpatialHit",
-        }
-    }
-    pub(crate) fn named(s: &str) -> Option<Self> {
-        [Self::NumberSequenceKeypoint, Self::NumberSequence, Self::Vector2, Self::UDim,
-            Self::UDim2, Self::Color, Self::Font, Self::Vector, Self::Pose, Self::Hit]
-            .into_iter()
-            .find(|k| k.name() == s)
-            .or_else(|| Self::enum_family(s))
-    }
-}
 
 pub type Vector = [f64; 3];
 pub(super) fn engine_number(n: f64) -> f64 {
@@ -147,43 +141,46 @@ pub(crate) fn look_at(pos: Vector, target: Vector) -> Option<Pose> {
     };
     p.rigid().then_some(p)
 }
+fn normalize_quat(q: [f64; 4]) -> [f64; 4] {
+    let n = q.iter().map(|c| c * c).sum::<f64>().sqrt();
+    q.map(|c| c / n)
+}
 fn matrix_to_quat(m: [Vector; 3]) -> [f64; 4] {
     let trace = m[0][0] + m[1][1] + m[2][2];
-    let (w, x, y, z) = if trace > 0.0 {
+    let raw = if trace > 0.0 {
         let s = (trace + 1.0).sqrt() * 2.0;
-        (
+        [
             0.25 * s,
             (m[2][1] - m[1][2]) / s,
             (m[0][2] - m[2][0]) / s,
             (m[1][0] - m[0][1]) / s,
-        )
+        ]
     } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
         let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
-        (
+        [
             (m[2][1] - m[1][2]) / s,
             0.25 * s,
             (m[0][1] + m[1][0]) / s,
             (m[0][2] + m[2][0]) / s,
-        )
+        ]
     } else if m[1][1] > m[2][2] {
         let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
-        (
+        [
             (m[0][2] - m[2][0]) / s,
             (m[0][1] + m[1][0]) / s,
             0.25 * s,
             (m[1][2] + m[2][1]) / s,
-        )
+        ]
     } else {
         let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
-        (
+        [
             (m[1][0] - m[0][1]) / s,
             (m[0][2] + m[2][0]) / s,
             (m[1][2] + m[2][1]) / s,
             0.25 * s,
-        )
+        ]
     };
-    let n = (w * w + x * x + y * y + z * z).sqrt();
-    [w / n, x / n, y / n, z / n]
+    normalize_quat(raw)
 }
 fn quat_to_matrix([w, x, y, z]: [f64; 4]) -> [Vector; 3] {
     let (xx, yy, zz) = (x * x, y * y, z * z);
@@ -199,27 +196,22 @@ fn lerp_pose(a: Pose, b: Pose, t: f64) -> Pose {
     let pos = std::array::from_fn(|i| a.position[i] + (b.position[i] - a.position[i]) * t);
     let q1 = matrix_to_quat(a.rotation);
     let mut q2 = matrix_to_quat(b.rotation);
-    let mut d = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+    let mut d = q1.iter().zip(q2).map(|(x, y)| x * y).sum::<f64>();
     if d < 0.0 {
         q2 = q2.map(|c| -c);
         d = -d;
     }
-    let q = if d > 0.9995 {
-        let raw = std::array::from_fn::<f64, 4, _>(|i| q1[i] + (q2[i] - q1[i]) * t);
-        let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
-        raw.map(|c| c / n)
+    let raw = if d > 0.9995 {
+        std::array::from_fn(|i| q1[i] + (q2[i] - q1[i]) * t)
     } else {
         let theta = d.clamp(-1.0, 1.0).acos();
         let sin_t = theta.sin();
-        let s1 = ((1.0 - t) * theta).sin() / sin_t;
-        let s2 = (t * theta).sin() / sin_t;
-        let raw = std::array::from_fn::<f64, 4, _>(|i| s1 * q1[i] + s2 * q2[i]);
-        let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
-        raw.map(|c| c / n)
+        let (s1, s2) = (((1.0 - t) * theta).sin() / sin_t, (t * theta).sin() / sin_t);
+        std::array::from_fn(|i| s1 * q1[i] + s2 * q2[i])
     };
     Pose {
         position: pos,
-        rotation: quat_to_matrix(q),
+        rotation: quat_to_matrix(normalize_quat(raw)),
     }
 }
 fn transpose(m: [Vector; 3]) -> [Vector; 3] {
@@ -267,11 +259,6 @@ impl Pose {
     }
     pub(crate) fn rigid(self) -> bool {
         let [a, b, c] = self.rotation;
-        let cross = [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ];
         self.finite()
             && [a, b, c]
                 .into_iter()
@@ -279,7 +266,7 @@ impl Pose {
             && dot(a, b).abs() <= 1e-4
             && dot(a, c).abs() <= 1e-4
             && dot(b, c).abs() <= 1e-4
-            && (dot(cross, c) - 1.).abs() <= 1e-4
+            && (dot(cross(a, b), c) - 1.).abs() <= 1e-4
     }
     pub(super) fn engine_pose(self) -> Option<Self> {
         let pose = Self {
@@ -551,9 +538,6 @@ impl Op {
                 S(SpatialValue::NumberSequenceKeypoint(point))
             }
             (Self::NumberSequence, [Value::Array(items)]) => {
-                if !(2..=20).contains(&items.len()) {
-                    return Err(error("R0001", span, "NumberSequence requires 2..20 keypoints"));
-                }
                 let points = items.iter().map(|item| match item {
                     S(SpatialValue::NumberSequenceKeypoint(p)) => Ok(*p),
                     _ => Err(error("R0001", span, "expected NumberSequenceKeypoint")),
@@ -572,28 +556,10 @@ impl Op {
             (Self::Delta, [S(V(a)), S(V(b))]) => S(V(subtract(*a, *b))),
             (Self::Add, [S(V(a)), S(V(b))]) => S(V(add(*a, *b))),
             (Self::Scale, [S(V(v)), N(s)]) => S(V(scale(*v, *s))),
-            (Self::Dot, [S(V(a)), S(V(b))]) => {
-                let d = dot(*a, *b);
-                if !d.is_finite() {
-                    return Err(error("R0001", span, "nonfinite spatial result"));
-                }
-                N(d)
-            }
+            (Self::Dot, [S(V(a)), S(V(b))]) => N(dot(*a, *b)),
             (Self::Cross, [S(V(a)), S(V(b))]) => S(V(cross(*a, *b))),
-            (Self::Magnitude, [S(V(v))]) => {
-                let m = magnitude(*v);
-                if !m.is_finite() {
-                    return Err(error("R0001", span, "nonfinite spatial result"));
-                }
-                N(m)
-            }
-            (Self::Distance, [S(V(a)), S(V(b))]) => {
-                let m = magnitude(subtract(*a, *b));
-                if !m.is_finite() {
-                    return Err(error("R0001", span, "nonfinite spatial result"));
-                }
-                N(m)
-            }
+            (Self::Magnitude, [S(V(v))]) => N(magnitude(*v)),
+            (Self::Distance, [S(V(a)), S(V(b))]) => N(magnitude(subtract(*a, *b))),
             (Self::LerpVector, [S(V(a)), S(V(b)), N(t)]) => S(V(std::array::from_fn(|i| {
                 a[i] + (b[i] - a[i]) * *t
             }))),
@@ -622,8 +588,9 @@ impl Op {
             (Self::HitNormal, [S(H(hit))]) => S(V(hit.normal)),
             _ => return Ok(None),
         };
-        if matches!(result,S(V(v)) if !v.into_iter().all(f64::is_finite))
-            || matches!(&result,S(P(p)) if !p.rigid())
+        if matches!(result, N(n) if !n.is_finite())
+            || matches!(result, S(V(v)) if !v.into_iter().all(f64::is_finite))
+            || matches!(&result, S(P(p)) if !p.rigid())
         {
             return Err(error("R0001", span, "nonfinite spatial result"));
         }

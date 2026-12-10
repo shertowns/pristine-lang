@@ -46,7 +46,7 @@ impl Module {
     pub(super) async fn eval_expr(&self, e: &Expr, env: &Env) -> Eval<Value> {
         use Value::{Bool, Int};
         Ok(match &e.kind {
-            ExprKind::ReleaseRecord(n) => {
+            ExprKind::ReleaseRecord(n) | ExprKind::ClosePayload(n) => {
                 let Value::ChannelToken(t) = env.slots[&n.text].read() else {
                     unreachable!()
                 };
@@ -134,13 +134,6 @@ impl Module {
                     token.0
                 };
                 env.endpoint(tx).transfer(&owner)
-            }
-            ExprKind::ClosePayload(n) => {
-                let Value::ChannelToken(token) = env.slots[&n.text].read() else {
-                    unreachable!()
-                };
-                token.0.drain(self, &env.task, true).await?;
-                Value::Unit
             }
             ExprKind::ChannelArg(n) => Value::Sender(channel::Sender {
                 channel: env.endpoint(n),
@@ -272,15 +265,7 @@ impl Module {
                     }
                     ("sort", []) => {
                         let mut sorted = items;
-                        sorted.sort_by(|a, b| match (a, b) {
-                            (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                            (Value::U32(x), Value::U32(y)) => x.cmp(y),
-                            (Value::I32(x), Value::I32(y)) => x.cmp(y),
-                            (Value::Number(x), Value::Number(y)) => x.total_cmp(y),
-                            (Value::String(x), Value::String(y)) => x.cmp(y),
-                            (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-                            _ => unreachable!("checked sortable scalar"),
-                        });
+                        sorted.sort_by(|a, b| a.cmp_scalar(b).expect("checked sortable scalar"));
                         Value::Array(sorted)
                     }
                     ("sort_by", [cmp]) => {
@@ -443,41 +428,31 @@ impl Module {
                 }
                 Value::Number(v)
             }
-            ExprKind::Construct(t, v, args, base) => Value::Aggregate(Rc::new(Aggregate {
-                module: self.identity.clone(),
-                name: if let Type::Nominal(id) = t {
-                    self.declarations[*id].name.text.clone()
-                } else {
+            ExprKind::Construct(t, v, args, base) => {
+                let Type::Nominal(id) = *t else {
                     unreachable!()
-                },
-                ty: *t,
-                tag: v.as_ref().map(|n| n.text.clone()),
-                fields: {
-                    let mut fields = Vec::with_capacity(args.len());
-                    for (i, (name, expr)) in args.iter().enumerate() {
-                        fields.push((
-                            name.as_ref()
-                                .map(|n| n.text.clone())
-                                .unwrap_or_else(|| i.to_string()),
-                            self.eval(expr, env).await?,
-                        ));
-                    }
-                    if let Some(b) = base {
-                        let Value::Aggregate(prior) = self.eval(b, env).await? else {
-                            unreachable!()
-                        };
-                        for f in &prior.fields {
-                            if !fields.iter().any(|(name, _)| name == &f.0) {
-                                fields.push(f.clone());
-                            }
+                };
+                let mut fields = Vec::with_capacity(args.len());
+                for (i, (name, expr)) in args.iter().enumerate() {
+                    fields.push((
+                        name.as_ref()
+                            .map(|n| n.text.clone())
+                            .unwrap_or_else(|| i.to_string()),
+                        self.eval(expr, env).await?,
+                    ));
+                }
+                if let Some(b) = base {
+                    let Value::Aggregate(prior) = self.eval(b, env).await? else {
+                        unreachable!()
+                    };
+                    for f in &prior.fields {
+                        if !fields.iter().any(|(name, _)| name == &f.0) {
+                            fields.push(f.clone());
                         }
                     }
-                    if v.is_none() {
-                        fields.sort_by(|a, b| a.0.cmp(&b.0));
-                    }
-                    fields
-                },
-            })),
+                }
+                self.model_nominal(&self.declarations[id], v.as_ref().map(|n| n.text.clone()), fields)
+            }
             ExprKind::Field(base, n) => {
                 let Value::Aggregate(v) = self.eval(base, env).await? else {
                     unreachable!()
@@ -621,38 +596,40 @@ impl Module {
                     None
                 };
                 let worker = self.eval(&args[args.len() - 1], env).await?;
-                if op.is_map() {
+                let (items, count) = if op.is_map() {
                     let Value::Array(items) = first else {
                         unreachable!()
                     };
-                    let mut out = Vec::with_capacity(items.len());
-                    for item in items {
-                        let call_args = match &shared {
-                            Some(s) => vec![item, s.clone()],
-                            None => vec![item],
-                        };
-                        out.push(self.call_value(worker.clone(), &call_args, env).await?);
-                    }
-                    Value::Array(out)
+                    let n = items.len();
+                    (items, n)
                 } else {
                     let Value::Int(count) = first else {
                         unreachable!()
                     };
-                    let n = count.max(0) as usize;
-                    let mut out = Vec::with_capacity(n.min(4096));
-                    for i in 0..n {
-                        if i >= 16_777_216 {
-                            return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
+                    (Vec::new(), count.max(0) as usize)
+                };
+                let mut out = Vec::with_capacity(count.min(4096));
+                let mut iter = items.into_iter();
+                for i in 0..count {
+                    let item = match iter.next() {
+                        Some(v) => v,
+                        None => {
+                            if i >= 16_777_216 {
+                                return Err(
+                                    error("R0002", e.span, "array size exceeds runtime limit")
+                                        .into(),
+                                );
+                            }
+                            Value::Int(i as i64)
                         }
-                        let idx = Value::Int(i as i64);
-                        let call_args = match &shared {
-                            Some(s) => vec![idx, s.clone()],
-                            None => vec![idx],
-                        };
-                        out.push(self.call_value(worker.clone(), &call_args, env).await?);
-                    }
-                    Value::Array(out)
+                    };
+                    let call_args: &[Value] = match &shared {
+                        Some(s) => &[item, s.clone()],
+                        None => &[item],
+                    };
+                    out.push(self.call_value(worker.clone(), call_args, env).await?);
                 }
+                Value::Array(out)
             }
             ExprKind::Scene(scene) => self.option_value(scene.result, self.model_scene.borrow().as_ref()
                 .and_then(|root| root.lookup_scene(scene)).map(Value::Engine)),
@@ -670,8 +647,12 @@ impl Module {
                 Some(v) => v,
                 None => self.eval(b, env).await?,
             },
-            ExprKind::IfLet(n, init, a, b) => {
-                let (yes, scope) = self.select(Some(n), init, env).await?;
+            ExprKind::If(c, a, b) | ExprKind::IfLet(_, c, a, b) => {
+                let binding = match &e.kind {
+                    ExprKind::IfLet(n, ..) => Some(n),
+                    _ => None,
+                };
+                let (yes, scope) = self.select(binding, c, env).await?;
                 self.eval_block(if yes { a } else { b }, scope)
                     .await?
                     .unwrap()
@@ -825,17 +806,6 @@ impl Module {
                     Exit::Diagnostic(error("V0002", e.span, message).at(&env.source))
                 })?
             }
-            ExprKind::If(c, a, b) => self
-                .eval_block(
-                    if self.eval(c, env).await? == Bool(true) {
-                        a
-                    } else {
-                        b
-                    },
-                    env.clone(),
-                )
-                .await?
-                .unwrap(),
             ExprKind::Neg(a) => match self.eval(a, env).await? {
                 Int(n) => Int(-n),
                 Value::Number(n) => Value::Number(-n),
