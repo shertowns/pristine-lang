@@ -256,6 +256,19 @@ enum Op {
     And,
     Or,
 }
+impl Op {
+    pub(crate) fn flip_comparison(self) -> Option<Self> {
+        Some(match self {
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+            Self::Eq => Self::Eq,
+            Self::Ne => Self::Ne,
+            _ => return None,
+        })
+    }
+}
 #[derive(Debug, Clone)]
 enum ExprKind {
     RobloxEnum(spatial::Kind, i32),
@@ -361,6 +374,14 @@ struct Place {
     fields: Vec<Name>,
 }
 impl Place {
+    pub(crate) fn key(&self) -> String {
+        let mut out = self.root.text.clone();
+        for f in &self.fields {
+            out.push('.');
+            out.push_str(&f.text);
+        }
+        out
+    }
     fn overlaps(&self, other: &Self) -> bool {
         self.root.text == other.root.text
             && self
@@ -427,6 +448,323 @@ struct Block {
     statements: Vec<Statement>,
     value: Option<Box<Expr>>,
     span: Span,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AstChild<'a> {
+    Expr(&'a Expr),
+    Block(&'a Block),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AstNode<'a> {
+    Stmt(&'a Statement),
+    Expr(&'a Expr),
+}
+
+impl Expr {
+    pub(crate) fn try_for_each_child<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstChild<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        use ExprKind::*;
+        match &self.kind {
+            RobloxEnum(..) | Scene(_) | Asset(..) | UiBuilder | LoopExit(_) | Return(None)
+            | Unit | TransferredToken(..) | ClosePayload(_) | MoveField(_) | MoveRecord(_)
+            | ReleaseRecord(_) | OwnerMapNew | ChannelArg(_) | FunctionValue(_)
+            | InoutTransform(_) | EmptySet | EmptyMap | Inout(_) | Int(_) | Number(_)
+            | Bool(_) | String(_) | Name(_) | Realm(RealmExpr::Spawner(_)) => {}
+            ConstructionBound(_, _, x)
+            | NumericUnary(_, x)
+            | JsonEncode(x)
+            | JsonDecode(_, _, x)
+            | Sleep(x)
+            | RemoteSend(_, _, x)
+            | Return(Some(x))
+            | CheckedPayload(x)
+            | Rebind(x)
+            | ExtractOption(x)
+            | Atom(_, x)
+            | Transform(_, x)
+            | Try(x)
+            | Field(x, _)
+            | RobloxPropertyRead(x, ..)
+            | OptionBlock(x)
+            | BitNot(x)
+            | Neg(x)
+            | Not(x)
+            | OwnerMapContains(_, x, _)
+            | Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
+                f(AstChild::Expr(x))?;
+            }
+            ProfileScope(a, b)
+            | ArrayRepeat(a, b)
+            | MapGet(a, b, _)
+            | MapOptionGet(a, b, _)
+            | MapContains(a, b, _)
+            | ArrayGet(a, b)
+            | RobloxPropertyWrite(a, _, _, b)
+            | Default(a, b)
+            | Bin(_, a, b) => {
+                f(AstChild::Expr(a))?;
+                f(AstChild::Expr(b))?;
+            }
+            MathOp(_, xs)
+            | StringOp(_, xs)
+            | RemoteEvent(_, _, _, xs)
+            | Engine(_, xs)
+            | Parallel(_, xs)
+            | ChannelOp(_, _, xs)
+            | Signal(_, _, _, xs)
+            | Array(xs)
+            | Instantiate(_, _, _, xs)
+            | Tuple(xs)
+            | Variant(_, xs)
+            | Call(_, xs)
+            | Bracket(_, xs)
+            | Primitive(_, xs) => {
+                for x in xs {
+                    f(AstChild::Expr(x))?;
+                }
+            }
+            Invoke(base, args) | Method(base, _, args) => {
+                f(AstChild::Expr(base))?;
+                for a in args {
+                    f(AstChild::Expr(a))?;
+                }
+            }
+            PackRecord(_, fields) => {
+                for (_, v) in fields {
+                    f(AstChild::Expr(v))?;
+                }
+            }
+            Construct(_, _, fields, base) => {
+                for (_, v) in fields {
+                    f(AstChild::Expr(v))?;
+                }
+                if let Some(b) = base {
+                    f(AstChild::Expr(b))?;
+                }
+            }
+            OwnerMapOp(_, _, k, _, input, limit) => {
+                f(AstChild::Expr(k))?;
+                if let Some(v) = input {
+                    f(AstChild::Expr(v))?;
+                }
+                if let Some(v) = limit {
+                    f(AstChild::Expr(v))?;
+                }
+            }
+            EventHandler(_, b) | Closure(_, b) | Block(b) | Realm(RealmExpr::Register(b)) => {
+                f(AstChild::Block(b))?;
+            }
+            Realm(RealmExpr::Submit(owner, body, _, _)) => {
+                f(AstChild::Expr(owner))?;
+                f(AstChild::Block(body))?;
+            }
+            If(c, a, b) | IfLet(_, c, a, b) => {
+                f(AstChild::Expr(c))?;
+                f(AstChild::Block(a))?;
+                f(AstChild::Block(b))?;
+            }
+            Match(v, arms) => {
+                f(AstChild::Expr(v))?;
+                for arm in arms {
+                    f(AstChild::Block(&arm.body))?;
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    pub(crate) fn for_each_child<'a>(&'a self, mut f: impl FnMut(AstChild<'a>)) {
+        let _ = self.try_for_each_child(|c| {
+            f(c);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn try_walk<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        self.try_walk_ref(&mut f)
+    }
+
+    fn try_walk_ref<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        f(AstNode::Expr(self))?;
+        self.try_for_each_child(|child| match child {
+            AstChild::Expr(e) => e.try_walk_ref(f),
+            AstChild::Block(b) => b.try_walk_ref(f),
+        })
+    }
+
+    pub(crate) fn walk<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
+        let _ = self.try_walk_ref(&mut |n| {
+            f(n);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+}
+
+impl Statement {
+    pub(crate) fn try_for_each_child<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstChild<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        match self {
+            Self::Channel(..)
+            | Self::SenderCopy(..)
+            | Self::MoveEndpoint(..)
+            | Self::UnpackRecord(..)
+            | Self::DrainOwnerMap(..)
+            | Self::FinishQueue(..)
+            | Self::Own(..)
+            | Self::MoveOwner(..)
+            | Self::PassOwner(..)
+            | Self::Drain(..) => {}
+            Self::PayloadLet(_, e)
+            | Self::MapRemove(_, e, _)
+            | Self::Let(_, _, e)
+            | Self::LetTuple(_, e)
+            | Self::Var(_, _, e)
+            | Self::Assign(_, e)
+            | Self::Discard(e)
+            | Self::Assert(e) => {
+                f(AstChild::Expr(e))?;
+            }
+            Self::MapSet(_, a, b, _) | Self::IndexSet(_, a, b) | Self::ArraySet(_, a, b) => {
+                f(AstChild::Expr(a))?;
+                f(AstChild::Expr(b))?;
+            }
+            Self::OpenScope(_, _, cleanup) => {
+                if let Some((_, args)) = cleanup {
+                    for a in args {
+                        f(AstChild::Expr(a))?;
+                    }
+                }
+            }
+            Self::ForOwnerMap(_, _, _, body)
+            | Self::ForReceiver(_, _, body)
+            | Self::ForDrained(_, _, body)
+            | Self::Spawn(_, body, _)
+            | Self::Branch(_, body, _)
+            | Self::Defer(_, body, _) => {
+                f(AstChild::Block(body))?;
+            }
+            Self::Group { arms, .. } => {
+                for (arm, _) in arms {
+                    f(AstChild::Block(arm))?;
+                }
+            }
+            Self::ForArray(_, src, body)
+            | Self::ForSet(_, src, body, _)
+            | Self::ForMap(_, _, src, body) => {
+                f(AstChild::Expr(src))?;
+                f(AstChild::Block(body))?;
+            }
+            Self::ForRange(_, a, b, body) | Self::WhileBounded(a, b, body) => {
+                f(AstChild::Expr(a))?;
+                f(AstChild::Expr(b))?;
+                f(AstChild::Block(body))?;
+            }
+            Self::If(_, c, a, b) => {
+                f(AstChild::Expr(c))?;
+                f(AstChild::Block(a))?;
+                f(AstChild::Block(b))?;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    pub(crate) fn for_each_child<'a>(&'a self, mut f: impl FnMut(AstChild<'a>)) {
+        let _ = self.try_for_each_child(|c| {
+            f(c);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn try_walk<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        self.try_walk_ref(&mut f)
+    }
+
+    fn try_walk_ref<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        f(AstNode::Stmt(self))?;
+        self.try_for_each_child(|child| match child {
+            AstChild::Expr(e) => e.try_walk_ref(f),
+            AstChild::Block(b) => b.try_walk_ref(f),
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn walk<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
+        let _ = self.try_walk_ref(&mut |n| {
+            f(n);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+}
+
+impl Block {
+    pub(crate) fn try_for_each_child<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        for s in &self.statements {
+            f(AstNode::Stmt(s))?;
+        }
+        if let Some(v) = &self.value {
+            f(AstNode::Expr(v))?;
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn for_each_child<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
+        let _ = self.try_for_each_child(|c| {
+            f(c);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn try_walk<'a, B>(
+        &'a self,
+        mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        self.try_walk_ref(&mut f)
+    }
+
+    fn try_walk_ref<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
+    ) -> std::ops::ControlFlow<B> {
+        for s in &self.statements {
+            s.try_walk_ref(f)?;
+        }
+        if let Some(v) = &self.value {
+            v.try_walk_ref(f)?;
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    pub(crate) fn walk<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
+        let _ = self.try_walk_ref(&mut |n| {
+            f(n);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
 }
 #[derive(Debug, Clone)]
 struct Function {

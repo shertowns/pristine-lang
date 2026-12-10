@@ -422,10 +422,8 @@ impl Encoding {
             }
             ExprKind::Field(base, field) => {
                 let place = Place::from_expr(base).ok_or_else(|| unknown("unsupported projection"))?;
-                let mut key = place.root.text;
-                for n in place.fields { write!(key, ".{}", n.text).unwrap(); }
                 return env
-                    .get(&format!("{key}.{}", field.text))
+                    .get(&format!("{}.{}", place.key(), field.text))
                     .cloned()
                     .ok_or_else(|| unknown("unsupported record field"));
             }
@@ -546,27 +544,35 @@ pub(super) fn const_int(e: &Expr) -> Option<i64> {
 }
 
 pub(super) fn has_break_or_continue(block: &Block) -> bool {
-    fn in_expr(e: &Expr) -> bool {
+    use std::ops::ControlFlow;
+    fn visit_expr(e: &Expr) -> ControlFlow<()> {
         match &e.kind {
-            ExprKind::LoopExit(_) => true,
-            ExprKind::Block(b) => has_break_or_continue(b),
-            ExprKind::If(_, a, b) | ExprKind::IfLet(_, _, a, b) => {
-                has_break_or_continue(a) || has_break_or_continue(b)
+            ExprKind::LoopExit(_) => ControlFlow::Break(()),
+            ExprKind::Closure(..)
+            | ExprKind::EventHandler(..)
+            | ExprKind::Transform(..)
+            | ExprKind::Realm(RealmExpr::Submit(..) | RealmExpr::Register(..)) => {
+                ControlFlow::Continue(())
             }
-            ExprKind::Match(_, arms) => arms.iter().any(|arm| has_break_or_continue(&arm.body)),
-            _ => false,
+            _ => e.try_for_each_child(visit_child),
         }
     }
-    block.value.as_deref().is_some_and(in_expr)
-        || block.statements.iter().any(|s| match s {
-            Statement::Discard(e) => in_expr(e),
-            Statement::If(_, _, a, b) => has_break_or_continue(a) || has_break_or_continue(b),
-            Statement::ForRange(_, _, _, b)
-            | Statement::WhileBounded(_, _, b)
-            | Statement::ForArray(_, _, b)
-            | Statement::ForSet(_, _, b, _) => has_break_or_continue(b),
-            _ => false,
+    fn visit_child(c: AstChild<'_>) -> ControlFlow<()> {
+        match c {
+            AstChild::Expr(e) => visit_expr(e),
+            AstChild::Block(b) => visit_block(b),
+        }
+    }
+    fn visit_block(b: &Block) -> ControlFlow<()> {
+        b.try_for_each_child(|n| match n {
+            AstNode::Expr(e) => visit_expr(e),
+            AstNode::Stmt(
+                Statement::Spawn(..) | Statement::Branch(..) | Statement::Group { .. },
+            ) => ControlFlow::Continue(()),
+            AstNode::Stmt(s) => s.try_for_each_child(visit_child),
         })
+    }
+    visit_block(block).is_break()
 }
 
 /// Prove defined execution and every postcondition for all admitted inputs.

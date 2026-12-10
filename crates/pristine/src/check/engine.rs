@@ -9,120 +9,61 @@ mod world;
 #[path = "engine/client.rs"]
 mod client;
 
+use std::ops::ControlFlow;
+
+fn child_mentions(child: AstChild<'_>, name: &str) -> ControlFlow<()> {
+    let hit = match child {
+        AstChild::Expr(e) => expr_mentions(e, name),
+        AstChild::Block(b) => block_mentions(b, name),
+    };
+    if hit {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
 fn expr_mentions(e: &Expr, name: &str) -> bool {
     match &e.kind {
-        ExprKind::Name(n) => n.text == name,
-        ExprKind::Not(a)
-        | ExprKind::Neg(a)
-        | ExprKind::BitNot(a)
-        | ExprKind::Field(a, _)
-        | ExprKind::NumericUnary(_, a)
-        | ExprKind::ExtractOption(a)
-        | ExprKind::OptionBlock(a)
-        | ExprKind::JsonEncode(a)
-        | ExprKind::JsonDecode(_, _, a)
-        | ExprKind::Sleep(a)
-        | ExprKind::Atom(_, a)
-        | ExprKind::CheckedPayload(a)
-        | ExprKind::Rebind(a)
-        | ExprKind::ConstructionBound(_, _, a)
-        | ExprKind::RobloxPropertyRead(a, _, _)
-        | ExprKind::Try(a)
-        | ExprKind::RemoteSend(_, _, a) => expr_mentions(a, name),
-        ExprKind::Bin(_, a, b)
-        | ExprKind::Default(a, b)
-        | ExprKind::MapGet(a, b, _)
-        | ExprKind::MapOptionGet(a, b, _)
-        | ExprKind::MapContains(a, b, _)
-        | ExprKind::RobloxPropertyWrite(a, _, _, b)
-        | ExprKind::ArrayGet(a, b) => expr_mentions(a, name) || expr_mentions(b, name),
-        ExprKind::Call(callee, args) | ExprKind::Bracket(callee, args) => {
-            callee.text == name || args.iter().any(|a| expr_mentions(a, name))
-        }
-        ExprKind::Instantiate(callee, _, _, args) => {
-            callee.text == name || args.iter().any(|a| expr_mentions(a, name))
-        }
-        ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
-            expr_mentions(base, name) || args.iter().any(|a| expr_mentions(a, name))
-        }
-        ExprKind::ArrayRepeat(a, b) => expr_mentions(a, name) || expr_mentions(b, name),
-        ExprKind::Array(xs)
-        | ExprKind::Tuple(xs)
-        | ExprKind::Variant(_, xs)
-        | ExprKind::Primitive(_, xs)
-        | ExprKind::MathOp(_, xs)
-        | ExprKind::StringOp(_, xs)
-        | ExprKind::Engine(_, xs)
-        | ExprKind::Parallel(_, xs)
-        | ExprKind::Signal(_, _, _, xs)
-        | ExprKind::ChannelOp(_, _, xs)
-        | ExprKind::RemoteEvent(_, _, _, xs) => xs.iter().any(|x| expr_mentions(x, name)),
-        ExprKind::OwnerMapOp(n, _, key, _, val, extra) => {
-            n.text == name
-                || expr_mentions(key, name)
-                || val.as_deref().is_some_and(|v| expr_mentions(v, name))
-                || extra.as_deref().is_some_and(|v| expr_mentions(v, name))
-        }
-        ExprKind::Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_mentions(v, name))
-                || base.as_deref().is_some_and(|b| expr_mentions(b, name))
-        }
-        ExprKind::Inout(place) => place.root.text == name,
-        ExprKind::Block(b) => block_mentions(b, name),
-        ExprKind::If(c, yes, no) => {
-            expr_mentions(c, name) || block_mentions(yes, name) || block_mentions(no, name)
-        }
-        ExprKind::IfLet(binding, c, yes, no) => {
-            expr_mentions(c, name)
-                || (binding.text != name && block_mentions(yes, name))
-                || block_mentions(no, name)
-        }
-        ExprKind::Match(v, arms) => {
-            expr_mentions(v, name)
-                || arms.iter().any(|arm| {
-                    !arm.bindings.iter().any(|b| b.text == name)
-                        && block_mentions(&arm.body, name)
-                })
-        }
-        ExprKind::Transform(param, body) => param.text != name && expr_mentions(body, name),
-        ExprKind::EventHandler(params, body) | ExprKind::Closure(params, body) => {
-            !params.iter().any(|p| p.text == name) && block_mentions(body, name)
-        }
-        ExprKind::ProfileScope(label, body) => expr_mentions(label, name) || expr_mentions(body, name),
-        ExprKind::Realm(re) => match re {
-            RealmExpr::Spawner(n) => n.text == name,
-            RealmExpr::Submit(owner, body, _, _) => {
-                expr_mentions(owner, name) || block_mentions(body, name)
-            }
-            RealmExpr::Register(body) => block_mentions(body, name),
-            RealmExpr::Await(a) | RealmExpr::Dispose(a) => expr_mentions(a, name),
-        },
-        ExprKind::OwnerMapContains(n, key, _) => n.text == name || expr_mentions(key, name),
-        ExprKind::MoveField(n)
+        ExprKind::Name(n)
+        | ExprKind::MoveField(n)
         | ExprKind::MoveRecord(n)
         | ExprKind::ReleaseRecord(n)
         | ExprKind::ClosePayload(n)
-        | ExprKind::ChannelArg(n) => n.text == name,
-        ExprKind::TransferredToken(a, b) => a.text == name || b.text == name,
-        ExprKind::PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_mentions(v, name)),
-        ExprKind::Return(Some(a)) => expr_mentions(a, name),
-        ExprKind::Return(None)
-        | ExprKind::Int(_)
-        | ExprKind::Number(_)
-        | ExprKind::Bool(_)
-        | ExprKind::String(_)
-        | ExprKind::Unit
-        | ExprKind::UiBuilder
-        | ExprKind::EmptyMap
-        | ExprKind::EmptySet
-        | ExprKind::OwnerMapNew
-        | ExprKind::LoopExit(_)
-        | ExprKind::FunctionValue(_)
-        | ExprKind::RobloxEnum(..)
-        | ExprKind::Scene(_)
-        | ExprKind::Asset(..)
-        | ExprKind::InoutTransform(_) => false,
+        | ExprKind::ChannelArg(n)
+        | ExprKind::Realm(RealmExpr::Spawner(n)) => return n.text == name,
+        ExprKind::Inout(place) => return place.root.text == name,
+        ExprKind::TransferredToken(a, b) => return a.text == name || b.text == name,
+        ExprKind::Call(n, _)
+        | ExprKind::Bracket(n, _)
+        | ExprKind::Instantiate(n, ..)
+        | ExprKind::OwnerMapContains(n, ..)
+        | ExprKind::OwnerMapOp(n, ..)
+            if n.text == name =>
+        {
+            return true;
+        }
+        ExprKind::IfLet(binding, c, yes, no) => {
+            return expr_mentions(c, name)
+                || (binding.text != name && block_mentions(yes, name))
+                || block_mentions(no, name);
+        }
+        ExprKind::Match(v, arms) => {
+            return expr_mentions(v, name)
+                || arms.iter().any(|arm| {
+                    !arm.bindings.iter().any(|b| b.text == name)
+                        && block_mentions(&arm.body, name)
+                });
+        }
+        ExprKind::Transform(param, body) => {
+            return param.text != name && expr_mentions(body, name);
+        }
+        ExprKind::EventHandler(params, body) | ExprKind::Closure(params, body) => {
+            return !params.iter().any(|p| p.text == name) && block_mentions(body, name);
+        }
+        _ => {}
     }
+    e.try_for_each_child(|c| child_mentions(c, name)).is_break()
 }
 
 fn stmt_binds_name(stmt: &Statement, name: &str) -> bool {
@@ -145,52 +86,41 @@ fn stmt_binds_name(stmt: &Statement, name: &str) -> bool {
 
 fn stmt_mentions(stmt: &Statement, name: &str) -> bool {
     match stmt {
-        Statement::Let(_, _, e)
-        | Statement::Var(_, _, e)
-        | Statement::LetTuple(_, e)
-        | Statement::Discard(e)
-        | Statement::Assert(e)
-        | Statement::PayloadLet(_, e) => expr_mentions(e, name),
-        Statement::Assign(p, e) => p.root.text == name || expr_mentions(e, name),
-        Statement::IndexSet(p, k, v)
-        | Statement::MapSet(p, k, v, _)
-        | Statement::ArraySet(p, k, v) => {
-            p.root.text == name || expr_mentions(k, name) || expr_mentions(v, name)
-        }
-        Statement::MapRemove(p, k, _) => p.root.text == name || expr_mentions(k, name),
         Statement::If(binding, c, yes, no) => {
-            expr_mentions(c, name)
+            return expr_mentions(c, name)
                 || (binding.as_ref().is_none_or(|b| b.text != name) && block_mentions(yes, name))
-                || block_mentions(no, name)
+                || block_mentions(no, name);
         }
         Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
-            expr_mentions(src, name) || (n.text != name && block_mentions(body, name))
+            return expr_mentions(src, name) || (n.text != name && block_mentions(body, name));
         }
         Statement::ForMap(k, v, src, body) => {
-            expr_mentions(src, name)
-                || (k.text != name && v.text != name && block_mentions(body, name))
+            return expr_mentions(src, name)
+                || (k.text != name && v.text != name && block_mentions(body, name));
         }
         Statement::ForRange(n, lo, hi, body) => {
-            expr_mentions(lo, name)
+            return expr_mentions(lo, name)
                 || expr_mentions(hi, name)
-                || (n.text != name && block_mentions(body, name))
-        }
-        Statement::WhileBounded(cond, bound, body) => {
-            expr_mentions(cond, name) || expr_mentions(bound, name) || block_mentions(body, name)
+                || (n.text != name && block_mentions(body, name));
         }
         Statement::ForReceiver(n, src, body) | Statement::ForDrained(n, src, body) => {
-            src.text == name || (n.text != name && block_mentions(body, name))
+            return src.text == name || (n.text != name && block_mentions(body, name));
         }
         Statement::ForOwnerMap(k, v, src, body) => {
-            src.text == name
+            return src.text == name
                 || (k.as_ref().is_none_or(|k| k.text != name)
                     && v.text != name
-                    && block_mentions(body, name))
+                    && block_mentions(body, name));
         }
-        Statement::Defer(_, body, _) => block_mentions(body, name),
-        Statement::OpenScope(_, _, cleanup) => cleanup
-            .as_ref()
-            .is_some_and(|(_, args)| args.iter().any(|a| expr_mentions(a, name))),
+        Statement::Assign(p, _)
+        | Statement::IndexSet(p, ..)
+        | Statement::MapSet(p, ..)
+        | Statement::ArraySet(p, ..)
+        | Statement::MapRemove(p, ..)
+            if p.root.text == name =>
+        {
+            return true;
+        }
         Statement::MoveOwner(_, old)
         | Statement::Own(_, old)
         | Statement::PassOwner(_, old)
@@ -199,13 +129,17 @@ fn stmt_mentions(stmt: &Statement, name: &str) -> bool {
         | Statement::MoveEndpoint(_, old)
         | Statement::DrainOwnerMap(_, old)
         | Statement::FinishQueue(_, old, _)
-        | Statement::UnpackRecord(_, _, old) => old.text == name,
-        Statement::Spawn(owner, body, _) | Statement::Branch(owner, body, _) => {
-            owner.text == name || block_mentions(body, name)
+        | Statement::UnpackRecord(_, _, old)
+        | Statement::Spawn(old, ..)
+        | Statement::Branch(old, ..)
+            if old.text == name =>
+        {
+            return true;
         }
-        Statement::Group { arms, .. } => arms.iter().any(|(body, _)| block_mentions(body, name)),
-        Statement::Channel(..) => false,
+        _ => {}
     }
+    stmt.try_for_each_child(|c| child_mentions(c, name))
+        .is_break()
 }
 
 pub(super) fn block_mentions(b: &Block, name: &str) -> bool {
@@ -221,130 +155,75 @@ pub(super) fn block_mentions(b: &Block, name: &str) -> bool {
 }
 
 fn expr_has_exit(e: &Expr, include_loop_exit: bool) -> bool {
-    use ExprKind::*;
     match &e.kind {
-        LoopExit(_) => include_loop_exit,
-        Return(_) => true,
-        Closure(..) | EventHandler(..) | Transform(..) => false,
-        Block(b) => block_has_exit(b, include_loop_exit),
-        If(c, yes, no) | IfLet(_, c, yes, no) => {
-            expr_has_exit(c, include_loop_exit)
-                || block_has_exit(yes, include_loop_exit)
-                || block_has_exit(no, include_loop_exit)
-        }
-        Match(v, arms) => {
-            expr_has_exit(v, include_loop_exit)
-                || arms.iter().any(|a| block_has_exit(&a.body, include_loop_exit))
-        }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x) => expr_has_exit(x, include_loop_exit),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            expr_has_exit(a, include_loop_exit) || expr_has_exit(b, include_loop_exit)
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => xs.iter().any(|x| expr_has_exit(x, include_loop_exit)),
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_has_exit(base, include_loop_exit)
-                || args.iter().any(|x| expr_has_exit(x, include_loop_exit))
-        }
-        Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_has_exit(v, include_loop_exit))
-                || base.as_deref().is_some_and(|b| expr_has_exit(b, include_loop_exit))
-        }
-        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_exit(v, include_loop_exit)),
-        OwnerMapContains(_, k, _) => expr_has_exit(k, include_loop_exit),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            expr_has_exit(k, include_loop_exit)
-                || input.as_deref().is_some_and(|v| expr_has_exit(v, include_loop_exit))
-                || limit.as_deref().is_some_and(|v| expr_has_exit(v, include_loop_exit))
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_has_exit(x, include_loop_exit),
-        _ => false,
+        ExprKind::LoopExit(_) => include_loop_exit,
+        ExprKind::Return(_) => true,
+        ExprKind::Closure(..)
+        | ExprKind::EventHandler(..)
+        | ExprKind::Transform(..)
+        | ExprKind::Realm(RealmExpr::Submit(..) | RealmExpr::Register(..)) => false,
+        _ => e
+            .try_for_each_child(|c| {
+                let hit = match c {
+                    AstChild::Expr(x) => expr_has_exit(x, include_loop_exit),
+                    AstChild::Block(b) => block_has_exit(b, include_loop_exit),
+                };
+                if hit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break(),
     }
 }
 
 fn stmt_has_exit(stmt: &Statement, include_loop_exit: bool) -> bool {
-    match stmt {
-        Statement::Discard(e)
-        | Statement::Let(_, _, e)
-        | Statement::Var(_, _, e)
-        | Statement::LetTuple(_, e)
-        | Statement::Assign(_, e)
-        | Statement::Assert(e)
-        | Statement::PayloadLet(_, e) => expr_has_exit(e, include_loop_exit),
-        Statement::MapSet(_, k, v, _) => {
-            expr_has_exit(k, include_loop_exit) || expr_has_exit(v, include_loop_exit)
-        }
-        Statement::MapRemove(_, k, _) => expr_has_exit(k, include_loop_exit),
-        Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-            expr_has_exit(i, include_loop_exit) || expr_has_exit(v, include_loop_exit)
-        }
-        Statement::If(_, c, yes, no) => {
-            expr_has_exit(c, include_loop_exit)
-                || block_has_exit(yes, include_loop_exit)
-                || block_has_exit(no, include_loop_exit)
-        }
-        Statement::ForArray(_, s, body)
-        | Statement::ForSet(_, s, body, _)
-        | Statement::ForMap(_, _, s, body) => {
-            expr_has_exit(s, include_loop_exit) || block_has_exit(body, false)
-        }
-        Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-            expr_has_exit(a, include_loop_exit)
-                || expr_has_exit(b, include_loop_exit)
-                || block_has_exit(body, false)
-        }
-        Statement::ForReceiver(_, _, body)
-        | Statement::ForDrained(_, _, body)
-        | Statement::ForOwnerMap(_, _, _, body) => block_has_exit(body, false),
-        Statement::Defer(_, body, _) => block_has_exit(body, include_loop_exit),
-        Statement::OpenScope(_, _, Some((_, args))) => {
-            args.iter().any(|a| expr_has_exit(a, include_loop_exit))
-        }
-        _ => false,
+    if matches!(
+        stmt,
+        Statement::Spawn(..) | Statement::Branch(..) | Statement::Group { .. }
+    ) {
+        return false;
     }
+    let block_loop_exit = include_loop_exit
+        && !matches!(
+            stmt,
+            Statement::ForArray(..)
+                | Statement::ForSet(..)
+                | Statement::ForMap(..)
+                | Statement::ForRange(..)
+                | Statement::WhileBounded(..)
+                | Statement::ForReceiver(..)
+                | Statement::ForDrained(..)
+                | Statement::ForOwnerMap(..)
+        );
+    stmt.try_for_each_child(|c| {
+        let hit = match c {
+            AstChild::Expr(x) => expr_has_exit(x, include_loop_exit),
+            AstChild::Block(b) => block_has_exit(b, block_loop_exit),
+        };
+        if hit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }
 
 fn block_has_exit(b: &Block, include_loop_exit: bool) -> bool {
-    b.statements.iter().any(|s| stmt_has_exit(s, include_loop_exit))
-        || b.value
-            .as_deref()
-            .is_some_and(|e| expr_has_exit(e, include_loop_exit))
+    b.try_for_each_child(|n| {
+        let hit = match n {
+            AstNode::Stmt(s) => stmt_has_exit(s, include_loop_exit),
+            AstNode::Expr(e) => expr_has_exit(e, include_loop_exit),
+        };
+        if hit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }
 
 fn stmt_has_loop_exit(stmt: &Statement) -> bool {

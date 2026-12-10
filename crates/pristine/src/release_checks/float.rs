@@ -247,23 +247,9 @@ impl Analysis<'_> {
                     }
                 }
             }
-            Statement::ArraySet(_, index, value) | Statement::IndexSet(_, index, value) => {
-                let _ = self.expr(index, locals);
-                let _ = self.expr(value, locals);
-            }
-            Statement::MapSet(_, k, v, _) => {
-                let _ = self.expr(k, locals);
-                let _ = self.expr(v, locals);
-            }
-            Statement::MapRemove(_, k, _) => {
-                let _ = self.expr(k, locals);
-            }
             Statement::Assert(e) => {
                 let _ = self.expr(e, locals);
                 narrow(e, true, locals);
-            }
-            Statement::Discard(e) => {
-                let _ = self.expr(e, locals);
             }
             Statement::If(binding, c, yes, no) => {
                 let _ = self.expr(c, locals);
@@ -413,7 +399,14 @@ impl Analysis<'_> {
                 }
                 locals.remove(&n.text);
             }
-            _ => {}
+            _ => stmt.for_each_child(|child| match child {
+                AstChild::Expr(e) => {
+                    let _ = self.expr(e, locals);
+                }
+                AstChild::Block(b) => {
+                    let _ = self.block(b, locals);
+                }
+            }),
         }
     }
 
@@ -705,18 +698,6 @@ impl Analysis<'_> {
                 }
                 None
             }
-            Bin(_, a, b)
-            | ArrayRepeat(a, b)
-            | MapGet(a, b, _)
-            | MapOptionGet(a, b, _)
-            | MapContains(a, b, _)
-            | ArrayGet(a, b)
-            | RobloxPropertyWrite(a, _, _, b)
-            | ProfileScope(a, b) => {
-                let _ = self.expr(a, locals);
-                let _ = self.expr(b, locals);
-                default_range_for_type(e.ty)
-            }
             Realm(op) => {
                 match op {
                     RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
@@ -753,25 +734,6 @@ impl Analysis<'_> {
                 None
             }
             Return(None) => None,
-            Not(x)
-            | Neg(x)
-            | BitNot(x)
-            | Field(x, _)
-            | CheckedPayload(x)
-            | ExtractOption(x)
-            | ConstructionBound(_, _, x)
-            | Try(x)
-            | Rebind(x)
-            | Atom(_, x)
-            | Sleep(x)
-            | JsonEncode(x)
-            | JsonDecode(_, _, x)
-            | RobloxPropertyRead(x, ..)
-            | RemoteSend(_, _, x)
-            | OptionBlock(x) => {
-                let _ = self.expr(x, locals);
-                default_range_for_type(e.ty)
-            }
             Transform(param, body) => {
                 let mut sub = locals.clone();
                 for m in &self.mutable_vars {
@@ -830,58 +792,17 @@ impl Analysis<'_> {
                 }
                 default_range_for_type(e.ty)
             }
-            Array(xs)
-            | Tuple(xs)
-            | Engine(_, xs)
-            | Variant(_, xs)
-            | Instantiate(_, _, _, xs)
-            | Primitive(_, xs)
-            | StringOp(_, xs)
-            | ChannelOp(_, _, xs)
-            | RemoteEvent(_, _, _, xs)
-            | Signal(_, _, _, xs) => {
-                for a in xs {
-                    let _ = self.expr(a, locals);
-                }
+            _ => {
+                e.for_each_child(|child| match child {
+                    AstChild::Expr(c) => {
+                        let _ = self.expr(c, locals);
+                    }
+                    AstChild::Block(b) => {
+                        let _ = self.block(b, locals);
+                    }
+                });
                 default_range_for_type(e.ty)
             }
-            Method(base, _, args) | Invoke(base, args) => {
-                let _ = self.expr(base, locals);
-                for a in args {
-                    let _ = self.expr(a, locals);
-                }
-                default_range_for_type(e.ty)
-            }
-            Construct(_, _, fields, base) => {
-                for (_, v) in fields {
-                    let _ = self.expr(v, locals);
-                }
-                if let Some(b) = base {
-                    let _ = self.expr(b, locals);
-                }
-                None
-            }
-            PackRecord(_, fields) => {
-                for (_, v) in fields {
-                    let _ = self.expr(v, locals);
-                }
-                None
-            }
-            OwnerMapContains(_, k, _) => {
-                let _ = self.expr(k, locals);
-                None
-            }
-            OwnerMapOp(_, _, k, _, input, limit) => {
-                let _ = self.expr(k, locals);
-                if let Some(v) = input {
-                    let _ = self.expr(v, locals);
-                }
-                if let Some(v) = limit {
-                    let _ = self.expr(v, locals);
-                }
-                None
-            }
-            _ => default_range_for_type(e.ty),
         }
     }
 }
@@ -912,14 +833,8 @@ fn narrow(condition: &Expr, truth: bool, locals: &mut Locals) {
             let Some(b) = check::literal_number(left) else {
                 return;
             };
-            let flipped = match op {
-                Op::Lt => Op::Gt,
-                Op::Le => Op::Ge,
-                Op::Gt => Op::Lt,
-                Op::Ge => Op::Le,
-                Op::Eq => Op::Eq,
-                Op::Ne => Op::Ne,
-                _ => return,
+            let Some(flipped) = op.flip_comparison() else {
+                return;
             };
             (&n.text, b, flipped)
         }

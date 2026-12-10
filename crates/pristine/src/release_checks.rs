@@ -2,6 +2,7 @@
 use super::*;
 use crate::emit::expr_has_inout;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 mod float;
 pub use float::FloatProof;
@@ -842,7 +843,7 @@ impl Proofs {
                     }
                 }
             }
-            ArrayGet(base, index) => {
+            ExprKind::ArrayGet(base, index) => {
                 self.expr(base, env, applied);
                 self.expr(index, env, applied);
                 if !expr_has_inout(index)
@@ -857,9 +858,6 @@ impl Proofs {
                         }
                     }
                 }
-            }
-            ExprKind::Return(Some(a)) => {
-                self.expr(a, env, applied);
             }
             Bin(Op::And, a, b) => {
                 self.expr(a, env, applied);
@@ -883,34 +881,6 @@ impl Proofs {
                     env.invalidate_var(&v);
                 }
             }
-            Bin(_, a, b)
-            | ArrayRepeat(a, b)
-            | MapGet(a, b, _)
-            | MapOptionGet(a, b, _)
-            | MapContains(a, b, _)
-            | Default(a, b)
-            | RobloxPropertyWrite(a, _, _, b)
-            | ProfileScope(a, b) => {
-                self.expr(a, env, applied);
-                self.expr(b, env, applied);
-            }
-            Not(x)
-            | Neg(x)
-            | BitNot(x)
-            | Field(x, _)
-            | CheckedPayload(x)
-            | ExtractOption(x)
-            | NumericUnary(_, x)
-            | ConstructionBound(_, _, x)
-            | Try(x)
-            | Rebind(x)
-            | Atom(_, x)
-            | Sleep(x)
-            | JsonEncode(x)
-            | JsonDecode(_, _, x)
-            | RobloxPropertyRead(x, ..)
-            | RemoteSend(_, _, x)
-            | OptionBlock(x) => self.expr(x, env, applied),
             Realm(op) => match op {
                 RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
                     let mut sub = env.clone();
@@ -1036,51 +1006,12 @@ impl Proofs {
                     }
                 }
             }
-            Array(xs)
-            | Tuple(xs)
-            | Engine(_, xs)
-            | Variant(_, xs)
-            | Instantiate(_, _, _, xs)
-            | Primitive(_, xs)
-            | MathOp(_, xs)
-            | StringOp(_, xs)
-            | ChannelOp(_, _, xs)
-            | RemoteEvent(_, _, _, xs)
-            | Signal(_, _, _, xs) => {
-                for a in xs {
-                    self.expr(a, env, applied);
-                }
+            _ => {
+                e.for_each_child(|child| match child {
+                    AstChild::Expr(c) => self.expr(c, env, applied),
+                    AstChild::Block(b) => self.block(b, env, applied),
+                });
             }
-            Method(base, _, args) | Invoke(base, args) => {
-                self.expr(base, env, applied);
-                for a in args {
-                    self.expr(a, env, applied);
-                }
-            }
-            Construct(_, _, fields, base) => {
-                for (_, v) in fields {
-                    self.expr(v, env, applied);
-                }
-                if let Some(b) = base {
-                    self.expr(b, env, applied);
-                }
-            }
-            PackRecord(_, fields) => {
-                for (_, v) in fields {
-                    self.expr(v, env, applied);
-                }
-            }
-            OwnerMapContains(_, k, _) => self.expr(k, env, applied),
-            OwnerMapOp(_, _, k, _, input, limit) => {
-                self.expr(k, env, applied);
-                if let Some(v) = input {
-                    self.expr(v, env, applied);
-                }
-                if let Some(v) = limit {
-                    self.expr(v, env, applied);
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -1832,14 +1763,7 @@ fn narrow(env: &mut Env, c: &Expr, truth: bool, kind: &'static str) {
             // Normalize `Int op Name` -> `Name flipped_op Int`.
             let (op, a, b) = if matches!((&a.kind, &b.kind), (ExprKind::Int(_), ExprKind::Name(_)))
             {
-                let flipped = match op {
-                    Op::Lt => Op::Gt,
-                    Op::Le => Op::Ge,
-                    Op::Gt => Op::Lt,
-                    Op::Ge => Op::Le,
-                    other => *other,
-                };
-                (flipped, b.as_ref(), a.as_ref())
+                (op.flip_comparison().unwrap_or(*op), b.as_ref(), a.as_ref())
             } else {
                 (*op, a.as_ref(), b.as_ref())
             };
@@ -1972,288 +1896,94 @@ fn narrow(env: &mut Env, c: &Expr, truth: bool, kind: &'static str) {
 }
 
 fn is_monotone_non_decreasing(var: &str, b: &Block, env: &Env) -> bool {
-    let mut inout_roots = HashSet::new();
-    collect_inout_roots(b, &mut inout_roots);
-    if inout_roots.contains(var) {
-        return false;
-    }
-    block_assigns_monotone(var, b, env)
+    let has_inout = b
+        .try_walk(|node| match node {
+            AstNode::Expr(Expr {
+                kind: ExprKind::Inout(p),
+                ..
+            }) if p.root.text == var => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        })
+        .is_break();
+    !has_inout && block_assigns_monotone(var, b, env)
 }
 
 fn expr_mutates_var(e: &Expr, var: &str) -> bool {
-    let mut mutated = HashSet::new();
-    collect_expr_mutated_roots(e, &mut mutated);
-    mutated.contains(var)
+    e.try_walk(|node| {
+        if mutated_root_of(node) == Some(var) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }
 
 fn block_assigns_monotone(var: &str, b: &Block, env: &Env) -> bool {
-    for s in &b.statements {
-        match s {
-            Statement::Assign(p, e) if p.root.text == var => {
-                if !p.fields.is_empty() || expr_mutates_var(e, var) {
-                    return false;
-                }
-                let ok = match &e.kind {
-                    ExprKind::Bin(Op::Add, a, rhs) => {
-                        matches!(&a.kind, ExprKind::Name(n) if n.text == var)
-                            && match &rhs.kind {
-                                ExprKind::Int(k) => *k >= 0,
-                                ExprKind::Name(rn) => env.is_immutable(&rn.text)
-                                    && env.ranges.get(&rn.text).is_some_and(|r| r.lo >= 0),
-                                _ => false,
-                            }
+    b.try_for_each_child(|node| match node {
+        AstNode::Expr(v) => {
+            if expr_mutates_var(v, var) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+        AstNode::Stmt(s) => {
+            match s {
+                Statement::Assign(p, e) if p.root.text == var => {
+                    if !p.fields.is_empty() || expr_mutates_var(e, var) {
+                        return ControlFlow::Break(());
                     }
-                    _ => false,
+                    let ok = match &e.kind {
+                        ExprKind::Bin(Op::Add, a, rhs) => {
+                            matches!(&a.kind, ExprKind::Name(n) if n.text == var)
+                                && match &rhs.kind {
+                                    ExprKind::Int(k) => *k >= 0,
+                                    ExprKind::Name(rn) => {
+                                        env.is_immutable(&rn.text)
+                                            && env.ranges.get(&rn.text).is_some_and(|r| r.lo >= 0)
+                                    }
+                                    _ => false,
+                                }
+                        }
+                        _ => false,
+                    };
+                    return if ok {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    };
+                }
+                Statement::Var(n, _, _) | Statement::Let(n, _, _) if n.text == var => {
+                    return ControlFlow::Break(());
+                }
+                Statement::LetTuple(names, _) if names.iter().any(|n| n.text == var) => {
+                    return ControlFlow::Break(());
+                }
+                Statement::MapSet(p, ..)
+                | Statement::ArraySet(p, ..)
+                | Statement::IndexSet(p, ..)
+                | Statement::MapRemove(p, ..)
+                    if p.root.text == var =>
+                {
+                    return ControlFlow::Break(());
+                }
+                _ => {}
+            }
+            s.try_for_each_child(|child| {
+                let bad = match child {
+                    AstChild::Expr(e) => expr_mutates_var(e, var),
+                    AstChild::Block(body) => !block_assigns_monotone(var, body, env),
                 };
-                if !ok {
-                    return false;
+                if bad {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
                 }
-            }
-            Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => {
-                if expr_mutates_var(e, var) {
-                    return false;
-                }
-            }
-            Statement::Var(n, _, e) | Statement::Let(n, _, e) => {
-                if n.text == var || expr_mutates_var(e, var) {
-                    return false;
-                }
-            }
-            Statement::LetTuple(names, e) => {
-                if names.iter().any(|n| n.text == var) || expr_mutates_var(e, var) {
-                    return false;
-                }
-            }
-            Statement::MapSet(p, k, v, _)
-            | Statement::ArraySet(p, k, v)
-            | Statement::IndexSet(p, k, v) => {
-                if p.root.text == var || expr_mutates_var(k, var) || expr_mutates_var(v, var) {
-                    return false;
-                }
-            }
-            Statement::MapRemove(p, k, _) => {
-                if p.root.text == var || expr_mutates_var(k, var) {
-                    return false;
-                }
-            }
-            Statement::If(_, c, yes, no) => {
-                if expr_mutates_var(c, var)
-                    || !block_assigns_monotone(var, yes, env)
-                    || !block_assigns_monotone(var, no, env)
-                {
-                    return false;
-                }
-            }
-            Statement::ForArray(_, src, body)
-            | Statement::ForSet(_, src, body, _)
-            | Statement::ForMap(_, _, src, body) => {
-                if expr_mutates_var(src, var) || !block_assigns_monotone(var, body, env) {
-                    return false;
-                }
-            }
-            Statement::ForRange(_, a, b_e, body) | Statement::WhileBounded(a, b_e, body) => {
-                if expr_mutates_var(a, var)
-                    || expr_mutates_var(b_e, var)
-                    || !block_assigns_monotone(var, body, env)
-                {
-                    return false;
-                }
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => {
-                if !block_assigns_monotone(var, body, env) {
-                    return false;
-                }
-            }
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    if !block_assigns_monotone(var, arm, env) {
-                        return false;
-                    }
-                }
-            }
-            Statement::OpenScope(_, _, Some((_, args)))
-                if args.iter().any(|a| expr_mutates_var(a, var)) =>
-            {
-                return false;
-            }
-            _ => {}
+            })
         }
-    }
-    if let Some(v) = &b.value {
-        if expr_mutates_var(v, var) {
-            return false;
-        }
-    }
-    true
-}
-
-fn collect_inout_roots(b: &Block, out: &mut HashSet<String>) {
-    for s in &b.statements {
-        match s {
-            Statement::Assign(_, e)
-            | Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => collect_expr_inout_roots(e, out),
-            Statement::MapSet(_, k, v, _)
-            | Statement::ArraySet(_, k, v)
-            | Statement::IndexSet(_, k, v) => {
-                collect_expr_inout_roots(k, out);
-                collect_expr_inout_roots(v, out);
-            }
-            Statement::MapRemove(_, k, _) => collect_expr_inout_roots(k, out),
-            Statement::If(_, c, a, b) => {
-                collect_expr_inout_roots(c, out);
-                collect_inout_roots(a, out);
-                collect_inout_roots(b, out);
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
-                collect_expr_inout_roots(s, out);
-                collect_inout_roots(body, out);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                collect_expr_inout_roots(a, out);
-                collect_expr_inout_roots(b, out);
-                collect_inout_roots(body, out);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => collect_inout_roots(body, out),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    collect_inout_roots(arm, out);
-                }
-            }
-            Statement::OpenScope(_, _, Some((_, args))) => {
-                for a in args {
-                    collect_expr_inout_roots(a, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(e) = &b.value {
-        collect_expr_inout_roots(e, out);
-    }
-}
-
-fn collect_expr_inout_roots(e: &Expr, out: &mut HashSet<String>) {
-    use ExprKind::*;
-    match &e.kind {
-        Inout(p) => {
-            out.insert(p.root.text.clone());
-        }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => collect_expr_inout_roots(x, out),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            collect_expr_inout_roots(a, out);
-            collect_expr_inout_roots(b, out);
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => {
-            for a in xs {
-                collect_expr_inout_roots(a, out);
-            }
-        }
-        Method(base, _, args) | Invoke(base, args) => {
-            collect_expr_inout_roots(base, out);
-            for a in args {
-                collect_expr_inout_roots(a, out);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                collect_expr_inout_roots(v, out);
-            }
-            if let Some(b) = base {
-                collect_expr_inout_roots(b, out);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                collect_expr_inout_roots(v, out);
-            }
-        }
-        OwnerMapContains(_, k, _) => collect_expr_inout_roots(k, out),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            collect_expr_inout_roots(k, out);
-            if let Some(v) = input {
-                collect_expr_inout_roots(v, out);
-            }
-            if let Some(v) = limit {
-                collect_expr_inout_roots(v, out);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            collect_expr_inout_roots(c, out);
-            collect_inout_roots(a, out);
-            collect_inout_roots(b, out);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_inout_roots(b, out),
-        Match(v, arms) => {
-            collect_expr_inout_roots(v, out);
-            for arm in arms {
-                collect_inout_roots(&arm.body, out);
-            }
-        }
-        Return(Some(x)) => collect_expr_inout_roots(x, out),
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            collect_inout_roots(body, out);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => collect_expr_inout_roots(x, out),
-        _ => {}
-    }
+    })
+    .is_continue()
 }
 
 fn block_always_exits_loop(b: &Block) -> bool {
@@ -2272,180 +2002,37 @@ fn block_always_exits_loop(b: &Block) -> bool {
     )
 }
 
-fn collect_mutated_roots(b: &Block, out: &mut HashSet<String>) {
-    for s in &b.statements {
-        match s {
-            Statement::Assign(p, e) => {
-                out.insert(p.root.text.clone());
-                collect_expr_mutated_roots(e, out);
-            }
-            Statement::MapSet(p, k, v, _) => {
-                out.insert(p.root.text.clone());
-                collect_expr_mutated_roots(k, out);
-                collect_expr_mutated_roots(v, out);
-            }
-            Statement::MapRemove(p, k, _) => {
-                out.insert(p.root.text.clone());
-                collect_expr_mutated_roots(k, out);
-            }
-            Statement::IndexSet(p, i, v) => {
-                out.insert(p.root.text.clone());
-                collect_expr_mutated_roots(i, out);
-                collect_expr_mutated_roots(v, out);
-            }
-            // ArraySet preserves array length and does not rebind the root variable.
-            Statement::ArraySet(_, i, v) => {
-                collect_expr_mutated_roots(i, out);
-                collect_expr_mutated_roots(v, out);
-            }
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => collect_expr_mutated_roots(e, out),
-            Statement::If(_, c, a, b) => {
-                collect_expr_mutated_roots(c, out);
-                collect_mutated_roots(a, out);
-                collect_mutated_roots(b, out);
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
-                collect_expr_mutated_roots(s, out);
-                collect_mutated_roots(body, out);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                collect_expr_mutated_roots(a, out);
-                collect_expr_mutated_roots(b, out);
-                collect_mutated_roots(body, out);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => collect_mutated_roots(body, out),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    collect_mutated_roots(arm, out);
-                }
-            }
-            Statement::OpenScope(_, _, Some((_, args))) => {
-                for a in args {
-                    collect_expr_mutated_roots(a, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(e) = &b.value {
-        collect_expr_mutated_roots(e, out);
+fn mutated_root_of(node: AstNode<'_>) -> Option<&str> {
+    match node {
+        // ArraySet preserves array length and does not rebind the root variable.
+        AstNode::Stmt(
+            Statement::Assign(p, _)
+            | Statement::MapSet(p, ..)
+            | Statement::MapRemove(p, ..)
+            | Statement::IndexSet(p, ..),
+        )
+        | AstNode::Expr(Expr {
+            kind: ExprKind::Inout(p),
+            ..
+        }) => Some(p.root.text.as_str()),
+        _ => None,
     }
 }
 
+fn collect_mutated_roots(b: &Block, out: &mut HashSet<String>) {
+    b.walk(|node| {
+        if let Some(root) = mutated_root_of(node) {
+            out.insert(root.to_owned());
+        }
+    });
+}
+
 fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
-    use ExprKind::*;
-    match &e.kind {
-        Inout(p) => {
-            out.insert(p.root.text.clone());
+    e.walk(|node| {
+        if let Some(root) = mutated_root_of(node) {
+            out.insert(root.to_owned());
         }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => collect_expr_mutated_roots(x, out),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            collect_expr_mutated_roots(a, out);
-            collect_expr_mutated_roots(b, out);
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => {
-            for a in xs {
-                collect_expr_mutated_roots(a, out);
-            }
-        }
-        Method(base, _, args) | Invoke(base, args) => {
-            collect_expr_mutated_roots(base, out);
-            for a in args {
-                collect_expr_mutated_roots(a, out);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                collect_expr_mutated_roots(v, out);
-            }
-            if let Some(b) = base {
-                collect_expr_mutated_roots(b, out);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                collect_expr_mutated_roots(v, out);
-            }
-        }
-        OwnerMapContains(_, k, _) => collect_expr_mutated_roots(k, out),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            collect_expr_mutated_roots(k, out);
-            if let Some(v) = input {
-                collect_expr_mutated_roots(v, out);
-            }
-            if let Some(v) = limit {
-                collect_expr_mutated_roots(v, out);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            collect_expr_mutated_roots(c, out);
-            collect_mutated_roots(a, out);
-            collect_mutated_roots(b, out);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_mutated_roots(b, out),
-        Match(v, arms) => {
-            collect_expr_mutated_roots(v, out);
-            for arm in arms {
-                collect_mutated_roots(&arm.body, out);
-            }
-        }
-        Return(Some(x)) => collect_expr_mutated_roots(x, out),
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            collect_mutated_roots(body, out);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => collect_expr_mutated_roots(x, out),
-        _ => {}
-    }
+    });
 }
 
 /// Functions that may be invoked externally, indirectly, recursively, or outside the
@@ -2463,11 +2050,11 @@ pub(crate) fn collect_opaque_callers(
         opaque.insert(init.clone());
     }
     for c in &module.constants {
-        collect_expr_all_fn_refs(&c.value, &mut opaque);
+        c.value.walk(|n| collect_call_shape_node(n, None, &mut opaque));
     }
     if include_tests {
         for t in &module.tests {
-            collect_block_all_fn_refs(&t.body, &mut opaque);
+            t.body.walk(|n| collect_call_shape_node(n, None, &mut opaque));
         }
     }
     let mut seen = HashSet::new();
@@ -2477,13 +2064,14 @@ pub(crate) fn collect_opaque_callers(
             opaque.insert(f.name.text.clone());
         }
         for pre in &f.requires {
-            collect_expr_all_fn_refs(pre, &mut opaque);
+            pre.walk(|n| collect_call_shape_node(n, None, &mut opaque));
         }
         for post in &f.ensures {
-            collect_expr_all_fn_refs(post, &mut opaque);
+            post.walk(|n| collect_call_shape_node(n, None, &mut opaque));
         }
         let mut direct_calls = HashSet::new();
-        collect_block_call_shapes(&f.body, &mut direct_calls, &mut opaque);
+        f.body
+            .walk(|n| collect_call_shape_node(n, Some(&mut direct_calls), &mut opaque));
         if f.type_params > 0 {
             opaque.extend(direct_calls);
         } else {
@@ -2499,198 +2087,29 @@ pub(crate) fn collect_opaque_callers(
     opaque
 }
 
-fn collect_block_all_fn_refs(b: &Block, out: &mut HashSet<String>) {
-    let mut calls = HashSet::new();
-    collect_block_call_shapes(b, &mut calls, out);
-    out.extend(calls);
-}
-
-fn collect_expr_all_fn_refs(e: &Expr, out: &mut HashSet<String>) {
-    let mut calls = HashSet::new();
-    collect_expr_call_shapes(e, &mut calls, out);
-    out.extend(calls);
-}
-
-fn collect_block_call_shapes(
-    b: &Block,
-    direct: &mut HashSet<String>,
+fn collect_call_shape_node(
+    node: AstNode<'_>,
+    direct: Option<&mut HashSet<String>>,
     indirect: &mut HashSet<String>,
 ) {
-    for s in &b.statements {
-        match s {
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => collect_expr_call_shapes(e, direct, indirect),
-            Statement::MapSet(_, k, v, _) => {
-                collect_expr_call_shapes(k, direct, indirect);
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-            Statement::MapRemove(_, k, _) => collect_expr_call_shapes(k, direct, indirect),
-            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                collect_expr_call_shapes(i, direct, indirect);
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-            Statement::If(_, c, a, b) => {
-                collect_expr_call_shapes(c, direct, indirect);
-                collect_block_call_shapes(a, direct, indirect);
-                collect_block_call_shapes(b, direct, indirect);
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
-                collect_expr_call_shapes(s, direct, indirect);
-                collect_block_call_shapes(body, direct, indirect);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                collect_expr_call_shapes(a, direct, indirect);
-                collect_expr_call_shapes(b, direct, indirect);
-                collect_block_call_shapes(body, direct, indirect);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => collect_block_call_shapes(body, direct, indirect),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    collect_block_call_shapes(arm, direct, indirect);
-                }
-            }
-            Statement::PassOwner(op, _) => {
-                if op.text != "dispose" {
-                    indirect.insert(op.text.clone());
-                }
-            }
-            Statement::OpenScope(_, _, Some((op, args))) => {
-                indirect.insert(op.text.clone());
-                for a in args {
-                    collect_expr_call_shapes(a, direct, indirect);
-                }
-            }
-            _ => {}
+    match node {
+        AstNode::Stmt(Statement::PassOwner(op, _)) if op.text != "dispose" => {
+            indirect.insert(op.text.clone());
         }
-    }
-    if let Some(v) = &b.value {
-        collect_expr_call_shapes(v, direct, indirect);
-    }
-}
-
-fn collect_expr_call_shapes(
-    e: &Expr,
-    direct: &mut HashSet<String>,
-    indirect: &mut HashSet<String>,
-) {
-    use ExprKind::*;
-    match &e.kind {
-        FunctionValue(n) | InoutTransform(n) => {
+        AstNode::Stmt(Statement::OpenScope(_, _, Some((op, _)))) => {
+            indirect.insert(op.text.clone());
+        }
+        AstNode::Expr(Expr {
+            kind: ExprKind::FunctionValue(n) | ExprKind::InoutTransform(n),
+            ..
+        }) => {
             indirect.insert(n.text.clone());
         }
-        Call(n, xs) | Bracket(n, xs) => {
-            direct.insert(n.text.clone());
-            for a in xs {
-                collect_expr_call_shapes(a, direct, indirect);
-            }
-        }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => collect_expr_call_shapes(x, direct, indirect),
-        Return(Some(x)) => collect_expr_call_shapes(x, direct, indirect),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            collect_expr_call_shapes(a, direct, indirect);
-            collect_expr_call_shapes(b, direct, indirect);
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => {
-            for a in xs {
-                collect_expr_call_shapes(a, direct, indirect);
-            }
-        }
-        Method(base, _, args) | Invoke(base, args) => {
-            collect_expr_call_shapes(base, direct, indirect);
-            for a in args {
-                collect_expr_call_shapes(a, direct, indirect);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-            if let Some(b) = base {
-                collect_expr_call_shapes(b, direct, indirect);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-        }
-        OwnerMapContains(_, k, _) => collect_expr_call_shapes(k, direct, indirect),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            collect_expr_call_shapes(k, direct, indirect);
-            if let Some(v) = input {
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-            if let Some(v) = limit {
-                collect_expr_call_shapes(v, direct, indirect);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            collect_expr_call_shapes(c, direct, indirect);
-            collect_block_call_shapes(a, direct, indirect);
-            collect_block_call_shapes(b, direct, indirect);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => {
-            collect_block_call_shapes(b, direct, indirect);
-        }
-        Match(v, arms) => {
-            collect_expr_call_shapes(v, direct, indirect);
-            for arm in arms {
-                collect_block_call_shapes(&arm.body, direct, indirect);
-            }
-        }
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            collect_block_call_shapes(body, direct, indirect);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
-            collect_expr_call_shapes(x, direct, indirect);
+        AstNode::Expr(Expr {
+            kind: ExprKind::Call(n, _) | ExprKind::Bracket(n, _),
+            ..
+        }) => {
+            direct.unwrap_or(indirect).insert(n.text.clone());
         }
         _ => {}
     }
