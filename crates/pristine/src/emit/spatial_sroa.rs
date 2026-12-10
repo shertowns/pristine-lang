@@ -87,6 +87,13 @@ pub(super) fn collect_non_sroa_vec3(
             }
         }
 
+        fn visit_child(&mut self, child: AstChild<'_>) {
+            match child {
+                AstChild::Expr(e) => self.visit_expr(e),
+                AstChild::Block(b) => self.visit_block(b, false),
+            }
+        }
+
         fn visit_stmt(&mut self, s: &Statement) {
             match s {
                 Statement::Let(n, _, e) => {
@@ -118,50 +125,7 @@ pub(super) fn collect_non_sroa_vec3(
                         self.visit_expr(e);
                     }
                 }
-                Statement::LetTuple(_, e)
-                | Statement::Discard(e)
-                | Statement::Assert(e)
-                | Statement::PayloadLet(_, e) => self.visit_expr(e),
-                Statement::MapSet(_, k, v, _)
-                | Statement::ArraySet(_, k, v)
-                | Statement::IndexSet(_, k, v) => {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-                Statement::MapRemove(_, k, _) => self.visit_expr(k),
-                Statement::If(_, c, a, b) => {
-                    self.visit_expr(c);
-                    self.visit_block(a, false);
-                    self.visit_block(b, false);
-                }
-                Statement::ForArray(_, src, body)
-                | Statement::ForSet(_, src, body, _)
-                | Statement::ForMap(_, _, src, body) => {
-                    self.visit_expr(src);
-                    self.visit_block(body, false);
-                }
-                Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                    self.visit_expr(a);
-                    self.visit_expr(b);
-                    self.visit_block(body, false);
-                }
-                Statement::ForReceiver(_, _, body)
-                | Statement::ForDrained(_, _, body)
-                | Statement::ForOwnerMap(_, _, _, body)
-                | Statement::Defer(_, body, _)
-                | Statement::Spawn(_, body, _)
-                | Statement::Branch(_, body, _) => self.visit_block(body, false),
-                Statement::Group { arms, .. } => {
-                    for (arm, _) in arms {
-                        self.visit_block(arm, false);
-                    }
-                }
-                Statement::OpenScope(_, _, Some((_, args))) => {
-                    for a in args {
-                        self.visit_expr(a);
-                    }
-                }
-                _ => {}
+                _ => s.for_each_child(|c| self.visit_child(c)),
             }
         }
 
@@ -306,103 +270,7 @@ pub(super) fn collect_non_sroa_vec3(
                         self.visit_expr(x);
                     }
                 }
-                ExprKind::Not(x)
-                | ExprKind::Neg(x)
-                | ExprKind::BitNot(x)
-                | ExprKind::Field(x, _)
-                | ExprKind::CheckedPayload(x)
-                | ExprKind::ExtractOption(x)
-                | ExprKind::NumericUnary(_, x)
-                | ExprKind::ConstructionBound(_, _, x)
-                | ExprKind::Try(x)
-                | ExprKind::Rebind(x)
-                | ExprKind::Atom(_, x)
-                | ExprKind::Sleep(x)
-                | ExprKind::JsonEncode(x)
-                | ExprKind::JsonDecode(_, _, x)
-                | ExprKind::RobloxPropertyRead(x, ..)
-                | ExprKind::RemoteSend(_, _, x)
-                | ExprKind::OptionBlock(x)
-                | ExprKind::Transform(_, x) => self.visit_expr(x),
-                ExprKind::Bin(_, a, b)
-                | ExprKind::ArrayRepeat(a, b)
-                | ExprKind::MapGet(a, b, _)
-                | ExprKind::MapOptionGet(a, b, _)
-                | ExprKind::MapContains(a, b, _)
-                | ExprKind::ArrayGet(a, b)
-                | ExprKind::Default(a, b)
-                | ExprKind::RobloxPropertyWrite(a, _, _, b)
-                | ExprKind::ProfileScope(a, b) => {
-                    self.visit_expr(a);
-                    self.visit_expr(b);
-                }
-                ExprKind::Array(xs)
-                | ExprKind::Tuple(xs)
-                | ExprKind::Bracket(_, xs)
-                | ExprKind::Engine(_, xs)
-                | ExprKind::Parallel(_, xs)
-                | ExprKind::Variant(_, xs)
-                | ExprKind::Instantiate(_, _, _, xs)
-                | ExprKind::Primitive(_, xs)
-                | ExprKind::MathOp(_, xs)
-                | ExprKind::StringOp(_, xs)
-                | ExprKind::ChannelOp(_, _, xs)
-                | ExprKind::RemoteEvent(_, _, _, xs)
-                | ExprKind::Signal(_, _, _, xs) => {
-                    for x in xs {
-                        self.visit_expr(x);
-                    }
-                }
-                ExprKind::Method(base, _, args) | ExprKind::Invoke(base, args) => {
-                    self.visit_expr(base);
-                    for a in args {
-                        self.visit_expr(a);
-                    }
-                }
-                ExprKind::Construct(_, _, fields, base) => {
-                    for (_, v) in fields {
-                        self.visit_expr(v);
-                    }
-                    if let Some(b) = base {
-                        self.visit_expr(b);
-                    }
-                }
-                ExprKind::PackRecord(_, fields) => {
-                    for (_, v) in fields {
-                        self.visit_expr(v);
-                    }
-                }
-                ExprKind::OwnerMapContains(_, k, _) => self.visit_expr(k),
-                ExprKind::OwnerMapOp(_, _, k, _, input, limit) => {
-                    self.visit_expr(k);
-                    if let Some(v) = input {
-                        self.visit_expr(v);
-                    }
-                    if let Some(v) = limit {
-                        self.visit_expr(v);
-                    }
-                }
-                ExprKind::If(c, a, b) | ExprKind::IfLet(_, c, a, b) => {
-                    self.visit_expr(c);
-                    self.visit_block(a, false);
-                    self.visit_block(b, false);
-                }
-                ExprKind::Block(b) | ExprKind::EventHandler(_, b) | ExprKind::Closure(_, b) => {
-                    self.visit_block(b, false);
-                }
-                ExprKind::Match(v, arms) => {
-                    self.visit_expr(v);
-                    for a in arms {
-                        self.visit_block(&a.body, false);
-                    }
-                }
-                ExprKind::Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-                    self.visit_block(body, false);
-                }
-                ExprKind::Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
-                    self.visit_expr(x);
-                }
-                _ => {}
+                _ => e.for_each_child(|c| self.visit_child(c)),
             }
         }
     }

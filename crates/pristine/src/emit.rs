@@ -199,105 +199,80 @@ pub(crate) fn array_uses_sentinel(item: Type, applied: &[Applied]) -> bool {
         || matches!(Applied::of(item, applied), Some(Applied::Option(_)))
 }
 
-pub(super) fn expr_has_inout(e: &Expr) -> bool {
-    use ExprKind::*;
-    match &e.kind {
-        Inout(_) => true,
-        Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | FunctionValue(_)
-        | EmptyMap | EmptySet | UiBuilder | OwnerMapNew | RobloxEnum(..) | Asset(..)
-        | Scene(_) | ReleaseRecord(_) | MoveField(_) | MoveRecord(_) | ChannelArg(_)
-        | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | Return(None) | InoutTransform(_) => false,
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Return(Some(x))
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x) => expr_has_inout(x),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b) => expr_has_inout(a) || expr_has_inout(b),
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => xs.iter().any(expr_has_inout),
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_has_inout(base) || args.iter().any(expr_has_inout)
-        }
-        Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_has_inout(v))
-                || base.as_deref().is_some_and(expr_has_inout)
-        }
-        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_has_inout(v)),
-        OwnerMapContains(_, k, _) => expr_has_inout(k),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            expr_has_inout(k)
-                || input.as_deref().is_some_and(expr_has_inout)
-                || limit.as_deref().is_some_and(expr_has_inout)
-        }
-        ProfileScope(label, body) => expr_has_inout(label) || expr_has_inout(body),
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            expr_has_inout(c) || block_has_inout(a) || block_has_inout(b)
-        }
-        Block(b) => block_has_inout(b),
-        Match(v, arms) => expr_has_inout(v) || arms.iter().any(|a| block_has_inout(&a.body)),
-        Transform(_, body) => expr_has_inout(body),
-        EventHandler(_, body) | Closure(_, body) => block_has_inout(body),
-        Realm(_) => true,
+pub(super) fn check_child(
+    child: AstChild<'_>,
+    mut on_expr: impl FnMut(&Expr) -> bool,
+    mut on_block: impl FnMut(&Block) -> bool,
+) -> std::ops::ControlFlow<()> {
+    let hit = match child {
+        AstChild::Expr(e) => on_expr(e),
+        AstChild::Block(b) => on_block(b),
+    };
+    if hit {
+        std::ops::ControlFlow::Break(())
+    } else {
+        std::ops::ControlFlow::Continue(())
     }
+}
+
+pub(super) fn expr_has_inout(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Inout(_) | ExprKind::Realm(_))
+        || e.try_for_each_child(|c| check_child(c, expr_has_inout, block_has_inout))
+            .is_break()
 }
 
 fn block_has_inout(b: &Block) -> bool {
     b.value.as_deref().is_some_and(expr_has_inout)
-        || b.statements.iter().any(|s| match s {
-            Statement::Assign(..)
-            | Statement::MapSet(..)
-            | Statement::MapRemove(..)
-            | Statement::ArraySet(..)
-            | Statement::IndexSet(..) => true,
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => expr_has_inout(e),
-            Statement::If(_, c, a, b) => {
-                expr_has_inout(c) || block_has_inout(a) || block_has_inout(b)
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => expr_has_inout(s) || block_has_inout(body),
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                expr_has_inout(a) || expr_has_inout(b) || block_has_inout(body)
-            }
-            _ => true,
+        || b.statements.iter().any(|s| {
+            !matches!(
+                s,
+                Statement::Let(..)
+                    | Statement::Var(..)
+                    | Statement::LetTuple(..)
+                    | Statement::Discard(_)
+                    | Statement::Assert(_)
+                    | Statement::PayloadLet(..)
+                    | Statement::If(..)
+                    | Statement::ForArray(..)
+                    | Statement::ForSet(..)
+                    | Statement::ForMap(..)
+                    | Statement::ForRange(..)
+                    | Statement::WhileBounded(..)
+            ) || s
+                .try_for_each_child(|c| check_child(c, expr_has_inout, block_has_inout))
+                .is_break()
         })
+}
+
+fn collect_node_info(
+    node: AstNode<'_>,
+    callees: &mut HashSet<String>,
+    table_only: &mut HashSet<String>,
+) {
+    match node {
+        AstNode::Stmt(Statement::PassOwner(op, _)) if op.text != "dispose" => {
+            callees.insert(op.text.clone());
+            table_only.insert(op.text.clone());
+        }
+        AstNode::Stmt(Statement::OpenScope(_, _, Some((op, _)))) => {
+            callees.insert(op.text.clone());
+            table_only.insert(op.text.clone());
+        }
+        AstNode::Expr(e) => match &e.kind {
+            ExprKind::Call(n, _) | ExprKind::Bracket(n, _) | ExprKind::Instantiate(n, ..) => {
+                callees.insert(n.text.clone());
+            }
+            ExprKind::FunctionValue(n) | ExprKind::InoutTransform(n) => {
+                callees.insert(n.text.clone());
+                table_only.insert(n.text.clone());
+            }
+            ExprKind::ProfileScope(..) => {
+                table_only.insert("$profile_scope".into());
+            }
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 pub(super) fn collect_block_info(
@@ -305,70 +280,7 @@ pub(super) fn collect_block_info(
     callees: &mut HashSet<String>,
     table_only: &mut HashSet<String>,
 ) {
-    for s in &b.statements {
-        match s {
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => collect_expr_info(e, callees, table_only),
-            Statement::MapSet(_, k, v, _) => {
-                collect_expr_info(k, callees, table_only);
-                collect_expr_info(v, callees, table_only);
-            }
-            Statement::MapRemove(_, k, _) => collect_expr_info(k, callees, table_only),
-            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                collect_expr_info(i, callees, table_only);
-                collect_expr_info(v, callees, table_only);
-            }
-            Statement::If(_, c, a, b) => {
-                collect_expr_info(c, callees, table_only);
-                collect_block_info(a, callees, table_only);
-                collect_block_info(b, callees, table_only);
-            }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => {
-                collect_expr_info(s, callees, table_only);
-                collect_block_info(body, callees, table_only);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                collect_expr_info(a, callees, table_only);
-                collect_expr_info(b, callees, table_only);
-                collect_block_info(body, callees, table_only);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => collect_block_info(body, callees, table_only),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    collect_block_info(arm, callees, table_only);
-                }
-            }
-            Statement::PassOwner(op, _) => {
-                if op.text != "dispose" {
-                    callees.insert(op.text.clone());
-                    table_only.insert(op.text.clone());
-                }
-            }
-            Statement::OpenScope(_, _, Some((op, args))) => {
-                callees.insert(op.text.clone());
-                table_only.insert(op.text.clone());
-                for arg in args {
-                    collect_expr_info(arg, callees, table_only);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(e) = &b.value {
-        collect_expr_info(e, callees, table_only);
-    }
+    b.walk(|n| collect_node_info(n, callees, table_only));
 }
 
 pub(super) fn collect_expr_info(
@@ -376,122 +288,88 @@ pub(super) fn collect_expr_info(
     callees: &mut HashSet<String>,
     table_only: &mut HashSet<String>,
 ) {
-    use ExprKind::*;
-    match &e.kind {
-        Call(n, args) | Bracket(n, args) => {
-            callees.insert(n.text.clone());
-            for a in args {
-                collect_expr_info(a, callees, table_only);
+    e.walk(|n| collect_node_info(n, callees, table_only));
+}
+
+fn node_has_extern(
+    node: AstNode<'_>,
+    extern_fns: &HashSet<String>,
+    applied: &[Applied],
+    declarations: &[Declaration],
+) -> std::ops::ControlFlow<()> {
+    let hit = match node {
+        AstNode::Stmt(s) => !matches!(
+            s,
+            Statement::ForArray(..)
+                | Statement::ForSet(..)
+                | Statement::ForMap(..)
+                | Statement::ForRange(..)
+                | Statement::WhileBounded(..)
+                | Statement::MapSet(..)
+                | Statement::IndexSet(..)
+                | Statement::ArraySet(..)
+                | Statement::MapRemove(..)
+                | Statement::Let(..)
+                | Statement::LetTuple(..)
+                | Statement::Var(..)
+                | Statement::Assign(..)
+                | Statement::Discard(_)
+                | Statement::Assert(_)
+                | Statement::If(..)
+        ),
+        AstNode::Expr(e) => match &e.kind {
+            ExprKind::ProfileScope(..)
+            | ExprKind::Sleep(..)
+            | ExprKind::RemoteSend(..)
+            | ExprKind::RemoteEvent(..)
+            | ExprKind::Realm(..)
+            | ExprKind::Parallel(..)
+            | ExprKind::EventHandler(..)
+            | ExprKind::TransferredToken(..)
+            | ExprKind::ClosePayload(..)
+            | ExprKind::PackRecord(..)
+            | ExprKind::ReleaseRecord(..)
+            | ExprKind::OwnerMapNew
+            | ExprKind::OwnerMapContains(..)
+            | ExprKind::OwnerMapOp(..)
+            | ExprKind::ChannelArg(..)
+            | ExprKind::ChannelOp(..)
+            | ExprKind::Invoke(..)
+            | ExprKind::Signal(..)
+            | ExprKind::Atom(..)
+            | ExprKind::RobloxPropertyRead(..)
+            | ExprKind::RobloxPropertyWrite(..) => true,
+            ExprKind::Engine(op, _) => {
+                !matches!(op, engine::Operation::Spatial(sp) if sp.binding().is_none())
             }
-        }
-        Instantiate(n, _, _, args) => {
-            callees.insert(n.text.clone());
-            for a in args {
-                collect_expr_info(a, callees, table_only);
+            ExprKind::Call(n, _)
+            | ExprKind::Bracket(n, _)
+            | ExprKind::Instantiate(n, ..)
+            | ExprKind::FunctionValue(n)
+            | ExprKind::InoutTransform(n) => extern_fns.contains(&n.text),
+            ExprKind::Method(base, op, args) => {
+                let non_static_cb =
+                    |a: &Expr| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_));
+                (matches!(base.ty, Some(Type::Ui(_)))
+                    && (matches!(
+                        op.text.as_str(),
+                        "mount" | "mount_state" | "update" | "display_order" | "reset_on_spawn"
+                    ) || (op.text == "keyed_rows" && args.iter().skip(1).any(non_static_cb))))
+                    || (op.text == "sort_by" && args.first().is_some_and(non_static_cb))
+                    || base
+                        .ty
+                        .is_some_and(|t| matches!(Applied::of(t, applied), Some(Applied::Atom(_))))
             }
-        }
-        FunctionValue(n) | InoutTransform(n) => {
-            callees.insert(n.text.clone());
-            table_only.insert(n.text.clone());
-        }
-        Invoke(base, args) | Method(base, _, args) => {
-            collect_expr_info(base, callees, table_only);
-            for a in args {
-                collect_expr_info(a, callees, table_only);
-            }
-        }
-        Engine(_, args)
-        | Parallel(_, args)
-        | RemoteEvent(_, _, _, args)
-        | ChannelOp(_, _, args)
-        | Signal(_, _, _, args)
-        | Array(args)
-        | Tuple(args)
-        | Variant(_, args)
-        | Primitive(_, args)
-        | MathOp(_, args)
-        | StringOp(_, args) => {
-            for a in args {
-                collect_expr_info(a, callees, table_only);
-            }
-        }
-        RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Return(Some(x))
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => collect_expr_info(x, callees, table_only),
-        RobloxPropertyWrite(a, _, _, b)
-        | Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b) => {
-            collect_expr_info(a, callees, table_only);
-            collect_expr_info(b, callees, table_only);
-        }
-        ProfileScope(a, b) => {
-            table_only.insert("$profile_scope".into());
-            collect_expr_info(a, callees, table_only);
-            collect_expr_info(b, callees, table_only);
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                collect_expr_info(v, callees, table_only);
-            }
-            if let Some(b) = base {
-                collect_expr_info(b, callees, table_only);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                collect_expr_info(v, callees, table_only);
-            }
-        }
-        OwnerMapContains(_, k, _) => collect_expr_info(k, callees, table_only),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            collect_expr_info(k, callees, table_only);
-            if let Some(v) = input {
-                collect_expr_info(v, callees, table_only);
-            }
-            if let Some(v) = limit {
-                collect_expr_info(v, callees, table_only);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            collect_expr_info(c, callees, table_only);
-            collect_block_info(a, callees, table_only);
-            collect_block_info(b, callees, table_only);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => collect_block_info(b, callees, table_only),
-        Match(v, arms) => {
-            collect_expr_info(v, callees, table_only);
-            for arm in arms {
-                collect_block_info(&arm.body, callees, table_only);
-            }
-        }
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            collect_block_info(body, callees, table_only);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
-            collect_expr_info(x, callees, table_only);
-        }
-        _ => {}
+            ExprKind::Construct(Type::Nominal(id), ..) => declarations
+                .iter()
+                .any(|d| d.id == Type::Nominal(*id) && d.resource),
+            _ => false,
+        },
+    };
+    if hit {
+        std::ops::ControlFlow::Break(())
+    } else {
+        std::ops::ControlFlow::Continue(())
     }
 }
 
@@ -501,64 +379,8 @@ pub(super) fn block_has_extern(
     applied: &[Applied],
     declarations: &[Declaration],
 ) -> bool {
-    for s in &b.statements {
-        let hit = match s {
-            Statement::Channel(..)
-            | Statement::SenderCopy(..)
-            | Statement::MoveEndpoint(..)
-            | Statement::PayloadLet(..)
-            | Statement::UnpackRecord(..)
-            | Statement::DrainOwnerMap(..)
-            | Statement::ForOwnerMap(..)
-            | Statement::FinishQueue(..)
-            | Statement::ForReceiver(..)
-            | Statement::ForDrained(..)
-            | Statement::OpenScope(..)
-            | Statement::Own(..)
-            | Statement::MoveOwner(..)
-            | Statement::PassOwner(..)
-            | Statement::Spawn(..)
-            | Statement::Branch(..)
-            | Statement::Group { .. }
-            | Statement::Drain(..)
-            | Statement::Defer(..) => true,
-            Statement::ForArray(_, src, body)
-            | Statement::ForSet(_, src, body, _)
-            | Statement::ForMap(_, _, src, body) => {
-                expr_has_extern(src, extern_fns, applied, declarations)
-                    || block_has_extern(body, extern_fns, applied, declarations)
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                expr_has_extern(a, extern_fns, applied, declarations)
-                    || expr_has_extern(b, extern_fns, applied, declarations)
-                    || block_has_extern(body, extern_fns, applied, declarations)
-            }
-            Statement::MapSet(_, k, v, _)
-            | Statement::IndexSet(_, k, v)
-            | Statement::ArraySet(_, k, v) => {
-                expr_has_extern(k, extern_fns, applied, declarations)
-                    || expr_has_extern(v, extern_fns, applied, declarations)
-            }
-            Statement::MapRemove(_, k, _) => expr_has_extern(k, extern_fns, applied, declarations),
-            Statement::Let(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Var(_, _, e)
-            | Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e) => expr_has_extern(e, extern_fns, applied, declarations),
-            Statement::If(_, c, a, b) => {
-                expr_has_extern(c, extern_fns, applied, declarations)
-                    || block_has_extern(a, extern_fns, applied, declarations)
-                    || block_has_extern(b, extern_fns, applied, declarations)
-            }
-        };
-        if hit {
-            return true;
-        }
-    }
-    b.value
-        .as_deref()
-        .is_some_and(|e| expr_has_extern(e, extern_fns, applied, declarations))
+    b.try_walk(|n| node_has_extern(n, extern_fns, applied, declarations))
+        .is_break()
 }
 
 pub(super) fn expr_has_extern(
@@ -567,147 +389,21 @@ pub(super) fn expr_has_extern(
     applied: &[Applied],
     declarations: &[Declaration],
 ) -> bool {
-    use ExprKind::*;
-    match &e.kind {
-        ProfileScope(..)
-        | Sleep(..)
-        | RemoteSend(..)
-        | RemoteEvent(..)
-        | Realm(..)
-        | Parallel(..)
-        | EventHandler(..)
-        | TransferredToken(..)
-        | ClosePayload(..)
-        | PackRecord(..)
-        | ReleaseRecord(..)
-        | OwnerMapNew
-        | OwnerMapContains(..)
-        | OwnerMapOp(..)
-        | ChannelArg(..)
-        | ChannelOp(..)
-        | Invoke(..)
-        | Signal(..)
-        | Atom(..)
-        | RobloxPropertyRead(..)
-        | RobloxPropertyWrite(..) => true,
-        Engine(op, args) => {
-            !matches!(op, engine::Operation::Spatial(sp) if sp.binding().is_none())
-                || args
-                    .iter()
-                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
-        }
-        Call(n, args) | Bracket(n, args) | Instantiate(n, _, _, args) => {
-            extern_fns.contains(&n.text)
-                || args
-                    .iter()
-                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
-        }
-        FunctionValue(n) | InoutTransform(n) => extern_fns.contains(&n.text),
-        Method(base, op, args) => {
-            (matches!(base.ty, Some(Type::Ui(_)))
-                && (matches!(
-                    op.text.as_str(),
-                    "mount" | "mount_state" | "update" | "display_order" | "reset_on_spawn"
-                ) || (op.text == "keyed_rows"
-                    && args
-                        .iter()
-                        .skip(1)
-                        .any(|a| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_))))))
-                || (op.text == "sort_by"
-                    && args
-                        .first()
-                        .is_some_and(|a| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_))))
-                || base
-                    .ty
-                    .is_some_and(|t| matches!(Applied::of(t, applied), Some(Applied::Atom(_))))
-                || expr_has_extern(base, extern_fns, applied, declarations)
-                || args
-                    .iter()
-                    .any(|a| expr_has_extern(a, extern_fns, applied, declarations))
-        }
-        Construct(ty, _, fields, base) => {
-            matches!(ty, Type::Nominal(id) if declarations.iter().any(|d| d.id == Type::Nominal(*id) && d.resource))
-                || fields
-                    .iter()
-                    .any(|(_, v)| expr_has_extern(v, extern_fns, applied, declarations))
-                || base
-                    .as_deref()
-                    .is_some_and(|b| expr_has_extern(b, extern_fns, applied, declarations))
-        }
-        Closure(_, b) | Block(b) => block_has_extern(b, extern_fns, applied, declarations),
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            expr_has_extern(c, extern_fns, applied, declarations)
-                || block_has_extern(a, extern_fns, applied, declarations)
-                || block_has_extern(b, extern_fns, applied, declarations)
-        }
-        Match(v, arms) => {
-            expr_has_extern(v, extern_fns, applied, declarations)
-                || arms
-                    .iter()
-                    .any(|arm| block_has_extern(&arm.body, extern_fns, applied, declarations))
-        }
-        ConstructionBound(_, _, x)
-        | NumericUnary(_, x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | Return(Some(x))
-        | CheckedPayload(x)
-        | Rebind(x)
-        | ExtractOption(x)
-        | Transform(_, x)
-        | Try(x)
-        | Field(x, _)
-        | OptionBlock(x)
-        | BitNot(x)
-        | Neg(x)
-        | Not(x) => expr_has_extern(x, extern_fns, applied, declarations),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b) => {
-            expr_has_extern(a, extern_fns, applied, declarations)
-                || expr_has_extern(b, extern_fns, applied, declarations)
-        }
-        MathOp(_, xs)
-        | StringOp(_, xs)
-        | Array(xs)
-        | Tuple(xs)
-        | Variant(_, xs)
-        | Primitive(_, xs) => xs
-            .iter()
-            .any(|a| expr_has_extern(a, extern_fns, applied, declarations)),
-        RobloxEnum(..)
-        | Scene(..)
-        | Asset(..)
-        | UiBuilder
-        | LoopExit(_)
-        | Return(None)
-        | Unit
-        | MoveField(_)
-        | MoveRecord(_)
-        | EmptySet
-        | EmptyMap
-        | Inout(_)
-        | Int(_)
-        | Number(_)
-        | Bool(_)
-        | String(_)
-        | Name(_) => false,
-    }
+    e.try_walk(|n| node_has_extern(n, extern_fns, applied, declarations))
+        .is_break()
 }
 
 impl Emitter<'_> {
+    fn child_escapes(&self, child: AstChild<'_>, out: &mut HashSet<String>) {
+        match child {
+            AstChild::Expr(e) => self.expr_escapes(e, out),
+            AstChild::Block(b) => self.block_escapes_or_rebinds(b, out),
+        }
+    }
+
     pub(super) fn block_escapes_or_rebinds(&self, b: &Block, out: &mut HashSet<String>) {
         for s in &b.statements {
             match s {
-                Statement::Let(_, _, e)
-                | Statement::LetTuple(_, e)
-                | Statement::Discard(e)
-                | Statement::Assert(e)
-                | Statement::PayloadLet(_, e) => self.expr_escapes(e, out),
                 Statement::Var(n, _, e) => {
                     self.expr_escapes(e, out);
                     out.insert(n.text.clone());
@@ -725,25 +421,11 @@ impl Emitter<'_> {
                     out.insert(place.root.text.clone());
                     self.expr_escapes(e, out);
                 }
-                Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                    self.expr_escapes(i, out);
-                    self.expr_escapes(v, out);
-                }
-                Statement::MapSet(place, k, v, _) => {
+                Statement::MapSet(place, ..) | Statement::MapRemove(place, ..) => {
                     out.insert(place.root.text.clone());
-                    self.expr_escapes(k, out);
-                    self.expr_escapes(v, out);
+                    s.for_each_child(|c| self.child_escapes(c, out));
                 }
-                Statement::MapRemove(place, k, _) => {
-                    out.insert(place.root.text.clone());
-                    self.expr_escapes(k, out);
-                }
-                Statement::If(_, c, a, b) => {
-                    self.expr_escapes(c, out);
-                    self.block_escapes_or_rebinds(a, out);
-                    self.block_escapes_or_rebinds(b, out);
-                }
-                Statement::ForArray(_, s, body) => {
+                Statement::ForArray(_, src, body) => {
                     let mut mutated_in_body = HashSet::new();
                     stmt::block_mutates_places(body, &mut mutated_in_body);
                     let direct_read = !block_has_extern(
@@ -751,41 +433,16 @@ impl Emitter<'_> {
                         &self.extern_fns,
                         self.applied,
                         self.declarations,
-                    ) && Place::from_expr(s).as_ref().is_some_and(|p| {
+                    ) && Place::from_expr(src).as_ref().is_some_and(|p| {
                         !self.inout.contains(&p.root.text)
                             && !mutated_in_body.contains(&p.root.text)
                     });
                     if !direct_read {
-                        self.expr_escapes(s, out);
+                        self.expr_escapes(src, out);
                     }
                     self.block_escapes_or_rebinds(body, out);
                 }
-                Statement::ForSet(_, s, body, _) | Statement::ForMap(_, _, s, body) => {
-                    self.expr_escapes(s, out);
-                    self.block_escapes_or_rebinds(body, out);
-                }
-                Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                    self.expr_escapes(a, out);
-                    self.expr_escapes(b, out);
-                    self.block_escapes_or_rebinds(body, out);
-                }
-                Statement::ForReceiver(_, _, body)
-                | Statement::ForDrained(_, _, body)
-                | Statement::ForOwnerMap(_, _, _, body)
-                | Statement::Defer(_, body, _)
-                | Statement::Spawn(_, body, _)
-                | Statement::Branch(_, body, _) => self.block_escapes_or_rebinds(body, out),
-                Statement::Group { arms, .. } => {
-                    for (arm, _) in arms {
-                        self.block_escapes_or_rebinds(arm, out);
-                    }
-                }
-                Statement::OpenScope(_, _, Some((_, args))) => {
-                    for arg in args {
-                        self.expr_escapes(arg, out);
-                    }
-                }
-                _ => {}
+                _ => s.for_each_child(|c| self.child_escapes(c, out)),
             }
         }
         if let Some(e) = &b.value {
@@ -803,17 +460,14 @@ impl Emitter<'_> {
             Inout(place) => {
                 out.insert(place.root.text.clone());
             }
-            ArrayGet(base, index) => {
+            ArrayGet(base, index)
+            | MapGet(base, index, _)
+            | MapOptionGet(base, index, _)
+            | MapContains(base, index, _) => {
                 if Place::from_expr(base).is_none() || expr_has_inout(index) {
                     self.expr_escapes(base, out);
                 }
                 self.expr_escapes(index, out);
-            }
-            MapGet(base, key, _) | MapOptionGet(base, key, _) | MapContains(base, key, _) => {
-                if Place::from_expr(base).is_none() || expr_has_inout(key) {
-                    self.expr_escapes(base, out);
-                }
-                self.expr_escapes(key, out);
             }
             Method(base, op, args) if matches!(op.text.as_str(), "len" | "get") => {
                 if Place::from_expr(base).is_none() || args.iter().any(expr_has_inout) {
@@ -823,97 +477,7 @@ impl Emitter<'_> {
                     self.expr_escapes(a, out);
                 }
             }
-            Method(base, _, args) | Invoke(base, args) => {
-                self.expr_escapes(base, out);
-                for a in args {
-                    self.expr_escapes(a, out);
-                }
-            }
-            Not(x)
-            | Neg(x)
-            | BitNot(x)
-            | Field(x, _)
-            | CheckedPayload(x)
-            | ExtractOption(x)
-            | NumericUnary(_, x)
-            | ConstructionBound(_, _, x)
-            | Try(x)
-            | Return(Some(x))
-            | Rebind(x)
-            | Atom(_, x)
-            | Sleep(x)
-            | JsonEncode(x)
-            | JsonDecode(_, _, x)
-            | RobloxPropertyRead(x, ..)
-            | RemoteSend(_, _, x)
-            | OptionBlock(x)
-            | Transform(_, x) => self.expr_escapes(x, out),
-            Bin(_, a, b)
-            | ArrayRepeat(a, b)
-            | Default(a, b)
-            | RobloxPropertyWrite(a, _, _, b)
-            | ProfileScope(a, b) => {
-                self.expr_escapes(a, out);
-                self.expr_escapes(b, out);
-            }
-            Array(xs)
-            | Tuple(xs)
-            | Call(_, xs)
-            | Bracket(_, xs)
-            | Engine(_, xs)
-            | Parallel(_, xs)
-            | Variant(_, xs)
-            | Instantiate(_, _, _, xs)
-            | Primitive(_, xs)
-            | MathOp(_, xs)
-            | StringOp(_, xs)
-            | ChannelOp(_, _, xs)
-            | RemoteEvent(_, _, _, xs)
-            | Signal(_, _, _, xs) => {
-                for a in xs {
-                    self.expr_escapes(a, out);
-                }
-            }
-            Construct(_, _, fields, base) => {
-                for (_, v) in fields {
-                    self.expr_escapes(v, out);
-                }
-                if let Some(b) = base {
-                    self.expr_escapes(b, out);
-                }
-            }
-            PackRecord(_, fields) => {
-                for (_, v) in fields {
-                    self.expr_escapes(v, out);
-                }
-            }
-            OwnerMapContains(_, k, _) => self.expr_escapes(k, out),
-            OwnerMapOp(_, _, k, _, input, limit) => {
-                self.expr_escapes(k, out);
-                if let Some(v) = input {
-                    self.expr_escapes(v, out);
-                }
-                if let Some(v) = limit {
-                    self.expr_escapes(v, out);
-                }
-            }
-            If(c, a, b) | IfLet(_, c, a, b) => {
-                self.expr_escapes(c, out);
-                self.block_escapes_or_rebinds(a, out);
-                self.block_escapes_or_rebinds(b, out);
-            }
-            Block(b) | EventHandler(_, b) | Closure(_, b) => self.block_escapes_or_rebinds(b, out),
-            Match(v, arms) => {
-                self.expr_escapes(v, out);
-                for arm in arms {
-                    self.block_escapes_or_rebinds(&arm.body, out);
-                }
-            }
-            Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-                self.block_escapes_or_rebinds(body, out);
-            }
-            Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => self.expr_escapes(x, out),
-            _ => {}
+            _ => e.for_each_child(|c| self.child_escapes(c, out)),
         }
     }
 }
@@ -921,94 +485,42 @@ impl Emitter<'_> {
 pub(crate) fn expr_can_fail(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
-        Bracket(..) | Primitive(..) | ArrayGet(..) | MapGet(..) | ExtractOption(..) => true,
+        Bracket(..) | Primitive(..) | ArrayGet(..) | MapGet(..) | ExtractOption(..) | Realm(_) => {
+            true
+        }
+        OptionBlock(_) | Transform(..) | EventHandler(..) | Closure(..) => false,
         Default(_, b) => expr_can_fail(b),
         IfLet(_, _, a, b) => block_can_fail(a) || block_can_fail(b),
-        OptionBlock(_) => false,
-        Int(_) | Number(_) | Bool(_) | String(_) | Name(_) | Unit | Inout(_)
-        | FunctionValue(_) | EmptyMap | EmptySet | UiBuilder | OwnerMapNew | RobloxEnum(..)
-        | Asset(..) | Scene(_) | ReleaseRecord(_) | MoveField(_) | MoveRecord(_)
-        | ChannelArg(_) | ClosePayload(_) | TransferredToken(..) | LoopExit(_) | Return(None)
-        | InoutTransform(_) | Transform(..) | EventHandler(..) | Closure(..) => false,
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Return(Some(x))
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x) => expr_can_fail(x),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | RobloxPropertyWrite(a, _, _, b) => expr_can_fail(a) || expr_can_fail(b),
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => xs.iter().any(expr_can_fail),
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_can_fail(base) || args.iter().any(expr_can_fail)
-        }
-        Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_can_fail(v))
-                || base.as_deref().is_some_and(expr_can_fail)
-        }
-        PackRecord(_, fields) => fields.iter().any(|(_, v)| expr_can_fail(v)),
-        OwnerMapContains(_, k, _) => expr_can_fail(k),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            expr_can_fail(k)
-                || input.as_deref().is_some_and(expr_can_fail)
-                || limit.as_deref().is_some_and(expr_can_fail)
-        }
-        ProfileScope(label, body) => expr_can_fail(label) || expr_can_fail(body),
-        If(c, a, b) => expr_can_fail(c) || block_can_fail(a) || block_can_fail(b),
-        Block(b) => block_can_fail(b),
-        Match(v, arms) => expr_can_fail(v) || arms.iter().any(|a| block_can_fail(&a.body)),
-        Realm(_) => true,
+        _ => e
+            .try_for_each_child(|c| check_child(c, expr_can_fail, block_can_fail))
+            .is_break(),
     }
 }
 
 fn block_can_fail(b: &Block) -> bool {
     b.value.as_deref().is_some_and(expr_can_fail)
         || b.statements.iter().any(|s| match s {
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => expr_can_fail(e),
-            Statement::MapSet(_, k, v, _) => expr_can_fail(k) || expr_can_fail(v),
-            Statement::MapRemove(_, k, _) => expr_can_fail(k),
-            Statement::ArraySet(_, i, v) | Statement::IndexSet(_, i, v) => {
-                expr_can_fail(i) || expr_can_fail(v)
-            }
             Statement::If(binding, c, a, b) => {
                 (binding.is_none() && expr_can_fail(c)) || block_can_fail(a) || block_can_fail(b)
             }
-            Statement::ForArray(_, s, body)
-            | Statement::ForSet(_, s, body, _)
-            | Statement::ForMap(_, _, s, body) => expr_can_fail(s) || block_can_fail(body),
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                expr_can_fail(a) || expr_can_fail(b) || block_can_fail(body)
-            }
+            Statement::Let(..)
+            | Statement::Var(..)
+            | Statement::LetTuple(..)
+            | Statement::Assign(..)
+            | Statement::Discard(_)
+            | Statement::Assert(_)
+            | Statement::PayloadLet(..)
+            | Statement::MapSet(..)
+            | Statement::MapRemove(..)
+            | Statement::ArraySet(..)
+            | Statement::IndexSet(..)
+            | Statement::ForArray(..)
+            | Statement::ForSet(..)
+            | Statement::ForMap(..)
+            | Statement::ForRange(..)
+            | Statement::WhileBounded(..) => s
+                .try_for_each_child(|c| check_child(c, expr_can_fail, block_can_fail))
+                .is_break(),
             _ => true,
         })
 }

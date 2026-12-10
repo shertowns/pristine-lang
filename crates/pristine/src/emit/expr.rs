@@ -42,112 +42,75 @@ pub(super) fn wrap_term(s: &str) -> String {
     }
 }
 
+fn block_has_free_names_with<'a>(
+    block: &Block,
+    base: &HashSet<String>,
+    extra: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let mut inner = base.clone();
+    inner.extend(extra.into_iter().map(str::to_owned));
+    block_has_free_names(block, &inner)
+}
+
 fn block_has_free_names(block: &Block, bound: &HashSet<String>) -> bool {
     let mut scope = bound.clone();
     for s in &block.statements {
-        match s {
+        let hit = match s {
             Statement::Let(n, _, e) | Statement::Var(n, _, e) | Statement::PayloadLet(n, e) => {
                 if expr_has_free_names(e, &scope) {
                     return true;
                 }
                 scope.insert(n.text.clone());
+                false
             }
             Statement::LetTuple(ns, e) => {
                 if expr_has_free_names(e, &scope) {
                     return true;
                 }
-                for n in ns {
-                    scope.insert(n.text.clone());
-                }
+                scope.extend(ns.iter().map(|n| n.text.clone()));
+                false
             }
-            Statement::Assign(p, e) => {
-                if !scope.contains(&p.root.text) || expr_has_free_names(e, &scope) {
-                    return true;
-                }
+            Statement::Assign(p, _)
+            | Statement::MapSet(p, ..)
+            | Statement::MapRemove(p, ..)
+            | Statement::ArraySet(p, ..)
+            | Statement::IndexSet(p, ..) => {
+                !scope.contains(&p.root.text)
+                    || s.try_for_each_child(|c| {
+                        check_child(c, |e| expr_has_free_names(e, &scope), |b| block_has_free_names(b, &scope))
+                    })
+                    .is_break()
             }
-            Statement::Discard(e) | Statement::Assert(e) => {
-                if expr_has_free_names(e, &scope) {
-                    return true;
-                }
-            }
-            Statement::MapSet(p, k, v, _) => {
-                if !scope.contains(&p.root.text)
-                    || expr_has_free_names(k, &scope)
-                    || expr_has_free_names(v, &scope)
-                {
-                    return true;
-                }
-            }
-            Statement::MapRemove(p, k, _) => {
-                if !scope.contains(&p.root.text) || expr_has_free_names(k, &scope) {
-                    return true;
-                }
-            }
-            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
-                if !scope.contains(&p.root.text)
-                    || expr_has_free_names(i, &scope)
-                    || expr_has_free_names(v, &scope)
-                {
-                    return true;
-                }
-            }
+            Statement::Discard(_) | Statement::Assert(_) | Statement::WhileBounded(..) | Statement::Defer(..) => s
+                .try_for_each_child(|c| {
+                    check_child(c, |e| expr_has_free_names(e, &scope), |b| block_has_free_names(b, &scope))
+                })
+                .is_break(),
             Statement::If(binding, c, a, b) => {
-                if expr_has_free_names(c, &scope) || block_has_free_names(b, &scope) {
-                    return true;
-                }
-                let mut yes_scope = scope.clone();
-                if let Some(n) = binding {
-                    yes_scope.insert(n.text.clone());
-                }
-                if block_has_free_names(a, &yes_scope) {
-                    return true;
-                }
+                expr_has_free_names(c, &scope)
+                    || block_has_free_names(b, &scope)
+                    || match binding {
+                        Some(n) => block_has_free_names_with(a, &scope, [n.text.as_str()]),
+                        None => block_has_free_names(a, &scope),
+                    }
             }
             Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
-                if expr_has_free_names(src, &scope) {
-                    return true;
-                }
-                let mut inner = scope.clone();
-                inner.insert(n.text.clone());
-                if block_has_free_names(body, &inner) {
-                    return true;
-                }
+                expr_has_free_names(src, &scope)
+                    || block_has_free_names_with(body, &scope, [n.text.as_str()])
             }
             Statement::ForMap(k, v, src, body) => {
-                if expr_has_free_names(src, &scope) {
-                    return true;
-                }
-                let mut inner = scope.clone();
-                inner.insert(k.text.clone());
-                inner.insert(v.text.clone());
-                if block_has_free_names(body, &inner) {
-                    return true;
-                }
+                expr_has_free_names(src, &scope)
+                    || block_has_free_names_with(body, &scope, [k.text.as_str(), v.text.as_str()])
             }
             Statement::ForRange(n, lo, hi, body) => {
-                if expr_has_free_names(lo, &scope) || expr_has_free_names(hi, &scope) {
-                    return true;
-                }
-                let mut inner = scope.clone();
-                inner.insert(n.text.clone());
-                if block_has_free_names(body, &inner) {
-                    return true;
-                }
+                expr_has_free_names(lo, &scope)
+                    || expr_has_free_names(hi, &scope)
+                    || block_has_free_names_with(body, &scope, [n.text.as_str()])
             }
-            Statement::WhileBounded(cond, bound_e, body) => {
-                if expr_has_free_names(cond, &scope)
-                    || expr_has_free_names(bound_e, &scope)
-                    || block_has_free_names(body, &scope)
-                {
-                    return true;
-                }
-            }
-            Statement::Defer(_, body, _) => {
-                if block_has_free_names(body, &scope) {
-                    return true;
-                }
-            }
-            _ => return true,
+            _ => true,
+        };
+        if hit {
+            return true;
         }
     }
     block
@@ -162,83 +125,31 @@ fn expr_has_free_names(e: &Expr, bound: &HashSet<String>) -> bool {
         Name(n) => !bound.contains(&n.text),
         Inout(p) => !bound.contains(&p.root.text),
         Int(_) | Number(_) | Bool(_) | String(_) | Unit | FunctionValue(_) | EmptyMap
-        | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) | LoopExit(_) | Return(None) => false,
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Return(Some(x))
-        | Rebind(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | OptionBlock(x) => expr_has_free_names(x, bound),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | ProfileScope(a, b) => expr_has_free_names(a, bound) || expr_has_free_names(b, bound),
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs) => xs.iter().any(|x| expr_has_free_names(x, bound)),
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_has_free_names(base, bound) || args.iter().any(|a| expr_has_free_names(a, bound))
-        }
-        Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_has_free_names(v, bound))
-                || base
-                    .as_deref()
-                    .is_some_and(|b| expr_has_free_names(b, bound))
-        }
-        Block(b) => block_has_free_names(b, bound),
-        If(c, a, b) => {
-            expr_has_free_names(c, bound)
-                || block_has_free_names(a, bound)
-                || block_has_free_names(b, bound)
-        }
+        | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) | LoopExit(_) | Return(_) | Not(_)
+        | Neg(_) | BitNot(_) | Field(..) | CheckedPayload(_) | ExtractOption(_)
+        | NumericUnary(..) | ConstructionBound(..) | Try(_) | Rebind(_) | JsonEncode(_)
+        | JsonDecode(..) | OptionBlock(_) | Bin(..) | ArrayRepeat(..) | MapGet(..)
+        | MapOptionGet(..) | MapContains(..) | ArrayGet(..) | Default(..) | ProfileScope(..)
+        | Array(_) | Tuple(_) | Call(..) | Bracket(..) | Engine(..) | Variant(..)
+        | Instantiate(..) | Primitive(..) | MathOp(..) | StringOp(..) | Method(..) | Invoke(..)
+        | Construct(..) | Block(_) | If(..) => e
+            .try_for_each_child(|c| {
+                check_child(c, |x| expr_has_free_names(x, bound), |b| block_has_free_names(b, bound))
+            })
+            .is_break(),
         IfLet(n, c, a, b) => {
-            if expr_has_free_names(c, bound) || block_has_free_names(b, bound) {
-                return true;
-            }
-            let mut yes = bound.clone();
-            yes.insert(n.text.clone());
-            block_has_free_names(a, &yes)
+            expr_has_free_names(c, bound)
+                || block_has_free_names(b, bound)
+                || block_has_free_names_with(a, bound, [n.text.as_str()])
         }
         Match(v, arms) => {
-            if expr_has_free_names(v, bound) {
-                return true;
-            }
-            for arm in arms {
-                let mut inner = bound.clone();
-                for b in &arm.bindings {
-                    inner.insert(b.text.clone());
-                }
-                if block_has_free_names(&arm.body, &inner) {
-                    return true;
-                }
-            }
-            false
+            expr_has_free_names(v, bound)
+                || arms.iter().any(|arm| {
+                    block_has_free_names_with(&arm.body, bound, arm.bindings.iter().map(|b| b.text.as_str()))
+                })
         }
         Closure(ps, b) | EventHandler(ps, b) => {
-            let mut inner = bound.clone();
-            for p in ps {
-                inner.insert(p.text.clone());
-            }
-            block_has_free_names(b, &inner)
+            block_has_free_names_with(b, bound, ps.iter().map(|p| p.text.as_str()))
         }
         Transform(p, body) => {
             let mut inner = bound.clone();

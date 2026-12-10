@@ -1890,193 +1890,44 @@ impl Emitter<'_> {
     }
 }
 
-pub(super) fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
-    for s in &b.statements {
-        match s {
-            Statement::Assign(p, e) => {
-                out.insert(p.root.text.clone());
-                expr_mutates_places(e, out);
-            }
-            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
-                out.insert(p.root.text.clone());
-                expr_mutates_places(i, out);
-                expr_mutates_places(v, out);
-            }
-            Statement::MapSet(p, k, v, _) => {
-                out.insert(p.root.text.clone());
-                expr_mutates_places(k, out);
-                expr_mutates_places(v, out);
-            }
-            Statement::MapRemove(p, k, _) => {
-                out.insert(p.root.text.clone());
-                expr_mutates_places(k, out);
-            }
-            Statement::Var(n, _, e) | Statement::Let(n, _, e) => {
-                out.insert(n.text.clone());
-                expr_mutates_places(e, out);
-            }
-            Statement::LetTuple(names, e) => {
-                for n in names {
-                    out.insert(n.text.clone());
-                }
-                expr_mutates_places(e, out);
-            }
-            Statement::Discard(e) | Statement::Assert(e) | Statement::PayloadLet(_, e) => {
-                expr_mutates_places(e, out);
-            }
-            Statement::If(_, c, a, b) => {
-                expr_mutates_places(c, out);
-                block_mutates_places(a, out);
-                block_mutates_places(b, out);
-            }
-            Statement::ForArray(n, s, body) | Statement::ForSet(n, s, body, _) => {
-                out.insert(n.text.clone());
-                expr_mutates_places(s, out);
-                block_mutates_places(body, out);
-            }
-            Statement::ForMap(k, v, s, body) => {
-                out.insert(k.text.clone());
-                out.insert(v.text.clone());
-                expr_mutates_places(s, out);
-                block_mutates_places(body, out);
-            }
-            Statement::ForRange(n, a, b, body) => {
-                out.insert(n.text.clone());
-                expr_mutates_places(a, out);
-                expr_mutates_places(b, out);
-                block_mutates_places(body, out);
-            }
-            Statement::WhileBounded(a, b, body) => {
-                expr_mutates_places(a, out);
-                expr_mutates_places(b, out);
-                block_mutates_places(body, out);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => block_mutates_places(body, out),
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    block_mutates_places(arm, out);
-                }
-            }
-            Statement::OpenScope(_, _, Some((_, args))) => {
-                for a in args {
-                    expr_mutates_places(a, out);
-                }
-            }
-            _ => {}
+fn node_mutates_places(node: AstNode<'_>, out: &mut HashSet<String>) {
+    match node {
+        AstNode::Stmt(
+            Statement::Assign(p, _)
+            | Statement::ArraySet(p, _, _)
+            | Statement::IndexSet(p, _, _)
+            | Statement::MapSet(p, _, _, _)
+            | Statement::MapRemove(p, _, _),
+        )
+        | AstNode::Expr(Expr { kind: ExprKind::Inout(p), .. }) => {
+            out.insert(p.root.text.clone());
         }
-    }
-    if let Some(e) = &b.value {
-        expr_mutates_places(e, out);
+        AstNode::Stmt(
+            Statement::Var(n, _, _)
+            | Statement::Let(n, _, _)
+            | Statement::ForArray(n, _, _)
+            | Statement::ForSet(n, _, _, _)
+            | Statement::ForRange(n, _, _, _),
+        ) => {
+            out.insert(n.text.clone());
+        }
+        AstNode::Stmt(Statement::LetTuple(names, _)) => {
+            out.extend(names.iter().map(|n| n.text.clone()));
+        }
+        AstNode::Stmt(Statement::ForMap(k, v, _, _)) => {
+            out.insert(k.text.clone());
+            out.insert(v.text.clone());
+        }
+        _ => {}
     }
 }
 
+pub(super) fn block_mutates_places(b: &Block, out: &mut HashSet<String>) {
+    b.walk(|n| node_mutates_places(n, out));
+}
+
 fn expr_mutates_places(e: &Expr, out: &mut HashSet<String>) {
-    use ExprKind::*;
-    match &e.kind {
-        Inout(p) => {
-            out.insert(p.root.text.clone());
-        }
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x)
-        | Transform(_, x) => expr_mutates_places(x, out),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            expr_mutates_places(a, out);
-            expr_mutates_places(b, out);
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => {
-            for a in xs {
-                expr_mutates_places(a, out);
-            }
-        }
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_mutates_places(base, out);
-            for a in args {
-                expr_mutates_places(a, out);
-            }
-        }
-        Construct(_, _, fields, base) => {
-            for (_, v) in fields {
-                expr_mutates_places(v, out);
-            }
-            if let Some(b) = base {
-                expr_mutates_places(b, out);
-            }
-        }
-        PackRecord(_, fields) => {
-            for (_, v) in fields {
-                expr_mutates_places(v, out);
-            }
-        }
-        OwnerMapContains(_, k, _) => expr_mutates_places(k, out),
-        OwnerMapOp(_, _, k, _, input, limit) => {
-            expr_mutates_places(k, out);
-            if let Some(v) = input {
-                expr_mutates_places(v, out);
-            }
-            if let Some(v) = limit {
-                expr_mutates_places(v, out);
-            }
-        }
-        If(c, a, b) | IfLet(_, c, a, b) => {
-            expr_mutates_places(c, out);
-            block_mutates_places(a, out);
-            block_mutates_places(b, out);
-        }
-        Block(b) | EventHandler(_, b) | Closure(_, b) => block_mutates_places(b, out),
-        Match(v, arms) => {
-            expr_mutates_places(v, out);
-            for arm in arms {
-                block_mutates_places(&arm.body, out);
-            }
-        }
-        Return(Some(x)) => expr_mutates_places(x, out),
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            block_mutates_places(body, out);
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => expr_mutates_places(x, out),
-        _ => {}
-    }
+    e.walk(|n| node_mutates_places(n, out));
 }
 
 fn block_has_owners(b: &Block) -> bool {
@@ -2143,217 +1994,83 @@ fn expr_binds_name(e: &Expr, target: &str) -> bool {
     expr_uses_name(e, target, true)
 }
 
-fn block_uses_name(b: &Block, target: &str, binds_only: bool) -> bool {
-    for s in &b.statements {
-        let hit = match s {
-            Statement::Let(n, _, e) | Statement::Var(n, _, e) | Statement::PayloadLet(n, e) => {
-                n.text == target || expr_uses_name(e, target, binds_only)
-            }
-            Statement::LetTuple(ns, e) => {
-                ns.iter().any(|n| n.text == target) || expr_uses_name(e, target, binds_only)
-            }
-            Statement::Assign(p, e) => {
-                (!binds_only && p.root.text == target) || expr_uses_name(e, target, binds_only)
-            }
-            Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
-                (!binds_only && p.root.text == target)
-                    || expr_uses_name(i, target, binds_only)
-                    || expr_uses_name(v, target, binds_only)
-            }
-            Statement::MapSet(p, k, v, _) => {
-                (!binds_only && p.root.text == target)
-                    || expr_uses_name(k, target, binds_only)
-                    || expr_uses_name(v, target, binds_only)
-            }
-            Statement::MapRemove(p, k, _) => {
-                (!binds_only && p.root.text == target) || expr_uses_name(k, target, binds_only)
-            }
-            Statement::Discard(e) | Statement::Assert(e) => expr_uses_name(e, target, binds_only),
-            Statement::If(binding, c, a, b) => {
-                binding.as_ref().is_some_and(|n| n.text == target)
-                    || expr_uses_name(c, target, binds_only)
-                    || block_uses_name(a, target, binds_only)
-                    || block_uses_name(b, target, binds_only)
-            }
-            Statement::ForArray(n, s, body) | Statement::ForSet(n, s, body, _) => {
-                n.text == target
-                    || expr_uses_name(s, target, binds_only)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::ForMap(k, v, s, body) => {
-                k.text == target
-                    || v.text == target
-                    || expr_uses_name(s, target, binds_only)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::ForRange(n, a, b, body) => {
-                n.text == target
-                    || expr_uses_name(a, target, binds_only)
-                    || expr_uses_name(b, target, binds_only)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::WhileBounded(c, b, body) => {
-                expr_uses_name(c, target, binds_only)
-                    || expr_uses_name(b, target, binds_only)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::ForReceiver(n, src, body) | Statement::ForDrained(n, src, body) => {
-                n.text == target
-                    || (!binds_only && src.text == target)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::ForOwnerMap(k, item, map, body) => {
-                k.as_ref().is_some_and(|n| n.text == target)
-                    || item.text == target
-                    || (!binds_only && map.text == target)
-                    || block_uses_name(body, target, binds_only)
-            }
-            Statement::Defer(_, body, _) => block_uses_name(body, target, binds_only),
-            Statement::Spawn(n, body, _) | Statement::Branch(n, body, _) => {
-                (!binds_only && n.text == target) || block_uses_name(body, target, binds_only)
-            }
-            Statement::Group { arms, bindings, .. } => {
-                bindings.iter().any(|n| n.text == target)
-                    || arms
-                        .iter()
-                        .any(|(arm, _)| block_uses_name(arm, target, binds_only))
-            }
-            Statement::Channel(tx, rx, _, _) => tx.text == target || rx.text == target,
-            Statement::UnpackRecord(_, fields, src) => {
-                fields.iter().any(|(_, b)| b.text == target) || (!binds_only && src.text == target)
-            }
-            Statement::MoveOwner(n, src)
-            | Statement::DrainOwnerMap(n, src)
-            | Statement::MoveEndpoint(n, src)
-            | Statement::SenderCopy(n, src)
-            | Statement::FinishQueue(n, src, _) => {
-                n.text == target || (!binds_only && src.text == target)
-            }
-            Statement::OpenScope(n, _, cleanup) => {
-                n.text == target
-                    || cleanup.as_ref().is_some_and(|(_, args)| {
-                        args.iter().any(|a| expr_uses_name(a, target, binds_only))
-                    })
-            }
-            Statement::Own(p, c) => {
-                !binds_only && (p.text == target || c.text == target)
-            }
-            Statement::PassOwner(_, n) | Statement::Drain(n, _) => !binds_only && n.text == target,
+fn expr_uses_name(e: &Expr, target: &str, binds_only: bool) -> bool {
+    e.try_walk(|node| {
+        let hit = match node {
+            AstNode::Stmt(s) => match s {
+                Statement::Let(n, _, _)
+                | Statement::Var(n, _, _)
+                | Statement::PayloadLet(n, _)
+                | Statement::ForArray(n, _, _)
+                | Statement::ForSet(n, _, _, _)
+                | Statement::ForRange(n, _, _, _)
+                | Statement::OpenScope(n, _, _) => n.text == target,
+                Statement::LetTuple(ns, _) | Statement::Group { bindings: ns, .. } => {
+                    ns.iter().any(|n| n.text == target)
+                }
+                Statement::Assign(p, _)
+                | Statement::ArraySet(p, _, _)
+                | Statement::IndexSet(p, _, _)
+                | Statement::MapSet(p, _, _, _)
+                | Statement::MapRemove(p, _, _) => !binds_only && p.root.text == target,
+                Statement::If(binding, ..) => binding.as_ref().is_some_and(|n| n.text == target),
+                Statement::ForMap(k, v, _, _) | Statement::Channel(k, v, _, _) => {
+                    k.text == target || v.text == target
+                }
+                Statement::ForReceiver(n, src, _)
+                | Statement::ForDrained(n, src, _)
+                | Statement::MoveOwner(n, src)
+                | Statement::DrainOwnerMap(n, src)
+                | Statement::MoveEndpoint(n, src)
+                | Statement::SenderCopy(n, src)
+                | Statement::FinishQueue(n, src, _) => {
+                    n.text == target || (!binds_only && src.text == target)
+                }
+                Statement::ForOwnerMap(k, item, map, _) => {
+                    k.as_ref().is_some_and(|n| n.text == target)
+                        || item.text == target
+                        || (!binds_only && map.text == target)
+                }
+                Statement::Spawn(n, _, _)
+                | Statement::Branch(n, _, _)
+                | Statement::PassOwner(_, n)
+                | Statement::Drain(n, _) => !binds_only && n.text == target,
+                Statement::UnpackRecord(_, fields, src) => {
+                    fields.iter().any(|(_, b)| b.text == target)
+                        || (!binds_only && src.text == target)
+                }
+                Statement::Own(p, c) => !binds_only && (p.text == target || c.text == target),
+                Statement::Discard(_)
+                | Statement::Assert(_)
+                | Statement::WhileBounded(..)
+                | Statement::Defer(..) => false,
+            },
+            AstNode::Expr(expr) => match &expr.kind {
+                ExprKind::Name(n)
+                | ExprKind::ReleaseRecord(n)
+                | ExprKind::MoveField(n)
+                | ExprKind::MoveRecord(n)
+                | ExprKind::ChannelArg(n)
+                | ExprKind::ClosePayload(n)
+                | ExprKind::InoutTransform(n)
+                | ExprKind::OwnerMapContains(n, _, _)
+                | ExprKind::OwnerMapOp(n, ..) => !binds_only && n.text == target,
+                ExprKind::Inout(p) => !binds_only && p.root.text == target,
+                ExprKind::IfLet(n, ..) | ExprKind::Transform(n, _) => n.text == target,
+                ExprKind::EventHandler(params, _) | ExprKind::Closure(params, _) => {
+                    params.iter().any(|p| p.text == target)
+                }
+                ExprKind::Match(_, arms) => arms
+                    .iter()
+                    .any(|arm| arm.bindings.iter().any(|b| b.text == target)),
+                _ => false,
+            },
         };
         if hit {
-            return true;
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
         }
-    }
-    b.value
-        .as_deref()
-        .is_some_and(|e| expr_uses_name(e, target, binds_only))
-}
-
-fn expr_uses_name(e: &Expr, target: &str, binds_only: bool) -> bool {
-    use ExprKind::*;
-    match &e.kind {
-        Name(n) => !binds_only && n.text == target,
-        Inout(p) => !binds_only && p.root.text == target,
-        ReleaseRecord(n) | MoveField(n) | MoveRecord(n) | ChannelArg(n) | ClosePayload(n)
-        | InoutTransform(n) => !binds_only && n.text == target,
-        Not(x)
-        | Neg(x)
-        | BitNot(x)
-        | Field(x, _)
-        | CheckedPayload(x)
-        | ExtractOption(x)
-        | NumericUnary(_, x)
-        | ConstructionBound(_, _, x)
-        | Try(x)
-        | Rebind(x)
-        | Atom(_, x)
-        | Sleep(x)
-        | JsonEncode(x)
-        | JsonDecode(_, _, x)
-        | RobloxPropertyRead(x, ..)
-        | RemoteSend(_, _, x)
-        | OptionBlock(x) => expr_uses_name(x, target, binds_only),
-        Return(Some(x)) => expr_uses_name(x, target, binds_only),
-        Bin(_, a, b)
-        | ArrayRepeat(a, b)
-        | MapGet(a, b, _)
-        | MapOptionGet(a, b, _)
-        | MapContains(a, b, _)
-        | ArrayGet(a, b)
-        | Default(a, b)
-        | RobloxPropertyWrite(a, _, _, b)
-        | ProfileScope(a, b) => {
-            expr_uses_name(a, target, binds_only) || expr_uses_name(b, target, binds_only)
-        }
-        Array(xs)
-        | Tuple(xs)
-        | Call(_, xs)
-        | Bracket(_, xs)
-        | Engine(_, xs)
-        | Parallel(_, xs)
-        | Variant(_, xs)
-        | Instantiate(_, _, _, xs)
-        | Primitive(_, xs)
-        | MathOp(_, xs)
-        | StringOp(_, xs)
-        | ChannelOp(_, _, xs)
-        | RemoteEvent(_, _, _, xs)
-        | Signal(_, _, _, xs) => xs.iter().any(|a| expr_uses_name(a, target, binds_only)),
-        Method(base, _, args) | Invoke(base, args) => {
-            expr_uses_name(base, target, binds_only)
-                || args.iter().any(|a| expr_uses_name(a, target, binds_only))
-        }
-        Construct(_, _, fields, base) => {
-            fields.iter().any(|(_, v)| expr_uses_name(v, target, binds_only))
-                || base
-                    .as_deref()
-                    .is_some_and(|b| expr_uses_name(b, target, binds_only))
-        }
-        PackRecord(_, fields) => fields
-            .iter()
-            .any(|(_, v)| expr_uses_name(v, target, binds_only)),
-        OwnerMapContains(m, k, _) => {
-            (!binds_only && m.text == target) || expr_uses_name(k, target, binds_only)
-        }
-        OwnerMapOp(m, _, k, _, input, limit) => {
-            (!binds_only && m.text == target)
-                || expr_uses_name(k, target, binds_only)
-                || input
-                    .as_deref()
-                    .is_some_and(|v| expr_uses_name(v, target, binds_only))
-                || limit
-                    .as_deref()
-                    .is_some_and(|v| expr_uses_name(v, target, binds_only))
-        }
-        If(c, a, b) => {
-            expr_uses_name(c, target, binds_only)
-                || block_uses_name(a, target, binds_only)
-                || block_uses_name(b, target, binds_only)
-        }
-        IfLet(n, c, a, b) => {
-            n.text == target
-                || expr_uses_name(c, target, binds_only)
-                || block_uses_name(a, target, binds_only)
-                || block_uses_name(b, target, binds_only)
-        }
-        Block(b) => block_uses_name(b, target, binds_only),
-        Transform(p, body) => p.text == target || expr_uses_name(body, target, binds_only),
-        EventHandler(params, body) | Closure(params, body) => {
-            params.iter().any(|p| p.text == target) || block_uses_name(body, target, binds_only)
-        }
-        Match(v, arms) => {
-            expr_uses_name(v, target, binds_only)
-                || arms.iter().any(|arm| {
-                    arm.bindings.iter().any(|b| b.text == target)
-                        || block_uses_name(&arm.body, target, binds_only)
-                })
-        }
-        Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-            block_uses_name(body, target, binds_only)
-        }
-        Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
-            expr_uses_name(x, target, binds_only)
-        }
-        _ => false,
-    }
+    })
+    .is_break()
 }

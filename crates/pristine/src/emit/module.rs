@@ -1765,231 +1765,52 @@ impl Module {
             }
         }
         fn collect_field_mut_roots(b: &Block, roots: &mut HashSet<String>) {
-            fn walk_expr(e: &Expr, roots: &mut HashSet<String>) {
-                use ExprKind::*;
-                match &e.kind {
-                    Inout(p) if !p.fields.is_empty() => {
-                        roots.insert(p.root.text.clone());
-                    }
-                    Not(x)
-                    | Neg(x)
-                    | BitNot(x)
-                    | Field(x, _)
-                    | CheckedPayload(x)
-                    | ExtractOption(x)
-                    | NumericUnary(_, x)
-                    | ConstructionBound(_, _, x)
-                    | Try(x)
-                    | Return(Some(x))
-                    | Rebind(x)
-                    | Atom(_, x)
-                    | Sleep(x)
-                    | JsonEncode(x)
-                    | JsonDecode(_, _, x)
-                    | RobloxPropertyRead(x, ..)
-                    | RemoteSend(_, _, x)
-                    | OptionBlock(x)
-                    | Transform(_, x) => walk_expr(x, roots),
-                    Bin(_, a, b)
-                    | ArrayRepeat(a, b)
-                    | MapGet(a, b, _)
-                    | MapOptionGet(a, b, _)
-                    | MapContains(a, b, _)
-                    | ArrayGet(a, b)
-                    | Default(a, b)
-                    | RobloxPropertyWrite(a, _, _, b)
-                    | ProfileScope(a, b) => {
-                        walk_expr(a, roots);
-                        walk_expr(b, roots);
-                    }
-                    Array(xs)
-                    | Tuple(xs)
-                    | Call(_, xs)
-                    | Bracket(_, xs)
-                    | Engine(_, xs)
-                    | Parallel(_, xs)
-                    | Variant(_, xs)
-                    | Instantiate(_, _, _, xs)
-                    | Primitive(_, xs)
-                    | MathOp(_, xs)
-                    | StringOp(_, xs)
-                    | ChannelOp(_, _, xs)
-                    | RemoteEvent(_, _, _, xs)
-                    | Signal(_, _, _, xs) => {
-                        for x in xs {
-                            walk_expr(x, roots);
-                        }
-                    }
-                    Method(base, _, args) | Invoke(base, args) => {
-                        walk_expr(base, roots);
-                        for a in args {
-                            walk_expr(a, roots);
-                        }
-                    }
-                    Construct(_, _, fields, base) => {
-                        for (_, v) in fields {
-                            walk_expr(v, roots);
-                        }
-                        if let Some(b) = base {
-                            walk_expr(b, roots);
-                        }
-                    }
-                    PackRecord(_, fields) => {
-                        for (_, v) in fields {
-                            walk_expr(v, roots);
-                        }
-                    }
-                    If(c, a, b) | IfLet(_, c, a, b) => {
-                        walk_expr(c, roots);
-                        collect_field_mut_roots(a, roots);
-                        collect_field_mut_roots(b, roots);
-                    }
-                    Block(b) | EventHandler(_, b) | Closure(_, b) => {
-                        collect_field_mut_roots(b, roots);
-                    }
-                    Match(v, arms) => {
-                        walk_expr(v, roots);
-                        for a in arms {
-                            collect_field_mut_roots(&a.body, roots);
-                        }
-                    }
-                    OwnerMapContains(_, k, _) => walk_expr(k, roots),
-                    OwnerMapOp(_, _, k, _, input, limit) => {
-                        walk_expr(k, roots);
-                        if let Some(v) = input {
-                            walk_expr(v, roots);
-                        }
-                        if let Some(v) = limit {
-                            walk_expr(v, roots);
-                        }
-                    }
-                    Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-                        collect_field_mut_roots(body, roots);
-                    }
-                    Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => walk_expr(x, roots),
-                    _ => {}
+            b.walk(|node| match node {
+                AstNode::Expr(Expr { kind: ExprKind::Inout(p), .. })
+                | AstNode::Stmt(
+                    Statement::Assign(p, _)
+                    | Statement::ArraySet(p, _, _)
+                    | Statement::IndexSet(p, _, _)
+                    | Statement::MapSet(p, _, _, _)
+                    | Statement::MapRemove(p, _, _),
+                ) if !p.fields.is_empty() => {
+                    roots.insert(p.root.text.clone());
                 }
-            }
-            for s in &b.statements {
-                match s {
-                    Statement::Assign(p, e) => {
-                        if !p.fields.is_empty() {
-                            roots.insert(p.root.text.clone());
-                        }
-                        walk_expr(e, roots);
-                    }
-                    Statement::ArraySet(p, i, v) | Statement::IndexSet(p, i, v) => {
-                        if !p.fields.is_empty() {
-                            roots.insert(p.root.text.clone());
-                        }
-                        walk_expr(i, roots);
-                        walk_expr(v, roots);
-                    }
-                    Statement::MapSet(p, k, v, _) => {
-                        if !p.fields.is_empty() {
-                            roots.insert(p.root.text.clone());
-                        }
-                        walk_expr(k, roots);
-                        walk_expr(v, roots);
-                    }
-                    Statement::MapRemove(p, k, _) => {
-                        if !p.fields.is_empty() {
-                            roots.insert(p.root.text.clone());
-                        }
-                        walk_expr(k, roots);
-                    }
-                    Statement::Let(_, _, e)
-                    | Statement::Var(_, _, e)
-                    | Statement::LetTuple(_, e)
-                    | Statement::Discard(e)
-                    | Statement::Assert(e)
-                    | Statement::PayloadLet(_, e) => walk_expr(e, roots),
-                    Statement::If(_, c, a, b) => {
-                        walk_expr(c, roots);
-                        collect_field_mut_roots(a, roots);
-                        collect_field_mut_roots(b, roots);
-                    }
-                    Statement::ForArray(_, src, body)
-                    | Statement::ForSet(_, src, body, _)
-                    | Statement::ForMap(_, _, src, body) => {
-                        walk_expr(src, roots);
-                        collect_field_mut_roots(body, roots);
-                    }
-                    Statement::ForRange(_, lo, hi, body)
-                    | Statement::WhileBounded(lo, hi, body) => {
-                        walk_expr(lo, roots);
-                        walk_expr(hi, roots);
-                        collect_field_mut_roots(body, roots);
-                    }
-                    Statement::ForReceiver(_, _, body)
-                    | Statement::ForDrained(_, _, body)
-                    | Statement::ForOwnerMap(_, _, _, body)
-                    | Statement::Defer(_, body, _)
-                    | Statement::Spawn(_, body, _)
-                    | Statement::Branch(_, body, _) => {
-                        collect_field_mut_roots(body, roots);
-                    }
-                    Statement::Group { arms, .. } => {
-                        for (arm, _) in arms {
-                            collect_field_mut_roots(arm, roots);
-                        }
-                    }
-                    Statement::OpenScope(_, _, Some((_, args))) => {
-                        for a in args {
-                            walk_expr(a, roots);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(v) = &b.value {
-                walk_expr(v, roots);
-            }
+                _ => {}
+            });
         }
-        #[allow(clippy::too_many_arguments)]
-        fn walk_sealed_expr(
-            e: &Expr,
+        fn mark_sealed_node(
+            node: AstNode<'_>,
             applied: &[Applied],
             declarations: &[Declaration],
             generic_fns: &HashSet<&str>,
             field_muts: &HashSet<String>,
             out: &mut (HashSet<usize>, HashSet<usize>),
         ) {
-            use ExprKind::*;
-            match &e.kind {
-                Bin(Op::Eq | Op::Ne, a, b) => {
-                    if let Some(ty) = a.ty {
-                        mark(ty, applied, declarations, out);
+            match node {
+                AstNode::Stmt(Statement::Var(n, _, e)) => {
+                    if field_muts.contains(&n.text) {
+                        if let Some(ty) = e.ty {
+                            mark(ty, applied, declarations, out);
+                        }
                     }
-                    if let Some(ty) = b.ty {
-                        mark(ty, applied, declarations, out);
-                    }
-                    walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
-                    walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
                 }
-                JsonEncode(x) => {
-                    if let Some(ty) = x.ty {
-                        mark(ty, applied, declarations, out);
-                    }
-                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
-                }
-                JsonDecode(t, _, x) => {
-                    mark(*t, applied, declarations, out);
-                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
-                }
-                Parallel(_, args) => {
-                    if let Some(ty) = e.ty {
-                        mark(ty, applied, declarations, out);
-                    }
-                    for a in args {
+                AstNode::Expr(e) => match &e.kind {
+                    ExprKind::Bin(Op::Eq | Op::Ne, a, b) => {
                         if let Some(ty) = a.ty {
                             mark(ty, applied, declarations, out);
                         }
-                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
+                        if let Some(ty) = b.ty {
+                            mark(ty, applied, declarations, out);
+                        }
                     }
-                }
-                Call(n, args) | Bracket(n, args) => {
-                    if generic_fns.contains(n.text.as_str()) {
+                    ExprKind::JsonEncode(x) => {
+                        if let Some(ty) = x.ty {
+                            mark(ty, applied, declarations, out);
+                        }
+                    }
+                    ExprKind::JsonDecode(t, _, _) => mark(*t, applied, declarations, out),
+                    ExprKind::Parallel(_, args) => {
                         if let Some(ty) = e.ty {
                             mark(ty, applied, declarations, out);
                         }
@@ -1999,199 +1820,21 @@ impl Module {
                             }
                         }
                     }
-                    for a in args {
-                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                Not(x)
-                | Neg(x)
-                | BitNot(x)
-                | Field(x, _)
-                | CheckedPayload(x)
-                | ExtractOption(x)
-                | NumericUnary(_, x)
-                | ConstructionBound(_, _, x)
-                | Try(x)
-                | Return(Some(x))
-                | Rebind(x)
-                | Atom(_, x)
-                | Sleep(x)
-                | RobloxPropertyRead(x, ..)
-                | RemoteSend(_, _, x)
-                | OptionBlock(x)
-                | Transform(_, x) => {
-                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
-                }
-                Bin(_, a, b)
-                | ArrayRepeat(a, b)
-                | MapGet(a, b, _)
-                | MapOptionGet(a, b, _)
-                | MapContains(a, b, _)
-                | ArrayGet(a, b)
-                | Default(a, b)
-                | RobloxPropertyWrite(a, _, _, b)
-                | ProfileScope(a, b) => {
-                    walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
-                    walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
-                }
-                Array(xs)
-                | Tuple(xs)
-                | Engine(_, xs)
-                | Variant(_, xs)
-                | Instantiate(_, _, _, xs)
-                | Primitive(_, xs)
-                | MathOp(_, xs)
-                | StringOp(_, xs)
-                | ChannelOp(_, _, xs)
-                | RemoteEvent(_, _, _, xs)
-                | Signal(_, _, _, xs) => {
-                    for x in xs {
-                        walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                Method(base, _, args) | Invoke(base, args) => {
-                    walk_sealed_expr(base, applied, declarations, generic_fns, field_muts, out);
-                    for a in args {
-                        walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                Construct(_, _, fields, base) => {
-                    for (_, v) in fields {
-                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    if let Some(b) = base {
-                        walk_sealed_expr(b, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                PackRecord(_, fields) => {
-                    for (_, v) in fields {
-                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                If(c, a, b) | IfLet(_, c, a, b) => {
-                    walk_sealed_expr(c, applied, declarations, generic_fns, field_muts, out);
-                    walk_sealed_block(a, applied, declarations, generic_fns, field_muts, out);
-                    walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
-                }
-                Block(b) | EventHandler(_, b) | Closure(_, b) => {
-                    walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
-                }
-                Match(v, arms) => {
-                    walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    for a in arms {
-                        walk_sealed_block(
-                            &a.body,
-                            applied,
-                            declarations,
-                            generic_fns,
-                            field_muts,
-                            out,
-                        );
-                    }
-                }
-                OwnerMapContains(_, k, _) => {
-                    walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
-                }
-                OwnerMapOp(_, _, k, _, input, limit) => {
-                    walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
-                    if let Some(v) = input {
-                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    if let Some(v) = limit {
-                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    }
-                }
-                Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-                    walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
-                }
-                Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => {
-                    walk_sealed_expr(x, applied, declarations, generic_fns, field_muts, out);
-                }
-                _ => {}
-            }
-        }
-        fn walk_sealed_block(
-            b: &Block,
-            applied: &[Applied],
-            declarations: &[Declaration],
-            generic_fns: &HashSet<&str>,
-            field_muts: &HashSet<String>,
-            out: &mut (HashSet<usize>, HashSet<usize>),
-        ) {
-            for s in &b.statements {
-                match s {
-                    Statement::Var(n, _, e) => {
-                        if field_muts.contains(&n.text) {
-                            if let Some(ty) = e.ty {
+                    ExprKind::Call(n, args) | ExprKind::Bracket(n, args)
+                        if generic_fns.contains(n.text.as_str()) =>
+                    {
+                        if let Some(ty) = e.ty {
+                            mark(ty, applied, declarations, out);
+                        }
+                        for a in args {
+                            if let Some(ty) = a.ty {
                                 mark(ty, applied, declarations, out);
                             }
                         }
-                        walk_sealed_expr(e, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::Let(_, _, e)
-                    | Statement::LetTuple(_, e)
-                    | Statement::Assign(_, e)
-                    | Statement::Discard(e)
-                    | Statement::Assert(e)
-                    | Statement::PayloadLet(_, e) => {
-                        walk_sealed_expr(e, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::ArraySet(_, i, v)
-                    | Statement::IndexSet(_, i, v)
-                    | Statement::MapSet(_, i, v, _) => {
-                        walk_sealed_expr(i, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::MapRemove(_, k, _) => {
-                        walk_sealed_expr(k, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::If(_, c, a, b) => {
-                        walk_sealed_expr(c, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_block(a, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_block(b, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::ForArray(_, src, body)
-                    | Statement::ForSet(_, src, body, _)
-                    | Statement::ForMap(_, _, src, body) => {
-                        walk_sealed_expr(src, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::ForRange(_, lo, hi, body)
-                    | Statement::WhileBounded(lo, hi, body) => {
-                        walk_sealed_expr(lo, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_expr(hi, applied, declarations, generic_fns, field_muts, out);
-                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::ForReceiver(_, _, body)
-                    | Statement::ForDrained(_, _, body)
-                    | Statement::ForOwnerMap(_, _, _, body)
-                    | Statement::Defer(_, body, _)
-                    | Statement::Spawn(_, body, _)
-                    | Statement::Branch(_, body, _) => {
-                        walk_sealed_block(body, applied, declarations, generic_fns, field_muts, out);
-                    }
-                    Statement::Group { arms, .. } => {
-                        for (arm, _) in arms {
-                            walk_sealed_block(
-                                arm,
-                                applied,
-                                declarations,
-                                generic_fns,
-                                field_muts,
-                                out,
-                            );
-                        }
-                    }
-                    Statement::OpenScope(_, _, Some((_, args))) => {
-                        for a in args {
-                            walk_sealed_expr(a, applied, declarations, generic_fns, field_muts, out);
-                        }
                     }
                     _ => {}
-                }
-            }
-            if let Some(v) = &b.value {
-                walk_sealed_expr(v, applied, declarations, generic_fns, field_muts, out);
+                },
+                _ => {}
             }
         }
         for f in &self.functions {
@@ -2202,46 +1845,21 @@ impl Module {
                     mark(*ty, &self.applied, &self.declarations, &mut sealed);
                 }
             }
-            walk_sealed_block(
-                &f.body,
-                &self.applied,
-                &self.declarations,
-                &generic_fns,
-                &field_muts,
-                &mut sealed,
-            );
-            for pre in &f.requires {
-                walk_sealed_expr(
-                    pre,
-                    &self.applied,
-                    &self.declarations,
-                    &generic_fns,
-                    &field_muts,
-                    &mut sealed,
-                );
-            }
-            for post in &f.ensures {
-                walk_sealed_expr(
-                    post,
-                    &self.applied,
-                    &self.declarations,
-                    &generic_fns,
-                    &field_muts,
-                    &mut sealed,
-                );
+            f.body.walk(|n| {
+                mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+            });
+            for clause in f.requires.iter().chain(&f.ensures) {
+                clause.walk(|n| {
+                    mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+                });
             }
         }
         for t in &self.tests {
             let mut field_muts = HashSet::new();
             collect_field_mut_roots(&t.body, &mut field_muts);
-            walk_sealed_block(
-                &t.body,
-                &self.applied,
-                &self.declarations,
-                &generic_fns,
-                &field_muts,
-                &mut sealed,
-            );
+            t.body.walk(|n| {
+                mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+            });
         }
         (sealed.0, sealed.1, false)
     }
@@ -2290,171 +1908,22 @@ fn collect_forwarded_inout_callees(
     io_names: &HashSet<&str>,
     out: &mut HashSet<String>,
 ) {
-    fn walk_expr(e: &Expr, io_names: &HashSet<&str>, out: &mut HashSet<String>) {
-        use ExprKind::*;
-        match &e.kind {
-            Call(n, args) | Bracket(n, args) | Instantiate(n, _, _, args) => {
-                if args.iter().any(|a| {
-                    matches!(&a.kind, Inout(p) if io_names.contains(p.root.text.as_str()))
-                }) {
-                    out.insert(n.text.clone());
-                }
-                for a in args {
-                    walk_expr(a, io_names, out);
-                }
+    b.walk(|node| {
+        if let AstNode::Expr(Expr {
+            kind:
+                ExprKind::Call(n, args)
+                | ExprKind::Bracket(n, args)
+                | ExprKind::Instantiate(n, _, _, args),
+            ..
+        }) = node
+        {
+            if args.iter().any(|a| {
+                matches!(&a.kind, ExprKind::Inout(p) if io_names.contains(p.root.text.as_str()))
+            }) {
+                out.insert(n.text.clone());
             }
-            Not(x)
-            | Neg(x)
-            | BitNot(x)
-            | Field(x, _)
-            | CheckedPayload(x)
-            | ExtractOption(x)
-            | NumericUnary(_, x)
-            | ConstructionBound(_, _, x)
-            | Try(x)
-            | Return(Some(x))
-            | Rebind(x)
-            | Atom(_, x)
-            | Sleep(x)
-            | JsonEncode(x)
-            | JsonDecode(_, _, x)
-            | RobloxPropertyRead(x, ..)
-            | RemoteSend(_, _, x)
-            | OptionBlock(x)
-            | Transform(_, x) => walk_expr(x, io_names, out),
-            Bin(_, a, b)
-            | ArrayRepeat(a, b)
-            | MapGet(a, b, _)
-            | MapOptionGet(a, b, _)
-            | MapContains(a, b, _)
-            | ArrayGet(a, b)
-            | Default(a, b)
-            | RobloxPropertyWrite(a, _, _, b)
-            | ProfileScope(a, b) => {
-                walk_expr(a, io_names, out);
-                walk_expr(b, io_names, out);
-            }
-            Array(xs)
-            | Tuple(xs)
-            | Engine(_, xs)
-            | Parallel(_, xs)
-            | Variant(_, xs)
-            | Primitive(_, xs)
-            | MathOp(_, xs)
-            | StringOp(_, xs)
-            | ChannelOp(_, _, xs)
-            | RemoteEvent(_, _, _, xs)
-            | Signal(_, _, _, xs) => {
-                for a in xs {
-                    walk_expr(a, io_names, out);
-                }
-            }
-            Method(base, _, args) | Invoke(base, args) => {
-                walk_expr(base, io_names, out);
-                for a in args {
-                    walk_expr(a, io_names, out);
-                }
-            }
-            Construct(_, _, fields, base) => {
-                for (_, v) in fields {
-                    walk_expr(v, io_names, out);
-                }
-                if let Some(b) = base {
-                    walk_expr(b, io_names, out);
-                }
-            }
-            PackRecord(_, fields) => {
-                for (_, v) in fields {
-                    walk_expr(v, io_names, out);
-                }
-            }
-            OwnerMapContains(_, k, _) => walk_expr(k, io_names, out),
-            OwnerMapOp(_, _, k, _, input, limit) => {
-                walk_expr(k, io_names, out);
-                if let Some(v) = input {
-                    walk_expr(v, io_names, out);
-                }
-                if let Some(v) = limit {
-                    walk_expr(v, io_names, out);
-                }
-            }
-            If(c, a, b) | IfLet(_, c, a, b) => {
-                walk_expr(c, io_names, out);
-                collect_forwarded_inout_callees(a, io_names, out);
-                collect_forwarded_inout_callees(b, io_names, out);
-            }
-            Block(b) | EventHandler(_, b) | Closure(_, b) => {
-                collect_forwarded_inout_callees(b, io_names, out);
-            }
-            Match(v, arms) => {
-                walk_expr(v, io_names, out);
-                for a in arms {
-                    collect_forwarded_inout_callees(&a.body, io_names, out);
-                }
-            }
-            Realm(RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body)) => {
-                collect_forwarded_inout_callees(body, io_names, out);
-            }
-            Realm(RealmExpr::Await(x) | RealmExpr::Dispose(x)) => walk_expr(x, io_names, out),
-            _ => {}
         }
-    }
-    for s in &b.statements {
-        match s {
-            Statement::Let(_, _, e)
-            | Statement::Var(_, _, e)
-            | Statement::LetTuple(_, e)
-            | Statement::Assign(_, e)
-            | Statement::Discard(e)
-            | Statement::Assert(e)
-            | Statement::PayloadLet(_, e) => walk_expr(e, io_names, out),
-            Statement::MapSet(_, k, v, _)
-            | Statement::ArraySet(_, k, v)
-            | Statement::IndexSet(_, k, v) => {
-                walk_expr(k, io_names, out);
-                walk_expr(v, io_names, out);
-            }
-            Statement::MapRemove(_, k, _) => walk_expr(k, io_names, out),
-            Statement::If(_, c, a, b) => {
-                walk_expr(c, io_names, out);
-                collect_forwarded_inout_callees(a, io_names, out);
-                collect_forwarded_inout_callees(b, io_names, out);
-            }
-            Statement::ForArray(_, src, body)
-            | Statement::ForSet(_, src, body, _)
-            | Statement::ForMap(_, _, src, body) => {
-                walk_expr(src, io_names, out);
-                collect_forwarded_inout_callees(body, io_names, out);
-            }
-            Statement::ForRange(_, a, b, body) | Statement::WhileBounded(a, b, body) => {
-                walk_expr(a, io_names, out);
-                walk_expr(b, io_names, out);
-                collect_forwarded_inout_callees(body, io_names, out);
-            }
-            Statement::ForReceiver(_, _, body)
-            | Statement::ForDrained(_, _, body)
-            | Statement::ForOwnerMap(_, _, _, body)
-            | Statement::Defer(_, body, _)
-            | Statement::Spawn(_, body, _)
-            | Statement::Branch(_, body, _) => {
-                collect_forwarded_inout_callees(body, io_names, out);
-            }
-            Statement::Group { arms, .. } => {
-                for (arm, _) in arms {
-                    collect_forwarded_inout_callees(arm, io_names, out);
-                }
-            }
-            Statement::OpenScope(_, _, Some((_, args))) => {
-                for a in args {
-                    walk_expr(a, io_names, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(v) = &b.value {
-        walk_expr(v, io_names, out);
-    }
+    });
 }
 
 fn is_trivial_inline_expr(e: &Expr, count: &mut usize) -> bool {

@@ -585,7 +585,6 @@ impl Expr {
         });
     }
 
-    #[allow(dead_code)]
     pub(crate) fn try_walk<'a, B>(
         &'a self,
         mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
@@ -689,14 +688,6 @@ impl Statement {
         });
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn try_walk<'a, B>(
-        &'a self,
-        mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
-    ) -> std::ops::ControlFlow<B> {
-        self.try_walk_ref(&mut f)
-    }
-
     fn try_walk_ref<'a, B>(
         &'a self,
         f: &mut impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
@@ -706,14 +697,6 @@ impl Statement {
             AstChild::Expr(e) => e.try_walk_ref(f),
             AstChild::Block(b) => b.try_walk_ref(f),
         })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn walk<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
-        let _ = self.try_walk_ref(&mut |n| {
-            f(n);
-            std::ops::ControlFlow::<()>::Continue(())
-        });
     }
 }
 
@@ -731,15 +714,6 @@ impl Block {
         std::ops::ControlFlow::Continue(())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn for_each_child<'a>(&'a self, mut f: impl FnMut(AstNode<'a>)) {
-        let _ = self.try_for_each_child(|c| {
-            f(c);
-            std::ops::ControlFlow::<()>::Continue(())
-        });
-    }
-
-    #[allow(dead_code)]
     pub(crate) fn try_walk<'a, B>(
         &'a self,
         mut f: impl FnMut(AstNode<'a>) -> std::ops::ControlFlow<B>,
