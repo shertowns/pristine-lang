@@ -83,21 +83,14 @@ impl FloatProofs {
         // Pass 2 (top-down): callers before private callees to propagate argument intervals
         // and collect final float proofs & non-negative proofs across all bodies and closures.
         let opaque = super::collect_opaque_callers(module, external_entry, include_tests);
-        let mut call_arg_intervals: HashMap<String, Vec<Option<Interval>>> = HashMap::new();
-        let mut call_counts: HashMap<String, usize> = HashMap::new();
+        let mut hints: super::CallSiteHints<Interval> = super::CallSiteHints::default();
         let mut proofs = Self::default();
         for &idx in module.order.iter().rev() {
             let f = &module.functions[idx];
             if f.type_params > 0 {
                 continue;
             }
-            let param_hints = if !opaque.contains(&f.name.text)
-                && call_counts.get(&f.name.text).copied().unwrap_or(0) > 0
-            {
-                call_arg_intervals.get(&f.name.text).map(Vec::as_slice)
-            } else {
-                None
-            };
+            let param_hints = hints.get(&f.name.text, &opaque);
             let mut locals = Locals::new();
             let mut mutable_vars = HashSet::new();
             seed_param_locals(f, param_hints, &mut locals, &mut mutable_vars);
@@ -114,25 +107,9 @@ impl FloatProofs {
             };
             let _ = analysis.block(&f.body, &mut locals);
             for (callee, args) in outbound {
-                *call_counts.entry(callee.clone()).or_insert(0) += 1;
-                match call_arg_intervals.get_mut(&callee) {
-                    None => {
-                        call_arg_intervals.insert(callee, args);
-                    }
-                    Some(existing) => {
-                        for (slot, next) in existing.iter_mut().zip(args) {
-                            match (slot.as_mut(), next) {
-                                (Some([lo, hi]), Some([nlo, nhi])) => {
-                                    *lo = lo.min(nlo);
-                                    *hi = hi.max(nhi);
-                                }
-                                _ => {
-                                    *slot = None;
-                                }
-                            }
-                        }
-                    }
-                }
+                hints.record(callee, args, |[lo, hi], [nlo, nhi]| {
+                    [lo.min(nlo), hi.max(nhi)]
+                });
             }
         }
         proofs
@@ -162,13 +139,8 @@ fn seed_param_locals(
             mutable_vars.insert(name.text.clone());
             continue;
         }
-        let mut range = match *ty {
-            Type::Refined(bounds) => [bounds.lower(), bounds.upper()],
-            Type::Number => FINITE,
-            Type::Int => INT_RANGE,
-            Type::I32 => [i32::MIN as f64, i32::MAX as f64],
-            Type::U32 => [0.0, u32::MAX as f64],
-            _ => continue,
+        let Some(mut range) = default_range_for_type(Some(*ty)) else {
+            continue;
         };
         if let Some(Some([hlo, hhi])) = param_hints.and_then(|h| h.get(i)) {
             let nlo = range[0].max(*hlo);
@@ -211,6 +183,66 @@ fn default_range_for_type(ty: Option<Type>) -> Option<Interval> {
 }
 
 impl Analysis<'_> {
+    fn detached_locals(&self, locals: &Locals) -> Locals {
+        let mut sub = locals.clone();
+        for m in &self.mutable_vars {
+            sub.remove(m);
+        }
+        sub
+    }
+
+    fn in_closure_scope(&mut self, body: &Block, sub: &mut Locals) {
+        let saved_ret = self.ret_range.take();
+        let saved_unk = std::mem::replace(&mut self.ret_unknown, false);
+        let _ = self.block(body, sub);
+        self.ret_range = saved_ret;
+        self.ret_unknown = saved_unk;
+    }
+
+    fn enter_loop_locals(locals: &mut Locals, body: &Block, cond: Option<&Expr>) -> Locals {
+        let mut mutated = HashSet::new();
+        if let Some(c) = cond {
+            collect_expr_mutated_roots(c, &mut mutated);
+        }
+        collect_mutated_roots(body, &mut mutated);
+        let mut loop_locals = locals.clone();
+        for m in &mutated {
+            loop_locals.remove(m);
+            locals.remove(m);
+        }
+        loop_locals
+    }
+
+    fn eval_if(
+        &mut self,
+        binding: Option<&Name>,
+        cond: &Expr,
+        yes: &Block,
+        no: &Block,
+        locals: &mut Locals,
+    ) -> (Option<Interval>, Option<Interval>) {
+        let _ = self.expr(cond, locals);
+        let mut mutated = HashSet::new();
+        collect_mutated_roots(yes, &mut mutated);
+        collect_mutated_roots(no, &mut mutated);
+        let mut a = locals.clone();
+        if let Some(b) = binding {
+            a.remove(&b.text);
+        } else {
+            narrow(cond, true, &mut a);
+        }
+        let yes_r = self.block(yes, &mut a);
+        let mut b = locals.clone();
+        if binding.is_none() {
+            narrow(cond, false, &mut b);
+        }
+        let no_r = self.block(no, &mut b);
+        for m in mutated {
+            locals.remove(&m);
+        }
+        (yes_r, no_r)
+    }
+
     fn block(&mut self, block: &Block, locals: &mut Locals) -> Option<Interval> {
         for stmt in &block.statements {
             self.statement(stmt, locals);
@@ -252,25 +284,7 @@ impl Analysis<'_> {
                 narrow(e, true, locals);
             }
             Statement::If(binding, c, yes, no) => {
-                let _ = self.expr(c, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut a = locals.clone();
-                if let Some(b) = binding {
-                    a.remove(&b.text);
-                } else {
-                    narrow(c, true, &mut a);
-                }
-                let _ = self.block(yes, &mut a);
-                let mut b_locals = locals.clone();
-                if binding.is_none() {
-                    narrow(c, false, &mut b_locals);
-                }
-                let _ = self.block(no, &mut b_locals);
-                for m in mutated {
-                    locals.remove(&m);
-                }
+                let _ = self.eval_if(binding.as_ref(), c, yes, no, locals);
                 if binding.is_none()
                     && no.statements.is_empty()
                     && no.value.is_none()
@@ -281,14 +295,7 @@ impl Analysis<'_> {
             }
             Statement::WhileBounded(cond, bound, body) => {
                 let _ = self.expr(bound, locals);
-                let mut mutated = HashSet::new();
-                collect_expr_mutated_roots(cond, &mut mutated);
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, Some(cond));
                 let _ = self.expr(cond, &mut loop_locals);
                 narrow(cond, true, &mut loop_locals);
                 let _ = self.block(body, &mut loop_locals);
@@ -296,60 +303,31 @@ impl Analysis<'_> {
             Statement::ForRange(n, first, end, body) => {
                 let _ = self.expr(first, locals);
                 let _ = self.expr(end, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 loop_locals.insert(n.text.clone(), INT_RANGE);
                 let _ = self.block(body, &mut loop_locals);
             }
-            Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
+            Statement::ForArray(n, src, body)
+            | Statement::ForSet(n, src, body, _) => {
                 let _ = self.expr(src, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 loop_locals.remove(&n.text);
                 let _ = self.block(body, &mut loop_locals);
             }
             Statement::ForMap(k, v, src, body) => {
                 let _ = self.expr(src, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 loop_locals.remove(&k.text);
                 loop_locals.remove(&v.text);
                 let _ = self.block(body, &mut loop_locals);
             }
             Statement::ForReceiver(n, _, body) | Statement::ForDrained(n, _, body) => {
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 loop_locals.remove(&n.text);
                 let _ = self.block(body, &mut loop_locals);
             }
             Statement::ForOwnerMap(k, v, _, body) => {
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_locals = locals.clone();
-                for m in &mutated {
-                    loop_locals.remove(m);
-                    locals.remove(m);
-                }
+                let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 if let Some(k) = k {
                     loop_locals.remove(&k.text);
                 }
@@ -363,10 +341,7 @@ impl Analysis<'_> {
             Statement::Defer(_, body, _)
             | Statement::Spawn(_, body, _)
             | Statement::Branch(_, body, _) => {
-                let mut sub = locals.clone();
-                for m in &self.mutable_vars {
-                    sub.remove(m);
-                }
+                let mut sub = self.detached_locals(locals);
                 let _ = self.block(body, &mut sub);
                 let mut mutated = HashSet::new();
                 collect_mutated_roots(body, &mut mutated);
@@ -378,10 +353,7 @@ impl Analysis<'_> {
                 let mut mutated = HashSet::new();
                 for (arm, _) in arms {
                     collect_mutated_roots(arm, &mut mutated);
-                    let mut sub = locals.clone();
-                    for m in &self.mutable_vars {
-                        sub.remove(m);
-                    }
+                    let mut sub = self.detached_locals(locals);
                     let _ = self.block(arm, &mut sub);
                 }
                 for m in mutated {
@@ -568,43 +540,14 @@ impl Analysis<'_> {
                     _ => default_range_for_type(e.ty),
                 }
             }
-            If(condition, yes, no) => {
-                let _ = self.expr(condition, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut a = locals.clone();
-                let mut b = locals.clone();
-                narrow(condition, true, &mut a);
-                narrow(condition, false, &mut b);
-                let yes_r = self.block(yes, &mut a);
-                let no_r = self.block(no, &mut b);
-                for m in mutated {
-                    locals.remove(&m);
-                }
-                match (yes_r, no_r) {
-                    (Some(y), Some(n)) => Some([y[0].min(n[0]), y[1].max(n[1])]),
-                    _ => default_range_for_type(e.ty),
-                }
-            }
-            IfLet(bound, init, yes, no) => {
-                let _ = self.expr(init, locals);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut a = locals.clone();
-                a.remove(&bound.text);
-                let mut b = locals.clone();
-                let yes_r = self.block(yes, &mut a);
-                let no_r = self.block(no, &mut b);
-                for m in mutated {
-                    locals.remove(&m);
-                }
-                match (yes_r, no_r) {
-                    (Some(y), Some(n)) => Some([y[0].min(n[0]), y[1].max(n[1])]),
-                    _ => default_range_for_type(e.ty),
-                }
-            }
+            If(condition, yes, no) => match self.eval_if(None, condition, yes, no, locals) {
+                (Some(y), Some(n)) => Some([y[0].min(n[0]), y[1].max(n[1])]),
+                _ => default_range_for_type(e.ty),
+            },
+            IfLet(bound, init, yes, no) => match self.eval_if(Some(bound), init, yes, no, locals) {
+                (Some(y), Some(n)) => Some([y[0].min(n[0]), y[1].max(n[1])]),
+                _ => default_range_for_type(e.ty),
+            },
             Match(v, arms) => {
                 let _ = self.expr(v, locals);
                 let mut mutated = HashSet::new();
@@ -674,22 +617,10 @@ impl Analysis<'_> {
                 );
                 Some(result)
             }
-            Bin(Op::And, a, b) => {
+            Bin(op @ (Op::And | Op::Or), a, b) => {
                 let _ = self.expr(a, locals);
                 let mut rhs = locals.clone();
-                narrow(a, true, &mut rhs);
-                let _ = self.expr(b, &mut rhs);
-                let mut m = HashSet::new();
-                collect_expr_mutated_roots(b, &mut m);
-                for v in m {
-                    locals.remove(&v);
-                }
-                None
-            }
-            Bin(Op::Or, a, b) => {
-                let _ = self.expr(a, locals);
-                let mut rhs = locals.clone();
-                narrow(a, false, &mut rhs);
+                narrow(a, matches!(op, Op::And), &mut rhs);
                 let _ = self.expr(b, &mut rhs);
                 let mut m = HashSet::new();
                 collect_expr_mutated_roots(b, &mut m);
@@ -701,10 +632,7 @@ impl Analysis<'_> {
             Realm(op) => {
                 match op {
                     RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
-                        let mut sub = locals.clone();
-                        for m in &self.mutable_vars {
-                            sub.remove(m);
-                        }
+                        let mut sub = self.detached_locals(locals);
                         let _ = self.block(body, &mut sub);
                         let mut mutated = HashSet::new();
                         collect_mutated_roots(body, &mut mutated);
@@ -735,27 +663,17 @@ impl Analysis<'_> {
             }
             Return(None) => None,
             Transform(param, body) => {
-                let mut sub = locals.clone();
-                for m in &self.mutable_vars {
-                    sub.remove(m);
-                }
+                let mut sub = self.detached_locals(locals);
                 sub.remove(&param.text);
                 let _ = self.expr(body, &mut sub);
                 None
             }
             EventHandler(params, body) | Closure(params, body) => {
-                let mut sub = locals.clone();
-                for m in &self.mutable_vars {
-                    sub.remove(m);
-                }
+                let mut sub = self.detached_locals(locals);
                 for p in params {
                     sub.remove(&p.text);
                 }
-                let saved_ret = self.ret_range.take();
-                let saved_unk = std::mem::replace(&mut self.ret_unknown, false);
-                let _ = self.block(body, &mut sub);
-                self.ret_range = saved_ret;
-                self.ret_unknown = saved_unk;
+                self.in_closure_scope(body, &mut sub);
                 None
             }
             Parallel(op, xs) => {
@@ -764,10 +682,7 @@ impl Analysis<'_> {
                 for (i, a) in xs.iter().enumerate() {
                     if i == worker_idx {
                         if let Closure(params, body) = &a.kind {
-                            let mut sub = locals.clone();
-                            for m in &self.mutable_vars {
-                                sub.remove(m);
-                            }
+                            let mut sub = self.detached_locals(locals);
                             for p in params {
                                 sub.remove(&p.text);
                             }
@@ -777,11 +692,7 @@ impl Analysis<'_> {
                                     .unwrap_or(MAX_INT as f64);
                                 sub.insert(params[0].text.clone(), [0.0, hi]);
                             }
-                            let saved_ret = self.ret_range.take();
-                            let saved_unk = std::mem::replace(&mut self.ret_unknown, false);
-                            let _ = self.block(body, &mut sub);
-                            self.ret_range = saved_ret;
-                            self.ret_unknown = saved_unk;
+                            self.in_closure_scope(body, &mut sub);
                             continue;
                         }
                     }

@@ -9,6 +9,14 @@ pub(super) fn literal(n: f64) -> String {
     format!("((_ to_fp 11 53) #x{:016x})", n.to_bits())
 }
 
+pub(super) fn in_bounds(term: &str, lo: f64, hi: f64) -> String {
+    format!(
+        "(and (fp.leq {} {term}) (fp.leq {term} {}))",
+        literal(lo),
+        literal(hi)
+    )
+}
+
 fn finite(term: &str) -> String {
     format!("(and (not (fp.isNaN {term})) (not (fp.isInfinite {term})))")
 }
@@ -19,9 +27,8 @@ pub(super) fn parameter(enc: &mut Encoding, bits: &str, ty: Type) -> String {
     if let Type::Refined(bounds) = ty {
         writeln!(
             enc.script,
-            "(assert (and (fp.leq {} {name}) (fp.leq {name} {})))",
-            literal(bounds.lower()),
-            literal(bounds.upper())
+            "(assert {})",
+            in_bounds(&name, bounds.lower(), bounds.upper())
         )
         .unwrap();
     }
@@ -47,14 +54,7 @@ fn refinement(
         return Err(unknown("expected a direct refinement constructor"));
     };
     let value = enc.expr(&args[0], env, path)?;
-    let inside = enc.bind(
-        Type::Bool,
-        format!(
-            "(and (fp.leq {} {value}) (fp.leq {value} {}))",
-            literal(bounds.lower()),
-            literal(bounds.upper())
-        ),
-    )?;
+    let inside = enc.bind(Type::Bool, in_bounds(&value, bounds.lower(), bounds.upper()))?;
     Ok((value, inside))
 }
 
@@ -68,14 +68,7 @@ pub(super) fn expression(
     let term = match &e.kind {
         ExprKind::ConstructionBound(bounds, _, arg) => {
             let v = enc.expr(arg, env, path)?;
-            enc.require(
-                path,
-                &format!(
-                    "(and (fp.leq {} {v}) (fp.leq {v} {}))",
-                    literal(bounds.lower()),
-                    literal(bounds.upper())
-                ),
-            );
+            enc.require(path, &in_bounds(&v, bounds.lower(), bounds.upper()));
             v
         }
         ExprKind::Number(n) => literal(*n),
@@ -109,13 +102,7 @@ pub(super) fn expression(
                 writeln!(enc.script, "(declare-fun sine ({SORT}) {SORT})").unwrap();
             }
             let value = enc.bind(Type::Number, format!("(sine {input})"))?;
-            writeln!(
-                enc.script,
-                "(assert (and (fp.leq {} {value}) (fp.leq {value} {})))",
-                literal(-1.0),
-                literal(1.0)
-            )
-            .unwrap();
+            writeln!(enc.script, "(assert {})", in_bounds(&value, -1.0, 1.0)).unwrap();
             enc.sin_terms.push(value.clone());
             value
         }
@@ -215,8 +202,7 @@ pub(super) fn counterexample(
                 let atom = match value {
                     Value::Number(x) => format!("#x{:016x}", x.to_bits()),
                     Value::Bool(x) => x.to_string(),
-                    Value::Int(x) if *x < 0 => format!("(- {})", x.unsigned_abs()),
-                    Value::Int(x) => x.to_string(),
+                    Value::Int(x) => smt_int(*x),
                     _ => return Err(unknown("unsupported model value")),
                 };
                 write!(clause, " (= p{i} {atom})").unwrap();

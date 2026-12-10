@@ -194,13 +194,7 @@ impl Machine<'_> {
             e.ty.ok_or_else(|| unknown("unchecked collection expression"))?;
         self.sort(ty)?;
         let term = match &e.kind {
-            ExprKind::Int(n) if ty == Type::Int => {
-                if *n < 0 {
-                    format!("(- {})", n.unsigned_abs())
-                } else {
-                    n.to_string()
-                }
-            }
+            ExprKind::Int(n) if ty == Type::Int => smt_int(*n),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Unit => "unit".into(),
             ExprKind::Name(n) => {
@@ -235,12 +229,7 @@ impl Machine<'_> {
                 )
             }
             ExprKind::Construct(Type::Nominal(i), Some(n), fs, None) if fs.is_empty() => {
-                let Shape::Enum(vs) = &self.m.declarations[*i].shape else {
-                    return Err(unknown("expected enum"));
-                };
-                let j = vs
-                    .iter()
-                    .position(|(v, _)| v.text == n.text)
+                let j = enum_tag_index(&self.m.declarations[*i], &n.text)
                     .ok_or_else(|| unknown("unknown enum tag"))?;
                 format!("tagN{i}_{j}")
             }
@@ -286,15 +275,11 @@ impl Machine<'_> {
                     let cond = if arm.variant.text == "_" {
                         None
                     } else if let Type::Nominal(i) = scrut_ty {
-                        let Shape::Enum(vs) = &self.m.declarations[i].shape else {
-                            return Err(unknown("unsupported match scrutinee"));
-                        };
-                        if !vs.iter().all(|(_, fs)| fs.is_empty()) {
+                        let decl = &self.m.declarations[i];
+                        if unit_enum_variants(decl).is_none() {
                             return Err(unknown("unsupported enum payload in match"));
                         }
-                        let j = vs
-                            .iter()
-                            .position(|(v, _)| v.text == arm.variant.text)
+                        let j = enum_tag_index(decl, &arm.variant.text)
                             .ok_or_else(|| unknown("unknown enum arm"))?;
                         Some(format!("(= {sv} tagN{i}_{j})"))
                     } else if let Type::Applied(i) = scrut_ty {
@@ -331,30 +316,12 @@ impl Machine<'_> {
                         }
                         None => remaining.clone(),
                     };
-                    for s in &arm.body.statements {
-                        match s {
-                            Statement::Let(n, _, se) => {
-                                let v = self.expr(se, &arm_env, &arm_path)?;
-                                arm_env.insert(n.text.clone(), (se.ty.unwrap(), v));
-                            }
-                            Statement::Assert(se) => {
-                                let v = self.expr(se, &arm_env, &arm_path)?;
-                                self.require(&arm_path, &v);
-                            }
-                            _ => {
-                                return Err(unknown(
-                                    "unsupported statement in collection match arm",
-                                ))
-                            }
-                        }
-                    }
-                    let arm_val = self.expr(
-                        arm.body
-                            .value
-                            .as_ref()
-                            .ok_or_else(|| unknown("expected collection match arm result"))?,
-                        &arm_env,
+                    let arm_val = self.pure_block(
+                        &arm.body,
+                        &mut arm_env,
                         &arm_path,
+                        "unsupported statement in collection match arm",
+                        "expected collection match arm result",
                     )?;
                     cases.push((cond, arm_val));
                     if arm.variant.text == "_" {
@@ -398,19 +365,10 @@ impl Machine<'_> {
                     _ => path.into(),
                 };
                 let y = self.expr(b, env, &rhs)?;
-                let smt = match op {
-                    Op::And => "and",
-                    Op::Or => "or",
-                    Op::Eq => "=",
-                    Op::Ne => "distinct",
-                    Op::Add => "+",
-                    Op::Sub => "-",
-                    Op::Ge => ">=",
-                    Op::Gt => ">",
-                    Op::Le => "<=",
-                    Op::Lt => "<",
-                    _ => return Err(unknown("unsupported collection operator")),
-                };
+                let smt = (!matches!(op, Op::Mul))
+                    .then(|| smt_binop(*op))
+                    .flatten()
+                    .ok_or_else(|| unknown("unsupported collection operator"))?;
                 let v = format!("({smt} {x} {y})");
                 if matches!(op, Op::Add | Op::Sub) {
                     self.require(path, &range(&v));
@@ -434,6 +392,33 @@ impl Machine<'_> {
     fn args(&mut self, es: &[Expr], env: &Frame, path: &str) -> Check<Vec<String>> {
         es.iter().map(|e| self.expr(e, env, path)).collect()
     }
+    fn pure_block(
+        &mut self,
+        block: &Block,
+        env: &mut Frame,
+        path: &str,
+        stmt_err: &str,
+        val_err: &str,
+    ) -> Check<String> {
+        for s in &block.statements {
+            match s {
+                Statement::Let(n, _, e) => {
+                    let v = self.expr(e, env, path)?;
+                    env.insert(n.text.clone(), (e.ty.unwrap(), v));
+                }
+                Statement::Assert(e) => {
+                    let v = self.expr(e, env, path)?;
+                    self.require(path, &v);
+                }
+                _ => return Err(unknown(stmt_err)),
+            }
+        }
+        self.expr(
+            block.value.as_ref().ok_or_else(|| unknown(val_err))?,
+            env,
+            path,
+        )
+    }
     fn branch(
         &mut self,
         c: &str,
@@ -446,38 +431,23 @@ impl Machine<'_> {
         let p = self.enc.guard(path, c)?;
         let q = self.enc.guard(path, &format!("(not {c})"))?;
         // These expression branches cannot mutate an enclosing place.
-        let mut values = Vec::new();
-        for (block, env, path) in [(a, yes, p), (b, no, q)] {
-            let mut env = env.clone();
-            for s in &block.statements {
-                match s {
-                    Statement::Let(n, _, e) => {
-                        let v = self.expr(e, &env, &path)?;
-                        env.insert(n.text.clone(), (e.ty.unwrap(), v));
-                    }
-                    Statement::Assert(e) => {
-                        let v = self.expr(e, &env, &path)?;
-                        self.require(&path, &v);
-                    }
-                    _ => {
-                        return Err(unknown(
-                            "unsupported statement in collection expression branch",
-                        ))
-                    }
-                }
-            }
-            values.push(
-                self.expr(
-                    block
-                        .value
-                        .as_ref()
-                        .ok_or_else(|| unknown("expected branch value"))?,
-                    &env,
-                    &path,
-                )?,
-            );
-        }
-        Ok(ite(c, &values[0], &values[1]))
+        let mut yes_env = yes.clone();
+        let v_yes = self.pure_block(
+            a,
+            &mut yes_env,
+            &p,
+            "unsupported statement in collection expression branch",
+            "expected branch value",
+        )?;
+        let mut no_env = no.clone();
+        let v_no = self.pure_block(
+            b,
+            &mut no_env,
+            &q,
+            "unsupported statement in collection expression branch",
+            "expected branch value",
+        )?;
+        Ok(ite(c, &v_yes, &v_no))
     }
     fn call(&mut self, n: &Name, args: &[Expr], env: &mut Frame, path: &str) -> Check<String> {
         let f = self
@@ -724,7 +694,7 @@ pub(super) fn prove(m: &Module, f: &Function) -> Check<Outcome> {
         let term = machine.expr(clause, &env, &path)?;
         machine.require(&path, &term);
     }
-    let violation = format!("(or false {})", machine.enc.failures.join(" "));
+    let violation = machine.enc.violation();
     if !solver::sat(&machine.enc.script, &violation)? {
         if !solver::sat(
             &machine.enc.script,

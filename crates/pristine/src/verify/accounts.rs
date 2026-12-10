@@ -38,9 +38,8 @@ fn leaves(module: &Module, name: &Name, ty: Type, inout: bool) -> Check<Vec<Leaf
 
 fn capture(f: &Function, env: &mut Locals) -> Check<()> {
     for (index, place) in f.snapshots.iter().enumerate() {
-        let key = format!("{}.{}", place.root.text, place.fields[0].text);
         let value = env
-            .get(&key)
+            .get(&place.key())
             .ok_or_else(|| unknown("missing entry field"))?
             .clone();
         env.insert(format!("$old{index}"), value);
@@ -71,18 +70,10 @@ pub(super) fn body_calls(f: &Function) -> impl Iterator<Item = String> + '_ {
         })
 }
 
-fn declare(enc: &mut Encoding, symbol: &str, ty: Type) -> Check<String> {
-    writeln!(enc.script, "(declare-const {symbol} {})", sort(ty)?).unwrap();
-    if ty == Type::Int {
-        writeln!(enc.script, "(assert {})", range(symbol)).unwrap();
-    }
-    Ok(symbol.to_owned())
-}
-
 fn fresh(enc: &mut Encoding, ty: Type) -> Check<String> {
     let name = format!("u{}", enc.symbols);
     enc.symbols += 1;
-    declare(enc, &name, ty)
+    enc.declare_scalar(&name, ty)
 }
 
 fn expression(
@@ -172,7 +163,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             }
             env.insert(
                 leaf.key,
-                declare(&mut enc, &format!("p{}", types.len()), leaf.ty)?,
+                enc.declare_scalar(&format!("p{}", types.len()), leaf.ty)?,
             );
             types.push(leaf.ty);
         }
@@ -193,11 +184,10 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
                 env.insert(n.text.clone(), value);
             }
             Statement::Assign(p, e) => {
-                let key = match p.fields.as_slice() {
-                    [] => p.root.text.clone(),
-                    [field] => format!("{}.{}", p.root.text, field.text),
-                    _ => return Err(unknown("unsupported nested write")),
-                };
+                if p.fields.len() > 1 {
+                    return Err(unknown("unsupported nested write"));
+                }
+                let key = p.key();
                 if !env.contains_key(&key) {
                     return Err(unknown("unsupported assignment"));
                 }
@@ -225,7 +215,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
         enc.require(&path, &term);
     }
 
-    let violation = format!("(or false {})", enc.failures.join(" "));
+    let violation = enc.violation();
     if solver::sat(&enc.script, &violation)? {
         let model = solver::model(&enc.script, &violation, &types)?;
         let mut values = model.into_iter();
@@ -248,13 +238,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             };
             args.push(value);
         }
-        return Ok(replay(
-            module,
-            f,
-            &f.requires.iter().map(Predicate::Clause).collect::<Vec<_>>(),
-            &f.ensures.iter().map(Predicate::Clause).collect::<Vec<_>>(),
-            args,
-        ));
+        return Ok(replay_declared(module, f, args));
     }
     if !solver::sat(&enc.script, &path)? {
         return Err(unknown("unsatisfiable preconditions or return assumptions"));

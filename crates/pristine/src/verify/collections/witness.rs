@@ -21,23 +21,13 @@ pub(super) fn counterexample(
         .iter()
         .map(|(_, ty)| witness_value(m, *ty, &mut values))
         .collect::<Check<Vec<_>>>()?;
-    Ok(replay(
-        m,
-        f,
-        &f.requires.iter().map(Predicate::Clause).collect::<Vec<_>>(),
-        &f.ensures.iter().map(Predicate::Clause).collect::<Vec<_>>(),
-        args,
-    ))
+    Ok(replay_declared(m, f, args))
 }
 
 fn scalar(enc: &mut Encoding, types: &mut Vec<Type>, ty: Type) -> Check<String> {
     let p = format!("p{}", types.len());
     types.push(ty);
-    writeln!(enc.script, "(declare-const {p} {})", sort(ty)?).unwrap();
-    if ty == Type::Int {
-        writeln!(enc.script, "(assert {})", range(&p)).unwrap();
-    }
-    Ok(p)
+    enc.declare_scalar(&p, ty)
 }
 fn witness_constraint(
     machine: &mut Machine<'_>,

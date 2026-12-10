@@ -130,10 +130,38 @@ fn root_of_key(key: &str) -> &str {
 }
 
 fn place_key(e: &Expr) -> Option<String> {
-    match &e.kind {
-        ExprKind::Name(n) => Some(n.text.clone()),
-        ExprKind::Field(base, f) => place_key(base).map(|b| format!("{b}.{}", f.text)),
-        _ => None,
+    Place::from_expr(e).map(|p| p.key())
+}
+
+struct CallSiteHints<T>(HashMap<String, Vec<Option<T>>>);
+
+impl<T> Default for CallSiteHints<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Copy> CallSiteHints<T> {
+    fn get(&self, name: &str, opaque: &HashSet<String>) -> Option<&[Option<T>]> {
+        (!opaque.contains(name))
+            .then(|| self.0.get(name).map(Vec::as_slice))
+            .flatten()
+    }
+
+    fn record(&mut self, callee: String, args: Vec<Option<T>>, join: impl Fn(T, T) -> T) {
+        match self.0.get_mut(&callee) {
+            None => {
+                self.0.insert(callee, args);
+            }
+            Some(existing) => {
+                for (slot, next) in existing.iter_mut().zip(args) {
+                    *slot = match (*slot, next) {
+                        (Some(a), Some(b)) => Some(join(a, b)),
+                        _ => None,
+                    };
+                }
+            }
+        }
     }
 }
 
@@ -155,6 +183,74 @@ struct Env {
 impl Env {
     fn is_immutable(&self, name: &str) -> bool {
         !self.mutable_vars.contains(name)
+    }
+
+    fn rebind_immutable(&mut self, name: &str) {
+        self.invalidate_var(name);
+        self.mutable_vars.remove(name);
+    }
+
+    fn detached(&self) -> Self {
+        let mut sub = self.clone();
+        let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
+        for m in mutables {
+            sub.invalidate_var(&m);
+        }
+        sub
+    }
+
+    fn bind_value(&mut self, name: &str, e: &Expr, is_var: bool, default_full: bool, applied: &[Applied]) {
+        let rhs_range = if e.ty == Some(Type::Int) {
+            eval_range(e, self).or_else(|| default_full.then(|| Range::full(Vec::new())))
+        } else {
+            None
+        };
+        let rhs_sym = if !is_var && e.ty == Some(Type::Int) {
+            extract_sym_def(e, self).filter(|d| !d.mentions(name))
+        } else {
+            None
+        };
+        let rhs_uppers = if e.ty == Some(Type::Int) {
+            extract_upper_margins(e, self)
+                .into_iter()
+                .filter(|(u, _)| u != name)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let rhs_arr_lens = extract_array_lens(e, self, applied)
+            .into_iter()
+            .filter(|l| !l.mentions(name))
+            .collect::<Vec<_>>();
+        let len_of_arr = match &rhs_sym {
+            Some(SymDef::LenOf(arr_k)) if root_of_key(arr_k) != name => Some(arr_k.clone()),
+            _ => None,
+        };
+        self.invalidate_var(name);
+        if is_var {
+            self.mutable_vars.insert(name.to_owned());
+        } else {
+            self.mutable_vars.remove(name);
+        }
+        if let Some(r) = rhs_range {
+            self.ranges.insert(name.to_owned(), r);
+        }
+        if let Some(sym) = rhs_sym {
+            self.sym_defs.insert(name.to_owned(), sym);
+        }
+        for (u, m) in rhs_uppers {
+            self.add_upper_margin(name, u.clone(), m);
+            self.tighten_upper_from_bound(name, &u, m);
+        }
+        if !rhs_arr_lens.is_empty() {
+            self.array_lens.insert(name.to_owned(), rhs_arr_lens);
+        }
+        if let Some(arr_k) = len_of_arr {
+            self.array_lens
+                .entry(arr_k)
+                .or_default()
+                .push(SymLen::Var(name.to_owned()));
+        }
     }
 
     fn invalidate_var(&mut self, name: &str) {
@@ -242,41 +338,18 @@ impl Proofs {
         include_tests: bool,
     ) -> HashMap<String, Self> {
         let opaque = collect_opaque_callers(module, external_entry, include_tests);
-        let mut call_arg_ranges: HashMap<String, Vec<Option<(i64, i64)>>> = HashMap::new();
-        let mut call_counts: HashMap<String, usize> = HashMap::new();
+        let mut hints: CallSiteHints<(i64, i64)> = CallSiteHints::default();
         let mut result = HashMap::new();
         // `module.order` places direct callees before callers; iterating in reverse
         // visits every caller before every non-recursive private callee.
         for &idx in module.order.iter().rev() {
             let f = &module.functions[idx];
-            let param_hints = if !opaque.contains(&f.name.text)
-                && call_counts.get(&f.name.text).copied().unwrap_or(0) > 0
-            {
-                call_arg_ranges.get(&f.name.text).map(Vec::as_slice)
-            } else {
-                None
-            };
+            let param_hints = hints.get(&f.name.text, &opaque);
             let mut proofs = Self::for_body_with_hints(f, &module.applied, param_hints);
             for (callee, args) in proofs.outbound_calls.drain(..) {
-                *call_counts.entry(callee.clone()).or_insert(0) += 1;
-                match call_arg_ranges.get_mut(&callee) {
-                    None => {
-                        call_arg_ranges.insert(callee, args);
-                    }
-                    Some(existing) => {
-                        for (slot, next) in existing.iter_mut().zip(args) {
-                            match (slot.as_mut(), next) {
-                                (Some((lo, hi)), Some((nlo, nhi))) => {
-                                    *lo = (*lo).min(nlo);
-                                    *hi = (*hi).max(nhi);
-                                }
-                                _ => {
-                                    *slot = None;
-                                }
-                            }
-                        }
-                    }
-                }
+                hints.record(callee, args, |(lo, hi), (nlo, nhi)| {
+                    (lo.min(nlo), hi.max(nhi))
+                });
             }
             result.insert(f.name.text.clone(), proofs);
         }
@@ -353,73 +426,106 @@ impl Proofs {
         }
     }
 
+    fn enter_loop_env(
+        env: &mut Env,
+        body: &Block,
+        cond_mutated: Option<&HashSet<String>>,
+        preserve_monotone: bool,
+    ) -> Env {
+        let mut mutated = cond_mutated.cloned().unwrap_or_default();
+        collect_mutated_roots(body, &mut mutated);
+        let preserved_lo: Vec<(String, i64)> = if preserve_monotone {
+            mutated
+                .iter()
+                .filter_map(|m| {
+                    let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
+                    let ok = cond_mutated.is_none_or(|cm| !cm.contains(m))
+                        && is_monotone_non_decreasing(m, body, env);
+                    ok.then(|| (m.clone(), lo))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut loop_env = env.clone();
+        for m in &mutated {
+            loop_env.invalidate_var(m);
+            env.invalidate_var(m);
+        }
+        for (m, lo) in preserved_lo {
+            loop_env.ranges.insert(
+                m,
+                Range {
+                    lo,
+                    hi: MAX_INT,
+                    premises: Vec::new(),
+                },
+            );
+        }
+        loop_env
+    }
+
+    fn walk_simple_loop(
+        &mut self,
+        src: Option<&Expr>,
+        bindings: &[&str],
+        body: &Block,
+        env: &mut Env,
+        applied: &[Applied],
+    ) {
+        if let Some(src) = src {
+            self.expr(src, env, applied);
+        }
+        let mut loop_env = Self::enter_loop_env(env, body, None, false);
+        for &b in bindings {
+            loop_env.rebind_immutable(b);
+        }
+        self.block(body, &mut loop_env, applied);
+    }
+
+    fn walk_if(
+        &mut self,
+        binding: Option<&Name>,
+        c: &Expr,
+        yes: &Block,
+        no: &Block,
+        env: &mut Env,
+        applied: &[Applied],
+    ) {
+        self.expr(c, env, applied);
+        let mut mutated = HashSet::new();
+        collect_mutated_roots(yes, &mut mutated);
+        collect_mutated_roots(no, &mut mutated);
+        let mut yes_env = env.clone();
+        if let Some(b) = binding {
+            yes_env.rebind_immutable(&b.text);
+        } else {
+            narrow(&mut yes_env, c, true, "guard-true");
+        }
+        self.block(yes, &mut yes_env, applied);
+        let mut no_env = env.clone();
+        if binding.is_none() {
+            narrow(&mut no_env, c, false, "guard-false");
+        }
+        self.block(no, &mut no_env, applied);
+        for m in mutated {
+            env.invalidate_var(&m);
+        }
+    }
+
     fn statement(&mut self, stmt: &Statement, env: &mut Env, applied: &[Applied]) {
         match stmt {
             Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
-                let is_var = matches!(stmt, Statement::Var(..));
                 self.expr(e, env, applied);
                 record_unconditional_squares(e, env);
-                let rhs_range = if e.ty == Some(Type::Int) {
-                    eval_range(e, env).or_else(|| Some(Range::full(Vec::new())))
-                } else {
-                    None
-                };
-                let rhs_sym = if !is_var && e.ty == Some(Type::Int) {
-                    extract_sym_def(e, env).filter(|d| !d.mentions(&n.text))
-                } else {
-                    None
-                };
-                let rhs_uppers = if e.ty == Some(Type::Int) {
-                    extract_upper_margins(e, env)
-                        .into_iter()
-                        .filter(|(u, _)| u != &n.text)
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                let rhs_arr_lens = extract_array_lens(e, env, applied)
-                    .into_iter()
-                    .filter(|l| !l.mentions(&n.text))
-                    .collect::<Vec<_>>();
-                let len_of_arr = match &rhs_sym {
-                    Some(SymDef::LenOf(arr_k)) if root_of_key(arr_k) != n.text => {
-                        Some(arr_k.clone())
-                    }
-                    _ => None,
-                };
-                env.invalidate_var(&n.text);
-                if is_var {
-                    env.mutable_vars.insert(n.text.clone());
-                } else {
-                    env.mutable_vars.remove(&n.text);
-                }
-                if let Some(r) = rhs_range {
-                    env.ranges.insert(n.text.clone(), r);
-                }
-                if let Some(sym) = rhs_sym {
-                    env.sym_defs.insert(n.text.clone(), sym);
-                }
-                for (u, m) in rhs_uppers {
-                    env.add_upper_margin(&n.text, u.clone(), m);
-                    env.tighten_upper_from_bound(&n.text, &u, m);
-                }
-                if !rhs_arr_lens.is_empty() {
-                    env.array_lens.insert(n.text.clone(), rhs_arr_lens);
-                }
-                if let Some(arr_k) = len_of_arr {
-                    env.array_lens
-                        .entry(arr_k)
-                        .or_default()
-                        .push(SymLen::Var(n.text.clone()));
-                }
+                env.bind_value(&n.text, e, matches!(stmt, Statement::Var(..)), true, applied);
             }
             Statement::LetTuple(names, e) => {
                 self.expr(e, env, applied);
                 record_unconditional_squares(e, env);
                 for n in names {
                     if n.text != "_" {
-                        env.invalidate_var(&n.text);
-                        env.mutable_vars.remove(&n.text);
+                        env.rebind_immutable(&n.text);
                     }
                 }
             }
@@ -427,35 +533,7 @@ impl Proofs {
                 self.expr(e, env, applied);
                 record_unconditional_squares(e, env);
                 if place.fields.is_empty() {
-                    let rhs_range = if e.ty == Some(Type::Int) {
-                        eval_range(e, env)
-                    } else {
-                        None
-                    };
-                    let rhs_uppers = if e.ty == Some(Type::Int) {
-                        extract_upper_margins(e, env)
-                            .into_iter()
-                            .filter(|(u, _)| u != &place.root.text)
-                            .collect::<Vec<_>>()
-                    } else {
-                        Vec::new()
-                    };
-                    let rhs_arr_lens = extract_array_lens(e, env, applied)
-                        .into_iter()
-                        .filter(|l| !l.mentions(&place.root.text))
-                        .collect::<Vec<_>>();
-                    env.invalidate_var(&place.root.text);
-                    env.mutable_vars.insert(place.root.text.clone());
-                    if let Some(r) = rhs_range {
-                        env.ranges.insert(place.root.text.clone(), r);
-                    }
-                    for (u, m) in rhs_uppers {
-                        env.add_upper_margin(&place.root.text, u.clone(), m);
-                        env.tighten_upper_from_bound(&place.root.text, &u, m);
-                    }
-                    if !rhs_arr_lens.is_empty() {
-                        env.array_lens.insert(place.root.text.clone(), rhs_arr_lens);
-                    }
+                    env.bind_value(&place.root.text, e, true, false, applied);
                 } else {
                     env.invalidate_var(&place.root.text);
                 }
@@ -498,26 +576,7 @@ impl Proofs {
                 record_unconditional_squares(e, env);
             }
             Statement::If(binding, c, yes, no) => {
-                self.expr(c, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut yes_env = env.clone();
-                if let Some(b) = binding {
-                    yes_env.invalidate_var(&b.text);
-                    yes_env.mutable_vars.remove(&b.text);
-                } else {
-                    narrow(&mut yes_env, c, true, "guard-true");
-                }
-                self.block(yes, &mut yes_env, applied);
-                let mut no_env = env.clone();
-                if binding.is_none() {
-                    narrow(&mut no_env, c, false, "guard-false");
-                }
-                self.block(no, &mut no_env, applied);
-                for m in mutated {
-                    env.invalidate_var(&m);
-                }
+                self.walk_if(binding.as_ref(), c, yes, no, env, applied);
                 if binding.is_none()
                     && no.statements.is_empty()
                     && no.value.is_none()
@@ -530,31 +589,7 @@ impl Proofs {
                 self.expr(bound, env, applied);
                 let mut cond_mutated = HashSet::new();
                 collect_expr_mutated_roots(cond, &mut cond_mutated);
-                let mut mutated = cond_mutated.clone();
-                collect_mutated_roots(body, &mut mutated);
-                let preserved_lo: Vec<(String, i64)> = mutated
-                    .iter()
-                    .filter_map(|m| {
-                        let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
-                        (!cond_mutated.contains(m) && is_monotone_non_decreasing(m, body, env))
-                            .then(|| (m.clone(), lo))
-                    })
-                    .collect();
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
-                for (m, lo) in preserved_lo {
-                    loop_env.ranges.insert(
-                        m,
-                        Range {
-                            lo,
-                            hi: MAX_INT,
-                            premises: Vec::new(),
-                        },
-                    );
-                }
+                let mut loop_env = Self::enter_loop_env(env, body, Some(&cond_mutated), true);
                 self.expr(cond, &mut loop_env, applied);
                 narrow(&mut loop_env, cond, true, "guard-true");
                 self.block(body, &mut loop_env, applied);
@@ -562,30 +597,7 @@ impl Proofs {
             Statement::ForRange(n, first, end, body) => {
                 self.expr(first, env, applied);
                 self.expr(end, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let preserved_lo: Vec<(String, i64)> = mutated
-                    .iter()
-                    .filter_map(|m| {
-                        let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
-                        is_monotone_non_decreasing(m, body, env).then(|| (m.clone(), lo))
-                    })
-                    .collect();
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
-                for (m, lo) in preserved_lo {
-                    loop_env.ranges.insert(
-                        m,
-                        Range {
-                            lo,
-                            hi: MAX_INT,
-                            premises: Vec::new(),
-                        },
-                    );
-                }
+                let mut loop_env = Self::enter_loop_env(env, body, None, true);
                 let first_r = eval_range(first, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
                 let end_r = eval_range(end, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
                 let end_uppers = extract_range_end_uppers(end, &loop_env);
@@ -595,8 +607,7 @@ impl Proofs {
                     }
                     _ => None,
                 };
-                loop_env.invalidate_var(&n.text);
-                loop_env.mutable_vars.remove(&n.text);
+                loop_env.rebind_immutable(&n.text);
                 let hi = (end_r.hi as i128 - 1).clamp(-MAX_INT as i128, MAX_INT as i128) as i64;
                 let mut premises = first_r.premises;
                 premises.extend(end_r.premises);
@@ -629,74 +640,30 @@ impl Proofs {
                 self.block(body, &mut loop_env, applied);
             }
             Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
-                self.expr(src, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
-                loop_env.invalidate_var(&n.text);
-                loop_env.mutable_vars.remove(&n.text);
-                self.block(body, &mut loop_env, applied);
+                self.walk_simple_loop(Some(src), &[&n.text], body, env, applied);
             }
             Statement::ForMap(k, v, src, body) => {
-                self.expr(src, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
-                loop_env.invalidate_var(&k.text);
-                loop_env.mutable_vars.remove(&k.text);
-                loop_env.invalidate_var(&v.text);
-                loop_env.mutable_vars.remove(&v.text);
-                self.block(body, &mut loop_env, applied);
+                self.walk_simple_loop(Some(src), &[&k.text, &v.text], body, env, applied);
             }
             Statement::ForReceiver(n, _, body) | Statement::ForDrained(n, _, body) => {
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
-                loop_env.invalidate_var(&n.text);
-                loop_env.mutable_vars.remove(&n.text);
-                self.block(body, &mut loop_env, applied);
+                self.walk_simple_loop(None, &[&n.text], body, env, applied);
             }
             Statement::ForOwnerMap(k, v, _, body) => {
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(body, &mut mutated);
-                let mut loop_env = env.clone();
-                for m in &mutated {
-                    loop_env.invalidate_var(m);
-                    env.invalidate_var(m);
-                }
+                let mut bindings: Vec<&str> = Vec::with_capacity(2);
                 if let Some(k) = k {
-                    loop_env.invalidate_var(&k.text);
-                    loop_env.mutable_vars.remove(&k.text);
+                    bindings.push(&k.text);
                 }
-                loop_env.invalidate_var(&v.text);
-                loop_env.mutable_vars.remove(&v.text);
-                self.block(body, &mut loop_env, applied);
+                bindings.push(&v.text);
+                self.walk_simple_loop(None, &bindings, body, env, applied);
             }
             Statement::PayloadLet(n, e) => {
                 self.expr(e, env, applied);
-                env.invalidate_var(&n.text);
-                env.mutable_vars.remove(&n.text);
+                env.rebind_immutable(&n.text);
             }
             Statement::Defer(_, body, _)
             | Statement::Spawn(_, body, _)
             | Statement::Branch(_, body, _) => {
-                let mut sub = env.clone();
-                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                for m in mutables {
-                    sub.invalidate_var(&m);
-                }
+                let mut sub = env.detached();
                 self.block(body, &mut sub, applied);
                 let mut mutated = HashSet::new();
                 collect_mutated_roots(body, &mut mutated);
@@ -708,11 +675,7 @@ impl Proofs {
                 let mut mutated = HashSet::new();
                 for (arm, _) in arms {
                     collect_mutated_roots(arm, &mut mutated);
-                    let mut sub = env.clone();
-                    let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                    for m in mutables {
-                        sub.invalidate_var(&m);
-                    }
+                    let mut sub = env.detached();
                     self.block(arm, &mut sub, applied);
                 }
                 for m in mutated {
@@ -756,36 +719,8 @@ impl Proofs {
             Inout(place) => {
                 env.invalidate_var(&place.root.text);
             }
-            If(c, yes, no) => {
-                self.expr(c, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut yes_env = env.clone();
-                narrow(&mut yes_env, c, true, "guard-true");
-                self.block(yes, &mut yes_env, applied);
-                let mut no_env = env.clone();
-                narrow(&mut no_env, c, false, "guard-false");
-                self.block(no, &mut no_env, applied);
-                for m in mutated {
-                    env.invalidate_var(&m);
-                }
-            }
-            IfLet(b, c, yes, no) => {
-                self.expr(c, env, applied);
-                let mut mutated = HashSet::new();
-                collect_mutated_roots(yes, &mut mutated);
-                collect_mutated_roots(no, &mut mutated);
-                let mut yes_env = env.clone();
-                yes_env.invalidate_var(&b.text);
-                yes_env.mutable_vars.remove(&b.text);
-                self.block(yes, &mut yes_env, applied);
-                let mut no_env = env.clone();
-                self.block(no, &mut no_env, applied);
-                for m in mutated {
-                    env.invalidate_var(&m);
-                }
-            }
+            If(c, yes, no) => self.walk_if(None, c, yes, no, env, applied),
+            IfLet(b, c, yes, no) => self.walk_if(Some(b), c, yes, no, env, applied),
             Block(b) => {
                 let mut mutated = HashSet::new();
                 collect_mutated_roots(b, &mut mutated);
@@ -803,8 +738,7 @@ impl Proofs {
                     let mut arm_env = env.clone();
                     for b in &arm.bindings {
                         if b.text != "_" {
-                            arm_env.invalidate_var(&b.text);
-                            arm_env.mutable_vars.remove(&b.text);
+                            arm_env.rebind_immutable(&b.text);
                         }
                     }
                     self.block(&arm.body, &mut arm_env, applied);
@@ -859,21 +793,16 @@ impl Proofs {
                     }
                 }
             }
-            Bin(Op::And, a, b) => {
+            Bin(op @ (Op::And | Op::Or), a, b) => {
                 self.expr(a, env, applied);
                 let mut rhs_env = env.clone();
-                narrow(&mut rhs_env, a, true, "guard-true");
-                self.expr(b, &mut rhs_env, applied);
-                let mut m = HashSet::new();
-                collect_expr_mutated_roots(b, &mut m);
-                for v in m {
-                    env.invalidate_var(&v);
-                }
-            }
-            Bin(Op::Or, a, b) => {
-                self.expr(a, env, applied);
-                let mut rhs_env = env.clone();
-                narrow(&mut rhs_env, a, false, "guard-false");
+                let is_and = matches!(op, Op::And);
+                narrow(
+                    &mut rhs_env,
+                    a,
+                    is_and,
+                    if is_and { "guard-true" } else { "guard-false" },
+                );
                 self.expr(b, &mut rhs_env, applied);
                 let mut m = HashSet::new();
                 collect_expr_mutated_roots(b, &mut m);
@@ -883,11 +812,7 @@ impl Proofs {
             }
             Realm(op) => match op {
                 RealmExpr::Submit(_, body, _, _) | RealmExpr::Register(body) => {
-                    let mut sub = env.clone();
-                    let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                    for m in mutables {
-                        sub.invalidate_var(&m);
-                    }
+                    let mut sub = env.detached();
                     self.block(body, &mut sub, applied);
                     let mut mutated = HashSet::new();
                     collect_mutated_roots(body, &mut mutated);
@@ -899,20 +824,12 @@ impl Proofs {
                 _ => {}
             },
             Transform(param, body) => {
-                let mut sub = env.clone();
-                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                for m in mutables {
-                    sub.invalidate_var(&m);
-                }
+                let mut sub = env.detached();
                 sub.invalidate_var(&param.text);
                 self.expr(body, &mut sub, applied);
             }
             EventHandler(params, body) | Closure(params, body) => {
-                let mut sub = env.clone();
-                let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                for m in mutables {
-                    sub.invalidate_var(&m);
-                }
+                let mut sub = env.detached();
                 for p in params {
                     sub.invalidate_var(&p.text);
                 }
@@ -923,11 +840,7 @@ impl Proofs {
                 for (i, a) in xs.iter().enumerate() {
                     if i == worker_idx {
                         if let Closure(params, body) = &a.kind {
-                            let mut sub = env.clone();
-                            let mutables: Vec<_> = sub.mutable_vars.iter().cloned().collect();
-                            for m in mutables {
-                                sub.invalidate_var(&m);
-                            }
+                            let mut sub = env.detached();
                             for p in params {
                                 sub.invalidate_var(&p.text);
                             }
@@ -1023,22 +936,19 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
     match &e.kind {
         ExprKind::Int(k) => Some(Range::constant(*k)),
         ExprKind::Name(n) => env.ranges.get(&n.text).cloned(),
-        ExprKind::Method(_, op, _) if op.text == "len" => Some(Range {
-            lo: 0,
-            hi: MAX_INT,
-            premises: vec![Premise {
-                kind: "len-nonneg",
-                span: e.span,
-            }],
-        }),
-        ExprKind::StringOp(strings::Op::ByteLen | strings::Op::BytesLen, _) => Some(Range {
-            lo: 0,
-            hi: MAX_INT,
-            premises: vec![Premise {
-                kind: "len-nonneg",
-                span: e.span,
-            }],
-        }),
+        ExprKind::StringOp(strings::Op::ByteLen | strings::Op::BytesLen, _)
+        | ExprKind::Method(..)
+            if !matches!(&e.kind, ExprKind::Method(_, op, _) if op.text != "len") =>
+        {
+            Some(Range {
+                lo: 0,
+                hi: MAX_INT,
+                premises: vec![Premise {
+                    kind: "len-nonneg",
+                    span: e.span,
+                }],
+            })
+        }
         ExprKind::MathOp(numeric::MathOp::Abs, args) => {
             let r = eval_range(&args[0], env)?;
             if !r.is_non_empty() {
@@ -1058,56 +968,27 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
                 premises: r.premises,
             })
         }
-        ExprKind::MathOp(numeric::MathOp::Min, args) => {
-            let a = eval_range(&args[0], env);
-            let b = eval_range(&args[1], env);
+        ExprKind::MathOp(op @ (numeric::MathOp::Min | numeric::MathOp::Max), args) => {
+            let is_min = matches!(op, numeric::MathOp::Min);
+            let a = eval_range(&args[0], env).filter(Range::is_non_empty);
+            let b = eval_range(&args[1], env).filter(Range::is_non_empty);
             match (a, b) {
-                (Some(a), Some(b)) if a.is_non_empty() && b.is_non_empty() => {
+                (Some(a), Some(b)) => {
                     let mut premises = a.premises;
                     premises.extend(b.premises);
-                    Some(Range {
-                        lo: a.lo.min(b.lo),
-                        hi: a.hi.min(b.hi),
-                        premises,
-                    })
+                    let (lo, hi) = if is_min {
+                        (a.lo.min(b.lo), a.hi.min(b.hi))
+                    } else {
+                        (a.lo.max(b.lo), a.hi.max(b.hi))
+                    };
+                    Some(Range { lo, hi, premises })
                 }
-                (Some(a), None) if a.is_non_empty() => Some(Range {
-                    lo: -MAX_INT,
-                    hi: a.hi,
-                    premises: a.premises,
+                (Some(r), None) | (None, Some(r)) => Some(Range {
+                    lo: if is_min { -MAX_INT } else { r.lo },
+                    hi: if is_min { r.hi } else { MAX_INT },
+                    premises: r.premises,
                 }),
-                (None, Some(b)) if b.is_non_empty() => Some(Range {
-                    lo: -MAX_INT,
-                    hi: b.hi,
-                    premises: b.premises,
-                }),
-                _ => None,
-            }
-        }
-        ExprKind::MathOp(numeric::MathOp::Max, args) => {
-            let a = eval_range(&args[0], env);
-            let b = eval_range(&args[1], env);
-            match (a, b) {
-                (Some(a), Some(b)) if a.is_non_empty() && b.is_non_empty() => {
-                    let mut premises = a.premises;
-                    premises.extend(b.premises);
-                    Some(Range {
-                        lo: a.lo.max(b.lo),
-                        hi: a.hi.max(b.hi),
-                        premises,
-                    })
-                }
-                (Some(a), None) if a.is_non_empty() => Some(Range {
-                    lo: a.lo,
-                    hi: MAX_INT,
-                    premises: a.premises,
-                }),
-                (None, Some(b)) if b.is_non_empty() => Some(Range {
-                    lo: b.lo,
-                    hi: MAX_INT,
-                    premises: b.premises,
-                }),
-                _ => None,
+                (None, None) => None,
             }
         }
         ExprKind::MathOp(numeric::MathOp::Clamp, args) => {
@@ -1496,18 +1377,10 @@ fn extract_row_off(e: &Expr, env: &Env) -> Option<(String, i64, String)> {
 fn extract_var_plus_const(e: &Expr, env: &Env) -> Option<(String, i64)> {
     match &e.kind {
         ExprKind::Name(n) if env.is_immutable(&n.text) => Some((n.text.clone(), 0)),
-        ExprKind::Bin(Op::Add, a, b) => {
+        ExprKind::Bin(op @ (Op::Add | Op::Sub), a, b) => {
             if let (ExprKind::Name(n), ExprKind::Int(k)) = (&a.kind, &b.kind) {
                 if env.is_immutable(&n.text) {
-                    return Some((n.text.clone(), *k));
-                }
-            }
-            None
-        }
-        ExprKind::Bin(Op::Sub, a, b) => {
-            if let (ExprKind::Name(n), ExprKind::Int(k)) = (&a.kind, &b.kind) {
-                if env.is_immutable(&n.text) {
-                    return Some((n.text.clone(), -*k));
+                    return Some((n.text.clone(), if matches!(op, Op::Add) { *k } else { -*k }));
                 }
             }
             None
@@ -1786,74 +1659,35 @@ fn narrow(env: &mut Env, c: &Expr, truth: bool, kind: &'static str) {
                 return;
             }
             if let (ExprKind::Name(x), ExprKind::Name(y)) = (&a.kind, &b.kind) {
-                let Some(xr) = env.ranges.get(&x.text).cloned() else {
+                let (lo_name, hi_name, strict) = match (op, truth) {
+                    (Op::Lt, true) | (Op::Ge, false) => (&x.text, &y.text, true),
+                    (Op::Le, true) | (Op::Gt, false) => (&x.text, &y.text, false),
+                    (Op::Gt, true) | (Op::Le, false) => (&y.text, &x.text, true),
+                    (Op::Ge, true) | (Op::Lt, false) => (&y.text, &x.text, false),
+                    _ => return,
+                };
+                let (Some(lo_r), Some(hi_r)) =
+                    (env.ranges.get(lo_name).cloned(), env.ranges.get(hi_name).cloned())
+                else {
                     return;
                 };
-                let Some(yr) = env.ranges.get(&y.text).cloned() else {
-                    return;
-                };
-                match (op, truth) {
-                    (Op::Lt, true) | (Op::Ge, false) => {
-                        // x < y
-                        if let Some(r) = env.ranges.get_mut(&x.text) {
-                            r.hi = r.hi.min((yr.hi as i128 - 1).max(-MAX_INT as i128) as i64);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(r) = env.ranges.get_mut(&y.text) {
-                            r.lo = r.lo.max((xr.lo as i128 + 1).min(MAX_INT as i128) as i64);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if env.is_immutable(&y.text) {
-                            env.add_upper_margin(&x.text, y.text.clone(), 0);
-                        }
+                let delta = i128::from(strict);
+                if let Some(r) = env.ranges.get_mut(lo_name) {
+                    r.hi = r.hi.min((hi_r.hi as i128 - delta).max(-MAX_INT as i128) as i64);
+                    r.premises.push(Premise { kind, span: c.span });
+                }
+                if let Some(r) = env.ranges.get_mut(hi_name) {
+                    r.lo = r.lo.max((lo_r.lo as i128 + delta).min(MAX_INT as i128) as i64);
+                    r.premises.push(Premise { kind, span: c.span });
+                }
+                if strict {
+                    if env.is_immutable(hi_name) {
+                        env.add_upper_margin(lo_name, hi_name.clone(), 0);
                     }
-                    (Op::Le, true) | (Op::Gt, false) => {
-                        // x <= y
-                        if let Some(r) = env.ranges.get_mut(&x.text) {
-                            r.hi = r.hi.min(yr.hi);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(r) = env.ranges.get_mut(&y.text) {
-                            r.lo = r.lo.max(xr.lo);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(ymap) = env.upper_margin.get(&y.text).cloned() {
-                            for (u, m) in ymap {
-                                env.add_upper_margin(&x.text, u, m);
-                            }
-                        }
+                } else if let Some(hmap) = env.upper_margin.get(hi_name).cloned() {
+                    for (u, m) in hmap {
+                        env.add_upper_margin(lo_name, u, m);
                     }
-                    (Op::Gt, true) | (Op::Le, false) => {
-                        // x > y <=> y < x
-                        if let Some(r) = env.ranges.get_mut(&y.text) {
-                            r.hi = r.hi.min((xr.hi as i128 - 1).max(-MAX_INT as i128) as i64);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(r) = env.ranges.get_mut(&x.text) {
-                            r.lo = r.lo.max((yr.lo as i128 + 1).min(MAX_INT as i128) as i64);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if env.is_immutable(&x.text) {
-                            env.add_upper_margin(&y.text, x.text.clone(), 0);
-                        }
-                    }
-                    (Op::Ge, true) | (Op::Lt, false) => {
-                        // x >= y <=> y <= x
-                        if let Some(r) = env.ranges.get_mut(&y.text) {
-                            r.hi = r.hi.min(xr.hi);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(r) = env.ranges.get_mut(&x.text) {
-                            r.lo = r.lo.max(yr.lo);
-                            r.premises.push(Premise { kind, span: c.span });
-                        }
-                        if let Some(xmap) = env.upper_margin.get(&x.text).cloned() {
-                            for (u, m) in xmap {
-                                env.add_upper_margin(&y.text, u, m);
-                            }
-                        }
-                    }
-                    _ => {}
                 }
                 return;
             }

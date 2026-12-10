@@ -72,35 +72,33 @@ fn input<'a>(
         if decl.resource {
             return Err(unknown("expected a plain record or enum"));
         }
-        match &decl.shape {
-            Shape::Record(fields) => {
-                let mut children = Vec::new();
-                for (field, t) in fields {
-                    children.push((
-                        field.text.clone(),
-                        input(
-                            m,
-                            enc,
-                            env,
-                            types,
-                            format!("{name}.{}", field.text),
-                            *t,
-                            depth + 1,
-                        )?,
-                    ));
-                }
-                return Ok(Input::Record(decl, children));
-            }
-            Shape::Enum(vs) if !vs.is_empty() && vs.iter().all(|(_, fs)| fs.is_empty()) => {
-                let p = format!("p{}", types.len());
-                writeln!(enc.script, "(declare-const {p} Int)").unwrap();
-                writeln!(enc.script, "(assert (and (<= 0 {p}) (< {p} {})))", vs.len()).unwrap();
-                env.insert(name, p);
-                types.push(Type::Int);
-                return Ok(Input::UnitEnum(decl));
-            }
-            _ => return Err(unknown("expected a record or unit enum input")),
+        if let Some(vs) = unit_enum_variants(decl) {
+            let p = format!("p{}", types.len());
+            writeln!(enc.script, "(declare-const {p} Int)").unwrap();
+            writeln!(enc.script, "(assert (and (<= 0 {p}) (< {p} {})))", vs.len()).unwrap();
+            env.insert(name, p);
+            types.push(Type::Int);
+            return Ok(Input::UnitEnum(decl));
         }
+        if let Shape::Record(fields) = &decl.shape {
+            let mut children = Vec::new();
+            for (field, t) in fields {
+                children.push((
+                    field.text.clone(),
+                    input(
+                        m,
+                        enc,
+                        env,
+                        types,
+                        format!("{name}.{}", field.text),
+                        *t,
+                        depth + 1,
+                    )?,
+                ));
+            }
+            return Ok(Input::Record(decl, children));
+        }
+        return Err(unknown("expected a record or unit enum input"));
     }
     if let Some(Applied::Option(inner_ty)) = Applied::of(ty, &m.applied) {
         let p_some = format!("p{}", types.len());
@@ -118,16 +116,7 @@ fn input<'a>(
         )?;
         return Ok(Input::Option(ty, Box::new(inner)));
     }
-    let p = format!("p{}", types.len());
-    let term = if ty.is_number() {
-        float::parameter(enc, &p, ty)
-    } else {
-        writeln!(enc.script, "(declare-const {p} {})", sort(ty)?).unwrap();
-        if ty == Type::Int {
-            writeln!(enc.script, "(assert {})", range(&p)).unwrap();
-        }
-        p
-    };
+    let term = enc.declare_scalar(&format!("p{}", types.len()), ty)?;
     env.insert(name, term);
     types.push(ty);
     Ok(Input::Scalar)
@@ -142,21 +131,19 @@ fn dummy_components(m: &Module, enc: &Encoding, ty: Type) -> Check<FieldsMap> {
         if decl.resource {
             return Err(unknown("expected a plain record or enum"));
         }
-        match &decl.shape {
-            Shape::Record(fields) => {
-                let mut out = Vec::new();
-                for (field, fty) in fields {
-                    for (suffix, v) in dummy_components(m, enc, *fty)? {
-                        out.push((format!(".{}{suffix}", field.text), v));
-                    }
-                }
-                return Ok(out);
-            }
-            Shape::Enum(vs) if !vs.is_empty() && vs.iter().all(|(_, fs)| fs.is_empty()) => {
-                return Ok(vec![(String::new(), "0".into())]);
-            }
-            _ => return Err(unknown("unsupported aggregate dummy")),
+        if unit_enum_variants(decl).is_some() {
+            return Ok(vec![(String::new(), "0".into())]);
         }
+        if let Shape::Record(fields) = &decl.shape {
+            let mut out = Vec::new();
+            for (field, fty) in fields {
+                for (suffix, v) in dummy_components(m, enc, *fty)? {
+                    out.push((format!(".{}{suffix}", field.text), v));
+                }
+            }
+            return Ok(out);
+        }
+        return Err(unknown("unsupported aggregate dummy"));
     }
     match Applied::of(ty, &m.applied) {
         Some(Applied::Tuple(items)) => {
@@ -211,12 +198,7 @@ fn components(
             }
         }
         ExprKind::Construct(Type::Nominal(id), Some(tag), args, None) if args.is_empty() => {
-            let Shape::Enum(vs) = &m.declarations[*id].shape else {
-                return Err(unknown("expected enum constructor"));
-            };
-            let j = vs
-                .iter()
-                .position(|(v, _)| v.text == tag.text)
+            let j = enum_tag_index(&m.declarations[*id], &tag.text)
                 .ok_or_else(|| unknown("unknown enum variant"))?;
             return Ok(vec![(String::new(), j.to_string())]);
         }
@@ -255,10 +237,7 @@ fn components(
         ExprKind::Name(_) | ExprKind::Field(..) => {
             let p =
                 Place::from_expr(e).ok_or_else(|| unknown("unsupported aggregate projection"))?;
-            let mut key = p.root.text;
-            for n in p.fields {
-                write!(key, ".{}", n.text).unwrap();
-            }
+            let key = p.key();
             let is_composite = matches!(
                 e.ty,
                 Some(Type::Nominal(id)) if matches!(m.declarations[id].shape, Shape::Record(_))
@@ -266,14 +245,7 @@ fn components(
                 e.ty.and_then(|t| Applied::of(t, &m.applied)),
                 Some(Applied::Option(_))
             );
-            if is_composite {
-                let prefix = format!("{key}.");
-                fields.extend(
-                    env.iter()
-                        .filter(|(k, _)| k.starts_with(&prefix))
-                        .map(|(k, v)| (k[key.len()..].to_string(), v.clone())),
-                );
-            } else if let Some(v) = env.get(&key) {
+            if let Some(v) = (!is_composite).then(|| env.get(&key)).flatten() {
                 fields.push((String::new(), v.clone()));
             } else {
                 let prefix = format!("{key}.");
@@ -307,16 +279,14 @@ fn eval_scrutinee(
 ) -> Check<Scrutinee> {
     let ty = scrut.ty.ok_or_else(|| unknown("expected checked scrutinee"))?;
     if let Type::Nominal(id) = ty {
-        if let Shape::Enum(vs) = &m.declarations[id].shape {
-            if !vs.is_empty() && vs.iter().all(|(_, fs)| fs.is_empty()) {
-                let comps = components(m, enc, scrut, env, path)?;
-                let tag = comps
-                    .into_iter()
-                    .find(|(k, _)| k.is_empty())
-                    .map(|(_, v)| v)
-                    .ok_or_else(|| unknown("missing unit enum tag"))?;
-                return Ok(Scrutinee::UnitEnum(id, tag));
-            }
+        if unit_enum_variants(&m.declarations[id]).is_some() {
+            let comps = components(m, enc, scrut, env, path)?;
+            let tag = comps
+                .into_iter()
+                .find(|(k, _)| k.is_empty())
+                .map(|(_, v)| v)
+                .ok_or_else(|| unknown("missing unit enum tag"))?;
+            return Ok(Scrutinee::UnitEnum(id, tag));
         }
     }
     if matches!(Applied::of(ty, &m.applied), Some(Applied::Option(_))) {
@@ -348,12 +318,7 @@ fn arm_condition_and_env(
     }
     match scrut {
         Scrutinee::UnitEnum(id, tag) => {
-            let Shape::Enum(vs) = &m.declarations[*id].shape else {
-                unreachable!()
-            };
-            let j = vs
-                .iter()
-                .position(|(v, _)| v.text == arm.variant.text)
+            let j = enum_tag_index(&m.declarations[*id], &arm.variant.text)
                 .ok_or_else(|| unknown("unknown enum arm"))?;
             Ok((Some(format!("(= {tag} {j})")), arm_env))
         }
@@ -375,6 +340,57 @@ fn arm_condition_and_env(
     }
 }
 
+fn walk_match_arms(
+    m: &Module,
+    enc: &mut Encoding,
+    scrut: &Expr,
+    arms: &[Arm],
+    env: &Locals,
+    path: &str,
+    mut on_arm: impl FnMut(&mut Encoding, &Arm, Option<String>, Locals, String) -> Check<()>,
+) -> Check<()> {
+    let sv = eval_scrutinee(m, enc, scrut, env, path)?;
+    let mut remaining = path.to_owned();
+    for arm in arms {
+        let (cond, arm_env) = arm_condition_and_env(m, &sv, arm, env)?;
+        let arm_path = match &cond {
+            Some(c) => {
+                let p = enc.guard(&remaining, c)?;
+                remaining = enc.guard(&remaining, &format!("(not {c})"))?;
+                p
+            }
+            None => remaining.clone(),
+        };
+        on_arm(enc, arm, cond, arm_env, arm_path)?;
+        if arm.variant.text == "_" {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn branch_with_rest(
+    blk: &Block,
+    binding: Option<(&Name, Option<Type>, bool)>,
+    rest: &[Statement],
+) -> Vec<Statement> {
+    let mut out = blk.statements.clone();
+    if let Some(val) = &blk.value {
+        match binding {
+            Some((n, ty, is_var)) if !matches!(val.kind, ExprKind::Return(_)) => {
+                out.push(if is_var {
+                    Statement::Var(n.clone(), ty, val.as_ref().clone())
+                } else {
+                    Statement::Let(n.clone(), ty, val.as_ref().clone())
+                });
+            }
+            _ => out.push(Statement::Discard(val.as_ref().clone())),
+        }
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
 fn match_components(
     m: &Module,
     enc: &mut Encoding,
@@ -387,10 +403,8 @@ fn match_components(
     if enc.sort(res_ty).is_err() {
         return Err(unknown("non-scalar nested match expression"));
     }
-    let sv = eval_scrutinee(m, enc, scrut, env, path)?;
-    let mut remaining = path.to_owned();
     let mut cases: Vec<(Option<String>, String)> = Vec::new();
-    for arm in arms {
+    walk_match_arms(m, enc, scrut, arms, env, path, |enc, arm, cond, arm_env, arm_path| {
         if !arm.body.statements.is_empty() {
             return Err(unknown("statements inside nested match arm"));
         }
@@ -399,21 +413,10 @@ fn match_components(
             .value
             .as_ref()
             .ok_or_else(|| unknown("missing nested match arm value"))?;
-        let (cond, arm_env) = arm_condition_and_env(m, &sv, arm, env)?;
-        let arm_path = match &cond {
-            Some(c) => {
-                let p = enc.guard(&remaining, c)?;
-                remaining = enc.guard(&remaining, &format!("(not {c})"))?;
-                p
-            }
-            None => remaining.clone(),
-        };
         let arm_val = enc.expr(val_e, &arm_env, &arm_path)?;
         cases.push((cond, arm_val));
-        if arm.variant.text == "_" {
-            break;
-        }
-    }
+        Ok(())
+    })?;
     let Some((_, last_val)) = cases.pop() else {
         return Err(unknown("empty match"));
     };
@@ -482,36 +485,12 @@ fn returns_slice(
                 let ExprKind::Match(scrut, arms) = &v.kind else {
                     unreachable!()
                 };
-                let sv = eval_scrutinee(m, enc, scrut, &env, path)?;
                 let rest = &stmts[idx + 1..];
-                let mut remaining = path.to_owned();
-                for arm in arms {
-                    let (cond, arm_env) = arm_condition_and_env(m, &sv, arm, &env)?;
-                    let arm_path = match &cond {
-                        Some(c) => {
-                            let p = enc.guard(&remaining, c)?;
-                            remaining = enc.guard(&remaining, &format!("(not {c})"))?;
-                            p
-                        }
-                        None => remaining.clone(),
-                    };
-                    let mut arm_stmts = arm.body.statements.clone();
-                    if let Some(arm_val) = &arm.body.value {
-                        if matches!(arm_val.kind, ExprKind::Return(_)) {
-                            arm_stmts.push(Statement::Discard(arm_val.as_ref().clone()));
-                        } else if matches!(s, Statement::Var(..)) {
-                            arm_stmts.push(Statement::Var(n.clone(), *ty, arm_val.as_ref().clone()));
-                        } else {
-                            arm_stmts.push(Statement::Let(n.clone(), *ty, arm_val.as_ref().clone()));
-                        }
-                    }
-                    arm_stmts.extend_from_slice(rest);
-                    returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)?;
-                    if arm.variant.text == "_" {
-                        break;
-                    }
-                }
-                return Ok(());
+                let bind = Some((n, *ty, matches!(s, Statement::Var(..))));
+                return walk_match_arms(m, enc, scrut, arms, &env, path, |enc, arm, _, arm_env, arm_path| {
+                    let arm_stmts = branch_with_rest(&arm.body, bind, rest);
+                    returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)
+                });
             }
             Statement::Let(n, ty, v) | Statement::Var(n, ty, v)
                 if matches!(v.kind, ExprKind::If(..)) =>
@@ -523,23 +502,9 @@ fn returns_slice(
                 let p_yes = enc.guard(path, &c)?;
                 let p_no = enc.guard(path, &format!("(not {c})"))?;
                 let rest = &stmts[idx + 1..];
-                let is_var = matches!(s, Statement::Var(..));
-                let build_branch = |blk: &Block| {
-                    let mut out = blk.statements.clone();
-                    if let Some(val) = &blk.value {
-                        if matches!(val.kind, ExprKind::Return(_)) {
-                            out.push(Statement::Discard(val.as_ref().clone()));
-                        } else if is_var {
-                            out.push(Statement::Var(n.clone(), *ty, val.as_ref().clone()));
-                        } else {
-                            out.push(Statement::Let(n.clone(), *ty, val.as_ref().clone()));
-                        }
-                    }
-                    out.extend_from_slice(rest);
-                    out
-                };
-                let yes_stmts = build_branch(yes);
-                let no_stmts = build_branch(no);
+                let bind = Some((n, *ty, matches!(s, Statement::Var(..))));
+                let yes_stmts = branch_with_rest(yes, bind, rest);
+                let no_stmts = branch_with_rest(no, bind, rest);
                 returns_slice(m, enc, &yes_stmts, tail, env.clone(), &p_yes, posts)?;
                 return returns_slice(m, enc, &no_stmts, tail, env, &p_no, posts);
             }
@@ -551,10 +516,7 @@ fn returns_slice(
                 }
             }
             Statement::Assign(place, v) => {
-                let mut key = place.root.text.clone();
-                for f in &place.fields {
-                    write!(key, ".{}", f.text).unwrap();
-                }
+                let key = place.key();
                 let comps = components(m, enc, v, &env, path)?;
                 clear_binding(&mut env, &key);
                 for (suffix, val) in comps {
@@ -570,16 +532,8 @@ fn returns_slice(
                 let p_yes = enc.guard(path, &c)?;
                 let p_no = enc.guard(path, &format!("(not {c})"))?;
                 let rest = &stmts[idx + 1..];
-                let mut yes_stmts = yes.statements.clone();
-                if let Some(v) = &yes.value {
-                    yes_stmts.push(Statement::Discard(v.as_ref().clone()));
-                }
-                yes_stmts.extend_from_slice(rest);
-                let mut no_stmts = no.statements.clone();
-                if let Some(v) = &no.value {
-                    no_stmts.push(Statement::Discard(v.as_ref().clone()));
-                }
-                no_stmts.extend_from_slice(rest);
+                let yes_stmts = branch_with_rest(yes, None, rest);
+                let no_stmts = branch_with_rest(no, None, rest);
                 returns_slice(m, enc, &yes_stmts, tail, env.clone(), &p_yes, posts)?;
                 return returns_slice(m, enc, &no_stmts, tail, env, &p_no, posts);
             }
@@ -657,44 +611,25 @@ fn returns_slice(
                     let p_yes = enc.guard(path, &c)?;
                     let p_no = enc.guard(path, &format!("(not {c})"))?;
                     let rest = &stmts[idx + 1..];
-                    let mut yes_stmts = yes.statements.clone();
-                    if let Some(v) = &yes.value {
-                        yes_stmts.push(Statement::Discard(v.as_ref().clone()));
-                    }
-                    yes_stmts.extend_from_slice(rest);
-                    let mut no_stmts = no.statements.clone();
-                    if let Some(v) = &no.value {
-                        no_stmts.push(Statement::Discard(v.as_ref().clone()));
-                    }
-                    no_stmts.extend_from_slice(rest);
+                    let yes_stmts = branch_with_rest(yes, None, rest);
+                    let no_stmts = branch_with_rest(no, None, rest);
                     returns_slice(m, enc, &yes_stmts, tail, env.clone(), &p_yes, posts)?;
                     return returns_slice(m, enc, &no_stmts, tail, env, &p_no, posts);
                 }
                 ExprKind::Match(scrut, arms) => {
-                    let sv = eval_scrutinee(m, enc, scrut, &env, path)?;
                     let rest = &stmts[idx + 1..];
-                    let mut remaining = path.to_owned();
-                    for arm in arms {
-                        let (cond, arm_env) = arm_condition_and_env(m, &sv, arm, &env)?;
-                        let arm_path = match &cond {
-                            Some(c) => {
-                                let p = enc.guard(&remaining, c)?;
-                                remaining = enc.guard(&remaining, &format!("(not {c})"))?;
-                                p
-                            }
-                            None => remaining.clone(),
-                        };
-                        let mut arm_stmts = arm.body.statements.clone();
-                        if let Some(v) = &arm.body.value {
-                            arm_stmts.push(Statement::Discard(v.as_ref().clone()));
-                        }
-                        arm_stmts.extend_from_slice(rest);
-                        returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)?;
-                        if arm.variant.text == "_" {
-                            break;
-                        }
-                    }
-                    return Ok(());
+                    return walk_match_arms(
+                        m,
+                        enc,
+                        scrut,
+                        arms,
+                        &env,
+                        path,
+                        |enc, arm, _, arm_env, arm_path| {
+                            let arm_stmts = branch_with_rest(&arm.body, None, rest);
+                            returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)
+                        },
+                    );
                 }
                 _ => return Err(unknown("unsupported aggregate statement")),
             },
@@ -712,24 +647,15 @@ fn returns_slice(
             return returns(m, enc, b, env, &no, posts);
         }
         ExprKind::Match(scrut, arms) => {
-            let sv = eval_scrutinee(m, enc, scrut, &env, path)?;
-            let mut remaining = path.to_owned();
-            for arm in arms {
-                let (cond, arm_env) = arm_condition_and_env(m, &sv, arm, &env)?;
-                let arm_path = match &cond {
-                    Some(c) => {
-                        let p = enc.guard(&remaining, c)?;
-                        remaining = enc.guard(&remaining, &format!("(not {c})"))?;
-                        p
-                    }
-                    None => remaining.clone(),
-                };
-                returns(m, enc, &arm.body, arm_env, &arm_path, posts)?;
-                if arm.variant.text == "_" {
-                    break;
-                }
-            }
-            return Ok(());
+            return walk_match_arms(
+                m,
+                enc,
+                scrut,
+                arms,
+                &env,
+                path,
+                |enc, arm, _, arm_env, arm_path| returns(m, enc, &arm.body, arm_env, &arm_path, posts),
+            );
         }
         ExprKind::Block(b) => return returns(m, enc, b, env, path, posts),
         _ => {}
@@ -792,7 +718,7 @@ fn search(
     }
     enc.interval_products = widen;
     returns(m, &mut enc, &f.body, env, &path, posts)?;
-    let violation = format!("(or false {})", enc.failures.join(" "));
+    let violation = enc.violation();
     let reproduce = |values: Vec<Value>| {
         let mut leaves = values.into_iter();
         replay(
@@ -853,13 +779,7 @@ pub(super) fn interval_operation(
         let z = float::literal(0.0);
         enc.product_zero_paths
             .push(format!("(or (fp.eq {x} {z}) (fp.eq {y} {z}))"));
-        writeln!(
-            enc.script,
-            "(assert (and (fp.leq {} {v}) (fp.leq {v} {})))",
-            float::literal(lo),
-            float::literal(hi)
-        )
-        .unwrap();
+        writeln!(enc.script, "(assert {})", float::in_bounds(&v, lo, hi)).unwrap();
         writeln!(
             enc.script,
             "(assert (=> (or (fp.eq {x} {z}) (fp.eq {y} {z})) (fp.eq {v} {z})))"

@@ -46,8 +46,46 @@ fn range(term: &str) -> String {
     format!("(<= (- {MAX_INT}) {term} {MAX_INT})")
 }
 
+fn smt_int(n: i64) -> String {
+    if n < 0 {
+        format!("(- {})", n.unsigned_abs())
+    } else {
+        n.to_string()
+    }
+}
+
+fn smt_binop(op: Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::And => "and",
+        Op::Or => "or",
+        Op::Eq => "=",
+        Op::Ne => "distinct",
+        Op::Lt => "<",
+        Op::Le => "<=",
+        Op::Gt => ">",
+        Op::Ge => ">=",
+        _ => return None,
+    })
+}
+
+fn unit_enum_variants(decl: &Declaration) -> Option<&[(Name, Fields)]> {
+    match &decl.shape {
+        Shape::Enum(vs) if !vs.is_empty() && vs.iter().all(|(_, fs)| fs.is_empty()) => Some(vs),
+        _ => None,
+    }
+}
+
+fn enum_tag_index(decl: &Declaration, variant: &str) -> Option<usize> {
+    let Shape::Enum(vs) = &decl.shape else {
+        return None;
+    };
+    vs.iter().position(|(v, _)| v.text == variant)
+}
+
 fn sort(ty: Type) -> Check<&'static str> {
-    #[allow(unreachable_patterns)]
     match ty {
         Type::Int => Ok("Int"),
         Type::Bool => Ok("Bool"),
@@ -106,6 +144,21 @@ impl Encoding {
 
     fn require(&mut self, path: &str, cond: &str) {
         self.failures.push(format!("(and {path} (not {cond}))"));
+    }
+
+    fn violation(&self) -> String {
+        format!("(or false {})", self.failures.join(" "))
+    }
+
+    fn declare_scalar(&mut self, symbol: &str, ty: Type) -> Check<String> {
+        if self.binary64 && ty.is_number() {
+            return Ok(float::parameter(self, symbol, ty));
+        }
+        writeln!(self.script, "(declare-const {symbol} {})", sort(ty)?).unwrap();
+        if ty == Type::Int {
+            writeln!(self.script, "(assert {})", range(symbol)).unwrap();
+        }
+        Ok(symbol.to_owned())
     }
 
     fn active_path(&mut self, path: &str) -> Check<String> {
@@ -172,42 +225,65 @@ impl Encoding {
         Ok(())
     }
 
+    fn if_discard(
+        &mut self,
+        cond: &Expr,
+        yes: &Block,
+        no: &Block,
+        env: &mut Locals,
+        cur: &str,
+        path: &str,
+    ) -> Check<()> {
+        let c = self.expr(cond, env, cur)?;
+        let cur = self.active_path(path)?;
+        let p_yes = self.guard(&cur, &c)?;
+        let p_no = self.guard(&cur, &format!("(not {c})"))?;
+        let saved_types = self.var_types.clone();
+        let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
+        self.var_types = saved_types.clone();
+        let env_no = self.block_discard(no, env.clone(), &p_no)?;
+        self.var_types = saved_types;
+        self.merge_env(env, &c, &env_yes, &env_no)
+    }
+
+    fn discard_expr(
+        &mut self,
+        val: &Expr,
+        env: &mut Locals,
+        cur: &str,
+        path: &str,
+        allow_other: bool,
+    ) -> Check<()> {
+        match &val.kind {
+            ExprKind::Unit => {}
+            ExprKind::Return(Some(arg)) => {
+                let v = self.expr(arg, env, cur)?;
+                self.record_return(cur, v)?;
+            }
+            ExprKind::If(cond, yes, no) => self.if_discard(cond, yes, no, env, cur, path)?,
+            ExprKind::Block(b) => {
+                let outer_keys: Vec<String> = env.keys().cloned().collect();
+                let saved_types = self.var_types.clone();
+                let inner = self.block_discard(b, std::mem::take(env), cur)?;
+                self.var_types = saved_types;
+                *env = outer_keys
+                    .into_iter()
+                    .filter_map(|k| inner.get(&k).cloned().map(|v| (k, v)))
+                    .collect();
+            }
+            _ if allow_other => {
+                let _ = self.expr(val, env, cur)?;
+            }
+            _ => return Err(unknown("unsupported statement")),
+        }
+        Ok(())
+    }
+
     fn block_discard(&mut self, block: &Block, env: Locals, path: &str) -> Check<Locals> {
         let mut env = self.block_env(block, env, path)?;
         if let Some(val) = &block.value {
             let cur = self.active_path(path)?;
-            match &val.kind {
-                ExprKind::Unit => {}
-                ExprKind::Return(Some(arg)) => {
-                    let v = self.expr(arg, &env, &cur)?;
-                    self.record_return(&cur, v)?;
-                }
-                ExprKind::If(cond, yes, no) => {
-                    let c = self.expr(cond, &env, &cur)?;
-                    let cur = self.active_path(path)?;
-                    let p_yes = self.guard(&cur, &c)?;
-                    let p_no = self.guard(&cur, &format!("(not {c})"))?;
-                    let saved_types = self.var_types.clone();
-                    let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
-                    self.var_types = saved_types.clone();
-                    let env_no = self.block_discard(no, env.clone(), &p_no)?;
-                    self.var_types = saved_types;
-                    self.merge_env(&mut env, &c, &env_yes, &env_no)?;
-                }
-                ExprKind::Block(b) => {
-                    let outer_keys: Vec<String> = env.keys().cloned().collect();
-                    let saved_types = self.var_types.clone();
-                    let inner = self.block_discard(b, env, &cur)?;
-                    self.var_types = saved_types;
-                    env = outer_keys
-                        .into_iter()
-                        .filter_map(|k| inner.get(&k).cloned().map(|v| (k, v)))
-                        .collect();
-                }
-                _ => {
-                    let _ = self.expr(val, &env, &cur)?;
-                }
-            }
+            self.discard_expr(val, &mut env, &cur, path, true)?;
         }
         Ok(env)
     }
@@ -215,7 +291,6 @@ impl Encoding {
     fn block_env(&mut self, block: &Block, mut env: Locals, path: &str) -> Check<Locals> {
         for stmt in &block.statements {
             let cur = self.active_path(path)?;
-            #[allow(unreachable_patterns)]
             match stmt {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let v = self.expr(e, &env, &cur)?;
@@ -237,16 +312,7 @@ impl Encoding {
                     self.require(&post, &v);
                 }
                 Statement::If(None, cond, yes, no) => {
-                    let c = self.expr(cond, &env, &cur)?;
-                    let cur = self.active_path(path)?;
-                    let p_yes = self.guard(&cur, &c)?;
-                    let p_no = self.guard(&cur, &format!("(not {c})"))?;
-                    let saved_types = self.var_types.clone();
-                    let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
-                    self.var_types = saved_types.clone();
-                    let env_no = self.block_discard(no, env.clone(), &p_no)?;
-                    self.var_types = saved_types;
-                    self.merge_env(&mut env, &c, &env_yes, &env_no)?;
+                    self.if_discard(cond, yes, no, &mut env, &cur, path)?;
                 }
                 Statement::ForRange(n, start, end, body) => {
                     let (Some(lo), Some(hi)) = (const_int(start), const_int(end)) else {
@@ -262,12 +328,7 @@ impl Encoding {
                         self.var_types = saved_types.clone();
                         self.var_types.insert(n.text.clone(), Type::Int);
                         let iter_path = self.active_path(&cur)?;
-                        let lit = if k < 0 {
-                            format!("(- {})", k.unsigned_abs())
-                        } else {
-                            k.to_string()
-                        };
-                        env.insert(n.text.clone(), lit);
+                        env.insert(n.text.clone(), smt_int(k));
                         let inner = self.block_discard(body, env, &iter_path)?;
                         env = outer_keys
                             .iter()
@@ -307,36 +368,7 @@ impl Encoding {
                     }
                     self.var_types = saved_types;
                 }
-                Statement::Discard(e) => match &e.kind {
-                    ExprKind::Unit => {}
-                    ExprKind::Return(Some(arg)) => {
-                        let v = self.expr(arg, &env, &cur)?;
-                        self.record_return(&cur, v)?;
-                    }
-                    ExprKind::If(cond, yes, no) => {
-                        let c = self.expr(cond, &env, &cur)?;
-                        let cur = self.active_path(path)?;
-                        let p_yes = self.guard(&cur, &c)?;
-                        let p_no = self.guard(&cur, &format!("(not {c})"))?;
-                        let saved_types = self.var_types.clone();
-                        let env_yes = self.block_discard(yes, env.clone(), &p_yes)?;
-                        self.var_types = saved_types.clone();
-                        let env_no = self.block_discard(no, env.clone(), &p_no)?;
-                        self.var_types = saved_types;
-                        self.merge_env(&mut env, &c, &env_yes, &env_no)?;
-                    }
-                    ExprKind::Block(b) => {
-                        let outer_keys: Vec<String> = env.keys().cloned().collect();
-                        let saved_types = self.var_types.clone();
-                        let inner = self.block_discard(b, env, &cur)?;
-                        self.var_types = saved_types;
-                        env = outer_keys
-                            .into_iter()
-                            .filter_map(|k| inner.get(&k).cloned().map(|v| (k, v)))
-                            .collect();
-                    }
-                    _ => return Err(unknown("unsupported statement")),
-                },
+                Statement::Discard(e) => self.discard_expr(e, &mut env, &cur, path, false)?,
                 _ => return Err(unknown("unsupported statement")),
             }
         }
@@ -404,15 +436,8 @@ impl Encoding {
                 return Ok(term);
             }
         }
-        #[allow(unreachable_patterns)]
         let term = match &e.kind {
-            ExprKind::Int(n) => {
-                return Ok(if *n < 0 {
-                    format!("(- {})", n.unsigned_abs())
-                } else {
-                    n.to_string()
-                })
-            }
+            ExprKind::Int(n) => return Ok(smt_int(*n)),
             ExprKind::Bool(b) => return Ok(b.to_string()),
             ExprKind::Name(n) => {
                 return env
@@ -448,20 +473,7 @@ impl Encoding {
                     _ => mid,
                 };
                 let y = self.expr(b, env, &rhs_path)?;
-                let smt = match op {
-                    Op::Add => "+",
-                    Op::Sub => "-",
-                    Op::Mul => "*",
-                    Op::And => "and",
-                    Op::Or => "or",
-                    Op::Eq => "=",
-                    Op::Ne => "distinct",
-                    Op::Lt => "<",
-                    Op::Le => "<=",
-                    Op::Gt => ">",
-                    Op::Ge => ">=",
-                    _ => return Err(unknown("unsupported binary operator")),
-                };
+                let smt = smt_binop(*op).ok_or_else(|| unknown("unsupported binary operator"))?;
                 format!("({smt} {x} {y})")
             }
             ExprKind::MathOp(op, args) if ty == Type::Int => match (op, args.as_slice()) {
@@ -707,17 +719,7 @@ fn prove(
     let mut args = Vec::new();
     let mut types = Vec::new();
     for (i, (_, ty)) in f.params.iter().enumerate() {
-        let p = format!("p{i}");
-        if ty.is_number() {
-            args.push(float::parameter(&mut enc, &p, *ty));
-            types.push(*ty);
-            continue;
-        }
-        writeln!(enc.script, "(declare-const {p} {})", sort(*ty)?).unwrap();
-        if *ty == Type::Int {
-            writeln!(enc.script, "(assert {})", range(&p)).unwrap();
-        }
-        args.push(p);
+        args.push(enc.declare_scalar(&format!("p{i}"), *ty)?);
         types.push(*ty);
     }
     let mut admitted = "true".to_string();
@@ -737,7 +739,7 @@ fn prove(
     // A panic terminates execution. Encoding later expressions even on a
     // panicking path preserves this disjunction: the earlier failure already
     // violates totality. Replay identifies the first actual failure.
-    let violation = format!("(or false {})", enc.failures.join(" "));
+    let violation = enc.violation();
     if let Some(outcome) = float::counterexample(&mut enc, &violation, &types, |values| {
         replay(module, f, requires, ensures, values)
     })? {
@@ -756,6 +758,12 @@ fn prove(
         }
     }
     Ok(Outcome::Proved)
+}
+
+fn replay_declared(module: &Module, f: &Function, args: Vec<Value>) -> Outcome {
+    let requires: Vec<_> = f.requires.iter().map(Predicate::Clause).collect();
+    let ensures: Vec<_> = f.ensures.iter().map(Predicate::Clause).collect();
+    replay(module, f, &requires, &ensures, args)
 }
 
 fn replay(
