@@ -1,34 +1,23 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+use support::{assert_ok as success, luau_analyze};
 
 const PROVIDER: &str = include_str!("fixtures/installer/provider.pr");
 const MIDDLE: &str = include_str!("fixtures/installer/middle.pr");
 const CONSUMER: &str = include_str!("fixtures/installer/consumer.pr");
 
 fn cli(root: &Path, command: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(root)
-        .args(args)
-        .output()
-        .unwrap()
-}
-fn success(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    support::cli(command, root, args)
 }
 fn package(path: &Path, name: &str, source: &str, caps: &str, deps: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(path.join("src/lib.pr"), source).unwrap();
-    fs::write(path.join("pristine.toml"), format!("[crate]\nname='{name}'\nversion='1.0.0'\nrealm='server'\ncapabilities=[{caps}]\n[dependencies]\n{deps}")).unwrap();
+    support::write_package(
+        path,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\nrealm='server'\ncapabilities=[{caps}]\n[dependencies]\n{deps}"),
+        source,
+    );
 }
 fn root(path: &Path, source: &str, caps: &str) {
     package(
@@ -229,14 +218,7 @@ end
 local ok, err = pcall(api.narrow, installer)
 assert(not ok and string.find(tostring(err), 'invalid callable', 1, true))
 "#).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    success(
-        Command::new(lune)
-            .current_dir(path)
-            .args(["run", "drive.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(path, "drive.luau", &[]);
 }
 
 #[test]
@@ -278,14 +260,7 @@ fn recursive_signal_failure_releases_the_active_emission() {
     .unwrap();
     fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(dir.path().join("test.luau"), "local api = require('./api')\napi[\"$setTaskHost\"](require(\"./tasks\").host(function() error(\"unexpected wait\") end))\nlocal id = api.register()\nlocal ok, err = pcall(api.emit)\nassert(not ok and string.find(tostring(err), 'R0005', 1, true))\napi.disconnect(id)\napi.emit()").unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    success(
-        Command::new(lune)
-            .current_dir(dir.path())
-            .args(["run", "test.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(dir.path(), "test.luau", &[]);
 }
 
 #[test]
@@ -348,6 +323,5 @@ fn entered_handler_outlives_disconnection_on_both_delivery_schedules() {
     luau_analyze::check("connection-lifetime", &api);
     fs::write(dir.path().join("api.luau"), api).unwrap();
     fs::write(dir.path().join("drive.luau"), include_str!("fixtures/installer/lifetime.luau")).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    success(Command::new(lune).current_dir(dir.path()).args(["run", "drive.luau"]).output().unwrap());
+    support::run_lune_in(dir.path(), "drive.luau", &[]);
 }

@@ -1,10 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget};
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use support::luau_analyze;
 
 #[test]
 fn reference_and_lune_agree_on_failure_and_panic() {
@@ -33,25 +30,7 @@ for level=0,2 do
 end
 "#
     );
-    let mut child =
-        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-            .args(["run", "-"])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(src.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune(&src);
 }
 
 #[test]

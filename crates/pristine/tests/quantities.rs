@@ -1,45 +1,17 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Output;
+use support::{assert_ok as good, luau_analyze, write_package as package};
 
 fn cli(path: &Path, cmd: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(cmd)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn good(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    support::cli(cmd, path, args)
 }
 
 fn lune(path: &Path, driver: &str) {
     fs::write(path.join("driver.luau"), driver).unwrap();
-    let bin = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    good(
-        Command::new(bin)
-            .current_dir(path)
-            .args(["run", "driver.luau"])
-            .output()
-            .unwrap(),
-    );
-}
-
-fn package(path: &Path, manifest: &str, source: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(path.join("pristine.toml"), manifest).unwrap();
-    fs::write(path.join("src/lib.pr"), source).unwrap();
+    support::run_lune_in(path, "driver.luau", &[]);
 }
 
 #[test]

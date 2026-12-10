@@ -1,11 +1,9 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::project::{compile_input, InputError};
 use pristine::{compile, EmitTarget, Value};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use support::luau_analyze;
 
 #[test]
 fn else_if_statement_if_spread_and_discard_match_between_reference_and_lune() {
@@ -100,14 +98,7 @@ assert(m.omitted_else_chain(1) == 11 and m.omitted_else_chain(2) == 21 and m.omi
 assert(m.discard_and_unit_if(false) == 7 and m.discard_and_unit_if(true) == 17)
 "#;
     fs::write(dir.path().join("run.luau"), harness).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(&lune).arg("run").arg(dir.path().join("run.luau")).output().unwrap();
-    assert!(
-        out.status.success(),
-        "lune failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]

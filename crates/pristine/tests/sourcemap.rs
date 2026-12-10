@@ -1,12 +1,9 @@
+mod support;
+
 use pristine::project::compile_input;
 use pristine::{EmitTarget, SourceMap};
 use std::fs;
-use std::path::Path;
 use std::process::Command;
-
-fn lune_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune")
-}
 
 #[test]
 fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
@@ -48,26 +45,17 @@ fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
 
     // 2. CLI `emit --sourcemap` writes valid JSON SourceMap.
     let map_file = root.join("out.map.json");
-    let emit_out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .args([
-            "emit",
-            root.to_str().unwrap(),
-            "--sourcemap",
-            map_file.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        emit_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&emit_out.stderr)
-    );
+    support::assert_ok(support::cli(
+        "emit",
+        root,
+        &["--sourcemap", map_file.to_str().unwrap()],
+    ));
     let parsed: SourceMap = serde_json::from_str(&fs::read_to_string(&map_file).unwrap()).unwrap();
     assert_eq!(parsed.lookup(assert_line).unwrap().pr_line, 3);
 
     // 3. CLI `test --backend lune` and `run --backend lune --optimize 2` annotate stderr with .pr locations.
     let test_out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .env("PRISTINE_LUNE", lune_path())
+        .env("PRISTINE_LUNE", support::lune_bin())
         .args(["test", root.to_str().unwrap(), "--backend", "lune"])
         .output()
         .unwrap();
@@ -83,7 +71,7 @@ fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
     );
 
     let run_out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .env("PRISTINE_LUNE", lune_path())
+        .env("PRISTINE_LUNE", support::lune_bin())
         .args([
             "run",
             root.to_str().unwrap(),

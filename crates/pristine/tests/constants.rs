@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use support::{assert_ok as success, luau_analyze};
 
 const CONFIG: &str = r#"
 record Zone { modelName: string, holdSeconds: number }
@@ -13,32 +13,16 @@ const PRIVATE: string = "local";
 pub fn model() -> string { SETTINGS.zone.modelName }
 "#;
 
-fn success(output: Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
 fn package(path: &Path, name: &str, deps: &str, source: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(
-        path.join("pristine.toml"),
-        format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
-    )
-    .unwrap();
-    fs::write(path.join("src/lib.pr"), source).unwrap();
+    support::write_package(
+        path,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
+        source,
+    );
 }
 
-fn cli(path: &Path, command: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
+fn cli(path: &Path, command: &str, args: &[&str]) -> std::process::Output {
+    support::cli(command, path, args)
 }
 
 #[test]
@@ -68,20 +52,17 @@ fn standalone_constants_expose_deeply_frozen_named_fields_to_luau() {
             "Settings":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module settings"}}
         }}
     }"#).unwrap();
-    success(
-        Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .current_dir(path)
-            .args([
-                "build",
-                ".",
-                "--rojo",
-                "settings.project.json",
-                "-o",
-                "settings.rbxlx",
-            ])
-            .output()
-            .unwrap(),
-    );
+    success(support::cli_in(
+        path,
+        &[
+            "build",
+            ".",
+            "--rojo",
+            "settings.project.json",
+            "-o",
+            "settings.rbxlx",
+        ],
+    ));
     fs::write(path.join("driver.luau"), r#"
 local place = require("@lune/roblox").deserializePlace(require("@lune/fs").readFile("settings.rbxlx"))
 local linked = require("@lune/luau").load(place.ReplicatedFirst.Settings.Source, {
@@ -95,14 +76,7 @@ assert(config.SETTINGS.zone.f_modelName == nil)
 assert(config.model() == config.SETTINGS.zone.modelName)
 end
 "#).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    success(
-        Command::new(std::env::var_os("PRISTINE_LUNE").unwrap_or(lune.into_os_string()))
-            .current_dir(path)
-            .args(["run", "driver.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(path, "driver.luau", &[]);
 }
 
 #[test]

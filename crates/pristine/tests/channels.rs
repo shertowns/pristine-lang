@@ -1,3 +1,5 @@
+mod support;
+
 use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = include_str!("fixtures/tasks/channels.pr");
@@ -36,19 +38,10 @@ fn cli_channel_parity() {
                 } else {
                     vec!["--optimize", level]
                 })
-                .env("PRISTINE_LUNE", dir.join("../../tools/.bin/lune"))
+                .env("PRISTINE_LUNE", support::lune_bin())
                 .output()
                 .unwrap();
-            assert!(
-                out.status.success(),
-                "{backend} {f}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert_eq!(
-                String::from_utf8(out.stdout).unwrap().trim(),
-                expected,
-                "{backend} {f}"
-            );
+            assert_eq!(support::assert_ok(out).trim(), expected, "{backend} {f}");
         }
     }
 }
@@ -56,7 +49,7 @@ fn cli_channel_parity() {
 #[test]
 fn luau_channel_schedules() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin");
+    let bin = support::repo().join("tools/.bin");
     fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(
         dir.path().join("channels.luau"),
@@ -78,16 +71,12 @@ fn luau_channel_schedules() {
         ),
         ("lune", vec!["run", "channels.luau"]),
     ] {
-        let out = Command::new(bin.join(tool))
-            .args(args)
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{tool}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+        support::assert_ok(
+            Command::new(bin.join(tool))
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap(),
         );
     }
 }

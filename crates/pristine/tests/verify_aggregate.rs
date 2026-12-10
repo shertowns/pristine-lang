@@ -1,33 +1,17 @@
+mod support;
+
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
-
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+use support::{cli, luau_analyze};
 
 const MUTANT: &str = include_str!("fixtures/contracts/aggregate/mutant.pr");
 const CONTROL: &str = include_str!("fixtures/contracts/aggregate/control.pr");
 
 fn project(source: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-    fs::write(
-        dir.path().join("pristine.toml"),
+    support::temp_project(
         "[crate]\nname='fighting'\nversion='1.0.0'\nverify=true\n",
+        source,
     )
-    .unwrap();
-    dir
-}
-
-fn cli(command: &str, path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
 }
 
 #[test]

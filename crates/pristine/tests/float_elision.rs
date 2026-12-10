@@ -1,32 +1,14 @@
+mod support;
+
 use serde_json::Value;
 use std::path::Path;
-use std::process::{Command, Output};
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+use std::process::Output;
+use support::{assert_ok as success, fn_body as body, luau_analyze};
 
 fn cli(command: &str, args: &[&str]) -> Output {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/contracts/binary64/float_elision.pr");
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(source)
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn success(output: Output) -> String {
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn body<'a>(code: &'a str, name: &str) -> &'a str {
-    code.split_once(&format!("function functions.f_{name}("))
-        .unwrap()
-        .1
-        .split("\nfunction functions.")
-        .next()
-        .unwrap()
+    support::cli(command, &source, args)
 }
 
 #[test]
@@ -192,14 +174,5 @@ end
 "#,
     )
     .unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path())
-        .args(["run", "compare.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "compare.luau", &[]);
 }

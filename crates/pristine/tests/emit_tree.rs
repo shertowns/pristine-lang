@@ -1,8 +1,11 @@
+mod support;
+
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
+use support::{assert_ok as passed, repo};
 
 const SLOTS: [(&str, &str, &str); 6] = [
     ("ServerScriptService", "Boot", "boot.server.luau"),
@@ -13,10 +16,6 @@ const SLOTS: [(&str, &str, &str); 6] = [
     ("ReplicatedFirst", "Protocol", "client-protocol.lua"),
 ];
 const AUTHORED: &str = "-- Authored module\nreturn 42\n";
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -85,14 +84,6 @@ impl Fixture {
         assert_ne!(before, after);
         fs::write(file, after).unwrap();
     }
-}
-
-fn passed(output: Output) {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 fn item<'a>(parent: roxmltree::Node<'a, 'a>, name: &str) -> roxmltree::Node<'a, 'a> {
@@ -187,15 +178,9 @@ fn live_files_link_rebuild_and_regenerate() {
         );
     }
     assert_eq!(prop(item(storage, "Authored"), "Source"), AUTHORED);
-    passed(
-        Command::new(repo().join("tools/.bin/lune"))
-            .arg("run")
-            .arg(repo().join("crates/pristine/tests/fixtures/steering/place.luau"))
-            .arg(f.path("live.rbxlx"))
-            .arg("1")
-            .output()
-            .unwrap(),
-    );
+    let place_driver = repo().join("crates/pristine/tests/fixtures/steering/place.luau");
+    let live_place = f.path("live.rbxlx");
+    support::run_lune_file(&place_driver, &[live_place.to_str().unwrap(), "1"]);
 
     let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     for (_, _, file) in SLOTS {

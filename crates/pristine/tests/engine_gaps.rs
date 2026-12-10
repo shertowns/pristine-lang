@@ -1,20 +1,11 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::placement::{link_realms, LinkOutput};
 use pristine::project::compile_input;
 use pristine::spatial;
 use pristine::{compile, ModelInstance, Value};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-fn lune_bin() -> std::path::PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root.join("../../tools/.bin/lune"))
-}
+use support::luau_analyze;
 
 #[test]
 fn callbacks_allow_non_yielding_io_and_charge_crate_capabilities() {
@@ -164,18 +155,7 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
             pristine::project::InputError::Load(m) => m,
         });
     }
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for (idx, node) in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-        .enumerate()
-    {
-        let src = node.text().unwrap_or("");
-        if src.starts_with("--!strict\n") {
-            luau_analyze::check_roblox(&format!("callbacks_place_{idx}"), src);
-        }
-    }
+    assert!(luau_analyze::check_rbxlx("callbacks_place", &place) > 0);
 
     // Dropping "remotes" from client capabilities must still fail.
     fs::write(
@@ -427,29 +407,15 @@ test "messagingSubscribe disconnects on scope dispose" {
 
     // 2. Lune execution check (exercises @lune/roblox Workspace, Instance.new, Sound, Humanoid,
     //    ParticleEmitter, datastoreUpdate, and messagingSubscribe task_state.subscribe guard).
-    let cli_test = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .args(["test", root.to_str().unwrap(), "--backend", "lune"])
-        .output()
-        .unwrap();
-    assert!(
-        cli_test.status.success(),
-        "lune test failed:\n{}\n{}",
-        String::from_utf8_lossy(&cli_test.stdout),
-        String::from_utf8_lossy(&cli_test.stderr)
-    );
+    support::assert_ok(support::cli("test", root, &["--backend", "lune"]));
 
     // Verify messaging_scope_guard returns exactly 1 on Lune (2nd publish ignored after dispose).
-    let cli_run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .args(["run", root.to_str().unwrap(), "messaging_scope_guard", "--backend", "lune"])
-        .output()
-        .unwrap();
-    assert!(
-        cli_run.status.success(),
-        "lune run failed:\n{}\n{}",
-        String::from_utf8_lossy(&cli_run.stdout),
-        String::from_utf8_lossy(&cli_run.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&cli_run.stdout).trim(), "1");
+    let cli_out = support::assert_ok(support::cli(
+        "run",
+        root,
+        &["messaging_scope_guard", "--backend", "lune"],
+    ));
+    assert_eq!(cli_out.trim(), "1");
 
     // Reject effectful transform in datastoreUpdate.
     let bad_ds = dir.path().join("bad_ds");
@@ -570,20 +536,13 @@ pub fn bad_prop_vec(part: Part) uses writes {
             pristine::project::InputError::Load(m) => m,
         });
     }
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let mut module_src = None;
-    for node in doc.descendants().filter(|n| n.attribute("name") == Some("Source")) {
-        let src = node.text().unwrap_or("");
-        if src.starts_with("--!strict\n") {
-            luau_analyze::check_roblox("cli_clone_linked", src);
-            if src.contains("clone_gui") {
-                module_src = Some(src.to_owned());
-            }
-        }
-    }
+    assert!(luau_analyze::check_rbxlx("cli_clone_linked", &place) > 0);
+    let module_src = luau_analyze::rbxlx_sources(&place)
+        .into_iter()
+        .find(|s| s.contains("clone_gui"))
+        .expect("found linked client module");
     let module_path = root.join("cli_module.luau");
-    fs::write(&module_path, module_src.expect("found linked client module")).unwrap();
+    fs::write(&module_path, module_src).unwrap();
 
     let driver = root.join("driver.luau");
     fs::write(
@@ -753,18 +712,7 @@ assert(not pcall(api.bad_prop_vec, assert(wrap(targetPart))), "out-of-range Vect
     )
     .unwrap();
 
-    let run = Command::new(lune_bin())
-        .arg("run")
-        .arg(&driver)
-        .arg(&module_path)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "client lune driver failed:\n{}\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_file(&driver, &[module_path.to_str().unwrap()]);
 }
 
 #[test]
@@ -856,24 +804,19 @@ pub fn attach_respawn(app: AppScope, p: Player, counter: atom<int>) uses writes 
     .unwrap();
     let place = root.join("life.rbxlx");
     assert!(link_realms(root, None, &rojo, LinkOutput::Place(&place), None).is_ok());
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let mut mod_src = None;
-    for node in doc.descendants().filter(|n| n.attribute("name") == Some("Source")) {
-        let src = node.text().unwrap_or("");
+    assert!(luau_analyze::check_rbxlx("life_linked", &place) > 0);
+    let sources = luau_analyze::rbxlx_sources(&place);
+    for src in &sources {
         if let Some(body) = src.strip_prefix("--!strict\n") {
             assert!(
                 !body.contains("\n--!strict\n"),
                 "embedded runtime must not emit mid-file --!strict directives"
             );
-            luau_analyze::check_roblox("life_linked", src);
-            if src.contains("owner_id") {
-                mod_src = Some(src.to_owned());
-            }
         }
     }
+    let mod_src = sources.into_iter().find(|s| s.contains("owner_id")).unwrap();
     let mod_path = root.join("life_mod.luau");
-    fs::write(&mod_path, mod_src.unwrap()).unwrap();
+    fs::write(&mod_path, mod_src).unwrap();
     let driver = root.join("life_driver.luau");
     fs::write(
         &driver,
@@ -941,18 +884,7 @@ assert(api.read_counter(counter) == 1, "expected CharacterAdded callback disconn
 "#,
     )
     .unwrap();
-    let run = Command::new(lune_bin())
-        .arg("run")
-        .arg(&driver)
-        .arg(&mod_path)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "life_driver failed:\n{}\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_file(&driver, &[mod_path.to_str().unwrap()]);
 
     // Realm guards: server cannot call localUserId; client cannot call playerFromCharacter/characterAdded.
     let bad_cli = dir.path().join("bad_cli");

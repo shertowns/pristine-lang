@@ -1,7 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget};
+use support::luau_analyze;
 
 #[test]
 fn strict_luau_scalar_numeric_and_nominal() {

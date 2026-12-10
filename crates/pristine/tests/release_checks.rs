@@ -1,23 +1,17 @@
+mod support;
+
 use pristine::MAX_INT;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+use support::assert_ok as success;
 
 fn increment() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contracts/increment.pr")
 }
 fn cli(path: &Path, cmd: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(cmd)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
-}
-fn success(out: Output) -> String {
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8(out.stdout).unwrap()
+    support::cli(cmd, path, args)
 }
 fn report(path: &Path) -> Vec<Value> {
     serde_json::from_str(&success(cli(path, "check-report", &["--json"]))).unwrap()

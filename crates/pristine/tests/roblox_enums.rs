@@ -1,10 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::spatial::{Kind, SpatialValue};
 use pristine::{compile, EmitTarget, Value};
-use std::fs;
-use std::process::Command;
+use support::luau_analyze;
 
 #[test]
 fn authored_type_and_field_names_keep_their_meaning() {
@@ -111,21 +109,5 @@ fn compiled_enum_items_match_lune() {
     let code = module.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("enum-module", &code);
     let tests = module.emit(EmitTarget::Tests, None).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("test.luau"), tests).unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune")
-        });
-    let output = Command::new(lune)
-        .current_dir(dir.path())
-        .args(["run", "test.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    support::run_lune(&tests);
 }

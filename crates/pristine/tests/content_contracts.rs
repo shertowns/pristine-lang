@@ -1,18 +1,14 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+mod support;
+
+use std::{fs, process::Output};
+use support::luau_analyze;
 
 struct Fixture(tempfile::TempDir);
 
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let example =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/content-contracts");
+        let example = support::repo().join("examples/content-contracts");
         fs::create_dir(temp.path().join("src")).unwrap();
         for file in [
             "pristine.toml",
@@ -26,11 +22,7 @@ impl Fixture {
         Self(temp)
     }
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .current_dir(self.0.path())
-            .args(args)
-            .output()
-            .unwrap()
+        support::cli_in(self.0.path(), args)
     }
     fn edit(&self, file: &str, a: &str, b: &str) {
         let path = self.0.path().join(file);
@@ -77,19 +69,14 @@ fn rejects_source_contract_errors() {
 #[test]
 fn linked_accessors_recheck_the_current_place() {
     let f = Fixture::new();
-    let out = f.cli(&[
+    support::assert_ok(f.cli(&[
         "build",
         ".",
         "--rojo",
         "content.project.json",
         "-o",
         "map.rbxlx",
-    ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    ]));
     fs::write(
         f.0.path().join("run.luau"),
         r#"
@@ -121,20 +108,7 @@ assert(module.lobbyName() == "Lobby")
 "#,
     )
     .unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(f.0.path())
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+    support::run_lune_in(f.0.path(), "run.luau", &[]);
 }
 
 #[test]
@@ -166,13 +140,7 @@ fn reference_scene_observes_reparenting() {
 #[test]
 fn emits_typed_luau_and_resolves_mounted_rojo_instances() {
     let f = Fixture::new();
-    let out = f.cli(&["emit", "."]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let source = String::from_utf8(out.stdout).unwrap();
+    let source = support::assert_ok(f.cli(&["emit", "."]));
     luau_analyze::check("content_contracts", &source);
     assert!(source.contains("type ImageAsset = \"rbxassetid://101\""));
     let mount = f.0.path().join("lobby.model.json");
@@ -183,19 +151,14 @@ fn emits_typed_luau_and_resolves_mounted_rojo_instances() {
         r#""Lobby": {"$path": "lobby.model.json"}"#,
     );
     let authored = fs::read(f.0.path().join("content.project.json")).unwrap();
-    let out = f.cli(&[
+    support::assert_ok(f.cli(&[
         "build",
         ".",
         "--rojo",
         "content.project.json",
         "-o",
         "result.rbxlx",
-    ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    ]));
     let place = fs::read(f.0.path().join("result.rbxlx")).unwrap();
     fs::write(&mount, r#"{"className":"RemoteEvent"}"#).unwrap();
     let out = f.cli(&[

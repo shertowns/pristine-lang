@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -34,12 +36,7 @@ pub fn check(name: &str, source: &str) {
     }
 }
 
-#[allow(dead_code)]
-pub fn check_roblox(name: &str, source: &str) {
-    assert!(
-        !source.contains("getfenv"),
-        "{name} emitted getfenv() in a linked Roblox script (disables Luau safeenv fastcalls)"
-    );
+pub fn check_with_roblox_globals(name: &str, source: &str) {
     let globals = concat!(
         "--!strict\n",
         "local game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n",
@@ -48,6 +45,37 @@ pub fn check_roblox(name: &str, source: &str) {
         "local UDim: any, UDim2: any, Font: any = nil, nil, nil\n",
         "local NumberSequence: any, NumberSequenceKeypoint: any = nil, nil\n",
     );
-    let with_globals = source.replacen("--!strict\n", globals, 1);
-    check(name, &with_globals);
+    check(name, &source.replacen("--!strict\n", globals, 1));
+}
+
+pub fn check_roblox(name: &str, source: &str) {
+    assert!(
+        !source.contains("getfenv"),
+        "{name} emitted getfenv() in a linked Roblox script (disables Luau safeenv fastcalls)"
+    );
+    check_with_roblox_globals(name, source);
+}
+
+pub fn rbxlx_sources(place: &Path) -> Vec<String> {
+    let xml = fs::read_to_string(place).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    doc.descendants()
+        .filter(|n| n.attribute("name") == Some("Source"))
+        .filter_map(|n| n.text().map(str::to_owned))
+        .collect()
+}
+
+pub fn check_rbxlx(prefix: &str, place: &Path) -> usize {
+    let mut count = 0;
+    for src in rbxlx_sources(place) {
+        if src
+            .lines()
+            .take_while(|l| l.starts_with("--!"))
+            .any(|l| l == "--!strict")
+        {
+            check_roblox(&format!("{prefix}_{count}"), &src);
+            count += 1;
+        }
+    }
+    count
 }

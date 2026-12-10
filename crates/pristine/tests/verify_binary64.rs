@@ -1,24 +1,14 @@
+mod support;
+
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+use support::{cli, luau_analyze};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/contracts/binary64")
         .join(format!("{name}.pr"))
-}
-
-fn cli(command: &str, path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
 }
 
 fn verify(path: &Path, ok: bool) -> Value {

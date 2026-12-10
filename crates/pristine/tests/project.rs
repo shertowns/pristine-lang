@@ -1,15 +1,16 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+use support::{assert_ok as success, luau_analyze};
 
 fn package(dir: &Path, name: &str, dependencies: &str, src: &str) {
-    fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(
-        dir.join("pristine.toml"),
-        format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{dependencies}"),
-    )
-    .unwrap();
-    fs::write(dir.join("src/lib.pr"), src).unwrap();
+    support::write_package(
+        dir,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{dependencies}"),
+        src,
+    );
 }
 
 fn fixture() -> tempfile::TempDir {
@@ -28,21 +29,7 @@ fn fixture() -> tempfile::TempDir {
 }
 
 fn cli(dir: &Path, cmd: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(cmd)
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn success(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    support::cli(cmd, dir, args)
 }
 
 #[test]
@@ -129,9 +116,6 @@ fn large_project_exports_and_calls_at_all_optimization_levels() {
         source.push_str(&format!("\npub fn item{i}()->int {{ {i} }}"));
     }
     fs::write(path, source).unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
     for level in ["0", "1", "2"] {
         assert_eq!(
             success(cli(
@@ -164,13 +148,7 @@ for i = 0,199 do assert(api['item' .. i]() == i) end
 "#
         );
         fs::write(dir.join("driver.luau"), driver).unwrap();
-        success(
-            Command::new(&lune)
-                .current_dir(dir)
-                .args(["run", "driver.luau"])
-                .output()
-                .unwrap(),
-        );
+        support::run_lune_in(dir, "driver.luau", &[]);
     }
 }
 
@@ -215,9 +193,6 @@ fn same_named_records_belong_to_their_package() {
     assert_eq!(d["span"]["start"], start);
     assert_eq!(d["span"]["end"], start + "Fighter { hp:2 }".len());
 }
-
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
 
 #[test]
 fn strict_luau_cross_package_exports() {

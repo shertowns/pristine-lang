@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -14,10 +16,7 @@ fn cli(cmd: &str, target: &Path, args: &[&str]) -> Output {
         .arg(cmd)
         .arg(target)
         .args(args)
-        .env(
-            "PRISTINE_LUNE",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"),
-        )
+        .env("PRISTINE_LUNE", support::lune_bin())
         .env("PRISTINE_PROOF_CACHE", "off")
         .output()
         .unwrap()

@@ -1,7 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use pristine::{project::compile_input, Value};
-use std::{fs, path::Path, process::Command};
+use std::fs;
+use support::luau_analyze;
 
 const SOURCE: &str = r#"
 use random::seed;
@@ -12,16 +13,16 @@ pub fn draw() -> int uses io(entropy) {
 }
 "#;
 fn fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::temp_project(
+        "[crate]\nname='islands'\nversion='1.0.0'\nrealm='server'\ncapabilities=['entropy']\n[dependencies]\nrandom={path='random'}\n",
+        SOURCE,
+    );
     let root = dir.path();
-    let rng = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/random");
+    let rng = support::repo().join("std/random");
     fs::create_dir_all(root.join("random/src")).unwrap();
     for file in ["pristine.toml", "src/lib.pr"] {
         fs::copy(rng.join(file), root.join("random").join(file)).unwrap();
     }
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("pristine.toml"),"[crate]\nname='islands'\nversion='1.0.0'\nrealm='server'\ncapabilities=['entropy']\n[dependencies]\nrandom={path='random'}\n").unwrap();
-    fs::write(root.join("src/lib.pr"), SOURCE).unwrap();
     dir
 }
 
@@ -53,11 +54,7 @@ fn host_entropy_is_explicit_and_reference_draws_replay() {
             fs::write(&p, fs::read_to_string(&p).unwrap().replace("'entropy'", "")).unwrap();
         }
         fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("check")
-            .arg(dir.path())
-            .output()
-            .unwrap();
+        let out = support::cli("check", dir.path(), &[]);
         assert!(
             !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(reason),
             "{}",
@@ -70,46 +67,22 @@ fn built_server_uses_unseeded_random_and_checks_host_results() {
     let dir = fixture();
     let root = dir.path();
     fs::write(root.join("world.project.json"),r#"{"name":"Seed","tree":{"$className":"DataModel","ServerStorage":{"Islands":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module islands"}}},"ReplicatedStorage":{"RandomLib":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module random"}}},"ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "world.project.json",
             "-o",
             "world.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let xml = fs::read_to_string(root.join("world.rbxlx")).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for n in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox("entropy", n.text().unwrap());
-    }
+        ],
+    ));
+    assert_eq!(luau_analyze::check_rbxlx("entropy", &root.join("world.rbxlx")), 3);
     fs::write(
         root.join("seed.luau"),
         include_str!("fixtures/spatial/seed.luau"),
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(lune)
-        .current_dir(root)
-        .args(["run", "seed.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(root, "seed.luau", &[]);
 }

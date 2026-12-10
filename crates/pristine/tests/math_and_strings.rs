@@ -1,29 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget};
-use std::io::Write;
-use std::process::{Command, Stdio};
-
-fn run_lune(script: &str) {
-    let lune = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/.bin/lune");
-    let mut child = Command::new(&lune)
-        .args(["run", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn lune");
-    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "Lune failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use support::{luau_analyze, run_lune};
 
 #[test]
 fn math_and_string_builtins_match_between_reference_and_lune() {

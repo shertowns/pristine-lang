@@ -1,10 +1,10 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::placement::{link_realms, LinkOutput};
 use pristine::project::compile_input;
 use pristine::{compile, EmitTarget, ModelInstance, Value};
 use std::fs;
+use support::luau_analyze;
 
 #[test]
 fn create_destroy_attributes_tags_and_tweens_work_in_reference_and_strict_luau() {
@@ -216,19 +216,7 @@ pub fn wire_client(
             pristine::project::InputError::Load(m) => m,
         });
     }
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let mut checked = 0;
-    for node in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        let src = node.text().unwrap_or("");
-        if src.starts_with("--!strict\n") {
-            checked += 1;
-            luau_analyze::check_roblox(&format!("linked_{checked}"), src);
-        }
-    }
+    let checked = luau_analyze::check_rbxlx("linked", &place);
     assert!(checked >= 2, "expected linked strict scripts, found {checked}");
 
     // Verify client crate cannot call server-only services.

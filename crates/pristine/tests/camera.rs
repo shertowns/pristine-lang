@@ -1,16 +1,16 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use pristine::{project::compile_input, spatial::Pose, ModelCamera, Value};
-use std::{fs, path::Path, process::Command};
+use std::fs;
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/spatial/camera.pr");
 
 fn project(realm: &str, source: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-    fs::write(dir.path().join("pristine.toml"),format!("[crate]\nname='camera'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n")).unwrap();
-    dir
+    support::temp_project(
+        &format!("[crate]\nname='camera'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n"),
+        source,
+    )
 }
 
 #[test]
@@ -66,11 +66,7 @@ fn camera_requires_client_authority_and_a_frame_safe_pose_provider() {
         ("shared", SOURCE.into(), "client crate"),
     ] {
         let dir = project(realm, &source);
-        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["check", "."])
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
+        let output = support::cli_in(dir.path(), &["check", "."]);
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && err.contains(why),
@@ -81,7 +77,6 @@ fn camera_requires_client_authority_and_a_frame_safe_pose_provider() {
 
 #[test]
 fn linked_camera_override_restores_prior_state_on_each_instance() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = project("client", SOURCE);
     fs::write(
         dir.path().join("camera.project.json"),
@@ -90,45 +85,22 @@ fn linked_camera_override_restores_prior_state_on_each_instance() {
         "Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#,
     )
     .unwrap();
-    let built = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .args([
+    support::assert_ok(support::cli_in(
+        dir.path(),
+        &[
             "build",
             ".",
             "--rojo",
             "camera.project.json",
             "-o",
             "camera.rbxlx",
-        ])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let xml = fs::read_to_string(dir.path().join("camera.rbxlx")).unwrap();
-    for script in roxmltree::Document::parse(&xml)
-        .unwrap()
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox("camera", script.text().unwrap());
-    }
+        ],
+    ));
+    assert_eq!(luau_analyze::check_rbxlx("camera", &dir.path().join("camera.rbxlx")), 2);
     fs::write(
         dir.path().join("driver.luau"),
         include_str!("fixtures/spatial/camera.luau"),
     )
     .unwrap();
-    let run = Command::new(root.join("tools/.bin/lune"))
-        .args(["run", "driver.luau"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_in(dir.path(), "driver.luau", &[]);
 }

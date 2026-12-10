@@ -1,19 +1,16 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{bindings, project::compile_input, ModelInstance, ModelPlayerEvent, Value, MAX_INT};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/bindings/players.pr");
 
 fn project(realm: &str, source: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-    fs::write(dir.path().join("pristine.toml"), format!("[crate]\nname='game'\nversion='0.1.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n")).unwrap();
-    dir
+    support::temp_project(
+        &format!("[crate]\nname='game'\nversion='0.1.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n"),
+        source,
+    )
 }
 
 #[test]
@@ -40,8 +37,8 @@ fn metadata_and_checker_enforce_the_server_adapter_boundary() {
         ("server", "fn h(p: Player) uses yields {} fn f(a: AppScope) uses writes { Engine.playerAdded(a, h) }", "yields"),
         ("server", "fn h(p: Player) in no_yield {} fn f() uses reads, writes { let a = Scope.new() dispose(a) Engine.playerAdded(a,h) }", "consumed"),
     ] {
-        let dir = project(realm,source);
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let dir = project(realm, source);
+        let out = support::cli("check", dir.path(), &[]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(message), "{source}: {err}");
     }
@@ -149,9 +146,7 @@ fn standalone_host_exchanges_player_identity() {
         fs::write(dir.path().join(format!("{name}.luau")), code).unwrap();
     }
     fs::write(dir.path().join("run.luau"), include_str!("fixtures/bindings/ledger_host.luau")).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path()).args(["run", "run.luau"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]
@@ -159,64 +154,34 @@ fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
     let source = format!("use credit::payee;\n{SOURCE}\npub fn linkedPlayer(p: Player, m: Model) -> Player {{ payee(p, m) }}");
     let dir = project("server", &source);
     let root = dir.path();
-    fs::create_dir_all(root.join("credit/src")).unwrap();
-    fs::write(root.join("credit/src/lib.pr"),
-        "record Credit { player: Player, target: Model }
-         pub fn payee(p: Player, m: Model) -> Player {
-             let hit = Credit { player: p, target: m }
-             hit.player
-         }").unwrap();
-    fs::write(root.join("credit/pristine.toml"), "[crate]\nname='credit'\nversion='0.1.0'\nrealm='shared'\ncapabilities=[]\n").unwrap();
+    support::write_package(
+        &root.join("credit"),
+        "[crate]\nname='credit'\nversion='0.1.0'\nrealm='shared'\ncapabilities=[]\n",
+        "record Credit { player: Player, target: Model }\npub fn payee(p: Player, m: Model) -> Player {\n    let hit = Credit { player: p, target: m }\n    hit.player\n}",
+    );
     let manifest = root.join("pristine.toml");
     let contents = fs::read_to_string(&manifest).unwrap();
     fs::write(manifest, format!("{contents}[dependencies]\ncredit={{path='credit'}}\n")).unwrap();
     fs::write(root.join("scene.project.json"), r#"{"name":"Players","tree":{"$className":"DataModel","ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},"ReplicatedStorage":{"Credit":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module credit"}}},"ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}}}"#).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "scene.project.json",
             "-o",
             "output.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let xml = fs::read_to_string(root.join("output.rbxlx")).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for (i, node) in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-        .enumerate()
-    {
-        luau_analyze::check_roblox(&format!("players_{i}"), node.text().unwrap());
-    }
+        ],
+    ));
+    assert_eq!(luau_analyze::check_rbxlx("players", &root.join("output.rbxlx")), 3);
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/bindings/players.luau"),
     )
     .unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
     for level in ["0", "1", "2"] {
-        let out = Command::new(&lune)
-            .current_dir(root)
-            .args(["run", "run.luau", level])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "optimization {level}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        support::run_lune_in(root, "run.luau", &[level]);
     }
 }
 
@@ -238,7 +203,7 @@ fn shared_state_rejects_owners_and_effectful_transforms() {
         ("fn f(a: atom<int>) uses writes { a.update(|n| false) }", "expected"),
     ] {
         let dir = project("server", source);
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("check").arg(dir.path()).output().unwrap();
+        let out = support::cli("check", dir.path(), &[]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(reason), "{source}: {err}");
     }

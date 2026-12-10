@@ -1,10 +1,9 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{project, EmitTarget, ResourceCounts, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use support::luau_analyze;
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/resources")
@@ -93,20 +92,7 @@ end
             .find("101 == 102")
             .unwrap()
     );
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("driver.luau");
-    fs::write(&file, driver).unwrap();
-    let output = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .arg("run")
-        .arg(file)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    support::run_lune(&driver);
 }
 
 #[test]
@@ -143,34 +129,17 @@ fn helper_bound_charges_both_drains_across_package_boundary() {
 fn populated_scope_crosses_generated_module_scripts() {
     let root = fixture();
     let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg("build")
-        .arg(&root)
-        .arg("--rojo")
-        .arg(root.join("resources.project.json"))
-        .arg("-o")
-        .arg(dir.path().join("resource.rbxlx"))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let rojo = root.join("resources.project.json");
+    let out_place = dir.path().join("resource.rbxlx");
+    support::assert_ok(support::cli(
+        "build",
+        &root,
+        &["--rojo", rojo.to_str().unwrap(), "-o", out_place.to_str().unwrap()],
+    ));
     fs::write(
         dir.path().join("split.luau"),
         include_str!("fixtures/resources/split.luau"),
     )
     .unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path())
-        .args(["run", "split.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "split.luau", &[]);
 }

@@ -1,10 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, Value, MAX_INT};
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/numeric.pr");
 
@@ -132,25 +130,7 @@ for level = 0, 2 do
 end
 "#
     );
-    let mut child =
-        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-            .args(["run", "-"])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(runner.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune(&runner);
 }
 
 #[test]
@@ -234,19 +214,17 @@ fn verifier_reports_unsupported_word_operations() {
 
 #[test]
 fn scanner_matches_game_hashes_and_wraps_safe_integer_counters() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scanner-hash.pr");
+    let path = support::repo().join("examples/scanner-hash.pr");
     let source = include_str!("../../../examples/scanner-hash.pr");
     let module = compile(source).unwrap();
     module.run_tests().unwrap();
     for level in ["0", "1", "2"] {
-        let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("test")
-            .arg(&path)
-            .args(["--backend", "lune", "--optimize", level])
-            .output()
-            .unwrap();
-        assert!(run.status.success(), "Lune at O{level}: {run:?}");
-        assert!(String::from_utf8_lossy(&run.stdout).contains("2 tests passed"));
+        let stdout = support::assert_ok(support::cli(
+            "test",
+            &path,
+            &["--backend", "lune", "--optimize", level],
+        ));
+        assert!(stdout.contains("2 tests passed"));
     }
     let api = module.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("scanner-hash", &api);

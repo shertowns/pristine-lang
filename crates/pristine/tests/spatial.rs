@@ -1,15 +1,15 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use pristine::{project::compile_input, spatial, ModelInstance, Value};
-use std::{fs, path::Path, process::Command};
+use std::fs;
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/spatial/steering.pr");
 fn project(realm: &str, source: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-    fs::write(dir.path().join("pristine.toml"),format!("[crate]\nname='steering'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n")).unwrap();
-    dir
+    support::temp_project(
+        &format!("[crate]\nname='steering'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields']\n"),
+        source,
+    )
 }
 #[test]
 fn reference_query_streaming_frames_and_transforms() {
@@ -120,11 +120,7 @@ fn compiler_rejects_wrong_authority_realm_and_yielding_frames() {
         ),
     ] {
         let dir = project(realm, source);
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("check")
-            .arg(dir.path())
-            .output()
-            .unwrap();
+        let out = support::cli("check", dir.path(), &[]);
         assert!(
             !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(why),
             "{source}: {}",
@@ -138,49 +134,25 @@ fn linked_client_calls_roblox_spatial_and_frame_apis() {
     let dir = project("client", SOURCE);
     let root = dir.path();
     fs::write(root.join("scene.project.json"),r#"{"name":"Steering","tree":{"$className":"DataModel","ReplicatedFirst":{"Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}},"Steering":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module steering"}}}}}"#).unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "scene.project.json",
             "-o",
             "output.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let xml = fs::read_to_string(root.join("output.rbxlx")).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for n in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox("steering", n.text().unwrap());
-    }
+        ],
+    ));
+    assert_eq!(luau_analyze::check_rbxlx("steering", &root.join("output.rbxlx")), 2);
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/spatial/host.luau"),
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     for level in ["0", "1", "2"] {
-        let out = Command::new(&lune)
-            .current_dir(root)
-            .args(["run", "run.luau", level])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{level}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        support::run_lune_in(root, "run.luau", &[level]);
     }
 }
 
@@ -196,12 +168,7 @@ fn standalone_geometry_signatures_enable_host_conversions() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("api.luau"), code).unwrap();
     fs::write(dir.path().join("run.luau"), include_str!("fixtures/spatial/bridge.luau")).unwrap();
-    let output = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path())
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]
@@ -253,29 +220,12 @@ fn authored_rgb_checks_channels_and_exports_native_color() {
     "#,
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let output = Command::new(&lune)
-        .current_dir(dir.path())
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    support::run_lune_in(dir.path(), "run.luau", &[]);
     for backend in ["reference", "lune"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .current_dir(dir.path())
-            .env("PRISTINE_LUNE", &lune)
-            .args(["test", "color.pr", "--backend", backend])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{backend}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        support::assert_ok(support::cli_in(
+            dir.path(),
+            &["test", "color.pr", "--backend", backend],
+        ));
     }
 }
 
@@ -358,18 +308,10 @@ test "vector3 and cframe math" {
 
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("math.pr"), source).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     for backend in ["reference", "lune"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .current_dir(dir.path())
-            .env("PRISTINE_LUNE", &lune)
-            .args(["test", "math.pr", "--backend", backend])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{backend}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        support::assert_ok(support::cli_in(
+            dir.path(),
+            &["test", "math.pr", "--backend", backend],
+        ));
     }
 }

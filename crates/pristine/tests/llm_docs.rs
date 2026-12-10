@@ -1,10 +1,10 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::project::{compile_input, InputError};
 use pristine::{compile, EmitTarget};
 use std::fs;
 use std::path::Path;
+use support::luau_analyze;
 
 const DOC: &str = include_str!("../../../docs/llm-reference.md");
 const LLMS_TXT: &str = include_str!("../../../llms.txt");

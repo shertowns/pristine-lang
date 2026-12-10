@@ -1,18 +1,12 @@
+mod support;
+
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use support::cli;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contracts/accounts")
-}
-fn cli(command: &str, path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
 }
 
 #[test]

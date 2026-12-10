@@ -1,9 +1,9 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::project::compile_input;
 use pristine::{compile, EmitTarget, Value};
 use std::fs;
+use support::luau_analyze;
 
 #[test]
 fn newline_before_tuple_array_and_block_match_arms_parse_cleanly() {

@@ -1,9 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, ModelInstance, Value};
 use std::path::Path;
-use std::process::Command;
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/bindings/handles.pr");
 
@@ -122,22 +121,8 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     let emitted = m.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("handles", &emitted);
     std::fs::write(&file, emitted).unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root.join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .arg("run")
-        .arg(root.join("tests/fixtures/bindings/handles.luau"))
-        .arg(file)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let handles = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/handles.luau");
+    support::run_lune_file(&handles, &[file.to_str().unwrap()]);
 }
 
 #[test]
@@ -164,11 +149,7 @@ fn caller_needs_transitive_engine_capability() {
     .unwrap();
     for (caps, allowed) in [("", false), ("'reads'", true)] {
         fs::write(root.join("pristine.toml"), format!("[crate]\nname='consumer'\nversion='0.1.0'\nrealm='client'\ncapabilities=[{caps}]\n[dependencies]\nprovider={{path='provider'}}\n")).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("check")
-            .arg(root)
-            .output()
-            .unwrap();
+        let out = support::cli("check", root, &[]);
         assert_eq!(
             out.status.success(),
             allowed,
@@ -222,42 +203,23 @@ fn generated_place_checks_cancellation_when_imported_engine_call_returns() {
         "ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}},
         "ReplicatedStorage":{"Provider":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module provider"}}}
     }}"#).unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "scene.project.json",
             "-o",
             "output.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+        ],
+    ));
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/bindings/engine_task.luau"),
     )
     .unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(root)
-        .args(["run", "run.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(root, "run.luau", &[]);
 }
 
 #[test]
@@ -334,16 +296,5 @@ local mh = assert(wrap(model))
 assert(mod.modelName(mh) == "Rig")
 "#;
     std::fs::write(dir.path().join("run.luau"), harness).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(&lune)
-        .arg("run")
-        .arg(dir.path().join("run.luau"))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "lune failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }

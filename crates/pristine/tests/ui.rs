@@ -1,30 +1,14 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use std::path::Path;
+use std::process::Output;
+use support::{assert_ok as success, luau_analyze, repo};
 
 fn cli(root: &Path, action: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([action, "."])
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn success(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    let mut full = vec![action, "."];
+    full.extend_from_slice(args);
+    support::cli_in(root, &full)
 }
 
 #[test]
@@ -82,30 +66,14 @@ fn keyed_client_builds_checks_and_reconciles() {
             place.to_str().unwrap(),
         ],
     ));
-    let xml = fs::read_to_string(place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let mut scripts = 0;
-    for node in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox(&format!("ui_place_{scripts}"), node.text().unwrap());
-        scripts += 1;
-    }
-    assert_eq!(scripts, 2);
+    assert_eq!(luau_analyze::check_rbxlx("ui_place", &place), 2);
 
     fs::write(
         dir.path().join("startup.luau"),
         include_str!("fixtures/ui/startup.luau"),
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(dir.path())
-            .args(["run", "startup.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(dir.path(), "startup.luau", &[]);
 
     let module = success(cli(&example, "emit", &[]));
     luau_analyze::check("ui_module", &module);
@@ -116,13 +84,7 @@ fn keyed_client_builds_checks_and_reconciles() {
         include_str!("fixtures/ui/reconcile.luau"),
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(dir.path())
-            .args(["run", "test.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(dir.path(), "test.luau", &[]);
 }
 
 #[test]
@@ -140,30 +102,14 @@ fn native_hud_builds_checks_and_reconciles_statefully() {
             place.to_str().unwrap(),
         ],
     ));
-    let xml = fs::read_to_string(place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let mut scripts = 0;
-    for node in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox(&format!("native_hud_place_{scripts}"), node.text().unwrap());
-        scripts += 1;
-    }
-    assert_eq!(scripts, 2);
+    assert_eq!(luau_analyze::check_rbxlx("native_hud_place", &place), 2);
 
     fs::write(
         dir.path().join("native_roblox.luau"),
         include_str!("fixtures/ui/native_roblox.luau"),
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(dir.path())
-            .args(["run", "native_roblox.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(dir.path(), "native_roblox.luau", &[]);
 
     let module = success(cli(&example, "emit", &[]));
     luau_analyze::check("native_hud_module", &module);
@@ -174,13 +120,7 @@ fn native_hud_builds_checks_and_reconciles_statefully() {
         include_str!("fixtures/ui/native_reconcile.luau"),
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(dir.path())
-            .args(["run", "native_reconcile.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(dir.path(), "native_reconcile.luau", &[]);
 }
 
 #[test]
@@ -299,13 +239,7 @@ assert(not next(host.live) and stats.created == stats.destroyed and stats.connec
 "#,
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(root)
-            .args(["run", "driver.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(root, "driver.luau", &[]);
 
     // Also exercise Roblox property reset and UIPadding/UICorner/UIStroke destruction on real @lune/roblox instances.
     fs::write(
@@ -426,13 +360,7 @@ assert(conn ~= nil)
 "#,
     )
     .unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(root)
-            .args(["run", "roblox_reset.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(root, "roblox_reset.luau", &[]);
 }
 
 #[test]
@@ -632,16 +560,7 @@ assert(host.stats.connected == 3 and host.stats.disconnected == 3)
 "#,
     )
     .unwrap();
-    let run = Command::new(repo().join("tools/.bin/lune"))
-        .args(["run", driver.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_file(&driver, &[]);
 
     // Also link against a Rojo place to verify ui_roblox.luau passes check_roblox with zero getfenv().
     let rojo = root.join("default.project.json");
@@ -661,14 +580,6 @@ assert(host.stats.connected == 3 and host.stats.disconnected == 3)
     )
     .unwrap();
     let place = root.join("widgets.rbxlx");
-    let build = cli(root, "build", &["--rojo", rojo.to_str().unwrap(), "-o", place.to_str().unwrap()]);
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for node in doc.descendants().filter(|n| n.attribute("name") == Some("Source")) {
-        let src = node.text().unwrap_or("");
-        if src.starts_with("--!strict\n") {
-            luau_analyze::check_roblox("ui-widgets-linked", src);
-        }
-    }
+    success(cli(root, "build", &["--rojo", rojo.to_str().unwrap(), "-o", place.to_str().unwrap()]));
+    assert!(luau_analyze::check_rbxlx("ui-widgets-linked", &place) > 0);
 }

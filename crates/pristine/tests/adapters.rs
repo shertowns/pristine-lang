@@ -1,35 +1,13 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+mod support;
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-fn success(out: Output) {
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use std::fs;
+use support::luau_analyze;
 
 #[test]
 fn server_analytics_records_typed_events_offline() {
     use pristine::{ModelInstance, Value};
-    let tmp = tempfile::tempdir().unwrap();
-    fs::create_dir(tmp.path().join("src")).unwrap();
-    fs::write(
-        tmp.path().join("pristine.toml"),
+    let tmp = support::temp_project(
         "[crate]\nname = \"analytics_test\"\nversion = \"0.1.0\"\nrealm = \"server\"\ncapabilities = [\"analytics\"]\n",
-    )
-    .unwrap();
-    fs::write(
-        tmp.path().join("src/lib.pr"),
         r#"
 pub fn emit(player: Player, name: string, value: number) uses io(analytics) in no_yield {
     Engine.logCustomEvent(player, name, value)
@@ -47,8 +25,7 @@ pub fn emit_if(condition: bool, player: Player, name: string, value: number) use
     if condition { Engine.logCustomEvent(player, name, value) } else { () }
 }
 "#,
-    )
-    .unwrap();
+    );
     let module = pristine::project::compile_input(tmp.path()).ok().unwrap();
     let player = Value::Engine(ModelInstance::player("Ada", 17));
     module
@@ -153,11 +130,5 @@ assert(events[6].name == "Bonus" and events[6].value == 2.5)
 table.clear(events)
 assert(#api["$analyticsEvents"]() == 6)
 "#).unwrap();
-    success(
-        Command::new(repo().join("tools/.bin/lune"))
-            .current_dir(tmp.path())
-            .args(["run", "driver.luau"])
-            .output()
-            .unwrap(),
-    );
+    support::run_lune_in(tmp.path(), "driver.luau", &[]);
 }

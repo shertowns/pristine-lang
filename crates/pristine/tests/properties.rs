@@ -1,9 +1,8 @@
+mod support;
+
 use pristine::{compile, EmitTarget};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+use support::luau_analyze;
 
 const PASS: &str = include_str!("fixtures/properties/pass.pr");
 const FAIL: &str = include_str!("fixtures/properties/fail.pr");
@@ -15,12 +14,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn cli(input: &Path, backend: &str, seed: &str) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg("test")
-        .arg(input)
-        .args(["--backend", backend, "--seed", seed])
-        .output()
-        .unwrap();
+    let output = support::cli("test", input, &["--backend", backend, "--seed", seed]);
     (
         output.status.success(),
         format!(

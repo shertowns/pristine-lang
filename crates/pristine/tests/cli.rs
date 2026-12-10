@@ -1,14 +1,11 @@
+mod support;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
 fn cli(command: &str, args: &[&str]) -> Output {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debit.pr");
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(source)
-        .args(args)
-        .output()
-        .unwrap()
+    support::cli(command, &source, args)
 }
 
 #[test]
@@ -47,12 +44,7 @@ fn failing_label(backend: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("label.pr");
     std::fs::write(&file, "test \"left\0right\" { assert false }").unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg("test")
-        .arg(&file)
-        .args(["--backend", backend])
-        .output()
-        .unwrap();
+    let run = support::cli("test", &file, &["--backend", backend]);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         !run.status.success() && stderr.contains("R0002"),
@@ -79,18 +71,8 @@ fn resolver_creates_replayable_lock() {
         "[crate]\nname = 'demo'\nversion = '0.1.0'\n",
     )
     .unwrap();
-    for options in [vec![], vec!["--offline"]] {
-        let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("resolve")
-            .arg(dir.path())
-            .args(options)
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
+    for options in [&[][..], &["--offline"][..]] {
+        support::assert_ok(support::cli("resolve", dir.path(), options));
         assert!(dir.path().join("pristine.lock").is_file());
     }
 }
@@ -101,12 +83,7 @@ fn check_json_reports_utf8_byte_span() {
     let path = dir.path().join("bad.pr");
     let source = "// é\nfn f()->int { false }";
     std::fs::write(&path, source).unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg("check")
-        .arg(&path)
-        .arg("--json")
-        .output()
-        .unwrap();
+    let run = support::cli("check", &path, &["--json"]);
     assert!(!run.status.success());
     let json: serde_json::Value = serde_json::from_slice(&run.stderr).unwrap();
     assert_eq!(json["code"], "E0201");

@@ -1,7 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use pristine::{compile, EmitTarget, ModelInstance, Value};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/records/sessions.pr");
 
@@ -43,7 +44,6 @@ fn generated_session_cleanup() {
     let m = compile(SOURCE).unwrap();
     let code = m.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("sessions", &code);
-    luau_analyze::check("tasks", pristine::tasks::LUAU);
     let driver = format!(
         r#"
 local luau=require('@lune/luau')
@@ -76,20 +76,7 @@ end
         SOURCE.find("201 == 202").unwrap(),
         SOURCE.find("101 == 102").unwrap()
     );
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("test.luau");
-    fs::write(&file, driver).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .arg("run")
-        .arg(file)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune(&driver);
 }
 
 #[test]
@@ -142,23 +129,17 @@ pub fn roundtrip() uses writes, yields {
     m.run("roundtrip", &[]).unwrap();
     let count = m.resource_counts()["0___release_Lease"];
     assert_eq!((count.acquired, count.released), (1, 1));
-    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "resources.project.json",
             "-o",
             "resource.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        ],
+    ));
     fs::write(root.join("driver.luau"),r#"
 local fs=require('@lune/fs')
 local luau=require('@lune/luau')
@@ -176,15 +157,5 @@ for level=0,2 do
     load(service.Owner).roundtrip()
 end
 "#).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(root)
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(root, "driver.luau", &[]);
 }

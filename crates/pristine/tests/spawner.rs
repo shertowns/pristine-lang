@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget};
-use std::{fs, path::Path, process::Command};
+use std::{fs, process::Command};
+use support::luau_analyze;
 
 #[test]
 fn emitted_source_handoff() {
@@ -20,21 +20,17 @@ fn emitted_source_handoff() {
         include_str!("fixtures/tasks/spawner.luau"),
     )
     .unwrap();
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin");
+    let bin = support::repo().join("tools/.bin");
     for (name, args) in [
         ("luau-analyze", &["tasks.luau", "run.luau"][..]),
         ("lune", &["run", "run.luau"][..]),
     ] {
-        let out = Command::new(bin.join(name))
-            .args(args)
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+        support::assert_ok(
+            Command::new(bin.join(name))
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap(),
         );
     }
 }

@@ -1,8 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, Value};
-use std::{fs, path::Path, process::Command};
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/tasks/receiver_loop.pr");
 
@@ -39,7 +38,6 @@ fn optimized_luau_ownership_and_schedule() {
         .emit(EmitTarget::Module, None)
         .unwrap();
     luau_analyze::check("receiver_loop", &code);
-    luau_analyze::check("tasks", pristine::tasks::LUAU);
     let driver = format!(
         r#"
 local luau = require('@lune/luau')
@@ -73,20 +71,7 @@ end
         pristine::tasks::LUAU,
         code
     );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("driver.luau");
-    fs::write(&path, driver).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .arg("run")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune(&driver);
 }
 
 #[test]

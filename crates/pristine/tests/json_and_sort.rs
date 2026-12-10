@@ -1,36 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget};
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-
-fn run_lune(script: &str, opt: u8) {
-    let lune = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let mut child = Command::new(&lune)
-        .args(["run", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn lune");
-    let mut equals = String::new();
-    while script.contains(&format!("]{equals}]")) {
-        equals.push('=');
-    }
-    let wrapped = format!(
-        "local luau = require('@lune/luau')\nluau.load(luau.compile([{equals}[{script}]{equals}], {{optimizationLevel = {opt}}}))()\n"
-    );
-    child.stdin.take().unwrap().write_all(wrapped.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "lune (O{opt}) failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use support::{luau_analyze, run_lune_opt as run_lune};
 
 #[test]
 fn json_codec_round_trips_and_validates_in_reference_and_lune() {

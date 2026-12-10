@@ -1,104 +1,11 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::verify::{verify, Contract, Outcome};
 use pristine::{compile, EmitOptions, EmitTarget, Value};
 use serde_json::json;
 use std::fs;
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
-
-fn run_lune(script: &str) -> String {
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let mut child = Command::new(&lune)
-        .args(["run", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn lune");
-    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "Lune failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn run_both_backends(name: &str, source: &str) -> String {
-    let module = compile(source).unwrap_or_else(|e| {
-        let snippet = source.get(e.span.start..e.span.end).unwrap_or("");
-        panic!("{name} compile failed ({}) at {:?} ({snippet:?}): {}", e.code, e.span, e.message)
-    });
-    module
-        .run_tests()
-        .unwrap_or_else(|e| panic!("{name} reference tests failed ({}): {}", e.code, e.message));
-
-    let luau_mod = module.emit(EmitTarget::Module, None).expect("emit module");
-    luau_analyze::check(&format!("{name}-mod"), &luau_mod);
-
-    let luau_rel = module
-        .emit_with_options(
-            EmitTarget::Module,
-            EmitOptions {
-                optimize: Some(2),
-                release: true,
-                mangle: false,
-                ..Default::default()
-            },
-        )
-        .expect("emit release module");
-    luau_analyze::check(&format!("{name}-rel"), &luau_rel);
-
-    let luau_mangled = module
-        .emit_with_options(
-            EmitTarget::Module,
-            EmitOptions {
-                optimize: Some(2),
-                release: true,
-                mangle: true,
-                ..Default::default()
-            },
-        )
-        .expect("emit mangled release module");
-    luau_analyze::check(&format!("{name}-mangled"), &luau_mangled);
-
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join(format!("{name}.pr"));
-    fs::write(&file, source).unwrap();
-    for args in [
-        vec!["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", "0"],
-        vec!["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", "2"],
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{name} {:?} failed:\nstdout:\n{}\nstderr:\n{}",
-            args,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    luau_rel
-}
-
-fn fn_body<'a>(code: &'a str, name: &str) -> &'a str {
-    let rest = code
-        .split_once(&format!("local function f_{name}("))
-        .or_else(|| code.split_once(&format!("function functions.f_{name}(")))
-        .unwrap_or_else(|| panic!("function {name} not found in:\n{code}"))
-        .1;
-    let end_local = rest.find("\nlocal function ").unwrap_or(rest.len());
-    let end_pub = rest.find("\nfunction functions.").unwrap_or(rest.len());
-    &rest[..end_local.min(end_pub)]
-}
+use std::process::Command;
+use support::{fn_body, luau_analyze, run_both_backends, run_lune};
 
 #[test]
 fn phase2_snapshot_seal_sort_and_sentinel_elision() {

@@ -1,10 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, Value};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use support::luau_analyze;
 
 const SOURCE: &str = r#"
 fn increment(n: int) -> int { n + 1 }
@@ -91,10 +89,7 @@ for level = 0, 2 do
     checkBoundaries(m)
     assert(#m["$profileEvents"] == 12)
 end"#)).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .args(["run", "run.luau"])
-        .current_dir(dir.path()).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]
@@ -184,72 +179,38 @@ for level = 0, 2 do
     for _, event in m["$profileEvents"] do table.insert(trace, table.concat(event, " ")) end
     assert(table.concat(trace, ",") == "begin outer,begin scoreboard.sort,end scoreboard.sort,end outer,begin flag,end flag,begin option,end option,begin option,end option,begin lookup,end lookup,begin outer,begin inner,begin release,end release,end inner,begin cleanup,end cleanup,end outer")
 end"#).unwrap();
-    let output = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .args(["run", "run.luau"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]
 fn linked_place_uses_balanced_microprofiler_hooks_in_an_ordinary_build() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("src/lib.pr"), format!("{SOURCE}{BOUNDARIES}{LINKED_CLEANUP}")).unwrap();
-    fs::write(
-        root.join("pristine.toml"),
+    let dir = support::temp_project(
         "[crate]\nname='scoreboard'\nversion='1.0.0'\nrealm='server'\ncapabilities=['fails']\n",
-    )
-    .unwrap();
+        &format!("{SOURCE}{BOUNDARIES}{LINKED_CLEANUP}"),
+    );
+    let root = dir.path();
     fs::write(root.join("place.project.json"), r#"{"name":"Profile","tree":{"$className":"DataModel","ServerScriptService":{"Board":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module scoreboard"}},"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#).unwrap();
-    let build = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(root)
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "place.project.json",
             "-o",
             "place.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let xml = fs::read_to_string(root.join("place.rbxlx")).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let module = doc
-        .descendants()
-        .find(|n| n.attribute("class") == Some("ModuleScript"))
-        .unwrap();
-    let code = module
-        .descendants()
-        .find(|n| n.attribute("name") == Some("Source"))
-        .unwrap()
-        .text()
+        ],
+    ));
+    let place = root.join("place.rbxlx");
+    assert_eq!(luau_analyze::check_rbxlx("profile_place", &place), 2);
+    let code = luau_analyze::rbxlx_sources(&place)
+        .into_iter()
+        .find(|s| s.contains("scoreboard.sort"))
         .unwrap();
     assert!(
         !code.contains("$profileEvents")
             && !code.contains("--!optimize")
             && !code.contains("--!native")
-    );
-    luau_analyze::check(
-        "profile_place",
-        &code.replacen(
-            "--!strict\n",
-            "--!strict\nlocal game: any, task: any, warn: any = nil, nil, nil\n",
-            1,
-        ),
     );
     fs::write(root.join("linked.luau"), code).unwrap();
     fs::write(root.join("run.luau"), format!("{CHECK_BOUNDARIES}{}", r#"
@@ -288,24 +249,15 @@ for level = 0, 2 do
         assert(table.concat(events, ",") == (if enabled then "+outer,+scoreboard.sort,-scoreboard.sort,-outer,+flag,-flag,+outer,+inner,+release,-release,-inner,+cleanup,-cleanup,-outer,+wrapped,-wrapped,+result,-result,+none,-none,+false,-false,+wrapped,-wrapped,+result,-result,+release-panic,+release,-release,-release-panic,+host-panic,-host-panic" else ""))
     end
 end"#)).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .args(["run", "run.luau"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(root, "run.luau", &[]);
 }
 
 #[test]
 fn registered_shutdown_callback_cannot_await_inside_a_profile_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("pristine.toml"), "[crate]\nname='shutdown'\nversion='1.0.0'\nrealm='server'\ncapabilities=['writes','awaits']\n").unwrap();
+    let dir = support::temp_project(
+        "[crate]\nname='shutdown'\nversion='1.0.0'\nrealm='server'\ncapabilities=['writes','awaits']\n",
+        "",
+    );
     for (body, allowed) in [
         ("observe(done)", true),
         ("profile.scope(\"shutdown\", || observe(done))", false),
@@ -319,11 +271,7 @@ fn register(done: Completion<()>) uses writes {{
 "#
         );
         fs::write(dir.path().join("src/lib.pr"), source).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("check")
-            .arg(dir.path())
-            .output()
-            .unwrap();
+        let out = support::cli("check", dir.path(), &[]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.success(), allowed, "{err}");
         if !allowed {

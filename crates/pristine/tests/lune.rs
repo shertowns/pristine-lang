@@ -1,31 +1,8 @@
+mod support;
+
 use pristine::{compile, EmitTarget, Value};
 use std::fmt::Write;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn run_script(source: &str) {
-    let dir = std::env::temp_dir().join(format!(
-        "pristine-test-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::create_dir(&dir).unwrap();
-    let script = dir.join("suite.luau");
-    fs::write(&script, source).unwrap();
-    let exe = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let result = Command::new(exe).arg("run").arg(script).output();
-    fs::remove_dir_all(dir).unwrap();
-    let output = result.expect("install the pinned runner with tools/setup-lune.sh");
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use support::run_lune as run_script;
 struct Generator(u64);
 impl Generator {
     fn choose(&mut self, n: u64) -> u64 {

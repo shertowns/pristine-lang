@@ -1,9 +1,10 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
+
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use support::luau_analyze;
 use tempfile::TempDir;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -114,20 +115,7 @@ assert(cache[app].start() == 42 and cache[math])
 assert(cache[app]["$realm"].bindToClose(function() end).tag == "Err")
 "#;
     fs::write(fixture.path("runner.luau"), runner).unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(fixture.0.path())
-        .args(["run", "runner.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+    support::run_lune_in(fixture.0.path(), "runner.luau", &[]);
 }
 
 #[test]
@@ -297,31 +285,13 @@ fn shutdown_fixture() -> Fixture {
 #[test]
 fn server_bootstrap_coordinates_shutdown_on_the_linked_task_runtime() {
     let f = shutdown_fixture();
-    let build = f.cli("build");
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    support::assert_ok(f.cli("build"));
     fs::write(
         f.path("shutdown.luau"),
         include_str!("fixtures/realm/shutdown.luau"),
     )
     .unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(f.0.path())
-        .args(["run", "shutdown.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+    support::run_lune_in(f.0.path(), "shutdown.luau", &[]);
 }
 
 #[test]
@@ -355,40 +325,14 @@ fn source_initializers_and_shutdown_run_on_the_linked_realm() {
         tree["ServerStorage"]["App"] = tree["ReplicatedFirst"]["Loading UI"]["App"].take();
         tree.as_object_mut().unwrap().remove("ReplicatedFirst");
     });
-    let build = f.cli("build");
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let xml = fs::read_to_string(f.path("output.rbxlx")).unwrap();
-    let document = roxmltree::Document::parse(&xml).unwrap();
-    for (index, node) in document
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-        .enumerate()
-    {
-        luau_analyze::check_roblox(&format!("realm_{index}"), node.text().unwrap());
-    }
+    support::assert_ok(f.cli("build"));
+    assert!(luau_analyze::check_rbxlx("realm", &f.path("output.rbxlx")) > 0);
     fs::write(
         f.path("source.luau"),
         include_str!("fixtures/realm/source.luau"),
     )
     .unwrap();
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let out = Command::new(lune)
-        .current_dir(f.0.path())
-        .args(["run", "source.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+    support::run_lune_in(f.0.path(), "source.luau", &[]);
 }
 
 #[test]
@@ -575,40 +519,18 @@ fn blocked_shutdown_wait_uses_development_clock() {
         if dev {
             build.args(["--dev-blocked-wait-ms", "250"]);
         }
-        let out = build.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let xml = fs::read_to_string(f.path("output.rbxlx")).unwrap();
-        let doc = roxmltree::Document::parse(&xml).unwrap();
-        let source = doc
-            .descendants()
-            .filter(|n| n.attribute("name") == Some("Source"))
-            .filter_map(|n| n.text())
+        support::assert_ok(build.output().unwrap());
+        let source = luau_analyze::rbxlx_sources(&f.path("output.rbxlx"))
+            .into_iter()
             .find(|s| s.contains("local realm_runtime"))
             .unwrap();
         assert_eq!(source.contains("blockedWaitDiagnostic("), dev);
-        luau_analyze::check_roblox("blocked_wait", source);
+        luau_analyze::check_roblox("blocked_wait", &source);
         fs::write(
             f.path("blocked.luau"),
             include_str!("fixtures/realm/blocked.luau"),
         )
         .unwrap();
-        let lune = std::env::var_os("PRISTINE_LUNE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-        let out = Command::new(lune)
-            .current_dir(f.0.path())
-            .args(["run", "blocked.luau", if dev { "dev" } else { "prod" }])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stderr),
-            String::from_utf8_lossy(&out.stdout)
-        );
+        support::run_lune_in(f.0.path(), "blocked.luau", &[if dev { "dev" } else { "prod" }]);
     }
 }

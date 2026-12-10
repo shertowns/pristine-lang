@@ -1,8 +1,10 @@
+mod support;
+
 use pristine::bindings::lookup;
 use pristine_packages::effects::{Context, Effect, Effects};
 use pristine_packages::Realm;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -91,36 +93,19 @@ fn inheritance_security_and_effects_are_checked_separately() {
 fn offline_cli_builds_reproducibly_and_lune_exercises_its_contracts() {
     let cli = env!("CARGO_BIN_EXE_pristine");
     let generate = || {
-        let out = Command::new(cli)
-            .args(["bindings", "generate"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.stdout
+        support::assert_ok(
+            Command::new(cli)
+                .args(["bindings", "generate"])
+                .output()
+                .unwrap(),
+        )
+        .into_bytes()
     };
     let bytes = generate();
     assert_eq!(bytes, generate());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalog.json");
     fs::write(&path, bytes).unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lune = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("../../tools/.bin/lune"));
-    let result = Command::new(lune)
-        .arg("run")
-        .arg(root.join("tests/fixtures/bindings/mock.luau"))
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/mock.luau");
+    support::run_lune_file(&mock, &[path.to_str().unwrap()]);
 }

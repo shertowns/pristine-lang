@@ -1,11 +1,13 @@
-use std::{fs, path::Path, process::Command};
+mod support;
+
+use std::{path::Path, process::Command};
+use support::luau_analyze;
 
 const PURCHASE: &str = include_str!("fixtures/transactions/purchase.pr");
 
 #[test]
 fn cli_purchase_control() {
-    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fixture = crate_root.join("tests/fixtures/transactions/purchase.pr");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transactions/purchase.pr");
     for backend in ["reference", "lune"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pristine"));
         command
@@ -15,17 +17,13 @@ fn cli_purchase_control() {
         if backend == "lune" {
             command.args(["--optimize", "2"]);
         }
-        let run = command
-            .env("PRISTINE_LUNE", crate_root.join("../../tools/.bin/lune"))
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{backend}: {}{}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
+        let stdout = support::assert_ok(
+            command
+                .env("PRISTINE_LUNE", support::lune_bin())
+                .output()
+                .unwrap(),
         );
-        assert!(String::from_utf8_lossy(&run.stdout).contains("2 tests passed"));
+        assert!(stdout.contains("2 tests passed"));
     }
 }
 
@@ -84,21 +82,9 @@ fn transition_requires_a_pure_nonyielding_checked_signature() {
 
 #[test]
 fn strict_emission_and_o2_publications() {
-    let dir = tempfile::tempdir().unwrap();
     let module = pristine::compile(PURCHASE).unwrap();
     let emitted = module.emit(pristine::EmitTarget::Module, None).unwrap();
-    let module_path = dir.path().join("purchase.luau");
-    fs::write(&module_path, &emitted).unwrap();
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin");
-    let analysis = Command::new(tools.join("luau-analyze"))
-        .arg(&module_path)
-        .output()
-        .unwrap();
-    assert!(
-        analysis.status.success(),
-        "{}",
-        String::from_utf8_lossy(&analysis.stdout)
-    );
+    luau_analyze::check("purchase", &emitted);
 
     // Observe actual backing-table writes, including an accidental second or early publication.
     let storage = include_str!("../src/atom_state.luau");
@@ -135,17 +121,5 @@ assert(m.buy(shop, 1, 10, 5).tag == "Err" and writes == 1 and m.snapshot(shop) =
 assert(m.buy(shop, 2, 11, 5).tag == "Ok" and writes == 2)
 "#
     );
-    let driver_path = dir.path().join("driver.luau");
-    fs::write(&driver_path, driver).unwrap();
-    let run = Command::new(tools.join("lune"))
-        .arg("run")
-        .arg(driver_path)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune(&driver);
 }

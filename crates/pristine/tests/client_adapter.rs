@@ -1,22 +1,16 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{project::compile_input, EmitTarget};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/client_adapter/consumer.pr");
 
 fn project(realm: &str, consumer: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("src/lib.pr"), consumer).unwrap();
-    fs::write(
-        root.join("pristine.toml"),
-        format!("[crate]\nname='consumer'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes']\n"),
+    support::temp_project(
+        &format!("[crate]\nname='consumer'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes']\n"),
+        consumer,
     )
-    .unwrap();
-    dir
 }
 
 #[test]
@@ -38,21 +32,13 @@ fn rejects_unreviewed_operations_and_incompatible_consumers() {
         ),
     ] {
         let dir = project(realm, &source);
-        let result = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["check", "."])
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
+        let result = support::cli_in(dir.path(), &["check", "."]);
         let err = String::from_utf8_lossy(&result.stderr);
         assert!(
             !result.status.success() && err.contains(expected),
             "expected {expected}: {err}"
         );
     }
-}
-
-fn strict(name: &str, source: &str) {
-    luau_analyze::check(name, &source.replacen("--!strict\n", "--!strict\nlocal game, task, require, warn: any = nil :: any, nil :: any, nil :: any, nil :: any\n", 1));
 }
 
 #[test]
@@ -65,49 +51,25 @@ fn exercises_standalone_and_linked_client_bindings() {
         _ => panic!("verification failed"),
     });
     let standalone = module.emit(EmitTarget::Module, None).unwrap();
-    strict("standalone", &standalone);
+    luau_analyze::check_with_roblox_globals("standalone", &standalone);
     fs::write(root.join("standalone.luau"), standalone).unwrap();
     fs::write(root.join("client.project.json"), r#"{"name":"Client","tree":{"$className":"DataModel","ReplicatedFirst":{
         "Consumer":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module consumer"}},
         "Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#).unwrap();
-    let built = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .args([
+    support::assert_ok(support::cli_in(
+        root,
+        &[
             "build",
             ".",
             "--rojo",
             "client.project.json",
             "-o",
             "client.rbxlx",
-        ])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let xml = fs::read_to_string(root.join("client.rbxlx")).unwrap();
-    for script in roxmltree::Document::parse(&xml)
-        .unwrap()
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        luau_analyze::check_roblox("linked", script.text().unwrap());
-    }
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let run = Command::new(repo.join("../../tools/.bin/lune"))
-        .arg("run")
-        .arg(repo.join("tests/fixtures/client_adapter/driver.luau"))
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+        ],
+    ));
+    assert_eq!(luau_analyze::check_rbxlx("linked", &root.join("client.rbxlx")), 2);
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client_adapter/driver.luau");
+    support::run_lune_in(root, driver.to_str().unwrap(), &[]);
 }
 
 #[test]
@@ -171,11 +133,7 @@ fn dump_driven_properties_enforce_readonly_types_effects_and_isolation() {
         ),
     ] {
         let dir = project("client", body);
-        let result = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["check", "."])
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
+        let result = support::cli_in(dir.path(), &["check", "."]);
         let err = String::from_utf8_lossy(&result.stderr);
         assert!(
             !result.status.success() && err.contains(expected),
@@ -249,7 +207,7 @@ pub fn roundtrip_label(l: TextLabel) -> bool uses reads, writes {
         _ => panic!("verification failed"),
     });
     let standalone = module.emit(EmitTarget::Module, None).unwrap();
-    strict("real_roblox_props", &standalone);
+    luau_analyze::check_with_roblox_globals("real_roblox_props", &standalone);
     fs::write(root.join("standalone.luau"), standalone).unwrap();
     fs::write(
         root.join("driver.luau"),
@@ -310,16 +268,5 @@ assert(not pcall(api.roundtrip_part, ph))
 "#,
     )
     .unwrap();
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let run = Command::new(repo.join("../../tools/.bin/lune"))
-        .args(["run", "driver.luau"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_in(root, "driver.luau", &[]);
 }

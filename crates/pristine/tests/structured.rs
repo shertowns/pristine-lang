@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, ModelInstance, Value};
-use std::{fs, path::Path, process::Command};
+use std::{fs, process::Command};
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/tasks/structured.pr");
 
@@ -71,21 +71,17 @@ for level = 0, 2 do
     loadFile("groups.luau", {require = function(name) return assert(modules[name]) end})
 end
 "#).unwrap();
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin");
+    let bin = support::repo().join("tools/.bin");
     for (name, args) in [
         ("luau-analyze", &["tasks.luau", "groups.luau"][..]),
         ("lune", &["run", "run.luau"][..]),
     ] {
-        let out = Command::new(bin.join(name))
-            .args(args)
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+        support::assert_ok(
+            Command::new(bin.join(name))
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap(),
         );
     }
 }
@@ -160,17 +156,7 @@ for level = 0, 2 do
     loadFile("waves_mock.luau", {level = level, mod = loadFile("waves.luau", {}), tasks = loadFile("tasks.luau", {})})
 end
 "#).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .args(["run", "run.luau"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = support::run_lune_in(dir.path(), "run.luau", &[]);
     let records: Vec<_> = stdout.split_whitespace().collect();
     let expected: Vec<_> = (0..=2)
         .flat_map(|level| {
@@ -180,4 +166,21 @@ end
         })
         .collect();
     assert_eq!(records, expected);
+}
+
+#[test]
+fn scoped_completion_outcomes() {
+    let source = include_str!("fixtures/tasks/typed_completion.pr");
+    let module = compile(source).unwrap();
+    let code = module.emit(EmitTarget::Module, None).unwrap();
+    luau_analyze::check("typed_completion", &code);
+    let done = module.run("snapshot", &[]).unwrap();
+    let args = std::slice::from_ref(&done);
+    assert_eq!(module.run("pass", args).unwrap(), done);
+    assert_eq!(module.run("expect_count", args).unwrap_err().code, "E0301");
+    assert_eq!(
+        compile(source).unwrap().run("pass", args).unwrap_err().code,
+        "E0301"
+    );
+    assert_eq!(module.run("owned", &[]).unwrap_err().code, "E0222");
 }

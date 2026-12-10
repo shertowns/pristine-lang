@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, ModelInstance, Value};
-use std::{fs, path::Path, process::Command};
+use std::fs;
+use support::luau_analyze;
 
 #[test]
 fn game_ledger_retains_hit_order_and_player_identity_across_host_calls() {
@@ -50,15 +50,5 @@ end
 "#,
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let run = Command::new(lune)
-        .args(["run", "check.luau"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_in(dir.path(), "check.luau", &[]);
 }

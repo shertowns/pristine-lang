@@ -1,26 +1,12 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+use support::{assert_ok as success, luau_analyze};
 
 fn cli(path: &Path, command: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn success(output: Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    support::cli(command, path, args)
 }
 
 fn rejected(output: Output, file: &Path, source: &str, token: &str, code: &str, message: &str) {
@@ -119,13 +105,11 @@ fn contracts_reject_at_the_source_token() {
 }
 
 fn package(path: &Path, name: &str, caps: &str, deps: &str, source: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(
-        path.join("pristine.toml"),
-        format!("[crate]\nname='{name}'\nversion='1.0.0'\n{caps}\n[dependencies]\n{deps}"),
-    )
-    .unwrap();
-    fs::write(path.join("src/lib.pr"), source).unwrap();
+    support::write_package(
+        path,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\n{caps}\n[dependencies]\n{deps}"),
+        source,
+    );
 }
 
 #[test]

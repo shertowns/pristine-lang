@@ -1,22 +1,15 @@
+mod support;
+
 use pristine::{compile, Value, MAX_INT};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use support::cli;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/contracts")
         .join(name)
-}
-
-fn cli(command: &str, path: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap()
 }
 
 fn json_result(command: &str, path: &Path, success: bool) -> Json {
@@ -189,17 +182,9 @@ fn optimized_luau_exports_enforce_verified_and_advisory_boundaries() {
         (dir.path().to_owned(), "R0003"),
         (fixture("increment.pr"), "R0001"),
     ] {
-        let output = cli("emit", &path, &["--optimize", "2"]);
-        assert!(output.status.success(), "{output:?}");
-        let module = String::from_utf8(output.stdout).unwrap();
+        let module = support::assert_ok(cli("emit", &path, &["--optimize", "2"]));
         let script = format!("local api = (function()\n{module}\nend)()\nassert(api.guarded({MAX_INT}) == {MAX_INT})\nassert(api.advisory(3) == 4)\nlocal ok, failure = pcall(api.advisory, {MAX_INT})\nassert(not ok and string.find(tostring(failure), '{error}', 1, true), tostring(failure))");
-        let file = dir.path().join("export.luau");
-        fs::write(&file,format!("local luau = require('@lune/luau')\nluau.load(luau.compile([==[{script}]==], {{optimizationLevel = 2}}))()")).unwrap();
-        let lune = std::env::var_os("PRISTINE_LUNE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-        let output = Command::new(lune).arg("run").arg(file).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
+        support::run_lune_opt(&script, 2);
     }
 }
 

@@ -1,22 +1,21 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
-use std::{fs, path::Path, process::Command};
+mod support;
+
+use std::{fs, path::Path};
+use support::luau_analyze;
 
 const SCHEMA: &str = include_str!("fixtures/remotes/schema.pr");
 
 fn cli(root: &Path, command: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .arg(command)
-        .arg(root)
-        .output()
-        .unwrap()
+    support::cli(command, root, &[])
 }
 
 fn package(path: &Path, realm: &str, caps: &str, deps: &str, source: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(path.join("src/lib.pr"), source).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
-    fs::write(path.join("pristine.toml"),format!("[crate]\nname='{name}'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[{caps}]\n{deps}")).unwrap();
+    support::write_package(
+        path,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[{caps}]\n{deps}"),
+        source,
+    );
 }
 
 #[test]
@@ -39,13 +38,7 @@ fn project_codecs_and_trusted_host() {
             "[dependencies]\nschema={path='../schema'}",
             &format!("{source} {}", if name == "client" { send } else { "" }),
         );
-        let output = cli(&root, "emit");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let code = String::from_utf8(output.stdout).unwrap();
+        let code = support::assert_ok(cli(&root, "emit"));
         luau_analyze::check(name, &code);
         fs::write(path.join(format!("{name}.luau")), code).unwrap();
     }
@@ -54,31 +47,10 @@ fn project_codecs_and_trusted_host() {
         include_str!("fixtures/remotes/host.luau"),
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let run = Command::new(lune)
-        .current_dir(path)
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_in(path, "driver.luau", &[]);
     let client = path.join("client");
     for backend in ["reference", "lune"] {
-        let run = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("run")
-            .arg(&client)
-            .args(["purchase", "--backend", backend])
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
+        support::assert_ok(support::cli("run", &client, &["purchase", "--backend", backend]));
     }
     let model = pristine::project::compile_input(&client).ok().unwrap();
     model.run("purchase", &[]).unwrap();
@@ -223,17 +195,7 @@ fn reference_limits_and_emitted_codec_agree() {
         driver.push_str(&format!("do local codec = loadCodec('case{id}')['$remotes'].{name}\nlocal bytes = '{blob}'\nconstructed = 0\nlocal ok, req = pcall(codec.decode,buffer.fromstring(bytes))\nassert(ok == {ok} and (if ok then constructed > 0 else constructed == 0))\nif ok then assert(buffer.tostring(codec.encode(req)) == bytes) end end\n"));
     }
     fs::write(dir.path().join("driver.luau"), driver).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(lune)
-        .current_dir(dir.path())
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "driver.luau", &[]);
 }
 
 #[test]
@@ -256,50 +218,24 @@ fn linked_client_sends_from_source_at_startup() {
     )
     .unwrap();
     fs::write(root.join("place.project.json"), place.to_string()).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .current_dir(&root)
-        .args([
+    support::assert_ok(support::cli_in(
+        &root,
+        &[
             "build",
             ".",
             "--rojo",
             "place.project.json",
             "-o",
             "client.rbxlx",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let xml = fs::read_to_string(root.join("client.rbxlx")).unwrap();
-    let document = roxmltree::Document::parse(&xml).unwrap();
-    for node in document
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-    {
-        let source = node.text().unwrap();
-        let host =
-            "--!strict\nlocal game: any, task: any, warn: any, require: any = nil, nil, nil, nil\n";
-        luau_analyze::check("linked_remote", &source.replacen("--!strict\n", host, 1));
-    }
+        ],
+    ));
+    assert!(luau_analyze::check_rbxlx("linked_remote", &root.join("client.rbxlx")) > 0);
     fs::write(
         root.join("place.luau"),
         include_str!("fixtures/remotes/place.luau"),
     )
     .unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(lune)
-        .current_dir(root)
-        .args(["run", "place.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(&root, "place.luau", &[]);
 }
 
 #[test]
@@ -333,16 +269,7 @@ fn option_map_and_variant_preflight() {
         driver.push_str(&format!("constructed=0; assert(not pcall(codec.decode,buffer.fromstring('{}')) and constructed==0)\n",hex(&frame)));
     }
     fs::write(dir.path().join("driver.luau"), driver).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path())
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "driver.luau", &[]);
 }
 
 #[test]
@@ -362,13 +289,7 @@ fn owned_callbacks_and_targeted_delivery() {
             "[dependencies]\nschema={path='../schema'}",
             &format!("{common} {source}"),
         );
-        let out = cli(&root, "emit");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let code = String::from_utf8(out.stdout).unwrap();
+        let code = support::assert_ok(cli(&root, "emit"));
         luau_analyze::check(realm, &code);
         fs::write(path.join(format!("{realm}.luau")), code).unwrap();
     }
@@ -402,22 +323,13 @@ fn owned_callbacks_and_targeted_delivery() {
     assert!(!cl.deliver_remote("BuyItem", None, 0., &bytes).unwrap());
     assert_eq!(cl.run("count", &[count]).unwrap(), pristine::Value::Int(3));
     sr.run("stop", &[conn]).unwrap();
-    fs::write(path.join("tasks.luau"), include_str!("../src/tasks.luau")).unwrap();
+    fs::write(path.join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(
         path.join("driver.luau"),
         include_str!("fixtures/remotes/delivery.luau"),
     )
     .unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(path)
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(path, "driver.luau", &[]);
 }
 
 #[test]
@@ -431,7 +343,7 @@ fn owner_snapshot_restart() {
         "",
         include_str!("fixtures/remotes/replication-schema.pr"),
     );
-    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/replication");
+    let lib = support::repo().join("std/replication");
     package(
         &path.join("replication"),
         "shared",
@@ -457,32 +369,17 @@ fn owner_snapshot_restart() {
             "[dependencies]\nschema={path='../schema'}\nreplication={path='../replication'}",
             source,
         );
-        let out = cli(&root, "emit");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let code = String::from_utf8(out.stdout).unwrap();
+        let code = support::assert_ok(cli(&root, "emit"));
         luau_analyze::check(realm, &code);
         fs::write(path.join(format!("{realm}.luau")), code).unwrap();
     }
-    fs::write(path.join("tasks.luau"), include_str!("../src/tasks.luau")).unwrap();
+    fs::write(path.join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(
         path.join("driver.luau"),
         include_str!("fixtures/remotes/restart.luau"),
     )
     .unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(path)
-        .args(["run", "driver.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(path, "driver.luau", &[]);
 }
 
 #[test]
@@ -668,17 +565,7 @@ assert(not pcall(ep.decode, badEnum), "forged enum code must fail")
     )
     .unwrap();
 
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let run = Command::new(lune)
-        .args(["run", driver.to_str().unwrap(), mod_path.to_str().unwrap(), frame_path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "lune remote spatial parity failed:\n{}\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    support::run_lune_file(&driver, &[mod_path.to_str().unwrap(), frame_path.to_str().unwrap()]);
 
     // Two-realm linked build using spatial + bytes + enum + tuple remote without getfenv().
     let shared = dir.path().join("shared");
@@ -757,16 +644,5 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
             pristine::project::InputError::Load(m) => m,
         });
     }
-    let xml = fs::read_to_string(&place).unwrap();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    for (i, node) in doc
-        .descendants()
-        .filter(|n| n.attribute("name") == Some("Source"))
-        .enumerate()
-    {
-        let src = node.text().unwrap_or("");
-        if src.starts_with("--!strict\n") {
-            luau_analyze::check_roblox(&format!("spatial_remote_linked_{i}"), src);
-        }
-    }
+    assert!(luau_analyze::check_rbxlx("spatial_remote_linked", &place) > 0);
 }

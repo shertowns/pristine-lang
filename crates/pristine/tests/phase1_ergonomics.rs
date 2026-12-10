@@ -1,56 +1,7 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
-use pristine::{compile, EmitOptions, EmitTarget};
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-fn run_both_backends(name: &str, source: &str) {
-    let module = compile(source).unwrap_or_else(|e| {
-        let snippet = source.get(e.span.start..e.span.end).unwrap_or("");
-        panic!("{name} compile failed ({}) at {:?} ({snippet:?}): {}", e.code, e.span, e.message)
-    });
-    module
-        .run_tests()
-        .unwrap_or_else(|e| panic!("{name} reference tests failed ({}): {}", e.code, e.message));
-
-    let luau_mod = module.emit(EmitTarget::Module, None).expect("emit module");
-    luau_analyze::check(&format!("{name}-mod"), &luau_mod);
-
-    let luau_rel = module
-        .emit_with_options(
-            EmitTarget::Module,
-            EmitOptions {
-                optimize: Some(2),
-                release: true,
-                mangle: true,
-                ..Default::default()
-            },
-        )
-        .expect("emit release module");
-    luau_analyze::check(&format!("{name}-rel"), &luau_rel);
-
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join(format!("{name}.pr"));
-    fs::write(&file, source).unwrap();
-    for args in [
-        vec!["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", "0"],
-        vec!["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", "2"],
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{name} {:?} failed:\nstdout:\n{}\nstderr:\n{}",
-            args,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-}
+use pristine::{compile, EmitTarget};
+use support::run_both_backends;
 
 #[test]
 fn early_return_direct_and_cleanup_paths_work_across_backends() {
@@ -618,8 +569,6 @@ test "Parallel map, map_with, range, range_with, and Option arrays" {
     // verifying work-stealing dispatch, Option sentinel masking, and Nominal record restamping).
     let module = compile(source).unwrap();
     let luau_mod = module.emit(EmitTarget::Module, Some(2)).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     let driver = format!(
         r#"local luau = require('@lune/luau')
 local task = require('@lune/task')
@@ -746,15 +695,7 @@ local mapped = api.run_map_closure({{-3, -1, 0, 1, 2, 3, 4, 5}})
 assert(#mapped == 8 and mapped[1] == 0 and mapped[2] == 0 and mapped[8] == 15)
 "#
     );
-    let path = dir.path().join("parallel_pool_driver.luau");
-    fs::write(&path, driver).unwrap();
-    let out = Command::new(&lune).arg("run").arg(&path).output().unwrap();
-    assert!(
-        out.status.success(),
-        "Lune mock 4-actor pool failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune(&driver);
 
     // Rejections: non-yielding caller, impure worker, nested Parallel, non-snapshot inputs/outputs/captures.
     for (bad, code) in [

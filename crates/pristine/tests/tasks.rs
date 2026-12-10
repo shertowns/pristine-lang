@@ -1,3 +1,5 @@
+mod support;
+
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -9,7 +11,7 @@ fn structured_concurrency_schedules() {
     let module = pristine::compile(include_str!("fixtures/tasks/control.pr")).unwrap();
     let compiled = module.emit(pristine::EmitTarget::Module, None).unwrap();
     fs::write(dir.path().join("compiled.luau"), compiled).unwrap();
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin");
+    let bin = support::repo().join("tools/.bin");
     for (tool, args) in [
         ("luau-analyze", &["tasks.luau", "schedules.luau"][..]),
         ("lune", &["run", "schedules.luau"][..]),
@@ -19,12 +21,7 @@ fn structured_concurrency_schedules() {
             .args(args)
             .output()
             .unwrap_or_else(|e| panic!("install {tool} using tools/setup-{tool}.sh: {e}"));
-        assert!(
-            output.status.success(),
-            "{tool}\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        support::assert_ok(output);
     }
 }
 
@@ -70,7 +67,7 @@ fn reference_tasks_and_unit() {
 #[test]
 fn cli_scheduler_parity() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tasks/control.pr");
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
+    let lune = support::lune_bin();
     for backend in ["reference", "lune"] {
         let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
             .env("PRISTINE_LUNE", &lune)
@@ -79,12 +76,7 @@ fn cli_scheduler_parity() {
             .args(["joined", "7", "--backend", backend])
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "()");
+        assert_eq!(support::assert_ok(output).trim(), "()");
     }
 }
 
@@ -150,20 +142,7 @@ end
 "#,
         pristine::tasks::LUAU
     );
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("parity.luau"), driver).unwrap();
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let output = Command::new(bin)
-        .current_dir(dir.path())
-        .args(["run", "parity.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    support::run_lune(&driver);
 }
 
 #[test]
@@ -195,10 +174,7 @@ fn suspended_helper_preserves_dependency_panic_location() {
         ("R0002", start, start + "61 == 62".len())
     );
     let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
-        .env(
-            "PRISTINE_LUNE",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"),
-        )
+        .env("PRISTINE_LUNE", support::lune_bin())
         .arg("run")
         .arg(root)
         .args(["run", "--backend", "lune"])

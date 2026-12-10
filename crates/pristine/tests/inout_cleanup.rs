@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, EmitTarget, Value};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/inout_cleanup.pr");
 
@@ -69,30 +69,14 @@ fn luau_cleanup() {
     let driver = include_str!("fixtures/inout_cleanup.luau")
         .replace("PANIC_BYTE", &SOURCE.find("70 == 71").unwrap().to_string());
     fs::write(dir.path().join("run.luau"), driver).unwrap();
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
-    let out = Command::new(lune)
-        .args(["run", "run.luau"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
 #[test]
 fn cli_cancels_lune_timer_cleanly() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inout_cleanup.pr");
     for level in ["0", "1", "2"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .arg("run")
-            .arg(&source)
-            .args(["immediate_winner", "--backend", "lune", "--optimize", level])
-            .output()
-            .unwrap();
+        let out = support::cli("run", &source, &["immediate_winner", "--backend", "lune", "--optimize", level]);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
         assert!(

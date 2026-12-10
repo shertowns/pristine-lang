@@ -1,10 +1,9 @@
 //! Run with `cargo test --test generated_differential`. Override the decimal seed
 //! with PRISTINE_DIFF_SEED to explore another reproducible corpus.
+mod support;
+
 use pristine::{compile, EmitTarget, Value, MAX_INT};
 use std::fmt::Write;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 struct Generator(u64);
 
@@ -89,27 +88,10 @@ const INPUTS: &[(i64, i64)] = &[
 ];
 
 fn run_batch(script: &str, level: u8, seed: u64) {
-    let dir = std::env::temp_dir().join(format!(
-        "pristine-generated-{}-{level}-{seed}",
-        std::process::id()
-    ));
-    fs::create_dir(&dir).unwrap();
-    let path = dir.join("batch.luau");
-    fs::write(&path, script).unwrap();
-    let runner = std::env::var_os("PRISTINE_LUNE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"));
-    let result = Command::new(&runner).arg("run").arg(&path).output();
-    fs::remove_dir_all(dir).unwrap();
-    let output = result.unwrap_or_else(|e| panic!(
-        "cannot run {}: {e}. Run tools/setup-lune.sh then cargo test --test generated_differential", runner.display()
-    ));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = support::run_lune(script);
     assert!(
-        output.status.success() && stdout.lines().any(|line| line == "batch complete"),
-        "seed {seed}, optimize {level}: {}\n{stdout}{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        stdout.lines().any(|line| line == "batch complete"),
+        "seed {seed}, optimize {level}: missing batch complete\n{stdout}"
     );
 }
 

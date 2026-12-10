@@ -1,8 +1,8 @@
-#[path = "support/luau_analyze.rs"]
-mod luau_analyze;
+mod support;
 
 use pristine::{compile, spatial::SpatialValue, EmitTarget, Value};
-use std::{fs, path::Path, process::Command};
+use std::fs;
+use support::luau_analyze;
 
 const SOURCE: &str = r#"
     pub fn anchor(x: number, y: number) -> Vector2 { Engine.vector2(x, y) }
@@ -76,15 +76,5 @@ fn native_layout_values_match_lune() {
         assert(not pcall(api.anchor, 0/0, 0))
         assert(not pcall(api.radius, math.huge, 0))
     "#).unwrap();
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune"))
-        .current_dir(dir.path())
-        .args(["run", "test.luau"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    support::run_lune_in(dir.path(), "test.luau", &[]);
 }

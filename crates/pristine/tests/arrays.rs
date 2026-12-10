@@ -1,23 +1,20 @@
+mod support;
+
 use pristine::project::{compile_input, InputError};
 use pristine::{EmitTarget, Value};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-
-#[path = "support/luau_analyze.rs"]
-mod analyzer;
+use support::luau_analyze as analyzer;
 
 const CONTROL: &str = include_str!("fixtures/arrays/control.pr");
 const REJECT: &str = include_str!("fixtures/arrays/reject.pr");
 
 fn package(path: &Path, name: &str, deps: &str, src: &str) {
-    fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(
-        path.join("pristine.toml"),
-        format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
-    )
-    .unwrap();
-    fs::write(path.join("src/lib.pr"), src).unwrap();
+    support::write_package(
+        path,
+        &format!("[crate]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
+        src,
+    );
 }
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -76,7 +73,6 @@ fn strict_native_exports_at_all_optimization_levels() {
     let m = checked(dir.path());
     let source = m.emit(EmitTarget::Module, None).unwrap();
     analyzer::check("array_exports", &source);
-    let lune = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/lune");
     for level in 0..=2 {
         let source = m.emit(EmitTarget::Module, Some(level)).unwrap();
         let driver = format!(
@@ -91,14 +87,7 @@ end
 assert(not pcall(api.check_nested, {{{{false}}}}))
 "#
         );
-        let path = dir.path().join("driver.luau");
-        fs::write(&path, driver).unwrap();
-        let out = Command::new(&lune).arg("run").arg(path).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        support::run_lune(&driver);
     }
 }
 
@@ -156,7 +145,7 @@ fn finite_loop_exit_lowering() {
 
 #[test]
 fn finite_iteration_and_replayable_gameplay_randomness() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = support::repo();
     for path in [
         root.join("crates/pristine/tests/fixtures/arrays/iteration.pr"),
         root.join("crates/pristine/tests/fixtures/arrays/expression_exit.pr"),
@@ -166,9 +155,7 @@ fn finite_iteration_and_replayable_gameplay_randomness() {
         m.run_tests().unwrap();
         analyzer::check("finite_iteration", &m.emit(EmitTarget::Module, None).unwrap());
         for level in ["0", "1", "2"] {
-            let out = Command::new(env!("CARGO_BIN_EXE_pristine")).arg("test").arg(&path)
-                .args(["--backend", "lune", "--optimize", level]).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            support::assert_ok(support::cli("test", &path, &["--backend", "lune", "--optimize", level]));
         }
     }
     for source in [
@@ -177,5 +164,28 @@ fn finite_iteration_and_replayable_gameplay_randomness() {
         "resource R { deinit {} } fn f() uses writes { for i in range(0, 2) { let r = R.new(); break; dispose(r) } }",
     ] {
         assert!(pristine::compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn raw_nested_arrays_and_lexical_cleanup() {
+    let source = include_str!("fixtures/arrays/snapshot.pr");
+    let module = pristine::compile(source).unwrap();
+    module.run_tests().unwrap();
+    let code = module.emit(EmitTarget::Module, None).unwrap();
+    analyzer::check("array_snapshot", &code);
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("array.luau"), code).unwrap();
+    fs::write(temp.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
+    fs::write(
+        temp.path().join("driver.luau"),
+        include_str!("fixtures/arrays/snapshot.luau"),
+    )
+    .unwrap();
+    support::run_lune_in(temp.path(), "driver.luau", &[]);
+    let file = temp.path().join("test.pr");
+    fs::write(&file, source).unwrap();
+    for level in ["0", "1", "2"] {
+        support::assert_ok(support::cli("test", &file, &["--backend", "lune", "--optimize", level]));
     }
 }
