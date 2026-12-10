@@ -23,77 +23,37 @@ impl Checker {
                 "Player operation requires a server crate",
             ));
         }
-        let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
         let player = Type::Engine(HandleClass::Player);
-        let result = match op {
-            GetPlayers => {
-                self.arguments(args, &[], locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Array(player))
-            }
-            UserId | UnderPlayers => {
-                self.arguments(args, &[player], locals, span)?;
-                if op == UserId {
-                    Type::Int
-                } else {
-                    Type::Bool
-                }
-            }
-            Character => {
-                self.arguments(args, &[player], locals, span)?;
-                Applied::intern(
-                    &mut self.applied,
-                    Applied::Option(Type::Engine(HandleClass::Model)),
-                )
-            }
-            CurrentCharacter => {
-                let model = Type::Engine(HandleClass::Model);
-                self.arguments(args, &[player, model], locals, span)?;
-                Type::Bool
-            }
-            Kick => {
-                self.arguments(args, &[player, Type::String], locals, span)?;
-                Type::Unit
-            }
-            PlayerAdded | PlayerRemoving => {
-                self.acquires = true;
-                let [owner, handler] = args else {
-                    return Err(error("E0205", span, "expected scope and handler"));
-                };
-                let scope_name = match &owner.kind {
-                    ExprKind::Name(n)
-                        if locals.owner_types.get(&n.text) == Some(&OwnerKind::Scope) =>
-                    {
-                        Some(n)
-                    }
-                    _ => None,
-                };
-                if let Some(n) = scope_name {
-                    locals.require_open(n)?;
-                    owner.ty = Some(Type::Owner(OwnerKind::Scope));
-                } else {
-                    matches_type(
-                        self.expr(owner, locals, None)?,
-                        Type::Realm(RealmType::AppScope),
-                        owner.span,
-                    )?;
-                }
-                let callback = row.callback.as_ref().unwrap();
-                let ctx = callback
-                    .contract()
-                    .map_err(|why| error("E0231", span, why))?
-                    .context;
-                let target = Callable {
-                    params: vec![player],
-                    result: Type::Unit,
-                    effects: Self::event_callback_contract(ctx),
-                };
-                contract.authority = contract.invocation.clone();
-                contract.authority.extend(self.handler(handler, &target, locals)?);
-                Type::Unit
-            }
+        let model = Type::Engine(HandleClass::Model);
+        if matches!(op, PlayerAdded | PlayerRemoving) {
+            self.acquires = true;
+            let [owner, handler] = args else {
+                return Err(error("E0205", span, "expected scope and handler"));
+            };
+            self.check_scope_owner(owner, locals)?;
+            let contract =
+                self.binding_event_contract(row, handler, vec![player], Type::Unit, locals, span)?;
+            self.charge(&contract, locals, span)?;
+            return Ok(Type::Unit);
+        }
+        let (params, result): (&[Type], Type) = match op {
+            GetPlayers => (&[], Applied::intern(&mut self.applied, Applied::Array(player))),
+            UserId => (&[player], Type::Int),
+            UnderPlayers => (&[player], Type::Bool),
+            Character => (
+                &[player],
+                Applied::intern(&mut self.applied, Applied::Option(model)),
+            ),
+            CurrentCharacter => (&[player, model], Type::Bool),
+            Kick => (&[player, Type::String], Type::Unit),
             _ => unreachable!(),
         };
-        self.charge(&contract, locals, span)?;
+        self.arguments(args, params, locals, span)?;
+        self.charge(
+            &row.contract().map_err(|why| error("E0231", span, why))?,
+            locals,
+            span,
+        )?;
         Ok(result)
     }
 }

@@ -1,15 +1,6 @@
 use super::*;
 
 impl Checker {
-    fn client_contract(effects: &[Effect]) -> EffectContract {
-        let invocation: Effects = effects.iter().copied().collect();
-        EffectContract {
-            authority: invocation.clone(),
-            invocation,
-            context: Context::NoYield,
-        }
-    }
-
     pub(super) fn client_op(
         &mut self,
         op: Operation,
@@ -28,9 +19,6 @@ impl Checker {
                 format!("Engine.{} requires a client crate", op.name()),
             ));
         }
-        let reads = Self::client_contract(&[Effect::Reads]);
-        let writes = Self::client_contract(&[Effect::Writes]);
-        let rw = Self::client_contract(&[Effect::Reads, Effect::Writes]);
         let inst = Type::Engine(HandleClass::Instance);
         let model = Type::Engine(HandleClass::Model);
         let humanoid = Type::Engine(HandleClass::Humanoid);
@@ -38,70 +26,43 @@ impl Checker {
         let subject = Type::Engine(HandleClass::CameraSubject);
         let textbox = Type::Engine(HandleClass::TextBox);
         let conn = Type::Owner(OwnerKind::Connection);
+        let opt = |applied: &mut Vec<Applied>, t| Applied::intern(applied, Applied::Option(t));
 
         let result = match op {
-            LocalGui => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(inst))
-            }
-            LocalUserId => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(Type::Int))
-            }
-            LocalCharacter => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(model))
-            }
-            LocalHumanoid => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(humanoid))
-            }
-            CurrentCamera => {
-                self.arguments(args, &[], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(camera))
-            }
-            CameraSubject => {
-                self.arguments(args, &[camera], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                Applied::intern(&mut self.applied, Applied::Option(subject))
+            LocalGui | LocalUserId | LocalCharacter | LocalHumanoid | CurrentCamera
+            | CameraSubject | HumanoidSubject | SetCameraSubject | FollowCameraSubject => {
+                let (params, effects, ret): (&[Type], &[Effect], Type) = match op {
+                    LocalGui => (&[], &[Effect::Reads], opt(&mut self.applied, inst)),
+                    LocalUserId => (&[], &[Effect::Reads], opt(&mut self.applied, Type::Int)),
+                    LocalCharacter => (&[], &[Effect::Reads], opt(&mut self.applied, model)),
+                    LocalHumanoid => (&[], &[Effect::Reads], opt(&mut self.applied, humanoid)),
+                    CurrentCamera => (&[], &[Effect::Reads], opt(&mut self.applied, camera)),
+                    CameraSubject => (&[camera], &[Effect::Reads], opt(&mut self.applied, subject)),
+                    HumanoidSubject => (&[humanoid], &[Effect::Reads], subject),
+                    SetCameraSubject => (&[camera, subject], &[Effect::Writes], Type::Unit),
+                    FollowCameraSubject => {
+                        self.acquires = true;
+                        (&[subject], &[Effect::Reads, Effect::Writes], conn)
+                    }
+                    _ => unreachable!(),
+                };
+                self.arguments(args, params, locals, span)?;
+                self.charge_effects(effects, Context::NoYield, locals, span)?;
+                ret
             }
             PartSubject => {
                 let [part] = args else {
                     return Err(error("E0205", span, "partSubject requires one BasePart"));
                 };
-                match self.expr(part, locals, None)? {
-                    Type::Engine(c) if c.is_base_part() => {}
-                    _ => {
-                        return Err(error(
-                            "E0201",
-                            part.span,
-                            "expected a BasePart, Part, or MeshPart handle",
-                        ));
-                    }
-                }
-                self.charge(&reads, locals, span)?;
+                self.check_handle_class(
+                    part,
+                    locals,
+                    HandleClass::is_base_part,
+                    "E0201",
+                    "expected a BasePart, Part, or MeshPart handle",
+                )?;
+                self.charge_effects(&[Effect::Reads], Context::NoYield, locals, span)?;
                 subject
-            }
-            HumanoidSubject => {
-                self.arguments(args, &[humanoid], locals, span)?;
-                self.charge(&reads, locals, span)?;
-                subject
-            }
-            SetCameraSubject => {
-                self.arguments(args, &[camera, subject], locals, span)?;
-                self.charge(&writes, locals, span)?;
-                Type::Unit
-            }
-            FollowCameraSubject => {
-                self.acquires = true;
-                self.arguments(args, &[subject], locals, span)?;
-                self.charge(&rw, locals, span)?;
-                conn
             }
             OnActivated | OnMouseButton1Down | OnMouseButton1Up => {
                 let [gui, handler] = args else {
@@ -111,16 +72,13 @@ impl Checker {
                         format!("{} requires a GuiButton and handler", op.name()),
                     ));
                 };
-                match self.expr(gui, locals, None)? {
-                    Type::Engine(c) if c.is_gui_button() => {}
-                    _ => {
-                        return Err(error(
-                            "E0201",
-                            gui.span,
-                            "expected a GuiButton, TextButton, or ImageButton handle",
-                        ));
-                    }
-                }
+                self.check_handle_class(
+                    gui,
+                    locals,
+                    HandleClass::is_gui_button,
+                    "E0201",
+                    "expected a GuiButton, TextButton, or ImageButton handle",
+                )?;
                 self.check_client_subscription(handler, vec![], locals, span)?
             }
             OnMouseEnter | OnMouseLeave => {
@@ -131,45 +89,30 @@ impl Checker {
                         format!("{} requires a GuiObject and handler", op.name()),
                     ));
                 };
-                match self.expr(gui, locals, None)? {
-                    Type::Engine(c) if c.is_gui_object() => {}
-                    _ => {
-                        return Err(error(
-                            "E0201",
-                            gui.span,
-                            "expected a GuiObject handle",
-                        ));
-                    }
-                }
+                self.check_handle_class(
+                    gui,
+                    locals,
+                    HandleClass::is_gui_object,
+                    "E0201",
+                    "expected a GuiObject handle",
+                )?;
                 self.check_client_subscription(handler, vec![], locals, span)?
             }
-            OnTextChanged => {
+            OnTextChanged | OnFocusLost => {
                 let [box_arg, handler] = args else {
                     return Err(error(
                         "E0205",
                         span,
-                        "onTextChanged requires a TextBox and handler",
+                        format!("{} requires a TextBox and handler", op.name()),
                     ));
                 };
-                matches_type(self.expr(box_arg, locals, Some(textbox))?, textbox, box_arg.span)?;
-                self.check_client_subscription(handler, vec![Type::String], locals, span)?
-            }
-            OnFocusLost => {
-                let [box_arg, handler] = args else {
-                    return Err(error(
-                        "E0205",
-                        span,
-                        "onFocusLost requires a TextBox and handler",
-                    ));
+                self.check_arg(box_arg, textbox, locals)?;
+                let param = if op == OnTextChanged {
+                    Type::String
+                } else {
+                    Type::Bool
                 };
-                matches_type(self.expr(box_arg, locals, Some(textbox))?, textbox, box_arg.span)?;
-                self.check_client_subscription(handler, vec![Type::Bool], locals, span)?
-            }
-            OnCameraChanged => {
-                let [handler] = args else {
-                    return Err(error("E0205", span, "onCameraChanged requires a handler"));
-                };
-                self.check_client_subscription(handler, vec![], locals, span)?
+                self.check_client_subscription(handler, vec![param], locals, span)?
             }
             OnChildrenChanged => {
                 let [parent, handler] = args else {
@@ -179,19 +122,16 @@ impl Checker {
                         "onChildrenChanged requires an Instance and handler",
                     ));
                 };
-                match self.expr(parent, locals, None)? {
-                    Type::Engine(c) if c.is_instance_like() => {}
-                    _ => {
-                        return Err(error(
-                            "E0201",
-                            parent.span,
-                            "expected an Instance handle",
-                        ));
-                    }
-                }
+                self.check_handle_class(
+                    parent,
+                    locals,
+                    HandleClass::is_instance_like,
+                    "E0201",
+                    "expected an Instance handle",
+                )?;
                 self.check_client_subscription(handler, vec![], locals, span)?
             }
-            OnInputBegan | OnInputEnded => {
+            OnCameraChanged | OnInputBegan | OnInputEnded => {
                 let [handler] = args else {
                     return Err(error(
                         "E0205",
@@ -199,12 +139,12 @@ impl Checker {
                         format!("{} requires a handler", op.name()),
                     ));
                 };
-                self.check_client_subscription(
-                    handler,
-                    vec![Type::String, Type::String, Type::Bool],
-                    locals,
-                    span,
-                )?
+                let params = if op == OnCameraChanged {
+                    vec![]
+                } else {
+                    vec![Type::String, Type::String, Type::Bool]
+                };
+                self.check_client_subscription(handler, params, locals, span)?
             }
             _ => unreachable!(),
         };
@@ -219,14 +159,20 @@ impl Checker {
         span: Span,
     ) -> Result<Type> {
         self.acquires = true;
-        let rw = Self::client_contract(&[Effect::Reads, Effect::Writes]);
+        let rw: Effects = [Effect::Reads, Effect::Writes].into();
         let target = Callable {
             params,
             result: Type::Unit,
             effects: Self::event_callback_contract(Context::NoYield),
         };
-        let mut contract = rw;
-        contract.authority.extend(self.handler(handler, &target, locals)?);
+        let mut contract = EffectContract {
+            authority: rw.clone(),
+            invocation: rw,
+            context: Context::NoYield,
+        };
+        contract
+            .authority
+            .extend(self.handler(handler, &target, locals)?);
         self.charge(&contract, locals, span)?;
         Ok(Type::Owner(OwnerKind::Connection))
     }

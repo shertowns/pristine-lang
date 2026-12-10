@@ -46,43 +46,17 @@ impl Checker {
                 }
             };
             self.acquires = true;
-            if let Some(n) = match &owner.kind {
-                ExprKind::Name(n) if locals.owner_types.get(&n.text) == Some(&OwnerKind::Scope) => {
-                    Some(n)
-                }
-                _ => None,
-            } {
-                locals.require_open(n)?;
-                owner.ty = Some(Type::Owner(OwnerKind::Scope));
-            } else {
-                matches_type(
-                    self.expr(owner, locals, None)?,
-                    Type::Realm(RealmType::AppScope),
-                    owner.span,
-                )?;
-            }
+            self.check_scope_owner(owner, locals)?;
             let row = row.unwrap();
-            let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
-            let ctx = row
-                .callback
-                .as_ref()
-                .unwrap()
-                .contract()
-                .map_err(|why| error("E0231", span, why))?
-                .context;
-            let target = Callable {
-                params: vec![number],
-                result: if op == CameraOverride {
-                    pose
-                } else {
-                    Type::Unit
-                },
-                effects: Self::event_callback_contract(ctx),
-            };
-            contract.authority = contract.invocation.clone();
-            contract
-                .authority
-                .extend(self.handler(handler, &target, locals)?);
+            let result_ty = if op == CameraOverride { pose } else { Type::Unit };
+            let mut contract = self.binding_event_contract(
+                row,
+                handler,
+                vec![number],
+                result_ty,
+                locals,
+                span,
+            )?;
             if op == CameraOverride {
                 for (class, member, access) in [
                     ("Workspace", "CurrentCamera", "read"),

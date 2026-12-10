@@ -32,7 +32,7 @@ impl Module {
                 let found = hit
                     .instance
                     .as_ref()
-                    .filter(|h| h.valid(HandleClass::Instance) || h.valid(HandleClass::Model))
+                    .filter(|h| h.is_instance_or_model())
                     .cloned()
                     .map(Engine);
                 Ok(self.option_value(ty, found))
@@ -43,14 +43,8 @@ impl Module {
             (Op::LookAt, [Spatial(Vector(pos)), Spatial(Vector(target))]) => {
                 Ok(self.option_value(ty, spatial::look_at(*pos, *target).map(|p| Spatial(Pose(Arc::new(p))))))
             }
-            (Op::Raycast, [Spatial(Vector(origin)), Spatial(Vector(direction)), Engine(_exclude)]) => {
-                let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
-                if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
-                    return Err(error("E0301", span, "invalid raycast origin or direction"));
-                }
-                Ok(self.option_value(ty, None))
-            }
-            (Op::RaycastAll, [Spatial(Vector(origin)), Spatial(Vector(direction))]) => {
+            (Op::Raycast, [Spatial(Vector(origin)), Spatial(Vector(direction)), Engine(_)])
+            | (Op::RaycastAll, [Spatial(Vector(origin)), Spatial(Vector(direction))]) => {
                 let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
                 if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
                     return Err(error("E0301", span, "invalid raycast origin or direction"));

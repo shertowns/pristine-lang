@@ -425,6 +425,7 @@ macro_rules! operations {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub(crate) enum Op { $($tag),+ }
         impl Op {
+            pub(crate) const ALL_NAMES: &'static [&'static str] = &[$($name),+];
             pub(crate) fn name(self)-> &'static str {match self { $(Self::$tag => $name),+ }}
             pub(crate) fn named(s:&str)->Option<Self> {match s { $($name=>Some(Self::$tag),)+ _=>None }}
         }

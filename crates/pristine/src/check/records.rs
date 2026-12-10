@@ -212,16 +212,7 @@ impl Checker {
             if map_method(subject, locals, &self.applied)
                 .is_some_and(|(_, op, _)| matches!(op.as_str(), "insert" | "take" | "try_insert"))
             {
-                let mut name = Name {
-                    text: format!("__map_result_{}", subject.span.start),
-                    span: subject.span,
-                };
-                while locals.types.contains_key(&name.text)
-                    || locals.scopes.contains_key(&name.text)
-                    || locals.endpoints.contains_key(&name.text)
-                {
-                    name.text.push('_');
-                }
+                let name = locals.fresh_temp_name("__map_result_", subject.span);
                 let mut stmt = Statement::Let(name.clone(), None, (**subject).clone());
                 let mut current = owners.to_vec();
                 self.record_statement(&mut stmt, locals, &mut scopes.to_vec(), &mut current)?;

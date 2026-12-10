@@ -162,15 +162,40 @@ impl Checker {
             self.anchor(arm.body.value.as_ref()?, &scope)
         })
     }
+    fn check_if_expr(
+        &mut self,
+        binding: Option<&Name>,
+        cond: &mut Expr,
+        a: &mut Block,
+        b: &mut Block,
+        locals: &Locals,
+        hint: Option<Type>,
+    ) -> Result<Type> {
+        let (yes_scope, no_scope) = self.branch_scopes(binding, cond, locals)?;
+        let a_ret = block_always_returns(a);
+        let b_ret = block_always_returns(b);
+        if a_ret && !b_ret {
+            let no_ty = self.value_block(b, no_scope, hint)?;
+            self.value_block(a, yes_scope, Some(no_ty))?;
+            Ok(no_ty)
+        } else if !a_ret && b_ret {
+            let yes_ty = self.value_block(a, yes_scope, hint)?;
+            self.value_block(b, no_scope, Some(yes_ty))?;
+            Ok(yes_ty)
+        } else {
+            let branch_hint =
+                hint.or_else(|| b.value.as_ref().and_then(|v| self.anchor(v, locals)));
+            let yes_ty = self.value_block(a, yes_scope, branch_hint)?;
+            matches_type(self.value_block(b, no_scope, Some(yes_ty))?, yes_ty, b.span)?;
+            Ok(yes_ty)
+        }
+    }
+
     pub(super) fn expr(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>) -> Result<Type> {
         self.expr_result(e, locals, hint, false)
     }
 
     pub(super) fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
-        self.expr_in_scope(e, locals, hint, accept_connection)
-    }
-
-    pub(super) fn expr_in_scope(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
         if let Some((family, item)) = self.roblox_enum_path(e, locals) {
             let kind = spatial::Kind::enum_family(&family.text).ok_or_else(||
                 error("E0204", family.span, format!("unknown Roblox enum family {}", family.text)))?;
@@ -333,62 +358,47 @@ impl Checker {
                     "failable operation requires a failure context",
                 ));
             }
-            if matches!(
-                locals
-                    .types
-                    .get(&n.text)
-                    .and_then(|t| Applied::of(*t, &self.applied)),
-                Some(Applied::Option(_))
-            ) {
-                if !args.is_empty() {
-                    return Err(error(
-                        "E0205",
-                        e.span,
-                        "option extraction takes no arguments",
-                    ));
-                }
-                e.kind = ExprKind::ExtractOption(Box::new(Expr {
+            let base = || {
+                Box::new(Expr {
                     kind: ExprKind::Name(n.clone()),
                     span: n.span,
                     ty: None,
-                }));
-            } else if let Some(Applied::Map(..)) = locals
+                })
+            };
+            match locals
                 .types
                 .get(&n.text)
                 .and_then(|t| Applied::of(*t, &self.applied))
             {
-                if args.len() != 1 {
-                    return Err(error("E0205", e.span, "map lookup takes one key"));
+                Some(Applied::Option(_)) => {
+                    if !args.is_empty() {
+                        return Err(error(
+                            "E0205",
+                            e.span,
+                            "option extraction takes no arguments",
+                        ));
+                    }
+                    e.kind = ExprKind::ExtractOption(base());
                 }
-                e.kind = ExprKind::MapGet(
-                    Box::new(Expr {
-                        kind: ExprKind::Name(n.clone()),
-                        span: n.span,
-                        ty: None,
-                    }),
-                    Box::new(args.pop().unwrap()),
-                    Default::default(),
-                );
-            } else if let Some(Applied::Array(_)) = locals
-                .types
-                .get(&n.text)
-                .and_then(|t| Applied::of(*t, &self.applied))
-            {
-                if args.len() != 1 {
-                    return Err(error("E0205", e.span, "array lookup takes one index"));
+                Some(Applied::Map(..)) => {
+                    if args.len() != 1 {
+                        return Err(error("E0205", e.span, "map lookup takes one key"));
+                    }
+                    e.kind =
+                        ExprKind::MapGet(base(), Box::new(args.pop().unwrap()), Default::default());
                 }
-                e.kind = ExprKind::ArrayGet(
-                    Box::new(Expr {
-                        kind: ExprKind::Name(n.clone()),
-                        span: n.span,
-                        ty: None,
-                    }),
-                    Box::new(args.pop().unwrap()),
-                );
-            } else if !self.has_function(&n.text) && !locals.types.contains_key(&n.text) {
-                if let Some(op) = failure::Primitive::named(&n.text) {
-                    e.kind = ExprKind::Primitive(op, std::mem::take(args));
+                Some(Applied::Array(_)) => {
+                    if args.len() != 1 {
+                        return Err(error("E0205", e.span, "array lookup takes one index"));
+                    }
+                    e.kind = ExprKind::ArrayGet(base(), Box::new(args.pop().unwrap()));
                 }
+                _ if !self.has_function(&n.text) && !locals.types.contains_key(&n.text) => {
+                    if let Some(op) = failure::Primitive::named(&n.text) {
+                        e.kind = ExprKind::Primitive(op, std::mem::take(args));
+                    }
+                }
+                _ => {}
             }
         }
         // A projection reads only that path. Its base forms the address.
@@ -919,35 +929,18 @@ impl Checker {
                             self.arguments(args, &[], locals, method.span)?;
                             Type::Int
                         }
-                        "get" => {
+                        "get" | "contains" => {
                             self.arguments(args, &[k], locals, method.span)?;
                             let paths = self.key_paths(k, method.span)?;
-                            let receiver = std::mem::replace(
-                                base,
-                                Box::new(Expr {
-                                    kind: ExprKind::Unit,
-                                    span: base.span,
-                                    ty: None,
-                                }),
-                            );
+                            let receiver = take_boxed(base);
                             let key = Box::new(args.pop().unwrap());
-                            rewrite = Some(ExprKind::MapOptionGet(receiver, key, paths));
-                            Applied::intern(&mut self.applied, Applied::Option(v))
-                        }
-                        "contains" => {
-                            self.arguments(args, &[k], locals, method.span)?;
-                            let paths = self.key_paths(k, method.span)?;
-                            let receiver = std::mem::replace(
-                                base,
-                                Box::new(Expr {
-                                    kind: ExprKind::Unit,
-                                    span: base.span,
-                                    ty: None,
-                                }),
-                            );
-                            let key = Box::new(args.pop().unwrap());
-                            rewrite = Some(ExprKind::MapContains(receiver, key, paths));
-                            Type::Bool
+                            if method.text == "get" {
+                                rewrite = Some(ExprKind::MapOptionGet(receiver, key, paths));
+                                Applied::intern(&mut self.applied, Applied::Option(v))
+                            } else {
+                                rewrite = Some(ExprKind::MapContains(receiver, key, paths));
+                                Type::Bool
+                            }
                         }
                         _ => {
                             let hint = suggest(&method.text, ["len", "get", "contains", "set", "remove"]);
@@ -968,23 +961,7 @@ impl Checker {
                             format!("unknown method '{}' on Roblox {} handle", method.text, class),
                         ));
                     };
-                    let spec = bindings::properties::lookup(class, prop_name).ok_or_else(|| {
-                        let hint = bindings::properties::class_properties(class).and_then(|props| {
-                            suggest(prop_name, props.iter().filter(|p| p.writable).map(|p| p.name))
-                        });
-                        error(
-                            "E0204",
-                            method.span,
-                            with_hint(format!("unknown Roblox property '{}' on {}", prop_name, class), hint),
-                        )
-                    })?;
-                    if !spec.writable {
-                        return Err(error(
-                            "E0231",
-                            method.span,
-                            format!("Roblox property '{}.{}' is read-only", class, prop_name),
-                        ));
-                    }
+                    let spec = self.lookup_roblox_property(class, prop_name, method.span, true)?;
                     let value_ty = spec.ty.to_type();
                     self.arguments(args, &[value_ty], locals, method.span)?;
                     self.charge(
@@ -999,20 +976,11 @@ impl Checker {
                     if spec.ty.needs_spatial() {
                         self.uses_roblox_enum = true;
                     }
-                    let receiver = std::mem::replace(
-                        base,
-                        Box::new(Expr {
-                            kind: ExprKind::Unit,
-                            span: base.span,
-                            ty: None,
-                        }),
-                    );
-                    let value = Box::new(args.pop().unwrap());
                     rewrite = Some(ExprKind::RobloxPropertyWrite(
-                        receiver,
+                        take_boxed(base),
                         target,
                         spec.id,
-                        value,
+                        Box::new(args.pop().unwrap()),
                     ));
                     Type::Unit
                 } else {
@@ -1096,23 +1064,7 @@ impl Checker {
                     }
                     Some(Applied::Array(item)) => {
                         matches_type(self.expr(key, locals, Some(Type::Int))?, Type::Int, key.span)?;
-                        let receiver = std::mem::replace(
-                            base,
-                            Box::new(Expr {
-                                kind: ExprKind::Unit,
-                                span: base.span,
-                                ty: None,
-                            }),
-                        );
-                        let index = std::mem::replace(
-                            key,
-                            Box::new(Expr {
-                                kind: ExprKind::Unit,
-                                span: key.span,
-                                ty: None,
-                            }),
-                        );
-                        rewrite = Some(ExprKind::ArrayGet(receiver, index));
+                        rewrite = Some(ExprKind::ArrayGet(take_boxed(base), take_boxed(key)));
                         item
                     }
                     _ => return Err(error("E0201", base.span, "lookup requires a map or array")),
@@ -1204,18 +1156,7 @@ impl Checker {
                 if locals.failure_depth == 0 {
                     return Err(error("E0209", e.span, "failable operation requires a failure context"));
                 }
-                let params = op.params();
-                let count = params.len();
-                if args.len() != count {
-                    return Err(error(
-                        "E0205",
-                        e.span,
-                        format!("expected {count} arguments"),
-                    ));
-                }
-                for (arg, &ty) in args.iter_mut().zip(params) {
-                    matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
-                }
+                self.arguments(args, op.params(), locals, e.span)?;
                 op.result()
             }
             ExprKind::OptionBlock(body) => {
@@ -1237,26 +1178,7 @@ impl Checker {
                 ty
             }
             ExprKind::IfLet(n, init, a, b) => {
-                let (yes, no) = self.branch_scopes(Some(n), init, locals)?;
-                let a_ret = block_always_returns(a);
-                let b_ret = block_always_returns(b);
-                if a_ret && !b_ret {
-                    let no_ty = self.value_block(b, no, hint)?;
-                    self.value_block(a, yes, Some(no_ty))?;
-                    no_ty
-                } else if !a_ret && b_ret {
-                    let yes_ty = self.value_block(a, yes, hint)?;
-                    self.value_block(b, no, Some(yes_ty))?;
-                    yes_ty
-                } else {
-                    let ty = self.value_block(
-                        a,
-                        yes,
-                        hint.or_else(|| b.value.as_ref().and_then(|e| self.anchor(e, locals))),
-                    )?;
-                    matches_type(self.value_block(b, no, Some(ty))?, ty, b.span)?;
-                    ty
-                }
+                self.check_if_expr(Some(n), init, a, b, locals, hint)?
             }
             ExprKind::Int(n) => {
                 let ty = hint
@@ -1329,16 +1251,7 @@ impl Checker {
             ExprKind::Field(base, n) => {
                 let t = self.expr(base, locals, None)?;
                 if let Some((target, class)) = self.roblox_property_target(t) {
-                    let spec = bindings::properties::lookup(class, &n.text).ok_or_else(|| {
-                        let hint = bindings::properties::class_properties(class).and_then(|props| {
-                            suggest(&n.text, props.iter().map(|p| p.name))
-                        });
-                        error(
-                            "E0204",
-                            n.span,
-                            with_hint(format!("unknown Roblox property '{}' on {}", n.text, class), hint),
-                        )
-                    })?;
+                    let spec = self.lookup_roblox_property(class, &n.text, n.span, false)?;
                     self.charge(
                         &EffectContract {
                             invocation: Effects::from([Effect::Reads]),
@@ -1351,16 +1264,8 @@ impl Checker {
                     if spec.ty.needs_spatial() {
                         self.uses_roblox_enum = true;
                     }
-                    let receiver = std::mem::replace(
-                        base,
-                        Box::new(Expr {
-                            kind: ExprKind::Unit,
-                            span: base.span,
-                            ty: None,
-                        }),
-                    );
                     rewrite = Some(ExprKind::RobloxPropertyRead(
-                        receiver,
+                        take_boxed(base),
                         target,
                         spec.id,
                     ));
@@ -1559,16 +1464,7 @@ impl Checker {
                     }
                 } else {
                     let (params, result) = op.signature(&mut self.applied);
-                    if args.len() != params.len() {
-                        return Err(error(
-                            "E0205",
-                            e.span,
-                            format!("expected {} arguments, found {}", params.len(), args.len()),
-                        ));
-                    }
-                    for (arg, ty) in args.iter_mut().zip(params) {
-                        matches_type(self.expr(arg, locals, Some(ty))?, ty, arg.span)?;
-                    }
+                    self.arguments(args, &params, locals, e.span)?;
                     result
                 }
             }
@@ -1604,46 +1500,18 @@ impl Checker {
                 if locals.types.contains_key(&n.text) {
                     return Err(error("E0205", n.span, "scalar binding is not callable"));
                 }
-                let sig = if let Some(sig) = self
-                    .current_file
-                    .and_then(|fid| self.scoped_functions.get(&(fid, n.text.clone())))
-                    .or_else(|| self.functions.get(&n.text))
-                {
-                    sig
-                } else if self.ambiguous_functions.contains(&n.text) {
-                    return Err(error(
-                        "E0202",
-                        n.span,
-                        format!(
-                            "ambiguous private function '{}' defined in multiple submodules",
-                            n.text
-                        ),
-                    ));
-                } else {
-                    const BUILTINS: &[&str] = &[
-                        "concat", "byte_len", "ascii_lower", "int_text", "bool_text",
-                        "str_contains", "starts_with", "ends_with", "str_trim", "str_slice",
-                        "str_split", "str_replace", "str_join", "as_bytes", "bytes_len",
-                        "bytes_concat", "bytes_slice", "json_encode", "json_decode",
-                        "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2", "noise",
-                        "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int", "to_number",
-                        "div_floor", "mod", "checked_mul", "pow", "sqrt", "ln", "log10", "exp",
-                        "asin", "acos", "tan", "deg", "lerp", "floor", "round", "trunc",
-                        "parse_number", "format_fixed", "number_text",
-                    ];
-                    let hint = suggest(
-                        &n.text,
-                        self.functions
-                            .keys()
-                            .map(String::as_str)
-                            .chain(BUILTINS.iter().copied()),
-                    );
-                    return Err(error(
-                        "E0204",
-                        n.span,
-                        with_hint(format!("unknown function '{}'", n.text), hint),
-                    ));
-                };
+                const BUILTINS: &[&str] = &[
+                    "concat", "byte_len", "ascii_lower", "int_text", "bool_text",
+                    "str_contains", "starts_with", "ends_with", "str_trim", "str_slice",
+                    "str_split", "str_replace", "str_join", "as_bytes", "bytes_len",
+                    "bytes_concat", "bytes_slice", "json_encode", "json_decode",
+                    "abs", "sign", "min", "max", "clamp", "sin", "cos", "atan", "atan2", "noise",
+                    "rad", "pi", "low_u32", "u32_to_int", "low_i32", "i32_to_int", "to_number",
+                    "div_floor", "mod", "checked_mul", "pow", "sqrt", "ln", "log10", "exp",
+                    "asin", "acos", "tan", "deg", "lerp", "floor", "round", "trunc",
+                    "parse_number", "format_fixed", "number_text",
+                ];
+                let sig = self.lookup_function(n, BUILTINS)?;
                 if bracket != sig.effects.invocation.contains(&Effect::Fails) {
                     return Err(error(
                         "E0209",
@@ -1694,12 +1562,7 @@ impl Checker {
                             (self.callable_type(actual), Callable::of(t, &self.applied))
                         {
                             src.fits(&target, arg.span)?;
-                            let value = std::mem::replace(&mut arg.kind, ExprKind::Bool(false));
-                            arg.kind = ExprKind::Rebind(Box::new(Expr {
-                                kind: value,
-                                span: arg.span,
-                                ty: Some(actual_ty),
-                            }));
+                            rebind_callable(arg, actual_ty);
                             arg.ty = Some(t);
                             continue;
                         }
@@ -1722,26 +1585,7 @@ impl Checker {
                 Type::Bool
             }
             ExprKind::Bin(op, a, b) => self.binary(*op, a, b, locals, hint, e.span)?,
-            ExprKind::If(c, a, b) => {
-                let (yes_scope, no_scope) = self.branch_scopes(None, c, locals)?;
-                let a_ret = block_always_returns(a);
-                let b_ret = block_always_returns(b);
-                if a_ret && !b_ret {
-                    let no = self.value_block(b, no_scope, hint)?;
-                    self.value_block(a, yes_scope, Some(no))?;
-                    no
-                } else if !a_ret && b_ret {
-                    let yes = self.value_block(a, yes_scope, hint)?;
-                    self.value_block(b, no_scope, Some(yes))?;
-                    yes
-                } else {
-                    let branch_hint =
-                        hint.or_else(|| b.value.as_ref().and_then(|v| self.anchor(v, locals)));
-                    let yes = self.value_block(a, yes_scope, branch_hint)?;
-                    matches_type(self.value_block(b, no_scope, Some(yes))?, yes, b.span)?;
-                    yes
-                }
-            }
+            ExprKind::If(c, a, b) => self.check_if_expr(None, c, a, b, locals, hint)?,
         };
         if let Some(kind) = rewrite {
             e.kind = kind;
@@ -1768,12 +1612,7 @@ impl Checker {
                 (self.callable_type(ty), Callable::of(want, &self.applied))
             {
                 actual.fits(&target, e.span)?;
-                let value = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
-                e.kind = ExprKind::Rebind(Box::new(Expr {
-                    kind: value,
-                    span: e.span,
-                    ty: Some(actual_ty),
-                }));
+                rebind_callable(e, actual_ty);
                 ty = want;
             }
         }

@@ -109,31 +109,11 @@ impl Checker {
                 .insert(n.text.clone(), Default::default());
         }
         let scope_uses = capture.arm_owners.clone();
-        for name in owners {
-            if locals.shadows_capture(name) {
-                continue;
-            }
-            let ep = locals.endpoints[&name.text];
-            if !(structured && ep.kind == channels::Kind::Receiver
+        capture.register_capture_candidates(locals, owners, |ep| {
+            structured && ep.kind == channels::Kind::Receiver
                 || ep.kind == channels::Kind::Sender && ep.one
-                || ep.kind == channels::Kind::Payload && self.owned_record(ep.item))
-            {
-                continue;
-            }
-            capture.endpoints.insert(name.text.clone(), ep);
-            if !ep.consumed {
-                capture.incoming_endpoints.push(name.clone());
-            }
-            capture.capture_uses.insert(
-                name.text.clone(),
-                CaptureCandidate {
-                    declaration: name.span.start,
-                    consumed_at_entry: ep.consumed,
-                    used: Default::default(),
-                    shadowed: false,
-                },
-            );
-        }
+                || ep.kind == channels::Kind::Payload && self.owned_record(ep.item)
+        });
         let uses = capture.capture_uses.clone();
         let ty = self
             .check_task_body(span, body, capture, hint)?
@@ -227,16 +207,7 @@ impl Checker {
         Ok(())
     }
 
-    pub(super) fn task_body(
-        &mut self,
-        span: Span,
-        body: &mut Block,
-        capture: Locals,
-    ) -> Result<Option<Type>> {
-        self.check_task_body(span, body, capture, None)
-    }
-
-    fn check_task_body(
+    pub(super) fn check_task_body(
         &mut self,
         span: Span,
         body: &mut Block,
@@ -283,24 +254,7 @@ impl Checker {
         Ok(())
     }
 
-    pub(super) fn defer(
-        &mut self,
-        span: Span,
-        body: &mut Block,
-        locals: &Locals,
-        can_defer: bool,
-    ) -> Result<()> {
-        if !can_defer {
-            return Err(error(
-                "E0230",
-                span,
-                "defer requires the immediate body of a spawned task",
-            ));
-        }
-        self.cleanup_body(body, locals.clone())
-    }
-
-    fn cleanup_body(&mut self, body: &mut Block, mut captures: Locals) -> Result<()> {
+    pub(super) fn cleanup_body(&mut self, body: &mut Block, mut captures: Locals) -> Result<()> {
         captures.receiver_outer = None;
         captures.capture_uses.clear();
         captures.endpoints.retain(|_, ep| ep.copyable());

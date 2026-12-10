@@ -68,45 +68,71 @@ struct Locals {
     failure_depth: usize,
 }
 
-// A branch that leaves the iteration never reaches its following statement.
-fn exits_iteration(block: &Block) -> bool {
-    fn exits(expr: &Expr) -> bool {
+fn block_always_exits(block: &Block, include_loop_exit: bool) -> bool {
+    fn exits(expr: &Expr, include_loop_exit: bool) -> bool {
         match &expr.kind {
-            ExprKind::LoopExit(_) | ExprKind::Return(_) => true,
-            ExprKind::CheckedPayload(inner) => exits(inner),
-            ExprKind::Block(body) => exits_iteration(body),
+            ExprKind::Return(_) => true,
+            ExprKind::LoopExit(_) => include_loop_exit,
+            ExprKind::CheckedPayload(inner) => exits(inner, include_loop_exit),
+            ExprKind::Block(body) => block_always_exits(body, include_loop_exit),
             ExprKind::If(_, yes, no) | ExprKind::IfLet(_, _, yes, no) => {
-                exits_iteration(yes) && exits_iteration(no)
+                block_always_exits(yes, include_loop_exit)
+                    && block_always_exits(no, include_loop_exit)
             }
-            ExprKind::Match(_, arms) => !arms.is_empty() && arms.iter().all(|arm| exits_iteration(&arm.body)),
+            ExprKind::Match(_, arms) => {
+                !arms.is_empty()
+                    && arms
+                        .iter()
+                        .all(|arm| block_always_exits(&arm.body, include_loop_exit))
+            }
             _ => false,
         }
     }
-    block.value.as_deref().is_some_and(exits) || block.statements.iter().any(|stmt| match stmt {
-        Statement::Discard(expr) => exits(expr),
-        Statement::If(_, _, yes, no) => exits_iteration(yes) && exits_iteration(no),
-        _ => false,
-    })
+    block
+        .value
+        .as_deref()
+        .is_some_and(|e| exits(e, include_loop_exit))
+        || block.statements.iter().any(|stmt| match stmt {
+            Statement::Discard(expr) => exits(expr, include_loop_exit),
+            Statement::If(_, _, yes, no) => {
+                block_always_exits(yes, include_loop_exit)
+                    && block_always_exits(no, include_loop_exit)
+            }
+            _ => false,
+        })
+}
+
+// A branch that leaves the iteration never reaches its following statement.
+fn exits_iteration(block: &Block) -> bool {
+    block_always_exits(block, true)
 }
 
 pub(crate) fn block_always_returns(block: &Block) -> bool {
-    fn returns(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Return(_) => true,
-            ExprKind::CheckedPayload(inner) => returns(inner),
-            ExprKind::Block(body) => block_always_returns(body),
-            ExprKind::If(_, yes, no) | ExprKind::IfLet(_, _, yes, no) => {
-                block_always_returns(yes) && block_always_returns(no)
-            }
-            ExprKind::Match(_, arms) => !arms.is_empty() && arms.iter().all(|arm| block_always_returns(&arm.body)),
-            _ => false,
-        }
-    }
-    block.value.as_deref().is_some_and(returns) || block.statements.iter().any(|stmt| match stmt {
-        Statement::Discard(expr) => returns(expr),
-        Statement::If(_, _, yes, no) => block_always_returns(yes) && block_always_returns(no),
-        _ => false,
-    })
+    block_always_exits(block, false)
+}
+
+fn take_expr(e: &mut Expr) -> Expr {
+    std::mem::replace(
+        e,
+        Expr {
+            kind: ExprKind::Unit,
+            span: e.span,
+            ty: None,
+        },
+    )
+}
+
+fn take_boxed(e: &mut Box<Expr>) -> Box<Expr> {
+    Box::new(take_expr(e))
+}
+
+fn rebind_callable(e: &mut Expr, actual_ty: Type) {
+    let value = std::mem::replace(&mut e.kind, ExprKind::Bool(false));
+    e.kind = ExprKind::Rebind(Box::new(Expr {
+        kind: value,
+        span: e.span,
+        ty: Some(actual_ty),
+    }));
 }
 
 pub(super) fn literal_number(e: &Expr) -> Option<f64> {
@@ -119,6 +145,47 @@ pub(super) fn literal_number(e: &Expr) -> Option<f64> {
 }
 
 impl Locals {
+    fn fresh_temp_name(&self, prefix: &str, span: Span) -> Name {
+        let mut text = format!("{prefix}{}", span.start);
+        while self.types.contains_key(&text)
+            || self.scopes.contains_key(&text)
+            || self.endpoints.contains_key(&text)
+        {
+            text.push('_');
+        }
+        Name { text, span }
+    }
+
+    fn register_capture_candidates(
+        &mut self,
+        outer: &Locals,
+        owners: &[Name],
+        accept: impl Fn(channels::Endpoint) -> bool,
+    ) {
+        for name in owners {
+            if outer.shadows_capture(name) {
+                continue;
+            }
+            let ep = outer.endpoints[&name.text];
+            if !accept(ep) {
+                continue;
+            }
+            self.endpoints.insert(name.text.clone(), ep);
+            if !ep.consumed {
+                self.incoming_endpoints.push(name.clone());
+            }
+            self.capture_uses.insert(
+                name.text.clone(),
+                CaptureCandidate {
+                    declaration: name.span.start,
+                    consumed_at_entry: ep.consumed,
+                    used: Default::default(),
+                    shadowed: false,
+                },
+            );
+        }
+    }
+
     fn require_open(&self, n: &Name) -> Result<()> {
         tasks::require_open(&self.scopes, n)?;
         if let Some(used) = self.arm_owners.get(&n.text) {
@@ -191,15 +258,6 @@ impl Locals {
     }
 
     fn record_guard(&mut self, cond: &Expr, truth: bool) {
-        fn flip(op: Op) -> Op {
-            match op {
-                Op::Lt => Op::Gt,
-                Op::Le => Op::Ge,
-                Op::Gt => Op::Lt,
-                Op::Ge => Op::Le,
-                other => other,
-            }
-        }
         fn negate(op: Op) -> Op {
             match op {
                 Op::Eq => Op::Ne,
@@ -234,7 +292,8 @@ impl Locals {
             }
             ExprKind::Bin(op, a, b) => {
                 let eff = if truth { *op } else { negate(*op) };
-                for (value, lit, cmp) in [(a, b, eff), (b, a, flip(eff))] {
+                let flipped = eff.flip_comparison().unwrap_or(eff);
+                for (value, lit, cmp) in [(a, b, eff), (b, a, flipped)] {
                     let Some(c) = literal_number(lit) else { continue };
                     if !proves_nonzero(cmp, c) {
                         continue;
@@ -484,7 +543,7 @@ impl Checker {
             || self.functions.contains_key(name)
     }
 
-    fn lookup_function(&self, n: &Name) -> Result<&Signature> {
+    fn lookup_function(&self, n: &Name, extra_hints: &[&str]) -> Result<&Signature> {
         if let Some(fid) = self.current_file {
             if let Some(sig) = self.scoped_functions.get(&(fid, n.text.clone())) {
                 return Ok(sig);
@@ -503,7 +562,13 @@ impl Checker {
                 ),
             ));
         }
-        let hint = suggest(&n.text, self.functions.keys().map(String::as_str));
+        let hint = suggest(
+            &n.text,
+            self.functions
+                .keys()
+                .map(String::as_str)
+                .chain(extra_hints.iter().copied()),
+        );
         Err(error(
             "E0204",
             n.span,
@@ -512,7 +577,7 @@ impl Checker {
     }
 
     fn ready_signature(&mut self, n: &Name) -> Result<Signature> {
-        let sig = self.lookup_function(n)?.clone();
+        let sig = self.lookup_function(n, &[])?.clone();
         if let Some(index) = sig.local_index {
             self.pending = Some(index);
             return Err(error(
@@ -523,6 +588,39 @@ impl Checker {
         }
         self.references.push((n.span, sig.symbol.clone()));
         Ok(sig)
+    }
+
+    fn lookup_roblox_property(
+        &self,
+        class: &str,
+        prop_name: &str,
+        span: Span,
+        require_writable: bool,
+    ) -> Result<&'static bindings::properties::PropertySpec> {
+        let spec = bindings::properties::lookup(class, prop_name).ok_or_else(|| {
+            let hint = bindings::properties::class_properties(class).and_then(|props| {
+                suggest(
+                    prop_name,
+                    props
+                        .iter()
+                        .filter(|p| !require_writable || p.writable)
+                        .map(|p| p.name),
+                )
+            });
+            error(
+                "E0204",
+                span,
+                with_hint(format!("unknown Roblox property '{prop_name}' on {class}"), hint),
+            )
+        })?;
+        if require_writable && !spec.writable {
+            return Err(error(
+                "E0231",
+                span,
+                format!("Roblox property '{class}.{prop_name}' is read-only"),
+            ));
+        }
+        Ok(spec)
     }
 
     fn local_declaration(&self, id: usize) -> Option<&Declaration> {

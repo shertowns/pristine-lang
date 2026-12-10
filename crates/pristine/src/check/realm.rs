@@ -80,35 +80,15 @@ impl Checker {
             capture.forbidden_spawners =
                 self.self_spawners(locals, locals.spawner_origin(owner), mask);
         }
-        for name in owners {
-            if locals.shadows_capture(name) {
-                continue;
-            }
-            let ep = locals.endpoints[&name.text];
-            if ep.copyable()
-                || !matches!(ep.kind, channels::Kind::Receiver | channels::Kind::Sender)
-            {
-                continue;
-            }
-            capture.endpoints.insert(name.text.clone(), ep);
-            if !ep.consumed {
-                capture.incoming_endpoints.push(name.clone());
-            }
-            capture.capture_uses.insert(
-                name.text.clone(),
-                CaptureCandidate {
-                    declaration: name.span.start,
-                    consumed_at_entry: ep.consumed,
-                    used: Default::default(),
-                    shadowed: false,
-                },
-            );
-        }
+        capture.register_capture_candidates(locals, owners, |ep| {
+            !ep.copyable()
+                && matches!(ep.kind, channels::Kind::Receiver | channels::Kind::Sender)
+        });
         let uses = capture.capture_uses.clone();
         let saved_ctx = self.context.clone();
         self.context.context = Context::Serial;
         self.context.invocation.insert(Effect::Yields);
-        let task_ty = self.task_body(body.span, body, capture);
+        let task_ty = self.check_task_body(body.span, body, capture, None);
         self.context = saved_ctx;
         let task_ty = task_ty?;
         let item = task_ty.unwrap_or(Type::Unit);

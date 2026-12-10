@@ -246,6 +246,8 @@ fn is_clone_consume(e: &Expr, owner: &str) -> bool {
 // An owned clone enters an exhaustive match whose Some arm consumes it exactly
 // once via parent_to or Engine.dispose; statements may precede or follow consumption.
 pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
+    const DOUBLE_CONSUME: &str =
+        "clone owner may only be consumed once by disposal or parent_to";
     for arm in arms.iter().filter(|arm| arm.variant.text == "Some") {
         let [owner] = arm.bindings.as_slice() else {
             return Err(error("E0231", span, "bind the clone owner"));
@@ -255,6 +257,13 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
         }
         let mut consumed = false;
         let mut shadowed = false;
+        let check_consume = |consumed: &mut bool| -> Result<()> {
+            if *consumed {
+                return Err(error("E0231", span, DOUBLE_CONSUME));
+            }
+            *consumed = true;
+            Ok(())
+        };
         for stmt in &arm.body.statements {
             if shadowed {
                 break;
@@ -265,21 +274,14 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
                     if is_clone_consume(e, &owner.text)
             );
             if is_consume {
-                if consumed {
-                    return Err(error(
-                        "E0231",
-                        span,
-                        "clone owner may only be consumed once by disposal or parent_to",
-                    ));
-                }
-                consumed = true;
+                check_consume(&mut consumed)?;
             } else {
                 if stmt_mentions(stmt, &owner.text) {
                     return Err(error(
                         "E0231",
                         span,
                         if consumed {
-                            "clone owner may only be consumed once by disposal or parent_to"
+                            DOUBLE_CONSUME
                         } else {
                             "clone owner requires disposal or parent_to before other uses"
                         },
@@ -307,20 +309,13 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
         if !shadowed {
             if let Some(val) = arm.body.value.as_deref() {
                 if is_clone_consume(val, &owner.text) {
-                    if consumed {
-                        return Err(error(
-                            "E0231",
-                            span,
-                            "clone owner may only be consumed once by disposal or parent_to",
-                        ));
-                    }
-                    consumed = true;
+                    check_consume(&mut consumed)?;
                 } else if expr_mentions(val, &owner.text) {
                     return Err(error(
                         "E0231",
                         span,
                         if consumed {
-                            "clone owner may only be consumed once by disposal or parent_to"
+                            DOUBLE_CONSUME
                         } else {
                             "clone owner requires disposal or parent_to"
                         },
@@ -340,6 +335,138 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
 }
 
 impl Checker {
+    fn check_scope_owner(&mut self, owner: &mut Expr, locals: &Locals) -> Result<()> {
+        let scope_name = match &owner.kind {
+            ExprKind::Name(n) if locals.owner_types.get(&n.text) == Some(&OwnerKind::Scope) => {
+                Some(n)
+            }
+            _ => None,
+        };
+        if let Some(n) = scope_name {
+            locals.require_open(n)?;
+            owner.ty = Some(Type::Owner(OwnerKind::Scope));
+            Ok(())
+        } else {
+            matches_type(
+                self.expr(owner, locals, None)?,
+                Type::Realm(RealmType::AppScope),
+                owner.span,
+            )
+        }
+    }
+
+    fn require_server(&self, span: Span, msg: &str) -> Result<()> {
+        if self.realm != packages::Realm::Server {
+            return Err(error("E0231", span, msg));
+        }
+        Ok(())
+    }
+
+    fn charge_effects(
+        &mut self,
+        effects: &[Effect],
+        context: Context,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<()> {
+        let invocation: Effects = effects.iter().copied().collect();
+        self.charge(
+            &EffectContract {
+                authority: invocation.clone(),
+                invocation,
+                context,
+            },
+            locals,
+            span,
+        )
+    }
+
+    fn charge_binding(
+        &mut self,
+        class: &str,
+        member: &str,
+        access: &str,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<()> {
+        let row = bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
+        self.charge(
+            &row.contract().map_err(|why| error("E0231", span, why))?,
+            locals,
+            span,
+        )
+    }
+
+    fn binding_event_contract(
+        &mut self,
+        row: &bindings::Binding,
+        handler: &mut Expr,
+        params: Vec<Type>,
+        result: Type,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<EffectContract> {
+        let mut contract = row.contract().map_err(|why| error("E0231", span, why))?;
+        let ctx = row
+            .callback
+            .as_ref()
+            .unwrap()
+            .contract()
+            .map_err(|why| error("E0231", span, why))?
+            .context;
+        let target = Callable {
+            params,
+            result,
+            effects: Self::event_callback_contract(ctx),
+        };
+        contract.authority = contract.invocation.clone();
+        contract
+            .authority
+            .extend(self.handler(handler, &target, locals)?);
+        Ok(contract)
+    }
+
+    fn charge_binding_event(
+        &mut self,
+        (class, member, access): (&str, &str, &str),
+        handler: &mut Expr,
+        params: Vec<Type>,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<()> {
+        let row = bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
+        let contract = self.binding_event_contract(row, handler, params, Type::Unit, locals, span)?;
+        self.charge(&contract, locals, span)
+    }
+
+    fn check_arg(&mut self, arg: &mut Expr, expected: Type, locals: &Locals) -> Result<()> {
+        matches_type(self.expr(arg, locals, Some(expected))?, expected, arg.span)
+    }
+
+    fn check_handle_class(
+        &mut self,
+        arg: &mut Expr,
+        locals: &Locals,
+        pred: impl FnOnce(HandleClass) -> bool,
+        code: &'static str,
+        msg: &str,
+    ) -> Result<HandleClass> {
+        match self.expr(arg, locals, None)? {
+            Type::Engine(c) if pred(c) => Ok(c),
+            _ => Err(error(code, arg.span, msg)),
+        }
+    }
+
+    fn check_any_instance(&mut self, arg: &mut Expr, locals: &Locals) -> Result<HandleClass> {
+        self.check_handle_class(
+            arg,
+            locals,
+            HandleClass::is_instance_like,
+            "E0231",
+            "expected an Instance or typed Roblox handle",
+        )
+    }
+
     pub(super) fn engine(
         &mut self,
         op: Operation,
@@ -352,8 +479,7 @@ impl Checker {
         if let Spatial(op) = op { return self.spatial(op,args,locals,span); }
         if op == GameplaySeed {
             self.arguments(args, &[], locals, span)?;
-            let effects = Effects::from([Effect::Io("entropy")]);
-            self.charge(&EffectContract { invocation: effects.clone(), authority: effects, context: Context::NoYield }, locals, span)?;
+            self.charge_effects(&[Effect::Io("entropy")], Context::NoYield, locals, span)?;
             return Ok(Type::Int);
         }
         if op == LogCustomEvent {

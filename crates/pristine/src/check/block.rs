@@ -75,17 +75,13 @@ impl Checker {
                         let paths = self.key_paths(k, key.span)?;
                         matches_type(self.expr(key, &locals, Some(k))?, k, key.span)?;
                         matches_type(self.expr(value, &locals, Some(v))?, v, value.span)?;
-                        let placeholder = Expr { kind: ExprKind::Unit, span: key.span, ty: None };
-                        let key = std::mem::replace(key, placeholder.clone());
-                        let value = std::mem::replace(value, placeholder);
+                        let (key, value) = (take_expr(key), take_expr(value));
                         *s = Statement::MapSet(place, key, value, paths);
                     }
                     Some(Applied::Array(item)) => {
                         matches_type(self.expr(key, &locals, Some(Type::Int))?, Type::Int, key.span)?;
                         matches_type(self.expr(value, &locals, Some(item))?, item, value.span)?;
-                        let placeholder = Expr { kind: ExprKind::Unit, span: key.span, ty: None };
-                        let key = std::mem::replace(key, placeholder.clone());
-                        let value = std::mem::replace(value, placeholder);
+                        let (key, value) = (take_expr(key), take_expr(value));
                         *s = Statement::ArraySet(place, key, value);
                     }
                     _ => {
@@ -330,7 +326,7 @@ impl Checker {
                 Statement::Defer(span, body, task_scoped) => {
                     *task_scoped = can_defer;
                     if can_defer {
-                        self.defer(*span, body, &locals, true)?;
+                        self.cleanup_body(body, locals.clone())?;
                     } else {
                         self.lexical_deinit(*span, body, &locals)?;
                     }

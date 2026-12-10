@@ -38,24 +38,30 @@ impl Checker {
                     generic::unify(*pattern, actual, &self.applied, &mut bindings, arg.span);
                 }
             }
-            if bindings.iter().any(Option::is_none) {
-                for i in 0..count {
-                    if let (Some(bound), Some((actual, arg_span))) =
-                        (sig.bounds.get(i).copied().flatten(), bindings[i])
-                    {
-                        if let Some((_, callable)) = self.callable_type(actual) {
-                            let actual_ty =
-                                Applied::intern(&mut self.applied, Applied::Callable(callable));
-                            generic::unify(bound, actual_ty, &self.applied, &mut bindings, arg_span);
+            let unify_bounds_and_hint =
+                |this: &mut Self, bindings: &mut [Option<(Type, Span)>]| {
+                    if bindings.iter().any(Option::is_none) {
+                        for i in 0..count {
+                            if let (Some(bound), Some((actual, arg_span))) =
+                                (sig.bounds.get(i).copied().flatten(), bindings[i])
+                            {
+                                if let Some((_, callable)) = this.callable_type(actual) {
+                                    let actual_ty = Applied::intern(
+                                        &mut this.applied,
+                                        Applied::Callable(callable),
+                                    );
+                                    generic::unify(bound, actual_ty, &this.applied, bindings, arg_span);
+                                }
+                            }
                         }
                     }
-                }
-            }
-            if bindings.iter().any(Option::is_none) {
-                if let Some(expected) = hint {
-                    generic::unify(sig.result, expected, &self.applied, &mut bindings, span);
-                }
-            }
+                    if bindings.iter().any(Option::is_none) {
+                        if let Some(expected) = hint {
+                            generic::unify(sig.result, expected, &this.applied, bindings, span);
+                        }
+                    }
+                };
+            unify_bounds_and_hint(self, &mut bindings);
             if bindings.iter().any(Option::is_none) {
                 // Visit arguments in evaluation order. A preceding argument
                 // may invalidate a fact used by an inference argument.
@@ -96,24 +102,7 @@ impl Checker {
                     }
                 }
             }
-            if bindings.iter().any(Option::is_none) {
-                for i in 0..count {
-                    if let (Some(bound), Some((actual, arg_span))) =
-                        (sig.bounds.get(i).copied().flatten(), bindings[i])
-                    {
-                        if let Some((_, callable)) = self.callable_type(actual) {
-                            let actual_ty =
-                                Applied::intern(&mut self.applied, Applied::Callable(callable));
-                            generic::unify(bound, actual_ty, &self.applied, &mut bindings, arg_span);
-                        }
-                    }
-                }
-            }
-            if bindings.iter().any(Option::is_none) {
-                if let Some(expected) = hint {
-                    generic::unify(sig.result, expected, &self.applied, &mut bindings, span);
-                }
-            }
+            unify_bounds_and_hint(self, &mut bindings);
         }
         let mut resolved = Vec::with_capacity(count);
         let mut spans = Vec::with_capacity(count);

@@ -21,13 +21,6 @@ pub(crate) struct ModelServices {
 }
 
 #[derive(Clone, Debug)]
-enum AttrValue {
-    String(String),
-    Number(f64),
-    Bool(bool),
-}
-
-#[derive(Clone, Debug)]
 enum PropValue {
     Bool(bool),
     Int(i64),
@@ -82,7 +75,7 @@ struct Node {
     playing: AtomicBool,
     archivable: bool,
     pivot: RwLock<spatial::Pose>,
-    attributes: RwLock<HashMap<String, AttrValue>>,
+    attributes: RwLock<HashMap<String, PropValue>>,
     properties: RwLock<HashMap<String, PropValue>>,
     tags: RwLock<BTreeSet<String>>,
     user_id: Option<i64>,
@@ -211,6 +204,10 @@ impl ModelInstance {
         current.valid(scene.class).then_some(current)
     }
 
+    pub(crate) fn is_instance_or_model(&self) -> bool {
+        self.valid(HandleClass::Instance) || self.valid(HandleClass::Model)
+    }
+
     pub(crate) fn valid(&self, class: HandleClass) -> bool {
         if self.0.disposed.load(Ordering::Relaxed) || self.0.owned.load(Ordering::Relaxed) {
             return false;
@@ -318,6 +315,27 @@ impl Module {
         self.model_services.borrow_mut().server_time = Some(seconds);
     }
 
+    fn require_instance_or_model(handle: &ModelInstance, span: Span) -> Result<&ModelInstance> {
+        if !handle.is_instance_or_model() {
+            return Err(error("E0301", span, "invalid or protected engine receiver"));
+        }
+        Ok(handle)
+    }
+
+    fn validate_property_handle(
+        receiver: &Value,
+        class: HandleClass,
+        span: Span,
+    ) -> Result<&ModelInstance> {
+        let Value::Engine(handle) = receiver else {
+            return Err(error("E0301", span, "expected an engine handle"));
+        };
+        if !handle.valid(class) {
+            return Err(error("E0301", span, "invalid or protected engine receiver"));
+        }
+        Ok(handle)
+    }
+
     pub(crate) fn model_operation(
         &self,
         op: engine::Operation,
@@ -326,30 +344,8 @@ impl Module {
         span: Span,
     ) -> Result<Value> {
         use engine::Operation::*;
-        if let Spatial(op) = op { return self.model_spatial(op,args,ty,span); }
-        if op == GameplaySeed {
-            return self.gameplay_seeds.borrow_mut().pop_front().map(Value::Int)
-                .ok_or_else(||error("E0301",span,"reference host has no queued gameplay seed"));
-        }
-        if op == LogCustomEvent {
-            let [Value::Engine(player), Value::String(name), Value::Number(value)] = args else {
-                return Err(error("E0301", span, "expected Player, event name and value"));
-            };
-            if let Some(user) = player.0.user_id {
-                self.analytics_events.borrow_mut().push((user, name.clone(), *value));
-            }
-            return Ok(Value::Unit);
-        }
-        if op == GetPlayers {
-            return Ok(Value::Array(
-                self.model_players
-                    .borrow()
-                    .iter()
-                    .filter(|p| p.valid(HandleClass::Player))
-                    .cloned()
-                    .map(Value::Engine)
-                    .collect(),
-            ));
+        if let Spatial(op) = op {
+            return self.model_spatial(op, args, ty, span);
         }
         if op.is_client() {
             return Err(error(
@@ -358,173 +354,128 @@ impl Module {
                 format!("Engine.{} requires the Luau client runtime", op.name()),
             ));
         }
-        if op == Clock {
-            return Ok(Value::Number(self.model_services.borrow().clock_seconds));
-        }
-        if op == ServerTime {
-            let svc = self.model_services.borrow();
-            return Ok(Value::Number(svc.server_time.unwrap_or(svc.clock_seconds)));
-        }
-        if op == PlayerFromCharacter {
-            let [Value::Engine(model)] = args else {
-                return Err(error("E0301", span, "playerFromCharacter requires a Model"));
-            };
-            if !model.valid(HandleClass::Model) {
-                return Err(error("E0301", span, "invalid character model"));
-            }
-            let found = self
-                .model_players
-                .borrow()
-                .iter()
-                .find(|p| {
-                    p.valid(HandleClass::Player)
-                        && p.0.character.read().unwrap().as_ref() == Some(model)
-                })
-                .cloned()
-                .map(Value::Engine);
-            return Ok(self.option_value(ty, found));
-        }
-        if op == Workspace {
-            let existing = self.model_scene.borrow().as_ref().and_then(|root| {
-                if root.0.class == "Workspace" {
-                    Some(root.clone())
-                } else {
-                    root.0
-                        .children
-                        .read()
-                        .unwrap()
-                        .iter()
-                        .find(|c| c.0.class == "Workspace")
-                        .cloned()
-                }
-            });
-            let ws = if let Some(ws) = existing {
-                ws
-            } else {
-                let mut svc = self.model_services.borrow_mut();
-                svc.workspace
-                    .get_or_insert_with(|| ModelInstance::new("Workspace", "Workspace", vec![], false, false))
-                    .clone()
-            };
-            return Ok(Value::Engine(ws));
-        }
-        if op == FindChild {
-            let [Value::Engine(parent), Value::String(name)] = args else {
-                return Err(error("E0301", span, "findChild requires parent and name"));
-            };
-            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            let children = parent.0.children.read().unwrap();
-            let found = children
-                .iter()
-                .find(|child| *child.0.name.read().unwrap() == *name)
-                .filter(|child| child.valid(HandleClass::Instance) || child.valid(HandleClass::Model))
-                .cloned()
-                .map(Value::Engine);
-            return Ok(self.option_value(ty, found));
-        }
-        if op == FindChildPath {
-            let [Value::Engine(parent), Value::Array(segments)] = args else {
-                return Err(error("E0301", span, "findChildPath requires parent and path"));
-            };
-            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            let mut cur = Some(parent.clone());
-            for seg in segments {
-                let Value::String(name) = seg else { unreachable!() };
-                let Some(node) = cur.take() else { break };
-                let children = node.0.children.read().unwrap();
-                cur = children
-                    .iter()
-                    .find(|child| *child.0.name.read().unwrap() == *name)
-                    .filter(|child| child.valid(HandleClass::Instance) || child.valid(HandleClass::Model))
-                    .cloned();
-            }
-            return Ok(self.option_value(ty, cur.map(Value::Engine)));
-        }
-        if op == Parent {
-            let [Value::Engine(handle)] = args else {
-                return Err(error("E0301", span, "parent requires an engine handle"));
-            };
-            if !(handle.valid(HandleClass::Instance) || handle.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            let found = handle
-                .0
-                .parent
-                .read()
-                .unwrap()
-                .upgrade()
-                .map(ModelInstance)
-                .filter(|p| p.valid(HandleClass::Instance) || p.valid(HandleClass::Model))
-                .map(Value::Engine);
-            return Ok(self.option_value(ty, found));
-        }
-        if op == GetChildren {
-            let [Value::Engine(handle)] = args else {
-                return Err(error("E0301", span, "getChildren requires an engine handle"));
-            };
-            if !(handle.valid(HandleClass::Instance) || handle.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            let children = handle
-                .0
-                .children
-                .read()
-                .unwrap()
-                .iter()
-                .filter(|c| c.valid(HandleClass::Instance) || c.valid(HandleClass::Model))
-                .cloned()
-                .map(Value::Engine)
-                .collect();
-            return Ok(Value::Array(children));
-        }
-        if let Narrow(target) = op {
-            let [Value::Engine(handle)] = args else {
-                return Err(error("E0301", span, "handle cast requires an engine handle"));
-            };
-            let matched = handle.valid(target).then(|| Value::Engine(handle.clone()));
-            return Ok(self.option_value(ty, matched));
-        }
-        if op == Create {
-            let [Value::String(class_name), Value::Engine(parent)] = args else {
-                return Err(error("E0301", span, "create requires className and parent"));
-            };
-            if !(parent.valid(HandleClass::Instance) || parent.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine parent"));
-            }
-            let allowed = engine::ORDINARY_CLASSES.contains(&class_name.as_str()) || class_name == "Model";
-            let created = allowed.then(|| {
-                let inst = ModelInstance::new(class_name, class_name, vec![], false, true);
-                inst.set_parent(Some(parent));
-                Value::Engine(inst)
-            });
-            return Ok(self.option_value(ty, created));
-        }
-        if op == GetTagged {
-            let [Value::String(tag)] = args else {
-                return Err(error("E0301", span, "getTagged requires a tag"));
-            };
-            let mut found = Vec::new();
-            fn walk(node: &ModelInstance, tag: &str, out: &mut Vec<Value>) {
-                if (node.valid(HandleClass::Instance) || node.valid(HandleClass::Model))
-                    && node.0.tags.read().unwrap().contains(tag)
-                {
-                    out.push(Value::Engine(node.clone()));
-                }
-                let children = node.0.children.read().unwrap().clone();
-                for child in children {
-                    walk(&child, tag, out);
-                }
-            }
-            if let Some(root) = self.model_scene.borrow().as_ref() {
-                walk(root, tag, &mut found);
-            }
-            return Ok(Value::Array(found));
-        }
         match op {
+            GameplaySeed => {
+                return self
+                    .gameplay_seeds
+                    .borrow_mut()
+                    .pop_front()
+                    .map(Value::Int)
+                    .ok_or_else(|| error("E0301", span, "reference host has no queued gameplay seed"));
+            }
+            LogCustomEvent => {
+                let [Value::Engine(player), Value::String(name), Value::Number(value)] = args else {
+                    return Err(error("E0301", span, "expected Player, event name and value"));
+                };
+                if let Some(user) = player.0.user_id {
+                    self.analytics_events
+                        .borrow_mut()
+                        .push((user, name.clone(), *value));
+                }
+                return Ok(Value::Unit);
+            }
+            GetPlayers => {
+                return Ok(Value::Array(
+                    self.model_players
+                        .borrow()
+                        .iter()
+                        .filter(|p| p.valid(HandleClass::Player))
+                        .cloned()
+                        .map(Value::Engine)
+                        .collect(),
+                ));
+            }
+            Clock => return Ok(Value::Number(self.model_services.borrow().clock_seconds)),
+            ServerTime => {
+                let svc = self.model_services.borrow();
+                return Ok(Value::Number(svc.server_time.unwrap_or(svc.clock_seconds)));
+            }
+            PlayerFromCharacter => {
+                let [Value::Engine(model)] = args else {
+                    return Err(error("E0301", span, "playerFromCharacter requires a Model"));
+                };
+                if !model.valid(HandleClass::Model) {
+                    return Err(error("E0301", span, "invalid character model"));
+                }
+                let found = self
+                    .model_players
+                    .borrow()
+                    .iter()
+                    .find(|p| {
+                        p.valid(HandleClass::Player)
+                            && p.0.character.read().unwrap().as_ref() == Some(model)
+                    })
+                    .cloned()
+                    .map(Value::Engine);
+                return Ok(self.option_value(ty, found));
+            }
+            Workspace => {
+                let existing = self.model_scene.borrow().as_ref().and_then(|root| {
+                    if root.0.class == "Workspace" {
+                        Some(root.clone())
+                    } else {
+                        root.0
+                            .children
+                            .read()
+                            .unwrap()
+                            .iter()
+                            .find(|c| c.0.class == "Workspace")
+                            .cloned()
+                    }
+                });
+                let ws = existing.unwrap_or_else(|| {
+                    self.model_services
+                        .borrow_mut()
+                        .workspace
+                        .get_or_insert_with(|| {
+                            ModelInstance::new("Workspace", "Workspace", vec![], false, false)
+                        })
+                        .clone()
+                });
+                return Ok(Value::Engine(ws));
+            }
+            Narrow(target) => {
+                let [Value::Engine(handle)] = args else {
+                    return Err(error("E0301", span, "handle cast requires an engine handle"));
+                };
+                let matched = handle.valid(target).then(|| Value::Engine(handle.clone()));
+                return Ok(self.option_value(ty, matched));
+            }
+            Create => {
+                let [Value::String(class_name), Value::Engine(parent)] = args else {
+                    return Err(error("E0301", span, "create requires className and parent"));
+                };
+                if !parent.is_instance_or_model() {
+                    return Err(error("E0301", span, "invalid or protected engine parent"));
+                }
+                let allowed = engine::ORDINARY_CLASSES.contains(&class_name.as_str())
+                    || class_name == "Model";
+                let created = allowed.then(|| {
+                    let inst = ModelInstance::new(class_name, class_name, vec![], false, true);
+                    inst.set_parent(Some(parent));
+                    Value::Engine(inst)
+                });
+                return Ok(self.option_value(ty, created));
+            }
+            GetTagged => {
+                let [Value::String(tag)] = args else {
+                    return Err(error("E0301", span, "getTagged requires a tag"));
+                };
+                let mut found = Vec::new();
+                fn walk(node: &ModelInstance, tag: &str, out: &mut Vec<Value>) {
+                    if node.is_instance_or_model() && node.0.tags.read().unwrap().contains(tag) {
+                        out.push(Value::Engine(node.clone()));
+                    }
+                    let children = node.0.children.read().unwrap().clone();
+                    for child in children {
+                        walk(&child, tag, out);
+                    }
+                }
+                if let Some(root) = self.model_scene.borrow().as_ref() {
+                    walk(root, tag, &mut found);
+                }
+                return Ok(Value::Array(found));
+            }
             DatastoreGet => {
                 let [Value::String(store), Value::String(key)] = args else {
                     return Err(error("E0301", span, "datastoreGet requires store and key"));
@@ -615,294 +566,302 @@ impl Module {
             return Err(error("E0301", span, "expected an engine handle"));
         };
         let node = &receiver.0;
-        if matches!(
-            op,
-            GetAttrString
-                | GetAttrNumber
-                | GetAttrBool
-                | SetAttrString
-                | SetAttrNumber
-                | SetAttrBool
-                | ClearAttr
-                | HasTag
-                | AddTag
-                | RemoveTag
-                | TweenNumber
-                | TweenColor
-                | TweenVector3
-                | TweenCFrame
-                | TweenUDim2
-                | PlaySound
-                | StopSound
-                | EmitParticles
-                | TakeDamage
-                | MoveTo
-                | ApplyImpulse
-        ) {
-            if !(receiver.valid(HandleClass::Instance) || receiver.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            return Ok(match op {
-                GetAttrString => {
-                    let [Value::String(attr)] = rest else { unreachable!() };
-                    let found = match node.attributes.read().unwrap().get(attr) {
-                        Some(AttrValue::String(s)) => Some(Value::String(s.clone())),
-                        _ => None,
-                    };
-                    self.option_value(ty, found)
-                }
-                GetAttrNumber => {
-                    let [Value::String(attr)] = rest else { unreachable!() };
-                    let found = match node.attributes.read().unwrap().get(attr) {
-                        Some(AttrValue::Number(n)) => Some(Value::Number(*n)),
-                        _ => None,
-                    };
-                    self.option_value(ty, found)
-                }
-                GetAttrBool => {
-                    let [Value::String(attr)] = rest else { unreachable!() };
-                    let found = match node.attributes.read().unwrap().get(attr) {
-                        Some(AttrValue::Bool(b)) => Some(Value::Bool(*b)),
-                        _ => None,
-                    };
-                    self.option_value(ty, found)
-                }
-                SetAttrString => {
-                    let [Value::String(attr), Value::String(val)] = rest else { unreachable!() };
-                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::String(val.clone()));
-                    Value::Unit
-                }
-                SetAttrNumber => {
-                    let [Value::String(attr), Value::Number(val)] = rest else { unreachable!() };
-                    if !val.is_finite() {
-                        return Err(error("R0001", span, "nonfinite attribute"));
-                    }
-                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::Number(*val));
-                    Value::Unit
-                }
-                SetAttrBool => {
-                    let [Value::String(attr), Value::Bool(val)] = rest else { unreachable!() };
-                    node.attributes.write().unwrap().insert(attr.clone(), AttrValue::Bool(*val));
-                    Value::Unit
-                }
-                ClearAttr => {
-                    let [Value::String(attr)] = rest else { unreachable!() };
-                    node.attributes.write().unwrap().remove(attr);
-                    Value::Unit
-                }
-                HasTag => {
-                    let [Value::String(tag)] = rest else { unreachable!() };
-                    Value::Bool(node.tags.read().unwrap().contains(tag))
-                }
-                AddTag => {
-                    let [Value::String(tag)] = rest else { unreachable!() };
-                    node.tags.write().unwrap().insert(tag.clone());
-                    Value::Unit
-                }
-                RemoveTag => {
-                    let [Value::String(tag)] = rest else { unreachable!() };
-                    node.tags.write().unwrap().remove(tag);
-                    Value::Unit
-                }
-                TweenNumber | TweenColor | TweenVector3 | TweenCFrame | TweenUDim2 => {
-                    let [_, _, Value::Number(duration), _, _] = rest else { unreachable!() };
-                    if !duration.is_finite() || *duration <= 0.0 {
-                        return Err(error("E0301", span, "tween duration must be finite and positive"));
-                    }
-                    Value::Unit
-                }
-                PlaySound | StopSound => {
-                    if !(receiver.valid(HandleClass::Sound) || receiver.valid(HandleClass::AudioPlayer)) {
-                        return Err(error("E0301", span, "expected a Sound or AudioPlayer handle"));
-                    }
-                    let active = op == PlaySound;
-                    node.playing.store(active, Ordering::Relaxed);
-                    node.properties
-                        .write()
-                        .unwrap()
-                        .insert("Playing".into(), PropValue::Bool(active));
-                    Value::Unit
-                }
-                EmitParticles => {
-                    if !receiver.valid(HandleClass::ParticleEmitter) {
-                        return Err(error("E0301", span, "expected a ParticleEmitter handle"));
-                    }
-                    let [Value::Int(count)] = rest else { unreachable!() };
-                    if *count < 0 {
-                        return Err(error("E0301", span, "emitParticles count must be non-negative"));
-                    }
-                    Value::Unit
-                }
-                TakeDamage => {
-                    if !receiver.valid(HandleClass::Humanoid) {
-                        return Err(error("E0301", span, "expected a Humanoid handle"));
-                    }
-                    let [Value::Number(amount)] = rest else { unreachable!() };
-                    if !amount.is_finite() || *amount < 0.0 {
-                        return Err(error("E0301", span, "takeDamage amount must be finite and non-negative"));
-                    }
-                    let mut props = node.properties.write().unwrap();
-                    let current = match props.get("Health") {
-                        Some(PropValue::Number(hp)) => *hp,
-                        _ => 100.0,
-                    };
-                    props.insert("Health".into(), PropValue::Number((current - amount).max(0.0)));
-                    Value::Unit
-                }
-                MoveTo => {
-                    if !receiver.valid(HandleClass::Humanoid) {
-                        return Err(error("E0301", span, "expected a Humanoid handle"));
-                    }
-                    let [Value::Spatial(spatial::SpatialValue::Vector(v))] = rest else { unreachable!() };
-                    if !v.iter().all(|c| c.is_finite()) {
-                        return Err(error("R0001", span, "nonfinite MoveTo vector"));
-                    }
-                    Value::Unit
-                }
-                ApplyImpulse => {
-                    if !receiver.valid(HandleClass::BasePart) {
-                        return Err(error("E0301", span, "expected a BasePart handle"));
-                    }
-                    let [Value::Spatial(spatial::SpatialValue::Vector(v))] = rest else { unreachable!() };
-                    if !v.iter().all(|c| c.is_finite()) {
-                        return Err(error("R0001", span, "nonfinite impulse vector"));
-                    }
-                    Value::Unit
-                }
-                _ => unreachable!(),
-            });
-        }
-        if matches!(
-            op,
-            UserId | UnderPlayers | Character | CurrentCharacter | Kick
-        ) {
-            if !receiver.valid(HandleClass::Player) {
-                return Err(error("E0301", span, "invalid Player handle"));
-            }
-            return Ok(match op {
-                UserId => Value::Int(
-                    node.user_id
-                        .filter(|n| (-MAX_INT..=MAX_INT).contains(n))
-                        .ok_or_else(|| error("E0301", span, "invalid Player.UserId"))?,
-                ),
-                UnderPlayers => Value::Bool(self.model_players.borrow().contains(receiver)),
-                Character => self.option_value(
-                    ty,
-                    node.character.read().unwrap().clone().map(Value::Engine),
-                ),
-                CurrentCharacter => {
-                    let [Value::Engine(model)] = rest else {
-                        unreachable!()
-                    };
-                    if !model.valid(HandleClass::Model) {
-                        return Err(error("E0301", span, "invalid character model"));
-                    }
-                    let current = node.character.read().unwrap();
-                    Value::Bool(current.as_ref() == Some(model))
-                }
-                Kick => {
-                    let [Value::String(message)] = rest else {
-                        unreachable!()
-                    };
-                    node.kicks.write().unwrap().push(message.clone());
-                    Value::Unit
-                }
-                _ => unreachable!(),
-            });
-        }
-        if op == Dispose {
-            if !node.owned.swap(false, Ordering::Relaxed) {
-                return Err(error("E0301", span, "invalid clone owner"));
-            }
-            node.disposed.store(true, Ordering::Relaxed);
-            self.resource_counts
-                .borrow_mut()
-                .entry("OwnedInstance".into())
-                .or_default()
-                .released += 1;
-            return Ok(Value::Bool(true));
-        }
-        if op == ParentTo {
-            let [Value::Engine(parent)] = rest else {
-                unreachable!()
-            };
-            if !parent.valid(HandleClass::Instance) {
-                self.model_operation(Dispose, &args[..1], Type::Bool, span)?;
-                return Err(error("E0301", span, "invalid or protected engine parent"));
-            }
-            if !node.owned.swap(false, Ordering::Relaxed) {
-                return Err(error("E0301", span, "invalid clone owner"));
-            }
-            receiver.set_parent(Some(parent));
-            self.resource_counts
-                .borrow_mut()
-                .entry("OwnedInstance".into())
-                .or_default()
-                .transferred += 1;
-            return Ok(Value::Engine(receiver.clone()));
-        }
-        if op == AsInstance {
-            if !(receiver.valid(HandleClass::Instance) || receiver.valid(HandleClass::Model)) {
-                return Err(error("E0301", span, "invalid or protected engine receiver"));
-            }
-            return Ok(args[0].clone());
-        }
-        if !receiver.valid(HandleClass::Instance) {
-            return Err(error("E0301", span, "invalid or protected engine receiver"));
-        }
-        Ok(match op {
-            Under => {
-                let [Value::Engine(ancestor)] = rest else {
-                    unreachable!()
+        match op {
+            FindChild => {
+                let [Value::String(name)] = rest else {
+                    return Err(error("E0301", span, "findChild requires parent and name"));
                 };
-                if !ancestor.valid(HandleClass::Instance) {
-                    return Err(error("E0301", span, "invalid or protected ancestor"));
-                }
-                let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
-                Value::Bool(receiver.under(ancestor))
-            }
-            WaitForChild => {
-                let [Value::String(name), Value::Number(timeout)] = rest else {
-                    unreachable!()
-                };
-                if !timeout.is_finite() || *timeout <= 0.0 {
-                    return Err(error("E0301", span, "timeout must be finite and positive"));
-                }
+                Self::require_instance_or_model(receiver, span)?;
                 let children = node.children.read().unwrap();
-                let child = children
+                let found = children
                     .iter()
                     .find(|child| *child.0.name.read().unwrap() == *name)
-                    .filter(|child| child.valid(HandleClass::Instance));
-                self.option_value(ty, child.cloned().map(Value::Engine))
+                    .filter(|child| child.is_instance_or_model())
+                    .cloned()
+                    .map(Value::Engine);
+                Ok(self.option_value(ty, found))
             }
-            Clone => {
-                if matches!(node.class.as_str(), "Workspace" | "PlayerGui") {
-                    return Err(error("E0301", span, "unreviewed dynamic access"));
+            FindChildPath => {
+                let [Value::Array(segments)] = rest else {
+                    return Err(error("E0301", span, "findChildPath requires parent and path"));
+                };
+                Self::require_instance_or_model(receiver, span)?;
+                let mut cur = Some(receiver.clone());
+                for seg in segments {
+                    let Value::String(name) = seg else { unreachable!() };
+                    let Some(parent) = cur.take() else { break };
+                    let children = parent.0.children.read().unwrap();
+                    cur = children
+                        .iter()
+                        .find(|child| *child.0.name.read().unwrap() == *name)
+                        .filter(|child| child.is_instance_or_model())
+                        .cloned();
                 }
-                self.option_value(
-                    ty,
-                    node.archivable.then(|| {
-                        let copy = receiver.clone_tree(true);
-                        self.resource_counts
-                            .borrow_mut()
-                            .entry("OwnedInstance".into())
-                            .or_default()
-                            .acquired += 1;
-                        Value::Engine(copy)
-                    }),
-                )
+                Ok(self.option_value(ty, cur.map(Value::Engine)))
             }
-            AsInstance => args[0].clone(),
-            Destroy => {
-                if matches!(node.class.as_str(), "Workspace" | "PlayerGui") {
-                    return Err(error("E0301", span, "unreviewed dynamic access"));
+            Parent => {
+                if !rest.is_empty() {
+                    return Err(error("E0301", span, "parent requires an engine handle"));
                 }
-                receiver.set_parent(None);
+                Self::require_instance_or_model(receiver, span)?;
+                let found = node
+                    .parent
+                    .read()
+                    .unwrap()
+                    .upgrade()
+                    .map(ModelInstance)
+                    .filter(ModelInstance::is_instance_or_model)
+                    .map(Value::Engine);
+                Ok(self.option_value(ty, found))
+            }
+            GetChildren => {
+                if !rest.is_empty() {
+                    return Err(error("E0301", span, "getChildren requires an engine handle"));
+                }
+                Self::require_instance_or_model(receiver, span)?;
+                let children = node
+                    .children
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| c.is_instance_or_model())
+                    .cloned()
+                    .map(Value::Engine)
+                    .collect();
+                Ok(Value::Array(children))
+            }
+            AsInstance => {
+                Self::require_instance_or_model(receiver, span)?;
+                Ok(args[0].clone())
+            }
+            GetAttrString | GetAttrNumber | GetAttrBool => {
+                Self::require_instance_or_model(receiver, span)?;
+                let [Value::String(attr)] = rest else { unreachable!() };
+                let attrs = node.attributes.read().unwrap();
+                let found = attrs.get(attr).and_then(|v| match (op, v) {
+                    (GetAttrString, PropValue::String(_))
+                    | (GetAttrNumber, PropValue::Number(_))
+                    | (GetAttrBool, PropValue::Bool(_)) => Some(v.to_value()),
+                    _ => None,
+                });
+                Ok(self.option_value(ty, found))
+            }
+            SetAttrString | SetAttrNumber | SetAttrBool => {
+                Self::require_instance_or_model(receiver, span)?;
+                let [Value::String(attr), val] = rest else { unreachable!() };
+                if let Value::Number(n) = val {
+                    if !n.is_finite() {
+                        return Err(error("R0001", span, "nonfinite attribute"));
+                    }
+                }
+                let stored = PropValue::from_value(val).unwrap();
+                node.attributes.write().unwrap().insert(attr.clone(), stored);
+                Ok(Value::Unit)
+            }
+            ClearAttr => {
+                Self::require_instance_or_model(receiver, span)?;
+                let [Value::String(attr)] = rest else { unreachable!() };
+                node.attributes.write().unwrap().remove(attr);
+                Ok(Value::Unit)
+            }
+            HasTag | AddTag | RemoveTag => {
+                Self::require_instance_or_model(receiver, span)?;
+                let [Value::String(tag)] = rest else { unreachable!() };
+                Ok(match op {
+                    HasTag => Value::Bool(node.tags.read().unwrap().contains(tag)),
+                    AddTag => {
+                        node.tags.write().unwrap().insert(tag.clone());
+                        Value::Unit
+                    }
+                    RemoveTag => {
+                        node.tags.write().unwrap().remove(tag);
+                        Value::Unit
+                    }
+                    _ => unreachable!(),
+                })
+            }
+            TweenNumber | TweenColor | TweenVector3 | TweenCFrame | TweenUDim2 => {
+                Self::require_instance_or_model(receiver, span)?;
+                let [_, _, Value::Number(duration), _, _] = rest else { unreachable!() };
+                if !duration.is_finite() || *duration <= 0.0 {
+                    return Err(error("E0301", span, "tween duration must be finite and positive"));
+                }
+                Ok(Value::Unit)
+            }
+            PlaySound | StopSound => {
+                Self::require_instance_or_model(receiver, span)?;
+                if !(receiver.valid(HandleClass::Sound) || receiver.valid(HandleClass::AudioPlayer)) {
+                    return Err(error("E0301", span, "expected a Sound or AudioPlayer handle"));
+                }
+                let active = op == PlaySound;
+                node.playing.store(active, Ordering::Relaxed);
+                node.properties
+                    .write()
+                    .unwrap()
+                    .insert("Playing".into(), PropValue::Bool(active));
+                Ok(Value::Unit)
+            }
+            EmitParticles => {
+                Self::require_instance_or_model(receiver, span)?;
+                if !receiver.valid(HandleClass::ParticleEmitter) {
+                    return Err(error("E0301", span, "expected a ParticleEmitter handle"));
+                }
+                let [Value::Int(count)] = rest else { unreachable!() };
+                if *count < 0 {
+                    return Err(error("E0301", span, "emitParticles count must be non-negative"));
+                }
+                Ok(Value::Unit)
+            }
+            TakeDamage => {
+                Self::require_instance_or_model(receiver, span)?;
+                if !receiver.valid(HandleClass::Humanoid) {
+                    return Err(error("E0301", span, "expected a Humanoid handle"));
+                }
+                let [Value::Number(amount)] = rest else { unreachable!() };
+                if !amount.is_finite() || *amount < 0.0 {
+                    return Err(error("E0301", span, "takeDamage amount must be finite and non-negative"));
+                }
+                let mut props = node.properties.write().unwrap();
+                let current = match props.get("Health") {
+                    Some(PropValue::Number(hp)) => *hp,
+                    _ => 100.0,
+                };
+                props.insert("Health".into(), PropValue::Number((current - amount).max(0.0)));
+                Ok(Value::Unit)
+            }
+            MoveTo | ApplyImpulse => {
+                Self::require_instance_or_model(receiver, span)?;
+                let (expected_class, class_err, vec_err) = if op == MoveTo {
+                    (HandleClass::Humanoid, "expected a Humanoid handle", "nonfinite MoveTo vector")
+                } else {
+                    (HandleClass::BasePart, "expected a BasePart handle", "nonfinite impulse vector")
+                };
+                if !receiver.valid(expected_class) {
+                    return Err(error("E0301", span, class_err));
+                }
+                let [Value::Spatial(spatial::SpatialValue::Vector(v))] = rest else { unreachable!() };
+                if !v.iter().all(|c| c.is_finite()) {
+                    return Err(error("R0001", span, vec_err));
+                }
+                Ok(Value::Unit)
+            }
+            UserId | UnderPlayers | Character | CurrentCharacter | Kick => {
+                if !receiver.valid(HandleClass::Player) {
+                    return Err(error("E0301", span, "invalid Player handle"));
+                }
+                Ok(match op {
+                    UserId => Value::Int(
+                        node.user_id
+                            .filter(|n| (-MAX_INT..=MAX_INT).contains(n))
+                            .ok_or_else(|| error("E0301", span, "invalid Player.UserId"))?,
+                    ),
+                    UnderPlayers => Value::Bool(self.model_players.borrow().contains(receiver)),
+                    Character => self.option_value(
+                        ty,
+                        node.character.read().unwrap().clone().map(Value::Engine),
+                    ),
+                    CurrentCharacter => {
+                        let [Value::Engine(model)] = rest else { unreachable!() };
+                        if !model.valid(HandleClass::Model) {
+                            return Err(error("E0301", span, "invalid character model"));
+                        }
+                        let current = node.character.read().unwrap();
+                        Value::Bool(current.as_ref() == Some(model))
+                    }
+                    Kick => {
+                        let [Value::String(message)] = rest else { unreachable!() };
+                        node.kicks.write().unwrap().push(message.clone());
+                        Value::Unit
+                    }
+                    _ => unreachable!(),
+                })
+            }
+            Dispose => {
+                if !node.owned.swap(false, Ordering::Relaxed) {
+                    return Err(error("E0301", span, "invalid clone owner"));
+                }
                 node.disposed.store(true, Ordering::Relaxed);
-                Value::Unit
+                self.resource_counts
+                    .borrow_mut()
+                    .entry("OwnedInstance".into())
+                    .or_default()
+                    .released += 1;
+                Ok(Value::Bool(true))
+            }
+            ParentTo => {
+                let [Value::Engine(parent)] = rest else { unreachable!() };
+                if !parent.valid(HandleClass::Instance) {
+                    self.model_operation(Dispose, &args[..1], Type::Bool, span)?;
+                    return Err(error("E0301", span, "invalid or protected engine parent"));
+                }
+                if !node.owned.swap(false, Ordering::Relaxed) {
+                    return Err(error("E0301", span, "invalid clone owner"));
+                }
+                receiver.set_parent(Some(parent));
+                self.resource_counts
+                    .borrow_mut()
+                    .entry("OwnedInstance".into())
+                    .or_default()
+                    .transferred += 1;
+                Ok(Value::Engine(receiver.clone()))
+            }
+            Under | WaitForChild | Clone | Destroy => {
+                if !receiver.valid(HandleClass::Instance) {
+                    return Err(error("E0301", span, "invalid or protected engine receiver"));
+                }
+                Ok(match op {
+                    Under => {
+                        let [Value::Engine(ancestor)] = rest else { unreachable!() };
+                        if !ancestor.valid(HandleClass::Instance) {
+                            return Err(error("E0301", span, "invalid or protected ancestor"));
+                        }
+                        let _edit = TREE_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+                        Value::Bool(receiver.under(ancestor))
+                    }
+                    WaitForChild => {
+                        let [Value::String(name), Value::Number(timeout)] = rest else {
+                            unreachable!()
+                        };
+                        if !timeout.is_finite() || *timeout <= 0.0 {
+                            return Err(error("E0301", span, "timeout must be finite and positive"));
+                        }
+                        let children = node.children.read().unwrap();
+                        let child = children
+                            .iter()
+                            .find(|child| *child.0.name.read().unwrap() == *name)
+                            .filter(|child| child.valid(HandleClass::Instance));
+                        self.option_value(ty, child.cloned().map(Value::Engine))
+                    }
+                    Clone => {
+                        if matches!(node.class.as_str(), "Workspace" | "PlayerGui") {
+                            return Err(error("E0301", span, "unreviewed dynamic access"));
+                        }
+                        self.option_value(
+                            ty,
+                            node.archivable.then(|| {
+                                let copy = receiver.clone_tree(true);
+                                self.resource_counts
+                                    .borrow_mut()
+                                    .entry("OwnedInstance".into())
+                                    .or_default()
+                                    .acquired += 1;
+                                Value::Engine(copy)
+                            }),
+                        )
+                    }
+                    Destroy => {
+                        if matches!(node.class.as_str(), "Workspace" | "PlayerGui") {
+                            return Err(error("E0301", span, "unreviewed dynamic access"));
+                        }
+                        receiver.set_parent(None);
+                        node.disposed.store(true, Ordering::Relaxed);
+                        Value::Unit
+                    }
+                    _ => unreachable!(),
+                })
             }
             _ => unreachable!(),
-        })
+        }
     }
 
     pub(crate) fn model_property_read(
@@ -912,12 +871,7 @@ impl Module {
         receiver: &Value,
         span: Span,
     ) -> Result<Value> {
-        let Value::Engine(handle) = receiver else {
-            return Err(error("E0301", span, "expected an engine handle"));
-        };
-        if !handle.valid(class) {
-            return Err(error("E0301", span, "invalid or protected engine receiver"));
-        }
+        let handle = Self::validate_property_handle(receiver, class, span)?;
         let spec = bindings::properties::get(prop);
         match spec.name {
             "Name" => Ok(Value::String(handle.0.name.read().unwrap().clone())),
@@ -944,12 +898,7 @@ impl Module {
         value: &Value,
         span: Span,
     ) -> Result<Value> {
-        let Value::Engine(handle) = receiver else {
-            return Err(error("E0301", span, "expected an engine handle"));
-        };
-        if !handle.valid(class) {
-            return Err(error("E0301", span, "invalid or protected engine receiver"));
-        }
+        let handle = Self::validate_property_handle(receiver, class, span)?;
         let spec = bindings::properties::get(prop);
         if !spec.writable {
             return Err(error(

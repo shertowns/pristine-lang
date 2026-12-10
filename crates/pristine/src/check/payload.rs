@@ -132,17 +132,7 @@ impl Checker {
         let ExprKind::Match(subject, _) = &mut e.kind else {
             return Ok(false);
         };
-        let mut symbol = format!("__channel_result_{}", subject.span.start);
-        while locals.types.contains_key(&symbol)
-            || locals.endpoints.contains_key(&symbol)
-            || locals.scopes.contains_key(&symbol)
-        {
-            symbol.push('_');
-        }
-        let temp = Name {
-            text: symbol,
-            span: subject.span,
-        };
+        let temp = locals.fresh_temp_name("__channel_result_", subject.span);
         let mut current = owners.to_vec();
         if !self.bind_channel_result(&temp, subject, locals, &mut current, scopes)? {
             return Ok(false);
