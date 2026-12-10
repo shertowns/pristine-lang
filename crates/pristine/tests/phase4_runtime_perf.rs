@@ -80,6 +80,25 @@ fn run_both_backends(name: &str, source: &str) -> String {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+
+    // Also emit and execute `EmitTarget::Tests` in release mode at -O2 so SROA,
+    // dual direct_inout, flat concat, and AOT JSON `_je`/`_jd` all execute at runtime!
+    let luau_tests_rel = module
+        .emit_with_options(EmitTarget::Tests, EmitOptions::release())
+        .expect("emit release tests");
+    let rel_file = dir.path().join(format!("{name}_rel_tests.luau"));
+    fs::write(&rel_file, &luau_tests_rel).unwrap();
+    let rel_runner = format!(
+        r#"local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local src = fs.readFile({:?})
+local fn, err = luau.load(luau.compile(src, {{ optimizationLevel = 2 }}))
+assert(fn, tostring(err))
+fn()
+"#,
+        rel_file.to_str().unwrap()
+    );
+    run_lune(&rel_runner);
     luau_rel
 }
 
@@ -644,7 +663,7 @@ local cell = {{
     set = function(v) seen = v end,
 }}
 local ok2, _ = pcall(m.pub_inout_panic, cell)
-assert(not ok2, "pub_inout_panic must panic on 1/0")
+assert(not ok2, "pub_inout_panic must panic on assert false")
 assert(seen == 15, "external pub fn inout wrapper must preserve eager write-back on panic, got: " .. tostring(seen))
 "#
     );
@@ -720,4 +739,511 @@ test "aot json codec roundtrip, canonical and non-canonical edge cases" {
     assert!(luau.contains("_je.r0("), "release json_encode must use AOT _je.r0");
     assert!(luau.contains("_jd.r0("), "release json_decode must use AOT _jd.r0");
     assert!(luau.contains("buffer.readu32("), "AOT json_decode must emit buffer.readu32 fast path");
+}
+
+#[test]
+fn phase4_sroa_soundness_and_scoping_regressions() {
+    // Generate 35 chained vector ops and 50 distinct Vector3 locals to exercise Luau's 200-local limit.
+    let mut chain_stmts = String::new();
+    for _ in 0..35 {
+        chain_stmts.push_str("    v = Engine.add(Engine.scale(v, 0.5), Engine.cross(a, b))\n");
+    }
+    let mut many_lets = String::new();
+    let mut many_sum = String::from("0.0");
+    for i in 0..50 {
+        many_lets.push_str(&format!(
+            "    let vec_{i} = Engine.vector({i}.0, {}.0, {}.0)\n",
+            i + 1,
+            i + 2
+        ));
+        many_sum.push_str(&format!(" + Engine.x(vec_{i})"));
+    }
+
+    let source = format!(
+        r#"
+// Finding #1: return_vec3 must NOT drop y/z when body has owner-wrapped statements (defer)
+fn make_vec_with_defer() -> Vector3 {{
+    defer {{ assert true }}
+    Engine.vector(1.0, 2.0, 3.0)
+}}
+
+fn make_vec_tail_if_defer(flag: bool) -> Vector3 {{
+    if flag {{
+        defer {{ assert true }}
+        Engine.vector(4.0, 5.0, 6.0)
+    }} else {{
+        Engine.vector(7.0, 8.0, 9.0)
+    }}
+}}
+
+// Finding #2: emit_inline_vec3_call must not duplicate argument side effects on fallback
+fn pick_vec(flag: bool, a: Vector3, b: Vector3) -> Vector3 {{
+    if flag {{ a }} else {{ b }}
+}}
+
+fn inc_and_vec(counter: atom<int>, v: Vector3) -> Vector3 uses writes {{
+    let _ = counter.update(|n| n + 1)
+    v
+}}
+
+fn inc_and_num(counter: atom<int>, x: number) -> number uses writes {{
+    let _ = counter.update(|n| n + 1)
+    x
+}}
+
+// Finding #3: vec3_pre must not escape `??` or `profile_scope`, nor reorder traps/side effects
+pub fn check_attempt_escape() -> number {{
+    let big = Engine.vector(1e200, 1e200, 0.0)
+    (sqrt[-1.0] + Engine.dot(big, big)) ?? 42.0
+}}
+
+pub fn trap_before_side_effect(a: atom<int>) -> number uses writes {{
+    let u = Engine.vector(3.0, 4.0, 0.0)
+    (1e308 + 1e308) + Engine.magnitude(inc_and_vec(a, u))
+}}
+
+pub fn vec_ctor_order(a: atom<int>) -> number uses writes {{
+    let big = Engine.vector(1e200, 1e200, 0.0)
+    Engine.x(Engine.vector(inc_and_num(a, 1.0), Engine.dot(big, big), 0.0))
+}}
+
+fn direct_io_order(x: number, v: Vector3, c: inout int) -> number {{
+    c = c + 1
+    x + Engine.x(v)
+}}
+
+pub fn direct_inout_order(a: atom<int>) -> number uses writes {{
+    let big = Engine.vector(1e308, 1e308, 0.0)
+    var c = 0
+    direct_io_order(inc_and_num(a, 1.0), Engine.add(big, big), inout c)
+}}
+
+pub fn new_atom_zero() -> atom<int> uses writes {{ atom(0) }}
+pub fn read_atom(a: atom<int>) -> int uses reads {{ a.get() }}
+
+pub fn check_profile_scope(a: Vector3, b: Vector3) -> number {{
+    profile.scope("dot_scope", || Engine.dot(a, b))
+}}
+
+// Finding #4: sibling inout mutation must not clobber earlier inline Vector3/CFrame/scalar operands
+fn bump_v(v: inout Vector3) -> Vector3 {{
+    v = Engine.vector(100.0, 200.0, 300.0)
+    Engine.vector(1.0, 1.0, 1.0)
+}}
+
+fn bump_v_scalar(v: inout Vector3) -> number {{
+    v = Engine.vector(100.0, 200.0, 300.0)
+    2.0
+}}
+
+fn bump_x(x: inout number) -> Vector3 {{
+    x = 100.0
+    Engine.vector(1.0, 2.0, 3.0)
+}}
+
+fn bump_cf(cf: inout CFrame) -> Vector3 {{
+    cf = Engine.pose(Engine.vector(500.0, 600.0, 700.0), 0.0, 0.0, 0.0)
+    Engine.vector(1.0, 2.0, 3.0)
+}}
+
+fn scalar_vec_consumer(s: number, v: Vector3) -> number {{
+    s * 1000.0 + Engine.x(v)
+}}
+
+// Finding #7: unscoped SROA temps + >40 Vector3 locals must stay under Luau's 200-local limit
+pub fn chained_vec_ops(a: Vector3, b: Vector3) -> Vector3 {{
+    var v = Engine.vector(1.0, 2.0, 3.0)
+{chain_stmts}    v
+}}
+
+pub fn many_vec_locals() -> number {{
+{many_lets}    {many_sum}
+}}
+
+// Finding #11: scalar-returning inline helper should receive scalarized Vector3 without sp_vec_raw
+fn sum_xyz(v: Vector3) -> number {{
+    Engine.x(v) + Engine.y(v) + Engine.z(v)
+}}
+
+pub fn call_inline_sum(a: Vector3, b: Vector3) -> number {{
+    let w = Engine.add(a, b)
+    sum_xyz(w)
+}}
+
+// Multi-hop private dual_inout forwarding panic write-back (pub -> priv -> priv)
+fn priv_hop2(x: inout int) -> int {{
+    x = x + 7
+    assert false
+    x
+}}
+
+fn priv_hop1(x: inout int) -> int {{
+    priv_hop2(inout x)
+}}
+
+pub fn pub_multihop_panic(x: inout int) -> int {{
+    x = x + 3
+    priv_hop1(inout x)
+}}
+
+// Geometry ops parity (LerpVector, Cross, PointToLocal, DirectionToLocal/World, LookVector)
+pub fn geo_ops_parity(cf: CFrame, a: Vector3, b: Vector3) -> number {{
+    let cr = Engine.cross(a, b)
+    let lv = Engine.lerpVector(a, b, 0.25)
+    let pl = Engine.pointToLocal(cf, a)
+    let dl = Engine.directionToLocal(cf, b)
+    let dw = Engine.directionToWorld(cf, dl)
+    let lk = Engine.lookVector(cf)
+    Engine.x(cr) + Engine.y(lv) + Engine.z(pl) + Engine.x(dw) + Engine.z(lk)
+}}
+
+// Shadowing a scalarized Vector3 local via direct_inout_let
+fn bump_shadow(c: inout int) -> int {{
+    c = c + 1
+    c * 10
+}}
+
+pub fn check_shadowing() -> int {{
+    var total = 0
+    if true {{
+        let v = Engine.vector(1.0, 2.0, 3.0)
+        assert Engine.x(v) == 1.0 && Engine.y(v) == 2.0
+    }}
+    var c = 2
+    if true {{
+        let v = bump_shadow(inout c)
+        total = v + c
+    }}
+    total
+}}
+
+test "sroa soundness, scoping, and geometry parity" {{
+    // Finding #1
+    let v1 = make_vec_with_defer()
+    assert Engine.x(v1) == 1.0 && Engine.y(v1) == 2.0 && Engine.z(v1) == 3.0
+    let v2 = make_vec_tail_if_defer(true)
+    assert Engine.x(v2) == 4.0 && Engine.y(v2) == 5.0 && Engine.z(v2) == 6.0
+    let v3 = make_vec_tail_if_defer(false)
+    assert Engine.x(v3) == 7.0 && Engine.y(v3) == 8.0 && Engine.z(v3) == 9.0
+
+    // Finding #2
+    let ctr: atom<int> = atom(0)
+    let picked = pick_vec(true, inc_and_vec(ctr, Engine.vector(9.0, 8.0, 7.0)), Engine.vector(0.0, 0.0, 0.0))
+    assert Engine.x(picked) == 9.0 && Engine.y(picked) == 8.0 && Engine.z(picked) == 7.0
+    assert ctr.get() == 1
+
+    // Finding #3
+    assert check_attempt_escape() == 42.0
+    assert check_profile_scope(Engine.vector(1.0, 2.0, 3.0), Engine.vector(4.0, 5.0, 6.0)) == 32.0
+
+    // Finding #4
+    var va = Engine.vector(1.0, 2.0, 3.0)
+    let r_add = Engine.add(va, bump_v(inout va))
+    assert Engine.x(r_add) == 2.0 && Engine.y(r_add) == 3.0 && Engine.z(r_add) == 4.0
+    assert Engine.x(va) == 100.0
+
+    var vs = Engine.vector(1.0, 2.0, 3.0)
+    let r_scale = Engine.scale(vs, bump_v_scalar(inout vs))
+    assert Engine.x(r_scale) == 2.0 && Engine.y(r_scale) == 4.0 && Engine.z(r_scale) == 6.0
+
+    var vd = Engine.vector(1.0, 2.0, 3.0)
+    let r_dot = Engine.dot(vd, bump_v(inout vd))
+    assert r_dot == 6.0
+
+    var vdist = Engine.vector(1.0, 2.0, 3.0)
+    let r_dist = Engine.distance(vdist, bump_v(inout vdist))
+    assert abs(r_dist * r_dist - 5.0) < 1e-12
+
+    var sx = 5.0
+    let r_vx = Engine.add(Engine.vector(sx, 0.0, 0.0), bump_x(inout sx))
+    assert Engine.x(r_vx) == 6.0 && Engine.y(r_vx) == 2.0 && Engine.z(r_vx) == 3.0
+
+    var cf = Engine.pose(Engine.vector(10.0, 20.0, 30.0), 0.0, 0.0, 0.0)
+    let r_pt = Engine.pointToWorld(cf, bump_cf(inout cf))
+    assert Engine.x(r_pt) == 11.0 && Engine.y(r_pt) == 22.0 && Engine.z(r_pt) == 33.0
+
+    var sc = 7.0
+    let r_sc = scalar_vec_consumer(sc, bump_x(inout sc))
+    assert r_sc == 7001.0
+
+    // Finding #5: inout Vector3 directly inside test body under --release
+    var tv = Engine.vector(1.0, 2.0, 3.0)
+    let _ = bump_v(inout tv)
+    assert Engine.x(tv) == 100.0 && Engine.y(tv) == 200.0 && Engine.z(tv) == 300.0
+
+    // Finding #7
+    let ch = chained_vec_ops(Engine.vector(1.0, 0.0, 0.0), Engine.vector(0.0, 1.0, 0.0))
+    assert abs(Engine.z(ch) - 2.0) < 1e-9
+    assert many_vec_locals() == 1225.0
+
+    // Finding #8 & #11
+    assert check_shadowing() == 33
+    assert call_inline_sum(Engine.vector(1.0, 2.0, 3.0), Engine.vector(4.0, 5.0, 6.0)) == 21.0
+
+    // Geometry ops parity
+    let pcf = Engine.pose(Engine.vector(1.0, 2.0, 3.0), 0.1, 0.2, 0.3)
+    let g = geo_ops_parity(pcf, Engine.vector(2.0, 3.0, 4.0), Engine.vector(5.0, 6.0, 7.0))
+    assert g == g
+}}
+"#
+    );
+    let luau = run_both_backends("phase4_sroa_regressions", &source);
+
+    // Finding #11: `call_inline_sum` should inline `sum_xyz(w)` with zero `sp_vec_raw`.
+    let sum_body = fn_body(&luau, "call_inline_sum");
+    assert!(
+        !sum_body.contains("sp_vec_raw("),
+        "emit_inline_call boxed scalarized Vector3:\n{sum_body}"
+    );
+    // Finding #3: `check_profile_scope` must keep the dot product inside `profile_scope`'s closure.
+    let prof_body = fn_body(&luau, "check_profile_scope");
+    let prof_idx = prof_body.find("profile_scope(").expect("profile_scope call");
+    assert!(
+        !prof_body[..prof_idx].contains("math.sqrt") && !prof_body[..prof_idx].contains("error("),
+        "vec3_pre escaped before profile_scope:\n{prof_body}"
+    );
+
+    // Verify multi-hop pub -> priv -> priv panic write-back and trap/side-effect ordering in release Lune.
+    let driver = format!(
+        r#"
+local luau = require("@lune/luau")
+local m = luau.load(luau.compile([==[{luau}]==], {{ optimizationLevel = 2 }}))()
+local seen = 10
+local cell = {{
+    get = function() return seen end,
+    set = function(v) seen = v end,
+}}
+local ok, _ = pcall(m.pub_multihop_panic, cell)
+assert(not ok, "pub_multihop_panic must trap")
+assert(seen == 20, "multi-hop pub inout panic must preserve eager write-back (10+3+7=20), got: " .. tostring(seen))
+
+local a1 = m.new_atom_zero()
+local ok1, err1 = pcall(m.trap_before_side_effect, a1)
+assert(not ok1 and string.find(tostring(err1), "R0001", 1, true), "trap_before_side_effect must trap R0001")
+assert(m.read_atom(a1) == 0, "inc_and_vec must NOT run before 1e308+1e308 trap, got: " .. tostring(m.read_atom(a1)))
+
+local a2 = m.new_atom_zero()
+local ok2, err2 = pcall(m.vec_ctor_order, a2)
+assert(not ok2 and string.find(tostring(err2), "R0001", 1, true), "vec_ctor_order must trap R0001")
+assert(m.read_atom(a2) == 1, "inc_and_num must run before y dot trap, got: " .. tostring(m.read_atom(a2)))
+
+local a3 = m.new_atom_zero()
+local ok3, err3 = pcall(m.direct_inout_order, a3)
+assert(not ok3 and string.find(tostring(err3), "R0001", 1, true), "direct_inout_order must trap R0001")
+assert(m.read_atom(a3) == 1, "inc_and_num must run before direct_inout vec3 add trap, got: " .. tostring(m.read_atom(a3)))
+"#
+    );
+    run_lune(&driver);
+}
+
+#[test]
+fn phase4_concat_chunking_and_aot_json_edge_cases() {
+    // Finding #9: 260-part concat chain stays under Luau's 255-register LOP_CONCAT limit.
+    // Built as a balanced binary tree (depth 9) so Rust's debug parser stack stays shallow
+    // while `emit_concat_chain` still flattens all 260 leaves before chunking at 32.
+    fn build_concat_tree(n: usize) -> String {
+        if n == 1 {
+            "\"a\"".to_owned()
+        } else {
+            let left = n / 2;
+            format!(
+                "concat({}, {})",
+                build_concat_tree(left),
+                build_concat_tree(n - left)
+            )
+        }
+    }
+    let big_concat = build_concat_tree(260);
+
+    // Finding #10: 210-field record stays under Luau's 200-local limit in both encoder and decoder.
+    let mut wide_fields = String::new();
+    let mut wide_init = String::new();
+    for i in 0..210 {
+        wide_fields.push_str(&format!("    k{i}: int,\n"));
+        wide_init.push_str(&format!("k{i}: {i}, "));
+    }
+
+    let source = format!(
+        r#"
+pub enum Empty {{}}
+
+pub record UnitRec {{}}
+
+pub record WideRec {{
+{wide_fields}}}
+
+pub record RefinedRec {{
+    unit: number where 0.0 <= self && self <= 1.0,
+    flag: Option<bool>,
+    zero: Option<int>,
+}}
+
+pub enum BigEnum {{
+    Big(
+        f0: int, f1: int, f2: int, f3: int, f4: int, f5: int, f6: int, f7: int,
+        f8: int, f9: int, f10: int, f11: int, f12: int, f13: int, f14: int, f15: int,
+        f16: int, f17: int
+    ),
+}}
+
+pub fn big_concat_260() -> string {{
+    {big_concat}
+}}
+
+pub fn enc_empty(e: Empty) -> string {{ json_encode(e) }}
+pub fn dec_empty(s: string) -> Result<Empty, string> {{ json_decode<Empty>(s) }}
+pub fn enc_unit(u: UnitRec) -> string {{ json_encode(u) }}
+pub fn dec_unit(s: string) -> Result<UnitRec, string> {{ json_decode<UnitRec>(s) }}
+pub fn enc_wide(w: WideRec) -> string {{ json_encode(w) }}
+pub fn dec_wide(s: string) -> Result<WideRec, string> {{ json_decode<WideRec>(s) }}
+pub fn enc_ref(r: RefinedRec) -> string {{ json_encode(r) }}
+pub fn dec_ref(s: string) -> Result<RefinedRec, string> {{ json_decode<RefinedRec>(s) }}
+pub fn enc_big_enum(e: BigEnum) -> string {{ json_encode(e) }}
+pub fn dec_big_enum(s: string) -> Result<BigEnum, string> {{ json_decode<BigEnum>(s) }}
+pub fn enc_opt_bool(v: Option<bool>) -> string {{ json_encode(v) }}
+pub fn dec_opt_bool(s: string) -> Result<Option<bool>, string> {{ json_decode<Option<bool>>(s) }}
+pub fn enc_opt_arr(v: Array<Option<int>>) -> string {{ json_encode(v) }}
+pub fn dec_opt_arr(s: string) -> Result<Array<Option<int>>, string> {{ json_decode<Array<Option<int>>>(s) }}
+pub fn enc_opt_map(v: Map<string, Option<int>>) -> string {{ json_encode(v) }}
+pub fn dec_opt_map(s: string) -> Result<Map<string, Option<int>>, string> {{ json_decode<Map<string, Option<int>>>(s) }}
+pub fn dec_int(s: string) -> Result<int, string> {{ json_decode<int>(s) }}
+pub fn dec_i32(s: string) -> Result<i32, string> {{ json_decode<i32>(s) }}
+pub fn dec_u32(s: string) -> Result<u32, string> {{ json_decode<u32>(s) }}
+pub fn dec_num(s: string) -> Result<number, string> {{ json_decode<number>(s) }}
+pub fn enc_str(s: string) -> string {{ json_encode(s) }}
+pub fn dec_str(s: string) -> Result<string, string> {{ json_decode<string>(s) }}
+
+test "concat 260, empty enum, wide 210-field record, and AOT JSON RFC 8259 edge cases" {{
+    // Finding #9
+    assert byte_len(big_concat_260()) == 260
+
+    // Finding #6: empty enum decode rejects
+    match dec_empty("{{\"tag\":\"A\"}}") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+
+    // Empty record
+    assert enc_unit(UnitRec {{}}) == "{{}}"
+    match dec_unit("{{}}") {{
+        Ok(_) => {{ assert true }},
+        Err(_) => {{ assert false }},
+    }}
+
+    // Finding #10: wide 210-field record roundtrip
+    let w = WideRec {{ {wide_init} }}
+    let w_json = enc_wide(w)
+    match dec_wide(w_json) {{
+        Ok(d) => {{ assert d.k0 == 0 && d.k100 == 100 && d.k209 == 209 && d == w }},
+        Err(_) => {{ assert false }},
+    }}
+
+    // Refined bounds & Option<bool> (Some(false) vs None) & Option<int> (Some(0) vs None)
+    let rr = RefinedRec {{ unit: 0.5, flag: Some(false), zero: Some(0) }}
+    match dec_ref(enc_ref(rr)) {{
+        Ok(d) => {{ assert d == rr }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_ref("{{\"unit\":-0.0,\"flag\":null,\"zero\":null}}") {{
+        Ok(d) => {{ assert d.unit == 0.0 && d.flag == None && d.zero == None }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_ref("{{\"unit\":1.5,\"flag\":null,\"zero\":null}}") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+
+    // Root Option<bool>, Array<Option<int>>, Map<string, Option<int>> (incl. duplicate key null override)
+    assert enc_opt_bool(Some(false)) == "false"
+    assert enc_opt_bool(None) == "null"
+    match dec_opt_bool("false") {{
+        Ok(v) => {{ assert v == Some(false) }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_opt_bool("null") {{
+        Ok(v) => {{ assert v == None }},
+        Err(_) => {{ assert false }},
+    }}
+    let oa: Array<Option<int>> = [Some(0), None, Some(-5)]
+    match dec_opt_arr(enc_opt_arr(oa)) {{
+        Ok(d) => {{ assert d == oa }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_opt_map("{{\"a\":1,\"a\":null}}") {{
+        Ok(m) => {{ assert m.len() == 1 && m.contains("a") }},
+        Err(_) => {{ assert false }},
+    }}
+
+    // Big enum (>16 fields) + non-canonical key order
+    let be = BigEnum.Big(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+    match dec_big_enum(enc_big_enum(be)) {{
+        Ok(d) => {{ assert d == be }},
+        Err(_) => {{ assert false }},
+    }}
+
+    // RFC 8259 string escapes, control chars, surrogates, and invalid escape rejections
+    assert enc_str("a\"b\\c\nd\re\tf") == "\"a\\\"b\\\\c\\nd\\re\\tf\""
+    match dec_str("\"\\uD83D\\uDE00\"") {{
+        Ok(s) => {{ assert s == "😀" }},
+        Err(_) => {{ assert false }},
+    }}
+    for bad_str in ["\"\\uD800\"", "\"\\uDC00\"", "\"\\u12\"", "\"\n\""] {{
+        match dec_str(bad_str) {{
+            Ok(_) => {{ assert false }},
+            Err(_) => {{ assert true }},
+        }}
+    }}
+
+    // RFC 8259 number grammar & range bounds
+    match dec_int("1e2") {{
+        Ok(v) => {{ assert v == 100 }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_int("-0") {{
+        Ok(v) => {{ assert v == 0 }},
+        Err(_) => {{ assert false }},
+    }}
+    for bad_int in ["9007199254740992", "+1", ".5", "1.", "1e+", "-01", "1e309"] {{
+        match dec_int(bad_int) {{
+            Ok(_) => {{ assert false }},
+            Err(_) => {{ assert true }},
+        }}
+    }}
+    match dec_i32("-2147483648") {{
+        Ok(v) => {{ assert i32_to_int(v) == -2147483648 }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_i32("2147483648") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+    match dec_u32("4294967295") {{
+        Ok(v) => {{ assert u32_to_int(v) == 4294967295 }},
+        Err(_) => {{ assert false }},
+    }}
+    match dec_u32("4294967296") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+    match dec_num("1e309") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+
+    // Duplicate key valid -> invalid must reject!
+    match dec_ref("{{\"unit\":0.5,\"unit\":9.0,\"flag\":null,\"zero\":null}}") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+    // Duplicate key valid -> null on required field must reject!
+    match dec_ref("{{\"unit\":0.5,\"unit\":null,\"flag\":null,\"zero\":null}}") {{
+        Ok(_) => {{ assert false }},
+        Err(_) => {{ assert true }},
+    }}
+}}
+"#
+    );
+    let luau = run_both_backends("phase4_concat_and_json_edges", &source);
+    assert!(luau.contains("local _f: any"), "wide record encoder should reuse single _f local");
+    assert!(luau.contains("local _g: {[number]: any} = {}"), "wide record decoder (>24 fields) should use _g table");
 }
