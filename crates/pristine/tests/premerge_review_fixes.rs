@@ -133,7 +133,10 @@ pub fn smuggle(a: atom<int>) -> () uses writes {
         .args(["check", cap_dir.path().to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(!cap_out.status.success(), "closure bypassed crate capabilities");
+    assert!(
+        !cap_out.status.success(),
+        "closure bypassed crate capabilities"
+    );
     let cap_err = String::from_utf8_lossy(&cap_out.stderr);
     assert!(cap_err.contains("E0223"), "expected E0223, got:\n{cap_err}");
 
@@ -248,8 +251,14 @@ test "batch1 runtime semantics" {
 "#;
     let luau_rel = check_both_backends("batch1_runtime", src);
     // B1.4 + B2.6: bounded noise emits raw math.noise, unbounded emits numeric.noise
-    assert!(luau_rel.contains("math.noise("), "bounded noise should use math.noise:\n{luau_rel}");
-    assert!(luau_rel.contains("n_noise("), "unbounded noise should use n_noise:\n{luau_rel}");
+    assert!(
+        luau_rel.contains("math.noise("),
+        "bounded noise should use math.noise:\n{luau_rel}"
+    );
+    assert!(
+        luau_rel.contains("n_noise("),
+        "unbounded noise should use n_noise:\n{luau_rel}"
+    );
 
     // B1.10: huge Array.repeat & Parallel.range counts return catchable R0002 instead of OOM abort
     let oom_mod = compile(
@@ -260,9 +269,17 @@ pub fn huge_parallel() -> Array<int> uses yields in serial { Parallel.range(1000
     )
     .unwrap();
     let e1 = oom_mod.run("huge_repeat", &[]).unwrap_err();
-    assert_eq!(e1.code, "R0002", "expected R0002 on huge Array.repeat, got {:?}", e1);
+    assert_eq!(
+        e1.code, "R0002",
+        "expected R0002 on huge Array.repeat, got {:?}",
+        e1
+    );
     let e2 = oom_mod.run("huge_parallel", &[]).unwrap_err();
-    assert_eq!(e2.code, "R0002", "expected R0002 on huge Parallel.range, got {:?}", e2);
+    assert_eq!(
+        e2.code, "R0002",
+        "expected R0002 on huge Parallel.range, got {:?}",
+        e2
+    );
 }
 
 #[test]
@@ -373,12 +390,17 @@ print("OK")
 
     // Verify b2_5_inout_transform_opaque retains overflow check on `state + delta`
     let m_trans = compile(src).unwrap();
-    let (_, sites) = m_trans.emit_with_check_report(EmitTarget::Module, Some(2)).unwrap();
+    let (_, sites) = m_trans
+        .emit_with_check_report(EmitTarget::Module, Some(2))
+        .unwrap();
     let step_site = sites
         .iter()
         .find(|s| s.function == "step" && s.operation == "add")
         .expect("step add check site");
-    assert_eq!(step_site.status, "retained", "InoutTransform callee must remain opaque");
+    assert_eq!(
+        step_site.status, "retained",
+        "InoutTransform callee must remain opaque"
+    );
 
     // B2.7, B2.8, B2.9: Z3 verify soundness tests
     let verify_src = r#"
@@ -691,10 +713,18 @@ test "pure scalar" { assert f(3) == 3 }
         "[crate]\nname = \"app\"\nversion = \"0.1.0\"\nrealm = \"server\"\ncapabilities = [\"reads\"]\n",
     )
     .unwrap();
-    fs::write(pkg.join("src/lib.pr"), "pub fn start() -> () { () }\npub fn add(x: int) -> int { x + 1 }\n").unwrap();
+    fs::write(
+        pkg.join("src/lib.pr"),
+        "pub fn start() -> () { () }\npub fn add(x: int) -> int { x + 1 }\n",
+    )
+    .unwrap();
     let place = tree_dir.path().join("place");
     fs::create_dir_all(place.join("src")).unwrap();
-    fs::write(place.join("src/boot.server.luau"), "-- pristine:bootstrap\n").unwrap();
+    fs::write(
+        place.join("src/boot.server.luau"),
+        "-- pristine:bootstrap\n",
+    )
+    .unwrap();
     fs::write(place.join("src/app.luau"), "-- pristine:module app\n").unwrap();
     fs::write(
         place.join("default.project.json"),
@@ -712,7 +742,11 @@ test "pure scalar" { assert f(3) == 3 }
     )
     .unwrap();
     let rojo_proj = place.join("default.project.json");
-    for extra in [&["--release"][..], &["--release"][..], &["--optimize", "2"][..]] {
+    for extra in [
+        &["--release"][..],
+        &["--release"][..],
+        &["--optimize", "2"][..],
+    ] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
         cmd.arg("emit-tree")
             .arg(&pkg)
@@ -768,9 +802,16 @@ test "pure scalar" { assert f(3) == 3 }
         ])
         .output()
         .unwrap();
-    assert!(sm_out.status.success(), "{}", String::from_utf8_lossy(&sm_out.stderr));
+    assert!(
+        sm_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sm_out.stderr)
+    );
     let sm_text = fs::read_to_string(&sm_path).unwrap();
-    assert!(sm_text.contains("\"sub.pr\""), "expected relative sub.pr in sourcemap:\n{sm_text}");
+    assert!(
+        sm_text.contains("\"sub.pr\""),
+        "expected relative sub.pr in sourcemap:\n{sm_text}"
+    );
     assert!(
         !sm_text.contains(mod_dir.path().to_str().unwrap()),
         "absolute path leaked into sourcemap:\n{sm_text}"
@@ -1096,7 +1137,11 @@ pub fn work(xs: Array<int>) -> Array<int> uses yields in serial {
     .unwrap();
     let place = boot_dir.path().join("place");
     fs::create_dir_all(place.join("src")).unwrap();
-    fs::write(place.join("src/boot.server.luau"), "-- pristine:bootstrap\n").unwrap();
+    fs::write(
+        place.join("src/boot.server.luau"),
+        "-- pristine:bootstrap\n",
+    )
+    .unwrap();
     fs::write(place.join("src/srv.luau"), "-- pristine:module srv\n").unwrap();
     fs::write(
         place.join("default.project.json"),

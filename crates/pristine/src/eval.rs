@@ -1,12 +1,12 @@
-mod stmt;
-mod expr;
 #[path = "eval/callable.rs"]
 pub(crate) mod callables;
-pub(crate) mod players;
 pub(crate) mod camera;
+mod channel;
+mod expr;
+pub(crate) mod players;
 mod scheduler;
 mod shared;
-mod channel;
+mod stmt;
 use super::*;
 use scheduler::{Actions, Scope, Task};
 use std::collections::HashMap;
@@ -91,10 +91,18 @@ pub struct Aggregate {
     fields: Vec<(String, Value)>,
 }
 impl Aggregate {
-    pub(super) fn tag(&self) -> Option<&str> { self.tag.as_deref() }
-    pub(super) fn is_tuple(&self) -> bool { matches!(self.ty, Type::Applied(_)) && self.name == "tuple" }
-    pub(super) fn name(&self) -> &str { &self.name }
-    pub fn fields(&self) -> &[(String, Value)] { &self.fields }
+    pub(super) fn tag(&self) -> Option<&str> {
+        self.tag.as_deref()
+    }
+    pub(super) fn is_tuple(&self) -> bool {
+        matches!(self.ty, Type::Applied(_)) && self.name == "tuple"
+    }
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn fields(&self) -> &[(String, Value)] {
+        &self.fields
+    }
 }
 impl PartialEq for Aggregate {
     fn eq(&self, other: &Self) -> bool {
@@ -133,7 +141,9 @@ impl fmt::Display for Value {
             Self::String(v) => v.fmt(f),
             Self::Bytes(bytes) => {
                 f.write_str("0x")?;
-                for b in bytes { write!(f, "{b:02x}")?; }
+                for b in bytes {
+                    write!(f, "{b:02x}")?;
+                }
                 Ok(())
             }
             Self::Aggregate(v) => {
@@ -184,10 +194,17 @@ impl fmt::Display for Value {
 impl Value {
     pub(super) fn contains_engine(&self) -> bool {
         match self {
-            Self::Atom(_) | Self::Set(_) | Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Engine(_) => true,
+            Self::Atom(_)
+            | Self::Set(_)
+            | Self::SourceTask(_)
+            | Self::Sender(_)
+            | Self::ChannelToken(_)
+            | Self::Engine(_) => true,
             Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
             Self::Array(items) => items.iter().any(Self::contains_engine),
-            Self::Map(m) => m.entries.iter().any(|(key,v)| key.iter().any(|k|matches!(k,maps::Component::Player(_))) || v.contains_engine()),
+            Self::Map(m) => m.entries.iter().any(|(key, v)| {
+                key.iter().any(|k| matches!(k, maps::Component::Player(_))) || v.contains_engine()
+            }),
             _ => false,
         }
     }
@@ -226,7 +243,11 @@ impl Value {
                     .iter()
                     .map(|x| {
                         let s = x.luau_literal(types);
-                        if s == "nil" { "present_none".into() } else { s }
+                        if s == "nil" {
+                            "present_none".into()
+                        } else {
+                            s
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -296,15 +317,22 @@ impl Value {
             Self::Number(n) => n,
             Self::U32(n) => n.into(),
             Self::I32(n) => n.into(),
-            Self::SourceTask(_) | Self::Sender(_) | Self::ChannelToken(_) | Self::Spatial(_) | Self::Engine(_)
+            Self::SourceTask(_)
+            | Self::Sender(_)
+            | Self::ChannelToken(_)
+            | Self::Spatial(_)
+            | Self::Engine(_)
             | Self::Callable(_)
             | Self::Closure(_)
             | Self::Unit
-            | Self::String(_) | Self::Bytes(_)
+            | Self::String(_)
+            | Self::Bytes(_)
             | Self::Array(_)
             | Self::Bool(_)
             | Self::Aggregate(_)
-            | Self::Set(_) | Self::Atom(_) | Self::Map(_) => unreachable!(),
+            | Self::Set(_)
+            | Self::Atom(_)
+            | Self::Map(_) => unreachable!(),
         }
     }
 
@@ -330,9 +358,15 @@ impl Value {
         };
         match (self, ty) {
             (Self::SourceTask(v), ty) => v.valid(module, ty),
-            (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => token.0.valid_connection(&module.identity),
-            (Self::ChannelToken(token),Type::Nominal(_))=>token.0.valid_record(ty,&module.identity),
-            (Self::Sender(sender),_)=>sender.ty==ty && Arc::ptr_eq(&sender.module,&module.identity),
+            (Self::ChannelToken(token), Type::Owner(OwnerKind::Connection)) => {
+                token.0.valid_connection(&module.identity)
+            }
+            (Self::ChannelToken(token), Type::Nominal(_)) => {
+                token.0.valid_record(ty, &module.identity)
+            }
+            (Self::Sender(sender), _) => {
+                sender.ty == ty && Arc::ptr_eq(&sender.module, &module.identity)
+            }
             (Self::Spatial(v), Type::Spatial(k)) => v.valid(k),
             (Self::Engine(handle), Type::Engine(class)) => handle.valid(class),
             (Self::Unit, Type::Unit) => true,
@@ -351,7 +385,8 @@ impl Value {
             (Self::Number(n), Type::Refined(bounds)) => bounds.contains(*n),
             (Self::Number(n), Type::Number) => n.is_finite(),
             (Self::String(uri), Type::Asset(kind)) => module.assets.valid(kind, uri),
-            (Self::String(_), Type::String) | (Self::Bytes(_), Type::Bytes)
+            (Self::String(_), Type::String)
+            | (Self::Bytes(_), Type::Bytes)
             | (Self::Bool(_), Type::Bool)
             | (Self::I32(_), Type::I32)
             | (Self::U32(_), Type::U32) => true,
@@ -362,9 +397,13 @@ impl Value {
     fn parse_typed(arg: &str, ty: Type) -> Option<Self> {
         if ty == Type::Bytes {
             let hex = arg.strip_prefix("0x")?;
-            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) || hex.len() % 2 != 0 { return None; }
-            let bytes = (0..hex.len()).step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i+2], 16).ok()).collect::<Option<_>>()?;
+            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) || hex.len() % 2 != 0 {
+                return None;
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+                .collect::<Option<_>>()?;
             return Some(Self::Bytes(bytes));
         }
         if ty == Type::String {
@@ -440,7 +479,9 @@ impl Value {
         use Value::*;
         let is_int = matches!(self, Int(_));
         let result = match (self, rhs) {
-            (a, b) if matches!(op, Op::Div) => number_div(a.into_number(), b.into_number()).map(Number),
+            (a, b) if matches!(op, Op::Div) => {
+                number_div(a.into_number(), b.into_number()).map(Number)
+            }
             (Int(a), Int(b)) => match op {
                 Op::Add => int_add(a, b),
                 Op::Sub => int_sub(a, b),
@@ -557,7 +598,8 @@ impl Env {
             incoming: Vec::new(),
             scopes: HashMap::new(),
             slots: HashMap::new(),
-            channels: HashMap::new(), drained: HashMap::new(),
+            channels: HashMap::new(),
+            drained: HashMap::new(),
             source: None,
         }
     }
@@ -617,7 +659,9 @@ type Evaluation<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Eval
 impl Module {
     /// Calls to this label since the last trace drain, including calls that panicked.
     pub fn profile_calls(&self, label: &str) -> usize {
-        self.profile_events.borrow().iter()
+        self.profile_events
+            .borrow()
+            .iter()
             .filter(|(phase, name)| phase == "begin" && name == label)
             .count()
     }
@@ -783,7 +827,12 @@ impl Module {
 
     pub(super) fn check_cli_result(&self, f: &Function) -> Result<()> {
         if f.result == Type::Owner(OwnerKind::Connection) || self.is_owned_record(f.result) {
-            return Err(error("E0301", f.name.span, "command entry must consume its owned result").at(&f.source));
+            return Err(error(
+                "E0301",
+                f.name.span,
+                "command entry must consume its owned result",
+            )
+            .at(&f.source));
         }
         Ok(())
     }

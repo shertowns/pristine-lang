@@ -55,8 +55,12 @@ fn generated_locations_survive_relocation_and_distinguish_dependency_routes() {
     let generate = |dir: &Path, route: &str| {
         package(&dir.join("vendor"), "library", "core={path='impl'}", "");
         package(&dir.join("vendor/impl"), "same-core", "", source);
-        package(dir, "root", &format!("{route}={{path='vendor'}}"),
-            &format!("pub fn literal()->string {{ \"{}\" }}", literal.display()));
+        package(
+            dir,
+            "root",
+            &format!("{route}={{path='vendor'}}"),
+            &format!("pub fn literal()->string {{ \"{}\" }}", literal.display()),
+        );
         let module = pristine::project::compile_input(dir).ok().unwrap();
         module.emit(pristine::EmitTarget::Tests, None).unwrap()
     };
@@ -67,7 +71,9 @@ fn generated_locations_survive_relocation_and_distinguish_dependency_routes() {
         let file = format!("shared/root/{route}/core/src/lib.pr");
         let byte = source.find("false").unwrap();
         let col = source[..byte].lines().last().unwrap().chars().count() + 1;
-        assert!(code.contains(&format!("assertion failed at {file}:2:{col} at byte {byte}")));
+        assert!(code.contains(&format!(
+            "assertion failed at {file}:2:{col} at byte {byte}"
+        )));
         let name = source.find("\"sample\"").unwrap();
         assert!(code.contains(&format!("at {file}:3:10 at byte {name} seed")));
     }
@@ -160,7 +166,11 @@ fn assert_runtime_location(backend: &str) {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         !out.status.success()
-            && stderr.contains(if backend == "lune" { "shared/app/math/math-utils/src/lib.pr:1:" } else { file.to_str().unwrap() })
+            && stderr.contains(if backend == "lune" {
+                "shared/app/math/math-utils/src/lib.pr:1:"
+            } else {
+                file.to_str().unwrap()
+            })
             && stderr.contains("R0002"),
         "{stderr}"
     );

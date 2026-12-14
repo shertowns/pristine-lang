@@ -119,7 +119,9 @@ impl Module {
                         .next_id
                         .checked_add(1)
                         .filter(|n| *n <= MAX_INT)
-                        .ok_or_else(|| error("R0001", name.span, "signal connection IDs exhausted"))?;
+                        .ok_or_else(|| {
+                            error("R0001", name.span, "signal connection IDs exhausted")
+                        })?;
                     sig.next_id = id;
                     id
                 };

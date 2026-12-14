@@ -25,10 +25,7 @@ impl Template {
 }
 
 fn sanitize_crate_name(dir: &Path) -> String {
-    let raw = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("app");
+    let raw = dir.file_name().and_then(|s| s.to_str()).unwrap_or("app");
     let mut name = String::new();
     for ch in raw.chars() {
         let lower = ch.to_ascii_lowercase();
@@ -50,7 +47,10 @@ fn sanitize_crate_name(dir: &Path) -> String {
 
 fn write_fresh(path: &Path, content: &str) -> std::result::Result<(), String> {
     if path.exists() {
-        return Err(format!("refusing to overwrite existing file {}", path.display()));
+        return Err(format!(
+            "refusing to overwrite existing file {}",
+            path.display()
+        ));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

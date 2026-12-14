@@ -96,7 +96,10 @@ fn linked_camera_override_restores_prior_state_on_each_instance() {
             "camera.rbxlx",
         ],
     ));
-    assert_eq!(luau_analyze::check_rbxlx("camera", &dir.path().join("camera.rbxlx")), 2);
+    assert_eq!(
+        luau_analyze::check_rbxlx("camera", &dir.path().join("camera.rbxlx")),
+        2
+    );
     fs::write(
         dir.path().join("driver.luau"),
         include_str!("fixtures/spatial/camera.luau"),

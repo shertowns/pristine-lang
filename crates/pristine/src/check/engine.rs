@@ -1,13 +1,13 @@
 use super::*;
 use engine::Operation;
-#[path = "engine/spatial.rs"]
-mod spatial;
-#[path = "engine/players.rs"]
-mod players;
-#[path = "engine/world.rs"]
-mod world;
 #[path = "engine/client.rs"]
 mod client;
+#[path = "engine/players.rs"]
+mod players;
+#[path = "engine/spatial.rs"]
+mod spatial;
+#[path = "engine/world.rs"]
+mod world;
 
 use std::ops::ControlFlow;
 
@@ -51,8 +51,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
         ExprKind::Match(v, arms) => {
             return expr_mentions(v, name)
                 || arms.iter().any(|arm| {
-                    !arm.bindings.iter().any(|b| b.text == name)
-                        && block_mentions(&arm.body, name)
+                    !arm.bindings.iter().any(|b| b.text == name) && block_mentions(&arm.body, name)
                 });
         }
         ExprKind::Transform(param, body) => {
@@ -246,8 +245,7 @@ fn is_clone_consume(e: &Expr, owner: &str) -> bool {
 // An owned clone enters an exhaustive match whose Some arm consumes it exactly
 // once via parent_to or Engine.dispose; statements may precede or follow consumption.
 pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
-    const DOUBLE_CONSUME: &str =
-        "clone owner may only be consumed once by disposal or parent_to";
+    const DOUBLE_CONSUME: &str = "clone owner may only be consumed once by disposal or parent_to";
     for arm in arms.iter().filter(|arm| arm.variant.text == "Some") {
         let [owner] = arm.bindings.as_slice() else {
             return Err(error("E0231", span, "bind the clone owner"));
@@ -389,7 +387,8 @@ impl Checker {
         locals: &Locals,
         span: Span,
     ) -> Result<()> {
-        let row = bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
+        let row =
+            bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
         self.charge(
             &row.contract().map_err(|why| error("E0231", span, why))?,
             locals,
@@ -434,8 +433,10 @@ impl Checker {
         locals: &Locals,
         span: Span,
     ) -> Result<()> {
-        let row = bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
-        let contract = self.binding_event_contract(row, handler, params, Type::Unit, locals, span)?;
+        let row =
+            bindings::lookup(class, member, access).map_err(|why| error("E0231", span, why))?;
+        let contract =
+            self.binding_event_contract(row, handler, params, Type::Unit, locals, span)?;
         self.charge(&contract, locals, span)
     }
 
@@ -476,7 +477,9 @@ impl Checker {
         consuming: bool,
     ) -> Result<Type> {
         use Operation::*;
-        if let Spatial(op) = op { return self.spatial(op,args,locals,span); }
+        if let Spatial(op) = op {
+            return self.spatial(op, args, locals, span);
+        }
         if op == GameplaySeed {
             self.arguments(args, &[], locals, span)?;
             self.charge_effects(&[Effect::Io("entropy")], Context::NoYield, locals, span)?;
@@ -485,11 +488,29 @@ impl Checker {
         if op == LogCustomEvent {
             let row = bindings::lookup("AnalyticsService", "LogCustomEvent", "call")
                 .map_err(|why| error("E0231", span, why))?;
-            if self.realm != packages::Realm::Server || row.adapter.as_deref() != Some("analytics") {
-                return Err(error("E0231", span, "analytics emission requires a server crate"));
+            if self.realm != packages::Realm::Server || row.adapter.as_deref() != Some("analytics")
+            {
+                return Err(error(
+                    "E0231",
+                    span,
+                    "analytics emission requires a server crate",
+                ));
             }
-            self.arguments(args, &[Type::Engine(HandleClass::Player), Type::String, Type::Number], locals, span)?;
-            self.charge(&row.contract().map_err(|why| error("E0231", span, why))?, locals, span)?;
+            self.arguments(
+                args,
+                &[
+                    Type::Engine(HandleClass::Player),
+                    Type::String,
+                    Type::Number,
+                ],
+                locals,
+                span,
+            )?;
+            self.charge(
+                &row.contract().map_err(|why| error("E0231", span, why))?,
+                locals,
+                span,
+            )?;
             return Ok(Type::Unit);
         }
         if let Some(review) = op.player_binding() {
@@ -557,7 +578,11 @@ impl Checker {
             return Err(error("E0231", span, "consume the clone owner"));
         }
         if class == HandleClass::CameraSubject {
-            return Err(error("E0231", span, "expected a reviewed CameraSubject operation"));
+            return Err(error(
+                "E0231",
+                span,
+                "expected a reviewed CameraSubject operation",
+            ));
         }
         if class == HandleClass::Model {
             return Err(error(
@@ -588,7 +613,11 @@ impl Checker {
                 ));
             }
             self.arguments(tail, &[], locals, span)?;
-            let lookup_class = if class.is_gui() { "Instance" } else { class.name() };
+            let lookup_class = if class.is_gui() {
+                "Instance"
+            } else {
+                class.name()
+            };
             let row = bindings::lookup(lookup_class, "IsDescendantOf", "call")
                 .map_err(|why| error("E0231", span, why))?;
             row.check_ordinary(self.realm)
@@ -605,7 +634,11 @@ impl Checker {
             Clone => ("Clone", "call"),
             _ => unreachable!(),
         };
-        let lookup_class = if class.is_gui() { "Instance" } else { class.name() };
+        let lookup_class = if class.is_gui() {
+            "Instance"
+        } else {
+            class.name()
+        };
         let row = bindings::lookup(lookup_class, member, access)
             .map_err(|why| error("E0231", span, why))?;
         row.check_ordinary(self.realm)

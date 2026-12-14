@@ -207,7 +207,9 @@ impl Checker {
         scopes: &[Name],
         owners: &[Name],
     ) -> Result<bool> {
-        if self.consume_connection_call(e, locals, scopes)? { return Ok(true); }
+        if self.consume_connection_call(e, locals, scopes)? {
+            return Ok(true);
+        }
         if let ExprKind::Match(subject, _) = &mut e.kind {
             if map_method(subject, locals, &self.applied)
                 .is_some_and(|(_, op, _)| matches!(op.as_str(), "insert" | "take" | "try_insert"))

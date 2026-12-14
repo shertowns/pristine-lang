@@ -28,7 +28,9 @@ fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
 
     // 1. Direct API: SourceMap maps emitted lines back to src/helper.pr and src/lib.pr.
     let module = compile_input(root).ok().expect("compile multi-file crate");
-    let (luau, map) = module.emit_with_sourcemap(EmitTarget::Module, None).unwrap();
+    let (luau, map) = module
+        .emit_with_sourcemap(EmitTarget::Module, None)
+        .unwrap();
     let assert_line = luau
         .lines()
         .enumerate()

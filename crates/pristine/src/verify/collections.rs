@@ -266,7 +266,9 @@ impl Machine<'_> {
                 self.branch(&format!("((_ is present) {cell})"), a, b, &yes, env, path)?
             }
             ExprKind::Match(scrut, arms) => {
-                let scrut_ty = scrut.ty.ok_or_else(|| unknown("expected checked scrutinee"))?;
+                let scrut_ty = scrut
+                    .ty
+                    .ok_or_else(|| unknown("expected checked scrutinee"))?;
                 let sv = self.expr(scrut, env, path)?;
                 let mut remaining = path.to_owned();
                 let mut cases: Vec<(Option<String>, String)> = Vec::new();
@@ -290,7 +292,10 @@ impl Machine<'_> {
                             "Ok" => {
                                 if let Some(b) = arm.bindings.first() {
                                     if b.text != "_" {
-                                        arm_env.insert(b.text.clone(), (ok_ty, format!("(good{i} {sv})")));
+                                        arm_env.insert(
+                                            b.text.clone(),
+                                            (ok_ty, format!("(good{i} {sv})")),
+                                        );
                                     }
                                 }
                                 Some(format!("((_ is ok{i}) {sv})"))
@@ -298,7 +303,10 @@ impl Machine<'_> {
                             "Err" => {
                                 if let Some(b) = arm.bindings.first() {
                                     if b.text != "_" {
-                                        arm_env.insert(b.text.clone(), (err_ty, format!("(bad{i} {sv})")));
+                                        arm_env.insert(
+                                            b.text.clone(),
+                                            (err_ty, format!("(bad{i} {sv})")),
+                                        );
                                     }
                                 }
                                 Some(format!("((_ is err{i}) {sv})"))

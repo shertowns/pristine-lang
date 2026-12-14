@@ -128,19 +128,27 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().s, "let" | "var") {
                 let mutable = self.peek().s == "var";
                 self.at += 1;
-                if self.tokens.get(self.at+1).is_some_and(|t| t.s=="{") {
+                if self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") {
                     let record = self.name()?;
-                    let ty = *self.types.get(&record.text).ok_or_else(|| error("E0204",record.span,"unknown record pattern"))?;
+                    let ty = *self
+                        .types
+                        .get(&record.text)
+                        .ok_or_else(|| error("E0204", record.span, "unknown record pattern"))?;
                     self.expect("{")?;
                     let fields = self.list("}", |p| {
-                        let field=p.name()?;
-                        let binding=if p.take(":") {p.name()?} else {field.clone()};
-                        Ok((field,binding))
+                        let field = p.name()?;
+                        let binding = if p.take(":") {
+                            p.name()?
+                        } else {
+                            field.clone()
+                        };
+                        Ok((field, binding))
                     })?;
                     self.expect("=")?;
-                    let owner=self.name()?;
+                    let owner = self.name()?;
                     statements.push(Statement::UnpackRecord(ty, fields, owner));
-                    self.take(";"); continue;
+                    self.take(";");
+                    continue;
                 }
                 if self.take("(") {
                     let first = self.name()?;
@@ -218,22 +226,34 @@ impl<'a> Parser<'a> {
                         let e = Self::group_expression(group, span);
                         statements.push(Statement::Let(name, ty, self.expr_postfix(e, 0)?));
                     } else {
-                        let Statement::Group { bindings, hint, .. } = &mut group else { unreachable!() };
+                        let Statement::Group { bindings, hint, .. } = &mut group else {
+                            unreachable!()
+                        };
                         bindings.push(name);
                         *hint = ty;
                         statements.push(group);
                     }
-                    self.take(";"); continue;
+                    self.take(";");
+                    continue;
                 }
                 if self.take("move") {
-                    if ty.is_some() {return Err(self.expected("inferred owner move"));}
+                    if ty.is_some() {
+                        return Err(self.expected("inferred owner move"));
+                    }
                     let old = self.name()?;
-                    if self.scope_names.contains(&old.text) {self.scope_names.push(name.text.clone());}
+                    if self.scope_names.contains(&old.text) {
+                        self.scope_names.push(name.text.clone());
+                    }
                     statements.push(Statement::MoveOwner(name, old));
-                    self.take(";"); continue;
+                    self.take(";");
+                    continue;
                 }
                 if let Some((mut kind, cleanup)) = self.owner_constructor()? {
-                    if let (OwnerKind::Task(0), Some(Type::Owner(wanted @ OwnerKind::Task(_)))) = (kind, ty) { kind = wanted; }
+                    if let (OwnerKind::Task(0), Some(Type::Owner(wanted @ OwnerKind::Task(_)))) =
+                        (kind, ty)
+                    {
+                        kind = wanted;
+                    }
                     if ty.is_some_and(|ty| ty != Type::Owner(kind)) {
                         return Err(self.expected("inferred TaskScope binding"));
                     }
@@ -256,7 +276,14 @@ impl<'a> Parser<'a> {
                 self.branches = true;
                 self.has_scopes = true;
                 self.has_scheduler = true;
-                statements.push(Statement::Branch(Name {text:format!("0branches_{}", self.activation), span}, self.activation_block()?, vec![]));
+                statements.push(Statement::Branch(
+                    Name {
+                        text: format!("0branches_{}", self.activation),
+                        span,
+                    },
+                    self.activation_block()?,
+                    vec![],
+                ));
             } else if matches!(self.peek().s, "race" | "sync") {
                 let span = self.peek().span;
                 let mut stmt = self.group(vec![], None)?;
@@ -265,9 +292,12 @@ impl<'a> Parser<'a> {
                     value = Some(Box::new(self.expr_postfix(expr, 0)?));
                     break;
                 }
-                if self.peek().s == "}" { value = Some(Box::new(Self::group_value(&mut stmt, span))); }
+                if self.peek().s == "}" {
+                    value = Some(Box::new(Self::group_value(&mut stmt, span)));
+                }
                 statements.push(stmt);
-            } else if let Some(stmt) = self.owner_operation()? { statements.push(stmt);
+            } else if let Some(stmt) = self.owner_operation()? {
+                statements.push(stmt);
             } else if self.take("while") {
                 let cond = self.expr(0)?;
                 self.expect("max")?;
@@ -277,9 +307,15 @@ impl<'a> Parser<'a> {
                 let body = self.block()?;
                 statements.push(Statement::WhileBounded(cond, bound, body));
             } else if self.take("for") {
-                let (key,item)=if self.take("(") {
-                    let key=self.name()?;self.expect(",")?;let item=self.name()?;self.expect(")")?;(Some(key),item)
-                } else {(None,self.name()?)};
+                let (key, item) = if self.take("(") {
+                    let key = self.name()?;
+                    self.expect(",")?;
+                    let item = self.name()?;
+                    self.expect(")")?;
+                    (Some(key), item)
+                } else {
+                    (None, self.name()?)
+                };
                 self.expect("in")?;
                 let next = self.tokens.get(self.at + 1).map(|t| t.s);
                 if key.is_none() && self.peek().s == "range" && next == Some("(") {
@@ -289,9 +325,14 @@ impl<'a> Parser<'a> {
                     let end = self.expr(0)?;
                     self.expect(")")?;
                     statements.push(Statement::ForRange(item, first, end, self.block()?));
-                } else if next == Some(".") && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain") {
+                } else if next == Some(".")
+                    && self.tokens.get(self.at + 2).is_some_and(|t| t.s == "drain")
+                {
                     let map = self.name()?;
-                    self.expect(".")?; self.expect("drain")?; self.expect("(")?; self.expect(")")?;
+                    self.expect(".")?;
+                    self.expect("drain")?;
+                    self.expect("(")?;
+                    self.expect(")")?;
                     statements.push(Statement::ForOwnerMap(key, item, map, self.block()?));
                 } else if let Some(key) = key {
                     let source = self.expr(0)?;
@@ -345,14 +386,18 @@ impl<'a> Parser<'a> {
                 if self.take("=") {
                     let rhs = self.expr(0)?;
                     if let ExprKind::MapGet(base, key, _) = e.kind {
-                        let place = Place::from_expr(&base)
-                            .ok_or_else(|| error("E0211", base.span, "assignment requires a place"))?;
+                        let place = Place::from_expr(&base).ok_or_else(|| {
+                            error("E0211", base.span, "assignment requires a place")
+                        })?;
                         statements.push(Statement::IndexSet(place, *key, rhs));
                     } else if let ExprKind::Bracket(name, mut args) = e.kind {
                         if args.len() != 1 {
                             return Err(error("E0211", e.span, "assignment requires a place"));
                         }
-                        let place = Place { root: name, fields: Vec::new() };
+                        let place = Place {
+                            root: name,
+                            fields: Vec::new(),
+                        };
                         statements.push(Statement::IndexSet(place, args.pop().unwrap(), rhs));
                     } else {
                         let place = Place::from_expr(&e)
@@ -367,12 +412,16 @@ impl<'a> Parser<'a> {
                         | ExprKind::Realm(RealmExpr::Register(_))
                         | ExprKind::Engine(..)
                         | ExprKind::Call(..)
-                        | ExprKind::ProfileScope(..) | ExprKind::Sleep(..) | ExprKind::RemoteSend(..) | ExprKind::RemoteEvent(..)
+                        | ExprKind::ProfileScope(..)
+                        | ExprKind::Sleep(..)
+                        | ExprKind::RemoteSend(..)
+                        | ExprKind::RemoteEvent(..)
                         | ExprKind::Signal(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
                         | ExprKind::Instantiate(..)
-                        | ExprKind::Primitive(..) | ExprKind::Bracket(..)
+                        | ExprKind::Primitive(..)
+                        | ExprKind::Bracket(..)
                 ) && self.peek().s != "}"
                 {
                     statements.push(Statement::Discard(e));

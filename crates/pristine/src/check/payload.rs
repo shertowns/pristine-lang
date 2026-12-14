@@ -279,8 +279,15 @@ impl Checker {
                     self.bind_payload(&mut inner, binding, ty)?;
                 }
                 let mut moved = HashSet::new();
-                let ty = self.block_moves(&mut arm.body, inner, result_ty, &available, &mut moved)?;
-                if arm_moves.as_ref().is_some_and(|prior| prior != &moved) {return Err(error("E0230",arm.body.span,"all arms must consume the same endpoints"));}
+                let ty =
+                    self.block_moves(&mut arm.body, inner, result_ty, &available, &mut moved)?;
+                if arm_moves.as_ref().is_some_and(|prior| prior != &moved) {
+                    return Err(error(
+                        "E0230",
+                        arm.body.span,
+                        "all arms must consume the same endpoints",
+                    ));
+                }
                 arm_moves = Some(moved);
                 let arm_ty = match ty {
                     Some(ty) => ty,
@@ -306,7 +313,9 @@ impl Checker {
                     result_ty = Some(arm_ty);
                 }
             }
-            for name in arm_moves.into_iter().flatten() {locals.endpoints.get_mut(&name).unwrap().consumed = true;}
+            for name in arm_moves.into_iter().flatten() {
+                locals.endpoints.get_mut(&name).unwrap().consumed = true;
+            }
             if !remaining.is_empty() {
                 return Err(error("E0208", e.span, "missing payload match arm"));
             }

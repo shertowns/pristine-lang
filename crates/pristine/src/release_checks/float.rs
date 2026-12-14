@@ -66,9 +66,7 @@ impl FloatProofs {
                 } else {
                     let always_ret = crate::check::block_always_returns(&f.body);
                     match (analysis.ret_range, tail) {
-                        (Some(r), Some(t)) if !always_ret => {
-                            Some([r[0].min(t[0]), r[1].max(t[1])])
-                        }
+                        (Some(r), Some(t)) if !always_ret => Some([r[0].min(t[0]), r[1].max(t[1])]),
                         (Some(r), _) if always_ret => Some(r),
                         _ => None,
                     }
@@ -307,8 +305,7 @@ impl Analysis<'_> {
                 loop_locals.insert(n.text.clone(), INT_RANGE);
                 let _ = self.block(body, &mut loop_locals);
             }
-            Statement::ForArray(n, src, body)
-            | Statement::ForSet(n, src, body, _) => {
+            Statement::ForArray(n, src, body) | Statement::ForSet(n, src, body, _) => {
                 let _ = self.expr(src, locals);
                 let mut loop_locals = Self::enter_loop_locals(locals, body, None);
                 loop_locals.remove(&n.text);
@@ -416,10 +413,9 @@ impl Analysis<'_> {
                     | numeric::Unary::I32ToInt
                     | numeric::Unary::U32ToInt => r.or(Some(INT_RANGE)),
                     numeric::Unary::Sin | numeric::Unary::Cos => Some([-1.0, 1.0]),
-                    numeric::Unary::Atan => Some([
-                        -std::f64::consts::FRAC_PI_2,
-                        std::f64::consts::FRAC_PI_2,
-                    ]),
+                    numeric::Unary::Atan => {
+                        Some([-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2])
+                    }
                     numeric::Unary::Rad => {
                         let factor = std::f64::consts::PI / 180.0;
                         r.and_then(|iv| numeric::finite_range(Op::Mul, iv, [factor, factor]))
@@ -437,9 +433,7 @@ impl Analysis<'_> {
                 match op {
                     numeric::MathOp::Pi => Some([std::f64::consts::PI; 2]),
                     numeric::MathOp::Sign => Some([-1.0, 1.0]),
-                    numeric::MathOp::Atan2 => {
-                        Some([-std::f64::consts::PI, std::f64::consts::PI])
-                    }
+                    numeric::MathOp::Atan2 => Some([-std::f64::consts::PI, std::f64::consts::PI]),
                     numeric::MathOp::Noise => {
                         if arg_r.iter().all(|r| {
                             r.is_some_and(|[lo, hi]| lo >= -16_777_216.0 && hi <= 16_777_216.0)

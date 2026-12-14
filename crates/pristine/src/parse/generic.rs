@@ -19,15 +19,20 @@ impl Parser<'_> {
             let name = self.name()?;
             let idx = names.len();
             if idx >= generic::MAX_TYPE_PARAMS {
-                return Err(error("E0201", name.span, "too many type parameters (max 8)"));
+                return Err(error(
+                    "E0201",
+                    name.span,
+                    "too many type parameters (max 8)",
+                ));
             }
             if self.types.contains_key(&name.text) || self.aliases.contains_key(&name.text) {
                 return Err(error("E0202", name.span, "duplicate type name"));
             }
             let bound = if self.take(":") {
                 let ty = self.ty()?;
-                Callable::of(ty, &self.applied)
-                    .ok_or_else(|| error("E0224", name.span, "expected callable parameter bound"))?;
+                Callable::of(ty, &self.applied).ok_or_else(|| {
+                    error("E0224", name.span, "expected callable parameter bound")
+                })?;
                 Some(ty)
             } else {
                 None

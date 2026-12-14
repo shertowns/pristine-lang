@@ -3,7 +3,8 @@ use super::*;
 impl Parser<'_> {
     pub(super) fn realm_expression(&mut self, name: &Name) -> Result<Option<RealmExpr>> {
         let tokens = &self.tokens[self.at..];
-        let op = if matches!(tokens, [dot, method, left, right, ..] if dot.s == "." && method.s == "spawner" && left.s == "(" && right.s == ")") {
+        let op = if matches!(tokens, [dot, method, left, right, ..] if dot.s == "." && method.s == "spawner" && left.s == "(" && right.s == ")")
+        {
             self.at += 4;
             self.has_scopes = true;
             self.has_scheduler = true;

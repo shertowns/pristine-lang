@@ -27,7 +27,10 @@ fn reference_query_streaming_frames_and_transforms() {
             rotation,
         };
         let failure = module
-            .run("originX", &[Value::Spatial(spatial::SpatialValue::Pose(p.into()))])
+            .run(
+                "originX",
+                &[Value::Spatial(spatial::SpatialValue::Pose(p.into()))],
+            )
             .unwrap_err();
         assert_eq!(failure.code, "E0301");
     }
@@ -145,7 +148,10 @@ fn linked_client_calls_roblox_spatial_and_frame_apis() {
             "output.rbxlx",
         ],
     ));
-    assert_eq!(luau_analyze::check_rbxlx("steering", &root.join("output.rbxlx")), 2);
+    assert_eq!(
+        luau_analyze::check_rbxlx("steering", &root.join("output.rbxlx")),
+        2
+    );
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/spatial/host.luau"),
@@ -167,7 +173,11 @@ fn standalone_geometry_signatures_enable_host_conversions() {
     luau_analyze::check("geometry_bridge", &code);
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("api.luau"), code).unwrap();
-    fs::write(dir.path().join("run.luau"), include_str!("fixtures/spatial/bridge.luau")).unwrap();
+    fs::write(
+        dir.path().join("run.luau"),
+        include_str!("fixtures/spatial/bridge.luau"),
+    )
+    .unwrap();
     support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 

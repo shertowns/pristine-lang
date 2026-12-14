@@ -40,9 +40,10 @@ impl Module {
             (Op::Unit, [Spatial(Vector(v))]) => {
                 Ok(self.option_value(ty, spatial::unit_vector(*v).map(|u| Spatial(Vector(u)))))
             }
-            (Op::LookAt, [Spatial(Vector(pos)), Spatial(Vector(target))]) => {
-                Ok(self.option_value(ty, spatial::look_at(*pos, *target).map(|p| Spatial(Pose(Arc::new(p))))))
-            }
+            (Op::LookAt, [Spatial(Vector(pos)), Spatial(Vector(target))]) => Ok(self.option_value(
+                ty,
+                spatial::look_at(*pos, *target).map(|p| Spatial(Pose(Arc::new(p)))),
+            )),
             (Op::Raycast, [Spatial(Vector(origin)), Spatial(Vector(direction)), Engine(_)])
             | (Op::RaycastAll, [Spatial(Vector(origin)), Spatial(Vector(direction))]) => {
                 let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -58,7 +59,11 @@ impl Module {
                 Ok(Value::Array(Vec::new()))
             }
             (Op::PartsInRadius, [Spatial(Vector(center)), Value::Number(radius)]) => {
-                if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || *radius <= 0. || *radius > 512. {
+                if !center.iter().all(|v| v.is_finite())
+                    || !radius.is_finite()
+                    || *radius <= 0.
+                    || *radius > 512.
+                {
                     return Err(error("E0301", span, "invalid overlap radius"));
                 }
                 Ok(Value::Array(Vec::new()))

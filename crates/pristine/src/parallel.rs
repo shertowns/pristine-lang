@@ -30,7 +30,10 @@ impl Op {
                 Err(error(
                     "E0205",
                     member.span,
-                    with_hint(format!("unknown Parallel operation '{}'", member.text), hint),
+                    with_hint(
+                        format!("unknown Parallel operation '{}'", member.text),
+                        hint,
+                    ),
                 ))
             }
         }

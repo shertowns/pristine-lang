@@ -6,17 +6,16 @@ impl<'a> Parser<'a> {
         let kind = if matches!(t.s, "sync" | "race") {
             let group = self.group(vec![], None)?;
             Self::group_expression(group, t.span).kind
-        } else if matches!(t.s,"break" | "continue") {
+        } else if matches!(t.s, "break" | "continue") {
             self.at += 1;
-            ExprKind::LoopExit(t.s=="break")
+            ExprKind::LoopExit(t.s == "break")
         } else if self.take("return") {
-            let value = if self.peek().newline_before
-                || matches!(self.peek().s, "}" | ";" | "," | ")")
-            {
-                None
-            } else {
-                Some(Box::new(self.expr(0)?))
-            };
+            let value =
+                if self.peek().newline_before || matches!(self.peek().s, "}" | ";" | "," | ")") {
+                    None
+                } else {
+                    Some(Box::new(self.expr(0)?))
+                };
             ExprKind::Return(value)
         } else if matches!(t.s, "|" | "||") {
             self.inline_closure()?
@@ -115,20 +114,29 @@ impl<'a> Parser<'a> {
             }
         } else {
             let name = self.qualified_name()?;
-            if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "send")
-                && self.types.contains_key(&format!("{}.Request", name.text)) {
+            if self.peek().s == "."
+                && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "send")
+                && self.types.contains_key(&format!("{}.Request", name.text))
+            {
                 let request = self.types[&format!("{}.Request", name.text)];
                 self.at += 2;
                 self.expect("(")?;
                 let payload = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::RemoteSend(name, request, Box::new(payload))
-            } else if self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| matches!(t.s, "sendTo" | "onClient" | "onServer"))
-                && self.types.contains_key(&format!("{}.Request", name.text)) {
+            } else if self.peek().s == "."
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|t| matches!(t.s, "sendTo" | "onClient" | "onServer"))
+                && self.types.contains_key(&format!("{}.Request", name.text))
+            {
                 let request = self.types[&format!("{}.Request", name.text)];
                 self.at += 1;
                 let op = match self.name()?.text.as_str() {
-                    "sendTo" => remote::Op::SendTo, "onServer" => remote::Op::OnServer, _ => remote::Op::OnClient,
+                    "sendTo" => remote::Op::SendTo,
+                    "onServer" => remote::Op::OnServer,
+                    _ => remote::Op::OnClient,
                 };
                 self.has_engine |= op != remote::Op::OnClient;
                 self.has_scopes |= op != remote::Op::SendTo;
@@ -165,19 +173,26 @@ impl<'a> Parser<'a> {
                 self.has_analytics |= op == engine::Operation::LogCustomEvent;
                 self.has_client_engine |= op.is_client()
                     || matches!(op, engine::Operation::Narrow(c) if c.is_client_only());
-                self.has_scopes |= op.is_subscription() || op == engine::Operation::FollowCameraSubject;
+                self.has_scopes |=
+                    op.is_subscription() || op == engine::Operation::FollowCameraSubject;
                 self.has_engine = true;
                 self.expect("(")?;
-                ExprKind::Engine(op, self.list(")", |p| {
-                    if op.is_subscription() && (p.peek().s == "|" || p.peek().s == "||") {
-                        p.event_handler()
-                    } else if op == engine::Operation::DatastoreUpdate && p.peek().s == "|" {
-                        p.transform_argument()
-                    } else {
-                        p.expr(0)
-                    }
-                })?)
-            } else if name.text == "profile" && self.peek().s == "." && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "scope") {
+                ExprKind::Engine(
+                    op,
+                    self.list(")", |p| {
+                        if op.is_subscription() && (p.peek().s == "|" || p.peek().s == "||") {
+                            p.event_handler()
+                        } else if op == engine::Operation::DatastoreUpdate && p.peek().s == "|" {
+                            p.transform_argument()
+                        } else {
+                            p.expr(0)
+                        }
+                    })?,
+                )
+            } else if name.text == "profile"
+                && self.peek().s == "."
+                && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "scope")
+            {
                 self.at += 2;
                 self.expect("(")?;
                 let label = self.expr(0)?;
@@ -185,9 +200,13 @@ impl<'a> Parser<'a> {
                 self.expect("||")?;
                 let mut body = self.expr(0)?;
                 if let ExprKind::Block(block) = &mut body.kind {
-                    block.value.get_or_insert_with(|| Box::new(Expr {
-                        kind: ExprKind::Unit, span: block.span, ty: None,
-                    }));
+                    block.value.get_or_insert_with(|| {
+                        Box::new(Expr {
+                            kind: ExprKind::Unit,
+                            span: block.span,
+                            ty: None,
+                        })
+                    });
                 }
                 self.expect(")")?;
                 ExprKind::ProfileScope(Box::new(label), Box::new(body))
@@ -202,7 +221,9 @@ impl<'a> Parser<'a> {
                     let ty = self.ty()?;
                     self.close_angle()?;
                     Some(ty)
-                } else { None };
+                } else {
+                    None
+                };
                 self.expect("(")?;
                 let value = self.expr(0)?;
                 self.expect(")")?;
@@ -241,8 +262,11 @@ impl<'a> Parser<'a> {
             } else if !self.peek().newline_before && self.take("[") {
                 let args = self.list("]", |p| p.expr(0))?;
                 match self.aliases.get(&name.text) {
-                    Some(generic::Alias { params: 0, body: Type::Refined(bounds), .. }) =>
-                        ExprKind::Primitive(failure::Primitive::Refine(*bounds), args),
+                    Some(generic::Alias {
+                        params: 0,
+                        body: Type::Refined(bounds),
+                        ..
+                    }) => ExprKind::Primitive(failure::Primitive::Refine(*bounds), args),
                     _ => ExprKind::Bracket(name, args),
                 }
             } else {
@@ -262,7 +286,8 @@ impl<'a> Parser<'a> {
 
     pub(super) fn expression_continues(&self) -> bool {
         match self.peek().s {
-            "." | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" => true,
+            "." | "&" | "|" | "^" | "<<" | "??" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">"
+            | ">=" | "+" | "-" | "*" | "/" => true,
             "[" | "(" => !self.peek().newline_before,
             _ => false,
         }
@@ -275,7 +300,11 @@ impl<'a> Parser<'a> {
         let param = self.name()?;
         self.expect("|")?;
         let body = self.expr(0)?;
-        Ok(Expr { span: body.span, kind: ExprKind::Transform(param, Box::new(body)), ty: None })
+        Ok(Expr {
+            span: body.span,
+            kind: ExprKind::Transform(param, Box::new(body)),
+            ty: None,
+        })
     }
 
     pub(super) fn expr_postfix(&mut self, mut left: Expr, min: u8) -> Result<Expr> {
@@ -306,31 +335,46 @@ impl<'a> Parser<'a> {
                     self.name()?
                 };
                 if self.take("(") {
-                    let args = if field.text == "connect" && (self.peek().s == "|" || self.peek().s == "||") {
+                    let args = if field.text == "connect"
+                        && (self.peek().s == "|" || self.peek().s == "||")
+                    {
                         let mut args = vec![self.event_handler()?];
-                        if self.take(",") { args.push(self.expr(0)?); }
+                        if self.take(",") {
+                            args.push(self.expr(0)?);
+                        }
                         self.expect(")")?;
                         args
                     } else if matches!(
                         field.text.as_str(),
-                        "on_input" | "on_click" | "on_hover" | "on_press" | "on_text_change" | "on_submit"
-                    )
-                        && (self.peek().s == "|" || self.peek().s == "||")
+                        "on_input"
+                            | "on_click"
+                            | "on_hover"
+                            | "on_press"
+                            | "on_text_change"
+                            | "on_submit"
+                    ) && (self.peek().s == "|" || self.peek().s == "||")
                     {
                         let handler = self.event_handler()?;
                         self.expect(")")?;
                         vec![handler]
                     } else if matches!(field.text.as_str(), "keyed_rows" | "mount_state") {
                         self.list(")", |p| p.transform_argument())?
-                    } else if matches!(field.text.as_str(), "update" | "filter") && self.peek().s == "|" {
+                    } else if matches!(field.text.as_str(), "update" | "filter")
+                        && self.peek().s == "|"
+                    {
                         let transform = self.transform_argument()?;
                         self.expect(")")?;
                         vec![transform]
-                    } else { self.list(")", |p| p.expr(0))? };
+                    } else {
+                        self.list(")", |p| p.expr(0))?
+                    };
                     if let ExprKind::Name(n) = &left.kind {
                         if let Some(ty) = self.signals.get(&n.text) {
                             let op = match field.text.as_str() {
-                                "connect" => { self.has_scopes = true; SignalOp::Connect },
+                                "connect" => {
+                                    self.has_scopes = true;
+                                    SignalOp::Connect
+                                }
                                 "emit" => SignalOp::Emit,
                                 _ => {
                                     return Err(error(
@@ -364,9 +408,11 @@ impl<'a> Parser<'a> {
             // Keep each '>' as a type delimiter with its own span. Only a
             // pair of adjacent tokens in infix position forms a right shift.
             let token = self.peek();
-            let right_shift = token.s == ">" && self.tokens.get(self.at + 1).is_some_and(|next| {
-                next.s == ">" && token.span.end == next.span.start
-            });
+            let right_shift = token.s == ">"
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|next| next.s == ">" && token.span.end == next.span.start);
             let (prec, op) = match if right_shift { ">>" } else { token.s } {
                 "||" => (1, Op::Or),
                 "&&" => (2, Op::And),

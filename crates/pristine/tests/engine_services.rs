@@ -52,7 +52,9 @@ pub fn run_world(root: Folder) -> bool uses reads, writes {
         .expect("run reference world ops");
     assert_eq!(out, Value::Bool(true));
 
-    let luau = module.emit(EmitTarget::Module, None).expect("emit world ops");
+    let luau = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit world ops");
     luau_analyze::check("engine-services-world", &luau);
 }
 
@@ -209,15 +211,28 @@ pub fn wire_client(
     .unwrap();
 
     let place = root.join("place.rbxlx");
-    if let Err(err) = link_realms(&server, Some(&client), &rojo, LinkOutput::Place(&place), None) {
-        panic!("link server and client services failed: {:?}", match err {
-            pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
-            pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
-            pristine::project::InputError::Load(m) => m,
-        });
+    if let Err(err) = link_realms(
+        &server,
+        Some(&client),
+        &rojo,
+        LinkOutput::Place(&place),
+        None,
+    ) {
+        panic!(
+            "link server and client services failed: {:?}",
+            match err {
+                pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+                pristine::project::InputError::Verification(r) =>
+                    format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+                pristine::project::InputError::Load(m) => m,
+            }
+        );
     }
     let checked = luau_analyze::check_rbxlx("linked", &place);
-    assert!(checked >= 2, "expected linked strict scripts, found {checked}");
+    assert!(
+        checked >= 2,
+        "expected linked strict scripts, found {checked}"
+    );
 
     // Verify client crate cannot call server-only services.
     let bad_client = root.join("bad_client");
@@ -302,11 +317,16 @@ pub fn setup_arena(root: Folder, character: Model) -> bool uses reads, writes {
     let character = ModelInstance::new("Model", "Hero", vec![hum], false, true);
     module.set_model_scene(root.clone());
     let out = module
-        .run("setup_arena", &[Value::Engine(root), Value::Engine(character)])
+        .run(
+            "setup_arena",
+            &[Value::Engine(root), Value::Engine(character)],
+        )
         .expect("run typed server handles");
     assert_eq!(out, Value::Bool(true));
 
-    let luau = module.emit(EmitTarget::Module, None).expect("emit typed server handles");
+    let luau = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit typed server handles");
     luau_analyze::check("typed-server-handles", &luau);
 
     // Unknown property on a typed handle fails compile-time check both directly and in tween*.

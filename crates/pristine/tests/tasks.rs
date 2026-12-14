@@ -40,7 +40,11 @@ fn reference_tasks_and_unit() {
     );
     let count = module.run("counter", &[]).unwrap();
     for (name, assertion) in PANICS {
-        let args = if uses_counter(name) { std::slice::from_ref(&count) } else { &[] };
+        let args = if uses_counter(name) {
+            std::slice::from_ref(&count)
+        } else {
+            &[]
+        };
         let diagnostic = module.run(name, args).unwrap_err();
         let start = CONTROL.find(assertion).unwrap();
         assert_eq!(
@@ -81,7 +85,9 @@ fn cli_scheduler_parity() {
 }
 
 const CONTROL: &str = include_str!("fixtures/tasks/control.pr");
-fn uses_counter(name: &str) -> bool { matches!(name, "drain_after_panic" | "unwind_started_worker") }
+fn uses_counter(name: &str) -> bool {
+    matches!(name, "drain_after_panic" | "unwind_started_worker")
+}
 const PANICS: &[(&str, &str)] = &[
     ("cancel_during_join", "10 == 11"),
     ("cleanup_order", "2 == 3"),
@@ -100,7 +106,11 @@ fn emitted_scheduler_matches_source_observations_at_all_levels() {
         .iter()
         .map(|(name, condition)| {
             let pos = CONTROL.find(condition).unwrap();
-            let call = if uses_counter(name) { format!("function() m.{name}(counter) end") } else { format!("m.{name}") };
+            let call = if uses_counter(name) {
+                format!("function() m.{name}(counter) end")
+            } else {
+                format!("m.{name}")
+            };
             format!("expect_panic({call}, {pos})\n")
         })
         .collect();
@@ -184,7 +194,8 @@ fn suspended_helper_preserves_dependency_panic_location() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(&format!(
-            "R0002: assertion failed at shared/app/worker/src/lib.pr:1:{} at byte {start}", start + 1
+            "R0002: assertion failed at shared/app/worker/src/lib.pr:1:{} at byte {start}",
+            start + 1
         )),
         "{stderr}"
     );

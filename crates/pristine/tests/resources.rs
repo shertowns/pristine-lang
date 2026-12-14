@@ -134,7 +134,12 @@ fn populated_scope_crosses_generated_module_scripts() {
     support::assert_ok(support::cli(
         "build",
         &root,
-        &["--rojo", rojo.to_str().unwrap(), "-o", out_place.to_str().unwrap()],
+        &[
+            "--rojo",
+            rojo.to_str().unwrap(),
+            "-o",
+            out_place.to_str().unwrap(),
+        ],
     ));
     fs::write(
         dir.path().join("split.luau"),

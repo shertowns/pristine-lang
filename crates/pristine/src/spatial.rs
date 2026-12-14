@@ -133,11 +133,7 @@ pub(crate) fn look_at(pos: Vector, target: Vector) -> Option<Pose> {
     let y = cross(z, x);
     let p = Pose {
         position: pos,
-        rotation: [
-            [x[0], y[0], z[0]],
-            [x[1], y[1], z[1]],
-            [x[2], y[2], z[2]],
-        ],
+        rotation: [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]],
     };
     p.rigid().then_some(p)
 }
@@ -338,8 +334,15 @@ impl SpatialValue {
                 style: Kind::FontStyle.enum_code("Normal").unwrap_or(0),
             })),
             Kind::NumberSequenceKeypoint => Self::NumberSequenceKeypoint([0.0, 0.0, 0.0]),
-            Kind::NumberSequence => Self::NumberSequence(Arc::from([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])),
-            Kind::Hit => Self::Hit(Arc::new(Hit { distance: 0.0, position: [0.0; 3], normal: [0.0, 1.0, 0.0], instance: None })),
+            Kind::NumberSequence => {
+                Self::NumberSequence(Arc::from([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]))
+            }
+            Kind::Hit => Self::Hit(Arc::new(Hit {
+                distance: 0.0,
+                position: [0.0; 3],
+                normal: [0.0, 1.0, 0.0],
+                instance: None,
+            })),
             enum_kind => Self::Enum(enum_kind, enum_kind.default_enum_code()),
         }
     }
@@ -347,20 +350,26 @@ impl SpatialValue {
     pub(crate) fn luau_literal(&self) -> String {
         let (kind, components): (Kind, Vec<_>) = match self {
             Self::Enum(family, code) => (*family, vec![f64::from(*code)]),
-            Self::Font(font) => return format!(
-                "engine.spatial.font({}, {}, {})",
-                strings::luau_literal(&font.family),
-                Self::Enum(Kind::FontWeight, font.weight).luau_literal(),
-                Self::Enum(Kind::FontStyle, font.style).luau_literal(),
-            ),
+            Self::Font(font) => {
+                return format!(
+                    "engine.spatial.font({}, {}, {})",
+                    strings::luau_literal(&font.family),
+                    Self::Enum(Kind::FontWeight, font.weight).luau_literal(),
+                    Self::Enum(Kind::FontStyle, font.style).luau_literal(),
+                )
+            }
             Self::Vector2(v) => (Kind::Vector2, v.to_vec()),
             Self::UDim(scale, offset) => (Kind::UDim, vec![*scale, f64::from(*offset)]),
-            Self::UDim2([(xs, xo), (ys, yo)]) => (
-                Kind::UDim2,
-                vec![*xs, f64::from(*xo), *ys, f64::from(*yo)],
+            Self::UDim2([(xs, xo), (ys, yo)]) => {
+                (Kind::UDim2, vec![*xs, f64::from(*xo), *ys, f64::from(*yo)])
+            }
+            Self::NumberSequenceKeypoint(p) => {
+                (Kind::NumberSequenceKeypoint, p.map(f64::from).to_vec())
+            }
+            Self::NumberSequence(points) => (
+                Kind::NumberSequence,
+                points.iter().flatten().copied().map(f64::from).collect(),
             ),
-            Self::NumberSequenceKeypoint(p) => (Kind::NumberSequenceKeypoint, p.map(f64::from).to_vec()),
-            Self::NumberSequence(points) => (Kind::NumberSequence, points.iter().flatten().copied().map(f64::from).collect()),
             Self::Color(rgb) => (Kind::Color, rgb.map(f64::from).to_vec()),
             Self::Vector(v) => (Kind::Vector, v.to_vec()),
             Self::Pose(p) => (
@@ -391,9 +400,13 @@ impl SpatialValue {
             (Self::Font(_), Kind::Font) => true,
             (Self::Vector2(v), Kind::Vector2) => v.iter().all(|n| n.abs() <= f64::from(f32::MAX)),
             (Self::UDim(s, _), Kind::UDim) => s.abs() <= f64::from(f32::MAX),
-            (Self::UDim2(dims), Kind::UDim2) => dims.iter().all(|(s, _)| s.abs() <= f64::from(f32::MAX)),
+            (Self::UDim2(dims), Kind::UDim2) => {
+                dims.iter().all(|(s, _)| s.abs() <= f64::from(f32::MAX))
+            }
             (Self::NumberSequenceKeypoint(p), Kind::NumberSequenceKeypoint) => valid_keypoint(*p),
-            (Self::NumberSequence(points), Kind::NumberSequence) => validate_sequence(points).is_ok(),
+            (Self::NumberSequence(points), Kind::NumberSequence) => {
+                validate_sequence(points).is_ok()
+            }
             (Self::Color(_), Kind::Color) => true,
             (Self::Vector(v), Kind::Vector) => v.iter().copied().all(f64::is_finite),
             (Self::Pose(p), Kind::Pose) => p.rigid(),
@@ -502,15 +515,22 @@ impl Op {
             if v.valid(kind) {
                 Ok(S(v))
             } else {
-                Err(error("R0001", span, "layout component exceeds native range"))
+                Err(error(
+                    "R0001",
+                    span,
+                    "layout component exceeds native range",
+                ))
             }
         };
         let result = match (self, args) {
-            (Self::Font, [Value::String(family), S(SpatialValue::Enum(Kind::FontWeight, weight)), S(SpatialValue::Enum(Kind::FontStyle, style))]) => {
-                S(SpatialValue::Font(Arc::new(FontValue {
-                    family: family.clone(), weight: *weight, style: *style,
-                })))
-            }
+            (
+                Self::Font,
+                [Value::String(family), S(SpatialValue::Enum(Kind::FontWeight, weight)), S(SpatialValue::Enum(Kind::FontStyle, style))],
+            ) => S(SpatialValue::Font(Arc::new(FontValue {
+                family: family.clone(),
+                weight: *weight,
+                style: *style,
+            }))),
             (Self::Vector2, [N(x), N(y)]) => {
                 layout(SpatialValue::Vector2([*x, *y]), Kind::Vector2)?
             }
@@ -533,25 +553,41 @@ impl Op {
             (Self::NumberKeypoint, [N(t), N(v), N(e)]) => {
                 let point = [*t as f32, *v as f32, *e as f32];
                 if !valid_keypoint(point) {
-                    return Err(error("R0001", span, "invalid NumberSequenceKeypoint components"));
+                    return Err(error(
+                        "R0001",
+                        span,
+                        "invalid NumberSequenceKeypoint components",
+                    ));
                 }
                 S(SpatialValue::NumberSequenceKeypoint(point))
             }
             (Self::NumberSequence, [Value::Array(items)]) => {
-                let points = items.iter().map(|item| match item {
-                    S(SpatialValue::NumberSequenceKeypoint(p)) => Ok(*p),
-                    _ => Err(error("R0001", span, "expected NumberSequenceKeypoint")),
-                }).collect::<Result<Vec<_>>>()?;
+                let points = items
+                    .iter()
+                    .map(|item| match item {
+                        S(SpatialValue::NumberSequenceKeypoint(p)) => Ok(*p),
+                        _ => Err(error("R0001", span, "expected NumberSequenceKeypoint")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 validate_sequence(&points).map_err(|why| error("R0001", span, why))?;
                 S(SpatialValue::NumberSequence(points.into()))
             }
             (Self::Rgb, [Value::Int(r), Value::Int(g), Value::Int(b)]) => {
-                let channel = |n| u8::try_from(n)
-                    .map_err(|_| error("R0001", span, "RGB channel must be an integer in 0..255"));
-                S(SpatialValue::Color([channel(*r)?, channel(*g)?, channel(*b)?]))
+                let channel = |n| {
+                    u8::try_from(n).map_err(|_| {
+                        error("R0001", span, "RGB channel must be an integer in 0..255")
+                    })
+                };
+                S(SpatialValue::Color([
+                    channel(*r)?,
+                    channel(*g)?,
+                    channel(*b)?,
+                ]))
             }
             (Self::Vector, [N(x), N(y), N(z)]) => S(V([*x, *y, *z])),
-            (Self::Pose, [S(V(p)), N(x), N(y), N(z)]) => S(P(Arc::new(Pose::euler(*p, *x, *y, *z)))),
+            (Self::Pose, [S(V(p)), N(x), N(y), N(z)]) => {
+                S(P(Arc::new(Pose::euler(*p, *x, *y, *z))))
+            }
             (Self::Position, [S(P(p))]) => S(V(p.position)),
             (Self::Delta, [S(V(a)), S(V(b))]) => S(V(subtract(*a, *b))),
             (Self::Add, [S(V(a)), S(V(b))]) => S(V(add(*a, *b))),
@@ -560,13 +596,19 @@ impl Op {
             (Self::Cross, [S(V(a)), S(V(b))]) => S(V(cross(*a, *b))),
             (Self::Magnitude, [S(V(v))]) => N(magnitude(*v)),
             (Self::Distance, [S(V(a)), S(V(b))]) => N(magnitude(subtract(*a, *b))),
-            (Self::LerpVector, [S(V(a)), S(V(b)), N(t)]) => S(V(std::array::from_fn(|i| {
-                a[i] + (b[i] - a[i]) * *t
-            }))),
+            (Self::LerpVector, [S(V(a)), S(V(b)), N(t)]) => {
+                S(V(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * *t)))
+            }
             (Self::LerpPose, [S(P(a)), S(P(b)), N(t)]) => S(P(Arc::new(lerp_pose(**a, **b, *t)))),
-            (Self::RightVector, [S(P(p))]) => S(V([p.rotation[0][0], p.rotation[1][0], p.rotation[2][0]])),
-            (Self::UpVector, [S(P(p))]) => S(V([p.rotation[0][1], p.rotation[1][1], p.rotation[2][1]])),
-            (Self::LookVector, [S(P(p))]) => S(V([-p.rotation[0][2], -p.rotation[1][2], -p.rotation[2][2]])),
+            (Self::RightVector, [S(P(p))]) => {
+                S(V([p.rotation[0][0], p.rotation[1][0], p.rotation[2][0]]))
+            }
+            (Self::UpVector, [S(P(p))]) => {
+                S(V([p.rotation[0][1], p.rotation[1][1], p.rotation[2][1]]))
+            }
+            (Self::LookVector, [S(P(p))]) => {
+                S(V([-p.rotation[0][2], -p.rotation[1][2], -p.rotation[2][2]]))
+            }
             (Self::X, [S(V(v))]) => N(v[0]),
             (Self::Y, [S(V(v))]) => N(v[1]),
             (Self::Z, [S(V(v))]) => N(v[2]),

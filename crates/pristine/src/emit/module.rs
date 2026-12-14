@@ -108,7 +108,10 @@ impl Module {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    emitln!(out, "return '{name} {{ ' .. table.concat({{{parts}}}, ', ') .. ' }}'");
+                    emitln!(
+                        out,
+                        "return '{name} {{ ' .. table.concat({{{parts}}}, ', ') .. ' }}'"
+                    );
                 }
                 Shape::Enum(variants) => {
                     for (n, fields) in variants {
@@ -123,7 +126,11 @@ impl Module {
                                 .join(", ");
                             format!(" .. '(' .. table.concat({{{parts}}}, ', ') .. ')'")
                         };
-                        emitln!(out, "if v.tag == '{0}' then return '{name}.{0}'{payload} end", n.text);
+                        emitln!(
+                            out,
+                            "if v.tag == '{0}' then return '{name}.{0}'{payload} end",
+                            n.text
+                        );
                     }
                     out.push_str("error('invalid variant')\n");
                 }
@@ -188,15 +195,28 @@ impl Module {
     }
 
     /// Arithmetic check decisions from the same pass that emits each operation.
-    pub fn emit_with_check_report(&self, target: Target<'_>, optimize: Option<u8>)
-        -> Result<(String, Vec<release_checks::CheckSite>)> {
+    pub fn emit_with_check_report(
+        &self,
+        target: Target<'_>,
+        optimize: Option<u8>,
+    ) -> Result<(String, Vec<release_checks::CheckSite>)> {
         self.emit_reported(target, EmitOptions::dev(optimize), None, true, false)
             .map(|(code, _, checks, _)| (code, checks))
     }
 
-    pub(crate) fn emit_reported(&self, target: Target<'_>, options: EmitOptions,
-        part: Option<&placement::Part<'_>>, report: bool, collect_map: bool)
-        -> Result<(String, Vec<String>, Vec<release_checks::CheckSite>, sourcemap::SourceMap)> {
+    pub(crate) fn emit_reported(
+        &self,
+        target: Target<'_>,
+        options: EmitOptions,
+        part: Option<&placement::Part<'_>>,
+        report: bool,
+        collect_map: bool,
+    ) -> Result<(
+        String,
+        Vec<String>,
+        Vec<release_checks::CheckSite>,
+        sourcemap::SourceMap,
+    )> {
         let mut out = String::new();
         if options.native {
             out.push_str("--!native\n");
@@ -219,7 +239,9 @@ impl Module {
                 out.push_str(include_str!("../ui.luau"));
                 out.push_str("state.ui = ui_runtime\n");
             }
-            if self.remotes.is_empty() || !part.root { part.write_requires(&mut out); }
+            if self.remotes.is_empty() || !part.root {
+                part.write_requires(&mut out);
+            }
         }
         if self.has_ui {
             match part {
@@ -260,7 +282,11 @@ impl Module {
             );
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
-            out.push_str(if part.is_some() { "local sceneRoot: any = game\n" } else { "local sceneRoot: any = nil\n" });
+            out.push_str(if part.is_some() {
+                "local sceneRoot: any = game\n"
+            } else {
+                "local sceneRoot: any = nil\n"
+            });
             out.push_str(include_str!("../scene.luau"));
         }
         if options.release {
@@ -281,7 +307,9 @@ impl Module {
             } else {
                 include_str!("../nominal_state.luau")
             });
-            let (seal_luau, _) = include_str!("../nominal.luau").split_once("\nlocal function same_value").unwrap();
+            let (seal_luau, _) = include_str!("../nominal.luau")
+                .split_once("\nlocal function same_value")
+                .unwrap();
             out.push_str(seal_luau);
             out.push('\n');
             if has_callables {
@@ -386,10 +414,14 @@ impl Module {
                 emitln!(out, "type {} = {rhs}", d.id.luau());
             }
         }
-        let composite_sets = self.applied.iter().enumerate()
+        let composite_sets = self
+            .applied
+            .iter()
+            .enumerate()
             .filter_map(|(id, shape)| composite_set(shape).map(|key| (id, key)))
             .collect::<Vec<_>>();
-        let has_maps = !composite_sets.is_empty() || self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
+        let has_maps = !composite_sets.is_empty()
+            || self.applied.iter().any(|t| matches!(t, Applied::Map(..)));
         let has_opt_array = self.applied.iter().any(|t| {
             matches!(t, Applied::Array(item) if super::array_uses_sentinel(*item, &self.applied))
         });
@@ -414,13 +446,24 @@ impl Module {
         }
         let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
         if emit_remotes {
-            remote::emit(self, &mut out, part.is_some(), !matches!(target, Target::Module));
+            remote::emit(
+                self,
+                &mut out,
+                part.is_some(),
+                !matches!(target, Target::Module),
+            );
             // Dependency initializers may call a client sender.
-            if let Some(part) = part { part.write_requires(&mut out); }
+            if let Some(part) = part {
+                part.write_requires(&mut out);
+            }
         } else if !self.remotes.is_empty() {
             out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\nlocal wire_transport: {[string]: any} = state.wireTransport\n");
         }
-        if self.applied.iter().any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_))) {
+        if self
+            .applied
+            .iter()
+            .any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_)))
+        {
             if part.is_some() {
                 out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
             } else if !self.has_ui {
@@ -445,13 +488,29 @@ impl Module {
         if !composite_sets.is_empty() {
             map_helpers.insert("map_set".to_owned());
             out.push_str(include_str!("../value_set.luau"));
-            let declarations = self.declarations.iter().map(|d| {
-                let Type::Nominal(id) = d.id else { unreachable!() };
-                (id, d.clone())
-            }).collect();
+            let declarations = self
+                .declarations
+                .iter()
+                .map(|d| {
+                    let Type::Nominal(id) = d.id else {
+                        unreachable!()
+                    };
+                    (id, d.clone())
+                })
+                .collect();
             for (id, key) in composite_sets {
-                let paths = maps::KeyPaths::build(key, &self.applied, &declarations, Span { start: 0, end: 0 })?;
-                emitln!(out, "value_set.paths[-{}] = {}", id + 1, paths.luau_function(key));
+                let paths = maps::KeyPaths::build(
+                    key,
+                    &self.applied,
+                    &declarations,
+                    Span { start: 0, end: 0 },
+                )?;
+                emitln!(
+                    out,
+                    "value_set.paths[-{}] = {}",
+                    id + 1,
+                    paths.luau_function(key)
+                );
             }
         }
         if options.release {
@@ -492,9 +551,10 @@ impl Module {
                     .iter()
                     .any(|(_, ty)| matches!(ty, Type::Owner(_)) || self.is_owned_record(*ty))
                 || block_has_extern(&f.body, &empty_extern, &self.applied, &self.declarations)
-                || f.requires.iter().chain(&f.ensures).any(|e| {
-                    expr_has_extern(e, &empty_extern, &self.applied, &self.declarations)
-                });
+                || f.requires
+                    .iter()
+                    .chain(&f.ensures)
+                    .any(|e| expr_has_extern(e, &empty_extern, &self.applied, &self.declarations));
             if direct_extern {
                 extern_fns.insert(f.name.text.clone());
             }
@@ -520,7 +580,10 @@ impl Module {
             }
         }
         let receives_pub_inout = self.compute_receives_pub_inout();
-        if matches!(target, Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)) {
+        if matches!(
+            target,
+            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
+        ) {
             for t in &self.tests {
                 collect_block_info(&t.body, &mut called_internally, &mut table_only);
             }
@@ -601,7 +664,12 @@ impl Module {
         let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
         let mut inlinable_local_ranges: Vec<(String, usize, usize)> = Vec::new();
-        emitter.checked_returns = self.functions.iter().filter(|f| f.checked_return).map(|f| f.name.text.clone()).collect();
+        emitter.checked_returns = self
+            .functions
+            .iter()
+            .filter(|f| f.checked_return)
+            .map(|f| f.name.text.clone())
+            .collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
             if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
@@ -628,7 +696,10 @@ impl Module {
                 emitter.function.clone_from(&f.name.text);
                 emitter.file = f.source.as_ref().map(|s| s.path.clone());
             }
-            emitter.source = f.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
+            emitter.source = f
+                .source
+                .as_ref()
+                .and_then(|s| self.generated_sources.get(&s.path));
             emitter.checked_caller = f.checked_entry;
             let inout_set: HashSet<String> = f
                 .params
@@ -663,9 +734,10 @@ impl Module {
             let dual_inout =
                 direct_inout && (f.public || receives_pub_inout.contains(&f.name.text));
             if direct_inout {
-                emitter
-                    .direct_inout_fns
-                    .insert(f.name.text.clone(), (f.result == Type::Unit, f.inout.clone()));
+                emitter.direct_inout_fns.insert(
+                    f.name.text.clone(),
+                    (f.result == Type::Unit, f.inout.clone()),
+                );
             }
             if dual_inout {
                 emitter.dual_inout_fns.insert(f.name.text.clone());
@@ -694,7 +766,9 @@ impl Module {
                         param_vec3,
                         return_vec3,
                     };
-                    emitter.scalar_vec3_fns.insert(f.name.text.clone(), sig.clone());
+                    emitter
+                        .scalar_vec3_fns
+                        .insert(f.name.text.clone(), sig.clone());
                     Some(sig)
                 } else {
                     None
@@ -765,8 +839,15 @@ impl Module {
                 String::new()
             };
             if f.effects.invocation.contains(&Effect::Awaits) && part.is_some() {
-                let msg = err_msg(options.release, "E0222", "awaits requires a BindToClose handler");
-                emitln!(guards, "    assert(state.realm.inShutdownHandler(), '{msg}')");
+                let msg = err_msg(
+                    options.release,
+                    "E0222",
+                    "awaits requires a BindToClose handler",
+                );
+                emitln!(
+                    guards,
+                    "    assert(state.realm.inShutdownHandler(), '{msg}')"
+                );
             }
             if f.checked_entry {
                 for pre in &f.requires {
@@ -814,7 +895,8 @@ impl Module {
                     f.body.value.as_deref().map(|e| &e.kind),
                     Some(ExprKind::Return(_))
                 );
-                let capture_val = f.body.value.is_some() && f.result != Type::Unit && !tail_is_return;
+                let capture_val =
+                    f.body.value.is_some() && f.result != Type::Unit && !tail_is_return;
                 let mode = if capture_val {
                     BlockMode::CaptureRet
                 } else {
@@ -855,7 +937,8 @@ impl Module {
                         name.text
                     ));
                 }
-                if matches!(Applied::of(*ty, &self.applied), Some(Applied::Endpoint(kind, _, one)) if kind != channels::Kind::Sender || one) {
+                if matches!(Applied::of(*ty, &self.applied), Some(Applied::Endpoint(kind, _, one)) if kind != channels::Kind::Sender || one)
+                {
                     wrap_body(&format!(
                         "    return task_state.withEndpoint(v_{0}, function(v_{0}: any)\n",
                         name.text
@@ -874,7 +957,10 @@ impl Module {
                 let Type::Applied(id) = f.result else {
                     unreachable!()
                 };
-                wrap_body(&format!("    return catch_result(-{}, function()\n", id + 1));
+                wrap_body(&format!(
+                    "    return catch_result(-{}, function()\n",
+                    id + 1
+                ));
             }
             let mut result = f.result.annotation(&self.applied);
             if f.effects.invocation.contains(&Effect::Fails) {
@@ -917,9 +1003,7 @@ impl Module {
             let (raw_fn, body_offset_in_fn, public_wrapper) = if emit_local {
                 let fn_header = format!(
                     "local function f_{}{}({local_params}): {}\n",
-                    f.name.text,
-                    type_params,
-                    local_result
+                    f.name.text, type_params, local_result
                 );
                 let body_offset = fn_header.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{body}end\n");
@@ -947,7 +1031,8 @@ impl Module {
                     emitter.vec3_pre = None;
                     if f.early_returns && !direct_return {
                         emitter.need_early_return = true;
-                        pub_body = format!("    return catch_return(function()\n{pub_body}    end)\n");
+                        pub_body =
+                            format!("    return catch_return(function()\n{pub_body}    end)\n");
                     }
                     let wrap_guards = if f.public { guards.as_str() } else { "" };
                     let fn_body = match sp_wrap {
@@ -1009,9 +1094,7 @@ impl Module {
             } else {
                 let fn_header = format!(
                     "function functions.f_{}{}({params}): {}\n",
-                    f.name.text,
-                    type_params,
-                    result
+                    f.name.text, type_params, result
                 );
                 let body_offset = fn_header.len() + guards.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{guards}{body}end\n");
@@ -1083,27 +1166,41 @@ impl Module {
                 let mut wrapper = String::new();
                 emitter.proofs = Default::default();
                 for (index, place) in f.snapshots.iter().enumerate() {
-                    let ty = f.params.iter().find(|(n, _)| n.text == place.root.text)
+                    let ty = f
+                        .params
+                        .iter()
+                        .find(|(n, _)| n.text == place.root.text)
                         .and_then(|(_, t)| match t {
                             Type::Nominal(id) => match &self.declarations[*id].shape {
-                                Shape::Record(fields) => fields.iter().find(|(n, _)| n.text == place.fields[0].text).map(|(_, t)| *t),
+                                Shape::Record(fields) => fields
+                                    .iter()
+                                    .find(|(n, _)| n.text == place.fields[0].text)
+                                    .map(|(_, t)| *t),
                                 _ => None,
                             },
                             _ => None,
                         });
                     let raw_old = emitter.raw(place);
                     let captured = match ty {
-                        Some(t) if matches!(Applied::of(t, &self.applied), Some(Applied::Map(..))) => {
+                        Some(t)
+                            if matches!(Applied::of(t, &self.applied), Some(Applied::Map(..))) =>
+                        {
                             format!("{}({raw_old})", emitter.map_helper("map_snapshot"))
                         }
-                        Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_)) => {
+                        Some(
+                            Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_),
+                        ) => {
                             emitter.snapshots = true;
                             format!("snapshot({raw_old})")
                         }
                         _ => raw_old,
                     };
                     emitln!(wrapper, "    local contract_old_{index} = {captured}");
-                    let kind = if matches!(ty, Some(Type::Applied(_))) { "collection" } else { "scalar" };
+                    let kind = if matches!(ty, Some(Type::Applied(_))) {
+                        "collection"
+                    } else {
+                        "scalar"
+                    };
                     emitter.copies.push(format!(
                         "{} {}.{}: capture one {kind} at contract entry",
                         emitter.location(place.root.span.start),
@@ -1117,7 +1214,11 @@ impl Module {
                     .map(|(p, _)| format!("v_{}", p.text))
                     .collect::<Vec<_>>()
                     .join(", ");
-                emitln!(wrapper, "    local v_result = functions.f_{}({args})", f.name.text);
+                emitln!(
+                    wrapper,
+                    "    local v_result = functions.f_{}({args})",
+                    f.name.text
+                );
                 for post in &f.ensures {
                     if let Some(sites) = &mut emitter.check_sites {
                         sites.push(release_checks::CheckSite {
@@ -1134,7 +1235,10 @@ impl Module {
                     let msg = err_msg(
                         options.release,
                         "R0006",
-                        &format!("postcondition false at {}", emitter.location(post.span.start)),
+                        &format!(
+                            "postcondition false at {}",
+                            emitter.location(post.span.start)
+                        ),
                     );
                     emitln!(wrapper, "    assert({cond}, \"{msg}\")");
                 }
@@ -1157,7 +1261,10 @@ impl Module {
         }
         let workers_offset = out.len();
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
-            emitln!(out, "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end");
+            emitln!(
+                out,
+                "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end"
+            );
         }
         let task_entry = self.has_scopes && !matches!(target, Target::Module);
         if task_entry {
@@ -1178,7 +1285,9 @@ impl Module {
                 for constant in self.constants.iter().filter(|c| c.public) {
                     constant.emit_export(&mut out);
                 }
-                if emit_remotes { out.push_str("    [\"$remotes\"] = remote_endpoints,\n"); }
+                if emit_remotes {
+                    out.push_str("    [\"$remotes\"] = remote_endpoints,\n");
+                }
                 if part.is_some() {
                     out.push_str("    [\"$realm\"] = state.realm,\n");
                     out.push_str("    [\"$parallel\"] = (state :: any).parallel_ops,\n");
@@ -1189,7 +1298,9 @@ impl Module {
                 if emitter.need_parallel && part.is_none() {
                     out.push_str("    [\"$parallel\"] = parallel_ops,\n");
                 }
-                if self.has_ui && part.is_none() { out.push_str("    [\"$uiHost\"] = ui_host,\n"); }
+                if self.has_ui && part.is_none() {
+                    out.push_str("    [\"$uiHost\"] = ui_host,\n");
+                }
                 if self.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
                 }
@@ -1198,7 +1309,13 @@ impl Module {
                     out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
                 }
                 if self.has_spatial {
-                    for helper in ["fromVector3", "fromCFrame", "toVector3", "toCFrame", "toColor3"] {
+                    for helper in [
+                        "fromVector3",
+                        "fromCFrame",
+                        "toVector3",
+                        "toCFrame",
+                        "toColor3",
+                    ] {
                         emitln!(out, "    [\"${helper}\"] = engine.spatial.{helper},");
                     }
                 }
@@ -1221,7 +1338,11 @@ impl Module {
                             let call = format!("(functions.f_{} :: any)(...)", f.name.text);
                             let sig = if fails { "(boolean, any)" } else { "any" };
                             let body = spatial_ret_stmts(&call, Some(kind), fails, "; ", "");
-                            emitln!(out, "    [\"{}\"] = function(...: any): {sig} {body} end,", f.name.text);
+                            emitln!(
+                                out,
+                                "    [\"{}\"] = function(...: any): {sig} {body} end,",
+                                f.name.text
+                            );
                         } else {
                             emitln!(out, "    [\"{0}\"] = functions.f_{0},", f.name.text);
                         }
@@ -1260,7 +1381,10 @@ impl Module {
                             false,
                         );
                     }
-                    emitter.source = t.source.as_ref().and_then(|s| self.generated_sources.get(&s.path));
+                    emitter.source = t
+                        .source
+                        .as_ref()
+                        .and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_marks = collect_map.then(Vec::new);
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
@@ -1270,7 +1394,8 @@ impl Module {
                     }
                     let body_start = if let Some(params) = &t.params {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
-                        property::Cases::new(self, params, seed).emit(t, params, seed, location, &code, &mut out);
+                        property::Cases::new(self, params, seed)
+                            .emit(t, params, seed, location, &code, &mut out);
                         None
                     } else if t.body.value.is_some() {
                         out.push_str(if collect_outcomes {
@@ -1370,11 +1495,19 @@ impl Module {
                     emitln!(out, "local ok, payload = {callee}({args})");
                     let msg = err_msg(options.release, "R0004", "operation failed");
                     emitln!(out, "assert(ok, '{msg}')");
-                    emitln!(out, "local result = payload :: {}", f.result.annotation(&self.applied));
+                    emitln!(
+                        out,
+                        "local result = payload :: {}",
+                        f.result.annotation(&self.applied)
+                    );
                 } else if direct_cli && f.result == Type::Unit {
                     emitln!(out, "local _ = {callee}({args})\nlocal result: true = true");
                 } else {
-                    emitln!(out, "local result: {} = {callee}({args})", f.result.annotation(&self.applied));
+                    emitln!(
+                        out,
+                        "local result: {} = {callee}({args})",
+                        f.result.annotation(&self.applied)
+                    );
                 }
                 if matches!(f.result, Type::Applied(_) | Type::Nominal(_)) {
                     out.push_str(&self.display_result(f.result));
@@ -1446,7 +1579,10 @@ impl Module {
             out.insert_str(mutation_offset, &singletons);
         }
         if emitter.need_empty_array {
-            out.insert_str(mutation_offset, "local empty_array: any = table.freeze({})\n");
+            out.insert_str(
+                mutation_offset,
+                "local empty_array: any = table.freeze({})\n",
+            );
         }
         if emitter.need_int_text {
             out.insert_str(
@@ -1547,7 +1683,11 @@ impl Module {
         if emitter.need_json_codec {
             let seal_arg = if has_seal { "seal" } else { "nil" };
             let map_sizes_arg = if has_maps { "map_sizes" } else { "nil" };
-            let present_none_arg = if has_present_none { "present_none" } else { "nil" };
+            let present_none_arg = if has_present_none {
+                "present_none"
+            } else {
+                "nil"
+            };
             let json_luau = format!(
                 "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n",
                 include_str!("../json_codec.luau")
@@ -1609,7 +1749,11 @@ impl Module {
             insert_rt(&mut out, header_len, include_str!("../byte_ops.luau"));
         }
         if emitter.loop_runtime {
-            insert_rt(&mut out, header_len, include_str!("../finite_iteration.luau"));
+            insert_rt(
+                &mut out,
+                header_len,
+                include_str!("../finite_iteration.luau"),
+            );
         }
         let need_failure = emitter.need_failure_token
             || emitter.need_succeed
@@ -1635,7 +1779,12 @@ impl Module {
         } else {
             sourcemap::SourceMap::default()
         };
-        Ok((out, emitter.copies, emitter.check_sites.unwrap_or_default(), map))
+        Ok((
+            out,
+            emitter.copies,
+            emitter.check_sites.unwrap_or_default(),
+            map,
+        ))
     }
 
     fn compute_sealed_types(&self, linked: bool) -> (HashSet<usize>, HashSet<usize>, bool) {
@@ -1721,7 +1870,12 @@ impl Module {
                     | Applied::Outcome(_)
                     | Applied::Callable(_)
             ) {
-                mark(Type::Applied(id), &self.applied, &self.declarations, &mut sealed);
+                mark(
+                    Type::Applied(id),
+                    &self.applied,
+                    &self.declarations,
+                    &mut sealed,
+                );
             }
         }
         for c in &self.constants {
@@ -1748,7 +1902,10 @@ impl Module {
         }
         fn collect_field_mut_roots(b: &Block, roots: &mut HashSet<String>) {
             b.walk(|node| match node {
-                AstNode::Expr(Expr { kind: ExprKind::Inout(p), .. })
+                AstNode::Expr(Expr {
+                    kind: ExprKind::Inout(p),
+                    ..
+                })
                 | AstNode::Stmt(
                     Statement::Assign(p, _)
                     | Statement::ArraySet(p, _, _)
@@ -1828,11 +1985,25 @@ impl Module {
                 }
             }
             f.body.walk(|n| {
-                mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+                mark_sealed_node(
+                    n,
+                    &self.applied,
+                    &self.declarations,
+                    &generic_fns,
+                    &field_muts,
+                    &mut sealed,
+                );
             });
             for clause in f.requires.iter().chain(&f.ensures) {
                 clause.walk(|n| {
-                    mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+                    mark_sealed_node(
+                        n,
+                        &self.applied,
+                        &self.declarations,
+                        &generic_fns,
+                        &field_muts,
+                        &mut sealed,
+                    );
                 });
             }
         }
@@ -1840,7 +2011,14 @@ impl Module {
             let mut field_muts = HashSet::new();
             collect_field_mut_roots(&t.body, &mut field_muts);
             t.body.walk(|n| {
-                mark_sealed_node(n, &self.applied, &self.declarations, &generic_fns, &field_muts, &mut sealed);
+                mark_sealed_node(
+                    n,
+                    &self.applied,
+                    &self.declarations,
+                    &generic_fns,
+                    &field_muts,
+                    &mut sealed,
+                );
             });
         }
         (sealed.0, sealed.1, false)
@@ -1885,11 +2063,7 @@ impl Module {
     }
 }
 
-fn collect_forwarded_inout_callees(
-    b: &Block,
-    io_names: &HashSet<&str>,
-    out: &mut HashSet<String>,
-) {
+fn collect_forwarded_inout_callees(b: &Block, io_names: &HashSet<&str>, out: &mut HashSet<String>) {
     b.walk(|node| {
         if let AstNode::Expr(Expr {
             kind:
@@ -1957,7 +2131,10 @@ pub(super) fn spatial_wrap_kind(
     applied: &[Applied],
     declarations: &[Declaration],
 ) -> Option<SpatialWrap> {
-    if matches!(ty, Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose)) {
+    if matches!(
+        ty,
+        Type::Spatial(spatial::Kind::Vector | spatial::Kind::Pose)
+    ) {
         return Some(SpatialWrap::Direct);
     }
     if let Type::Applied(id) = ty {

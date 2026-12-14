@@ -19,15 +19,31 @@ fn client_factory_links_by_alias_across_portable_packages() {
     fs::create_dir_all(library.join("src")).unwrap();
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("pristine.toml"), "[crate]\nname='app'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n[dependencies]\nscore_widgets={path='vendor/widgets'}\n").unwrap();
-    fs::write(root.join("src/lib.pr"), "use score_widgets::builder; pub fn label()->UiView { builder().text(\"score\") }").unwrap();
+    fs::write(
+        root.join("src/lib.pr"),
+        "use score_widgets::builder; pub fn label()->UiView { builder().text(\"score\") }",
+    )
+    .unwrap();
 
-    fs::write(library.join("pristine.toml"), "[crate]\nname='ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n").unwrap();
+    fs::write(
+        library.join("pristine.toml"),
+        "[crate]\nname='ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n",
+    )
+    .unwrap();
     let factory = "pub fn builder() -> UiBuilder { UiCore }\n";
-    fs::write(library.join("src/lib.pr"), format!("// Portable UI factory\n\n{factory}")).unwrap();
+    fs::write(
+        library.join("src/lib.pr"),
+        format!("// Portable UI factory\n\n{factory}"),
+    )
+    .unwrap();
     success(cli(root, "check", &[]));
     luau_analyze::check("relocated_ui", &success(cli(root, "emit", &[])));
 
-    fs::write(library.join("pristine.toml"), "[crate]\nname='ui_helpers'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n").unwrap();
+    fs::write(
+        library.join("pristine.toml"),
+        "[crate]\nname='ui_helpers'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n",
+    )
+    .unwrap();
     fs::write(library.join("src/lib.pr"), factory).unwrap();
     success(cli(root, "check", &[]));
 }
@@ -39,14 +55,23 @@ fn inferred_builder_marks_the_module_as_client_ui() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/lib.pr"), "pub fn make() { let b = UiCore }").unwrap();
     for realm in ["client", "server", "shared"] {
-        fs::write(root.join("pristine.toml"), format!("[crate]\nname='ordinary'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[]\n")).unwrap();
+        fs::write(
+            root.join("pristine.toml"),
+            format!(
+                "[crate]\nname='ordinary'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[]\n"
+            ),
+        )
+        .unwrap();
         let out = cli(root, "check", &[]);
         if realm == "client" {
             success(out);
             luau_analyze::check("inferred_ui", &success(cli(root, "emit", &[])));
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success() && err.contains("E0231"), "{realm}: {err}");
+            assert!(
+                !out.status.success() && err.contains("E0231"),
+                "{realm}: {err}"
+            );
         }
     }
 }
@@ -95,12 +120,7 @@ fn native_hud_builds_checks_and_reconciles_statefully() {
     success(cli(
         &example,
         "build",
-        &[
-            "--rojo",
-            "hud.project.json",
-            "-o",
-            place.to_str().unwrap(),
-        ],
+        &["--rojo", "hud.project.json", "-o", place.to_str().unwrap()],
     ));
     assert_eq!(luau_analyze::check_rbxlx("native_hud_place", &place), 2);
 
@@ -514,7 +534,11 @@ pub fn read_form(state: atom<Form>) -> (string, bool, int) uses reads {
 
     // Check standalone module + Lune fake host execution + strict luau-analyze.
     let emitted = cli(root, "emit", &[]);
-    assert!(emitted.status.success(), "{}", String::from_utf8_lossy(&emitted.stderr));
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
     let luau = String::from_utf8(emitted.stdout).unwrap();
     luau_analyze::check("ui-widgets-standalone", &luau);
 
@@ -580,6 +604,15 @@ assert(host.stats.connected == 3 and host.stats.disconnected == 3)
     )
     .unwrap();
     let place = root.join("widgets.rbxlx");
-    success(cli(root, "build", &["--rojo", rojo.to_str().unwrap(), "-o", place.to_str().unwrap()]));
+    success(cli(
+        root,
+        "build",
+        &[
+            "--rojo",
+            rojo.to_str().unwrap(),
+            "-o",
+            place.to_str().unwrap(),
+        ],
+    ));
     assert!(luau_analyze::check_rbxlx("ui-widgets-linked", &place) > 0);
 }

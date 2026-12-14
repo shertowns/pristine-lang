@@ -50,7 +50,11 @@ fn project_codecs_and_trusted_host() {
     support::run_lune_in(path, "driver.luau", &[]);
     let client = path.join("client");
     for backend in ["reference", "lune"] {
-        support::assert_ok(support::cli("run", &client, &["purchase", "--backend", backend]));
+        support::assert_ok(support::cli(
+            "run",
+            &client,
+            &["purchase", "--backend", backend],
+        ));
     }
     let model = pristine::project::compile_input(&client).ok().unwrap();
     model.run("purchase", &[]).unwrap();
@@ -454,41 +458,65 @@ pub fn same(a: SyncEntity.Request, b: SyncEntity.Request) -> bool {
     let module = compile(source).expect("compile rich remote");
     let raw_a = Value::Bytes(vec![0xff, 0x00, 0xfe, 0x41]);
     let raw_b = Value::Bytes(vec![0xff, 0x01, 0x02]);
-    let val = module.run("sample", &[raw_a.clone(), raw_b.clone()]).unwrap();
-    let encoded = module.encode_remote("SyncEntity", &val).expect("encode reference");
-    let decoded = module.decode_remote("SyncEntity", &encoded).expect("decode reference");
+    let val = module
+        .run("sample", &[raw_a.clone(), raw_b.clone()])
+        .unwrap();
+    let encoded = module
+        .encode_remote("SyncEntity", &val)
+        .expect("encode reference");
+    let decoded = module
+        .decode_remote("SyncEntity", &encoded)
+        .expect("decode reference");
     assert_eq!(decoded, val);
 
     // Corrupt frames must be rejected by reference codec:
     // 1) NaN in pos (first 8 bytes)
     let mut bad_vec = encoded.clone();
     bad_vec[0..8].copy_from_slice(&f64::NAN.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_vec).unwrap_err(), "vector3");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_vec).unwrap_err(),
+        "vector3"
+    );
 
     // 2) Non-orthonormal CFrame rotation (offset 24 + 24 = 48..56)
     let mut bad_cf = encoded.clone();
     bad_cf[48..56].copy_from_slice(&5.0f64.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_cf).unwrap_err(), "cframe");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_cf).unwrap_err(),
+        "cframe"
+    );
 
     // 3) Out-of-f32-range Vector2 (offset 24 + 96 + 3 = 123..131)
     let mut bad_v2 = encoded.clone();
     bad_v2[123..131].copy_from_slice(&1e300f64.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_v2).unwrap_err(), "vector2");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_v2).unwrap_err(),
+        "vector2"
+    );
 
     // 4) Out-of-f32-range UDim scale (offset 123 + 16 = 139..147)
     let mut bad_udim = encoded.clone();
     bad_udim[139..147].copy_from_slice(&1e300f64.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_udim).unwrap_err(), "udim");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_udim).unwrap_err(),
+        "udim"
+    );
 
     // 5) Out-of-f32-range UDim2 scale (offset 139 + 12 = 151..159)
     let mut bad_udim2 = encoded.clone();
     bad_udim2[151..159].copy_from_slice(&1e300f64.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_udim2).unwrap_err(), "udim2");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_udim2).unwrap_err(),
+        "udim2"
+    );
 
     // 6) Forged invalid Material enum code (offset 151 + 24 = 175..179)
     let mut bad_enum = encoded.clone();
     bad_enum[175..179].copy_from_slice(&999_999i32.to_le_bytes());
-    assert_eq!(module.decode_remote("SyncEntity", &bad_enum).unwrap_err(), "enum");
+    assert_eq!(
+        module.decode_remote("SyncEntity", &bad_enum).unwrap_err(),
+        "enum"
+    );
 
     // 7) Disallowed handle / SpatialHit types still rejected statically with E0252.
     for bad_field in ["h: Instance", "p: Player", "hit: SpatialHit"] {
@@ -565,7 +593,10 @@ assert(not pcall(ep.decode, badEnum), "forged enum code must fail")
     )
     .unwrap();
 
-    support::run_lune_file(&driver, &[mod_path.to_str().unwrap(), frame_path.to_str().unwrap()]);
+    support::run_lune_file(
+        &driver,
+        &[mod_path.to_str().unwrap(), frame_path.to_str().unwrap()],
+    );
 
     // Two-realm linked build using spatial + bytes + enum + tuple remote without getfenv().
     let shared = dir.path().join("shared");
@@ -637,12 +668,22 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
     )
     .unwrap();
     let place = dir.path().join("place.rbxlx");
-    if let Err(err) = link_realms(&server, Some(&client), &rojo, LinkOutput::Place(&place), None) {
-        panic!("link spatial remote place failed: {:?}", match err {
-            pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
-            pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
-            pristine::project::InputError::Load(m) => m,
-        });
+    if let Err(err) = link_realms(
+        &server,
+        Some(&client),
+        &rojo,
+        LinkOutput::Place(&place),
+        None,
+    ) {
+        panic!(
+            "link spatial remote place failed: {:?}",
+            match err {
+                pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+                pristine::project::InputError::Verification(r) =>
+                    format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+                pristine::project::InputError::Load(m) => m,
+            }
+        );
     }
     assert!(luau_analyze::check_rbxlx("spatial_remote_linked", &place) > 0);
 }

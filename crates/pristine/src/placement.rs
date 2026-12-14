@@ -59,8 +59,12 @@ impl<'a> Part<'a> {
             writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, nil)").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers, in_actor = _in_actor}\n");
             if self.realm == Realm::Server {
-                if analytics { code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n"); }
-                code.push_str("state.playersService = function() return game:GetService('Players') end\n");
+                if analytics {
+                    code.push_str("state.analyticsService = function() return game:GetService('AnalyticsService') end\n");
+                }
+                code.push_str(
+                    "state.playersService = function() return game:GetService('Players') end\n",
+                );
             }
             code.push_str("state.task_state = task_state\nstate.realm = realm\nstate.formatPanic = realm_runtime.formatPanic\n");
         } else {
@@ -309,17 +313,22 @@ fn served_event_slot(document: &Document<'_>, name: &str) -> Result<()> {
     let mut parent = document.root_element();
     for (instance, expected) in path {
         let mut matches = parent.children().filter(|n| {
-            n.has_tag_name("Item") && if expected == "ReplicatedStorage" {
-                class(*n) == expected
-            } else {
-                prop_text(*n, "Name") == Some(instance)
-            }
+            n.has_tag_name("Item")
+                && if expected == "ReplicatedStorage" {
+                    class(*n) == expected
+                } else {
+                    prop_text(*n, "Name") == Some(instance)
+                }
         });
         let Some(child) = matches.next() else {
-            return Err(format!("serve {name}: missing {instance} in ReplicatedStorage.Remotes.{name}"));
+            return Err(format!(
+                "serve {name}: missing {instance} in ReplicatedStorage.Remotes.{name}"
+            ));
         };
         if class(child) != expected || matches.next().is_some() {
-            return Err(format!("serve {name}: expected exactly one {expected} named {instance}"));
+            return Err(format!(
+                "serve {name}: expected exactly one {expected} named {instance}"
+            ));
         }
         parent = child;
     }
@@ -580,7 +589,10 @@ fn resolve_place(project: &Path) -> Result<String> {
         .output()
         .map_err(|e| format!("run rojo build: {e}"))?;
     if !result.status.success() {
-        return Err(format!("rojo build: {}", String::from_utf8_lossy(&result.stderr)));
+        return Err(format!(
+            "rojo build: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
     }
     fs::read_to_string(place).map_err(|e| e.to_string())
 }
@@ -594,7 +606,8 @@ fn verify_live_sources(project: &Path, scripts: &[LinkedScript]) -> Result<()> {
             let mut matching = item.children().filter(|n| {
                 n.has_tag_name("Item") && prop_text(*n, "Name").unwrap_or(class(*n)) == name
             });
-            item = matching.next()
+            item = matching
+                .next()
                 .ok_or_else(|| format!("Rojo no longer maps {:?}", script.ancestry))?;
             if matching.next().is_some() {
                 return Err(format!("ambiguous Rojo path {:?}", script.ancestry));

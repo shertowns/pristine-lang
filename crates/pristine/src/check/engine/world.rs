@@ -17,8 +17,9 @@ impl Checker {
 
         let opt = |applied: &mut Vec<Applied>, t| Applied::intern(applied, Applied::Option(t));
         let arr = |applied: &mut Vec<Applied>, t| Applied::intern(applied, Applied::Array(t));
-        let result_of =
-            |applied: &mut Vec<Applied>, ok| Applied::intern(applied, Applied::Result(ok, Type::String));
+        let result_of = |applied: &mut Vec<Applied>, ok| {
+            Applied::intern(applied, Applied::Result(ok, Type::String))
+        };
 
         let result = match op {
             Clock | ServerTime | Workspace | PlayerFromCharacter | EmitParticles | TakeDamage
@@ -59,8 +60,15 @@ impl Checker {
                 self.charge_effects(effects, ctx, locals, span)?;
                 ret
             }
-            GetTagged | HttpGet | HttpPost | MessagingPublish | DatastoreGet | DatastoreSet
-            | DatastoreRemove | UserOwnsGamePass | PromptProductPurchase
+            GetTagged
+            | HttpGet
+            | HttpPost
+            | MessagingPublish
+            | DatastoreGet
+            | DatastoreSet
+            | DatastoreRemove
+            | UserOwnsGamePass
+            | PromptProductPurchase
             | PromptGamePassPurchase => {
                 let (server_msg, class, member, params, ret): (
                     Option<&str>,
@@ -216,7 +224,11 @@ impl Checker {
             }
             Narrow(target) => {
                 let [handle] = args else {
-                    return Err(error("E0205", span, "handle cast requires one instance handle"));
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "handle cast requires one instance handle",
+                    ));
                 };
                 self.check_any_instance(handle, locals)?;
                 self.charge_binding("Object", "ClassName", "read", locals, span)?;
@@ -296,7 +308,11 @@ impl Checker {
             }
             HasTag | AddTag | RemoveTag => {
                 let [target, tag] = args else {
-                    return Err(error("E0205", span, "tag operation requires handle and tag"));
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "tag operation requires handle and tag",
+                    ));
                 };
                 self.check_any_instance(target, locals)?;
                 self.check_arg(tag, Type::String, locals)?;
@@ -307,7 +323,11 @@ impl Checker {
                     _ => unreachable!(),
                 };
                 self.charge_binding("CollectionService", member, "call", locals, span)?;
-                if op == HasTag { Type::Bool } else { Type::Unit }
+                if op == HasTag {
+                    Type::Bool
+                } else {
+                    Type::Unit
+                }
             }
             TweenNumber | TweenColor | TweenVector3 | TweenCFrame | TweenUDim2 => {
                 let [target, prop, value, duration, style, dir] = args else {
@@ -330,10 +350,17 @@ impl Checker {
                 if let ExprKind::String(prop_name) = &prop.kind {
                     let spec = if class == HandleClass::Instance {
                         bindings::properties::lookup(class.name(), prop_name)
-                            .map(|s| self.lookup_roblox_property(class.name(), s.name, prop.span, true))
+                            .map(|s| {
+                                self.lookup_roblox_property(class.name(), s.name, prop.span, true)
+                            })
                             .transpose()?
                     } else {
-                        Some(self.lookup_roblox_property(class.name(), prop_name, prop.span, true)?)
+                        Some(self.lookup_roblox_property(
+                            class.name(),
+                            prop_name,
+                            prop.span,
+                            true,
+                        )?)
                     };
                     if let Some(spec) = spec {
                         if spec.ty.to_type() != expected {
@@ -359,7 +386,11 @@ impl Checker {
             }
             OnTouched => {
                 let [owner, part, handler] = args else {
-                    return Err(error("E0205", span, "onTouched requires scope, part, and handler"));
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "onTouched requires scope, part, and handler",
+                    ));
                 };
                 self.acquires = true;
                 self.check_scope_owner(owner, locals)?;
@@ -370,7 +401,13 @@ impl Checker {
                     "E0201",
                     "expected a BasePart, Part, or MeshPart handle",
                 )?;
-                self.charge_binding_event(("BasePart", "Touched", "connect"), handler, vec![inst], locals, span)?;
+                self.charge_binding_event(
+                    ("BasePart", "Touched", "connect"),
+                    handler,
+                    vec![inst],
+                    locals,
+                    span,
+                )?;
                 Type::Unit
             }
             OnPromptTriggered => {
@@ -385,7 +422,13 @@ impl Checker {
                 self.acquires = true;
                 self.check_scope_owner(owner, locals)?;
                 self.check_arg(prompt, Type::Engine(HandleClass::ProximityPrompt), locals)?;
-                self.charge_binding_event(("ProximityPrompt", "Triggered", "connect"), handler, vec![player], locals, span)?;
+                self.charge_binding_event(
+                    ("ProximityPrompt", "Triggered", "connect"),
+                    handler,
+                    vec![player],
+                    locals,
+                    span,
+                )?;
                 Type::Unit
             }
             MessagingSubscribe => {

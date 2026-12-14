@@ -53,7 +53,18 @@ fn reference_snapshot_identity_ancestry_and_kick() {
     let old = ModelInstance::new("Model", "avatar", vec![], false, false);
     let next = ModelInstance::new("Model", "avatar", vec![], false, false);
     p.set_character(Some(old.clone()));
-    let rename = |candidate| module.run("renameAvatar", &[h.clone(), Value::Engine(candidate), Value::String("current".into())]).unwrap();
+    let rename = |candidate| {
+        module
+            .run(
+                "renameAvatar",
+                &[
+                    h.clone(),
+                    Value::Engine(candidate),
+                    Value::String("current".into()),
+                ],
+            )
+            .unwrap()
+    };
     assert_eq!(rename(old.clone()), Value::Bool(true));
     p.set_character(Some(next.clone()));
     assert_eq!(rename(old), Value::Bool(false));
@@ -66,7 +77,10 @@ fn reference_snapshot_identity_ancestry_and_kick() {
         module.run("roster", &[]).unwrap(),
         Value::Array(vec![h.clone()])
     );
-    assert_eq!(module.run("id", std::slice::from_ref(&h)).unwrap(), Value::Int(MAX_INT));
+    assert_eq!(
+        module.run("id", std::slice::from_ref(&h)).unwrap(),
+        Value::Int(MAX_INT)
+    );
     assert_eq!(
         module.run("present", std::slice::from_ref(&h)).unwrap(),
         Value::Bool(true)
@@ -112,7 +126,9 @@ fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
         assert_eq!(module.run(name, &args).unwrap(), Value::Bool(expected));
     }
     let counter = module.run("counter", &[]).unwrap();
-    module.run("increment_task", std::slice::from_ref(&counter)).unwrap();
+    module
+        .run("increment_task", std::slice::from_ref(&counter))
+        .unwrap();
     assert_eq!(
         module.run("count", std::slice::from_ref(&counter)).unwrap(),
         Value::Int(8)
@@ -120,8 +136,12 @@ fn shared_departure_marks_preserve_identity_and_prior_snapshots() {
     module
         .run("reset", &[counter.clone(), Value::Int(MAX_INT)])
         .unwrap();
-    assert!(module.run("increment", std::slice::from_ref(&counter)).is_err());
-    assert!(module.run("rollback", std::slice::from_ref(&counter)).is_err());
+    assert!(module
+        .run("increment", std::slice::from_ref(&counter))
+        .is_err());
+    assert!(module
+        .run("rollback", std::slice::from_ref(&counter))
+        .is_err());
     assert_eq!(
         module.run("count", &[counter]).unwrap(),
         Value::Int(MAX_INT)
@@ -145,7 +165,11 @@ fn standalone_host_exchanges_player_identity() {
         luau_analyze::check(name, &code);
         fs::write(dir.path().join(format!("{name}.luau")), code).unwrap();
     }
-    fs::write(dir.path().join("run.luau"), include_str!("fixtures/bindings/ledger_host.luau")).unwrap();
+    fs::write(
+        dir.path().join("run.luau"),
+        include_str!("fixtures/bindings/ledger_host.luau"),
+    )
+    .unwrap();
     support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 
@@ -161,7 +185,11 @@ fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
     );
     let manifest = root.join("pristine.toml");
     let contents = fs::read_to_string(&manifest).unwrap();
-    fs::write(manifest, format!("{contents}[dependencies]\ncredit={{path='credit'}}\n")).unwrap();
+    fs::write(
+        manifest,
+        format!("{contents}[dependencies]\ncredit={{path='credit'}}\n"),
+    )
+    .unwrap();
     fs::write(root.join("scene.project.json"), r#"{"name":"Players","tree":{"$className":"DataModel","ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},"ReplicatedStorage":{"Credit":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module credit"}}},"ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}}}"#).unwrap();
     support::assert_ok(support::cli_in(
         root,
@@ -174,7 +202,10 @@ fn generated_server_place_receives_real_adapter_calls_from_fake_players() {
             "output.rbxlx",
         ],
     ));
-    assert_eq!(luau_analyze::check_rbxlx("players", &root.join("output.rbxlx")), 3);
+    assert_eq!(
+        luau_analyze::check_rbxlx("players", &root.join("output.rbxlx")),
+        3
+    );
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/bindings/players.luau"),

@@ -2,7 +2,11 @@ use super::*;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum OwnerOp { Insert, Take, TryInsert }
+pub(super) enum OwnerOp {
+    Insert,
+    Take,
+    TryInsert,
+}
 
 /// Each path selects a scalar leaf of the statically checked key type.
 #[derive(Debug, Default, Clone)]
@@ -26,10 +30,19 @@ impl KeyPaths {
             if seen.contains(&ty) {
                 return None;
             }
-            if matches!(ty, Type::Nominal(id) if declarations.get(&id).is_some_and(|d| d.resource)) { return None; }
+            if matches!(ty, Type::Nominal(id) if declarations.get(&id).is_some_and(|d| d.resource))
+            {
+                return None;
+            }
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
-                Type::Engine(HandleClass::Player) | Type::Int | Type::U32 | Type::I32 | Type::String | Type::Bytes | Type::Bool => {
+                Type::Engine(HandleClass::Player)
+                | Type::Int
+                | Type::U32
+                | Type::I32
+                | Type::String
+                | Type::Bytes
+                | Type::Bool => {
                     out.0.push((path.clone(), false));
                     vec![]
                 }
@@ -117,10 +130,14 @@ pub(super) enum Component {
 pub(super) struct PlayerKey(pub ModelInstance);
 impl Eq for PlayerKey {}
 impl Ord for PlayerKey {
-    fn cmp(&self, other:&Self)->std::cmp::Ordering {self.0.identity().cmp(&other.0.identity())}
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.identity().cmp(&other.0.identity())
+    }
 }
 impl PartialOrd for PlayerKey {
-    fn partial_cmp(&self,other:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(other))}
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 impl Component {
     pub fn luau(&self) -> String {

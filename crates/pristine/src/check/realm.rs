@@ -40,7 +40,11 @@ impl Checker {
 
     pub(super) fn copyable_task_result(&self, ty: Type, span: Span) -> Result<()> {
         if resource::is_affine(ty, &self.applied, &self.declarations) {
-            return Err(error("E0230", span, "completion requires a copyable result"));
+            return Err(error(
+                "E0230",
+                span,
+                "completion requires a copyable result",
+            ));
         }
         Ok(())
     }
@@ -48,9 +52,16 @@ impl Checker {
     pub(super) fn completion_type(&mut self, item: Type, span: Span) -> Result<Type> {
         self.copyable_task_result(item, span)?;
         if generic::open(item, &self.applied) {
-            return Err(error("E0201", span, "completion requires a concrete result type"));
+            return Err(error(
+                "E0201",
+                span,
+                "completion requires a concrete result type",
+            ));
         }
-        Ok(Applied::intern(&mut self.applied, Applied::Completion(item)))
+        Ok(Applied::intern(
+            &mut self.applied,
+            Applied::Completion(item),
+        ))
     }
 
     pub(super) fn submission(
@@ -81,8 +92,7 @@ impl Checker {
                 self.self_spawners(locals, locals.spawner_origin(owner), mask);
         }
         capture.register_capture_candidates(locals, owners, |ep| {
-            !ep.copyable()
-                && matches!(ep.kind, channels::Kind::Receiver | channels::Kind::Sender)
+            !ep.copyable() && matches!(ep.kind, channels::Kind::Receiver | channels::Kind::Sender)
         });
         let uses = capture.capture_uses.clone();
         let saved_ctx = self.context.clone();
@@ -162,7 +172,10 @@ impl Checker {
             }
             expr.kind = ExprKind::Realm(RealmExpr::Dispose(Box::new(args.pop().unwrap())));
         }
-        Ok(Applied::intern(&mut self.applied, Applied::Admission(completion)))
+        Ok(Applied::intern(
+            &mut self.applied,
+            Applied::Admission(completion),
+        ))
     }
 
     pub(super) fn realm_operation(
@@ -194,7 +207,9 @@ impl Checker {
             }
             RealmExpr::Await(c) => {
                 let ty = self.expr(c, locals, None)?;
-                let Some(Applied::Completion(item)) = Applied::of(ty, &self.applied) else { return Err(error("E0201", span, "expected completion")); };
+                let Some(Applied::Completion(item)) = Applied::of(ty, &self.applied) else {
+                    return Err(error("E0201", span, "expected completion"));
+                };
                 self.charge(
                     &EffectContract {
                         invocation: [Effect::Awaits].into(),

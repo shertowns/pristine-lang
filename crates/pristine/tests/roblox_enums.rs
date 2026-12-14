@@ -6,9 +6,12 @@ use support::luau_analyze;
 
 #[test]
 fn authored_type_and_field_names_keep_their_meaning() {
-    let m = compile("record Font { Quad: int } record Settings { EasingStyle: Font }
+    let m = compile(
+        "record Font { Quad: int } record Settings { EasingStyle: Font }
         fn read(Enum: Settings) -> int { Enum.EasingStyle.Quad }
-        pub fn run() -> int { read(Settings { EasingStyle: Font { Quad: 17 } }) }").unwrap();
+        pub fn run() -> int { read(Settings { EasingStyle: Font { Quad: 17 } }) }",
+    )
+    .unwrap();
     assert_eq!(m.run("run", &[]).unwrap(), Value::Int(17));
 }
 

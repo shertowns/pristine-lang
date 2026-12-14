@@ -8,7 +8,12 @@ impl Module {
             .map_err(Exit::diagnostic)
     }
 
-    pub(super) async fn select(&self, binding: Option<&Name>, c: &Expr, env: &Env) -> Eval<(bool, Env)> {
+    pub(super) async fn select(
+        &self,
+        binding: Option<&Name>,
+        c: &Expr,
+        env: &Env,
+    ) -> Eval<(bool, Env)> {
         let mut scope = env.clone();
         let yes = if let Some(n) = binding {
             if let Some(v) = self.attempt(c, env).await? {
@@ -131,9 +136,13 @@ impl Module {
                 })
             }),
             ExprKind::CheckedPayload(inner) => Box::pin(async move { self.eval(inner, env).await }),
-            ExprKind::TransferredToken(tx,n) => Box::pin(async move {
-                let owner=if let Some(source)=env.scopes.get(&n.text){source.clone()} else{
-                    let Value::ChannelToken(token)=env.slots[&n.text].read() else{unreachable!()};
+            ExprKind::TransferredToken(tx, n) => Box::pin(async move {
+                let owner = if let Some(source) = env.scopes.get(&n.text) {
+                    source.clone()
+                } else {
+                    let Value::ChannelToken(token) = env.slots[&n.text].read() else {
+                        unreachable!()
+                    };
                     token.0
                 };
                 Ok(env.endpoint(tx).transfer(&owner))
@@ -164,25 +173,42 @@ impl Module {
                 })
             }),
             ExprKind::RemoteEvent(name, _, remote::Op::SendTo, args) => Box::pin(async move {
-                let Value::Engine(player) = self.eval(&args[0], env).await? else { unreachable!() };
+                let Value::Engine(player) = self.eval(&args[0], env).await? else {
+                    unreachable!()
+                };
                 let value = self.eval(&args[1], env).await?;
-                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
-                self.remote_targets.borrow_mut().push((name.text.clone(), player, data));
+                let data = self
+                    .encode_remote(&name.text, &value)
+                    .map_err(|why| error("R0025", e.span, why))?;
+                self.remote_targets
+                    .borrow_mut()
+                    .push((name.text.clone(), player, data));
                 Ok(Value::Unit)
             }),
             ExprKind::RemoteEvent(name, _, _, args) => Box::pin(async move {
-                let key = Name {text: format!("$remote.{}",name.text), span: name.span};
+                let key = Name {
+                    text: format!("$remote.{}", name.text),
+                    span: name.span,
+                };
                 self.signal(&key, SignalOp::Connect, args, env).await
             }),
             ExprKind::RemoteSend(name, _, payload) => Box::pin(async move {
                 let value = self.eval(payload, env).await?;
-                let data = self.encode_remote(&name.text, &value).map_err(|why| error("R0025",e.span,why))?;
-                self.remote_outbox.borrow_mut().push((name.text.clone(), data));
+                let data = self
+                    .encode_remote(&name.text, &value)
+                    .map_err(|why| error("R0025", e.span, why))?;
+                self.remote_outbox
+                    .borrow_mut()
+                    .push((name.text.clone(), data));
                 Ok(Value::Unit)
             }),
             ExprKind::ProfileScope(label, body) => Box::pin(async move {
-                let Value::String(label) = self.eval(label, env).await? else { unreachable!() };
-                self.profile_events.borrow_mut().push(("begin".into(), label.clone()));
+                let Value::String(label) = self.eval(label, env).await? else {
+                    unreachable!()
+                };
+                self.profile_events
+                    .borrow_mut()
+                    .push(("begin".into(), label.clone()));
                 let result = self.eval(body, env).await;
                 self.profile_events.borrow_mut().push(("end".into(), label));
                 result
@@ -193,10 +219,14 @@ impl Module {
                     Value::Number(n) => n,
                     _ => unreachable!(),
                 };
-                if duration < 0.0 { return Err(error("R0002", e.span, "negative sleep").into()); }
+                if duration < 0.0 {
+                    return Err(error("R0002", e.span, "negative sleep").into());
+                }
                 env.task.sleep(duration, e.span).await?;
                 self.model_services.borrow_mut().clock_seconds += duration;
-                if self.has_spatial { self.model_frame_event(env).await?; }
+                if self.has_spatial {
+                    self.model_frame_event(env).await?;
+                }
                 Ok(Value::Unit)
             }),
             ExprKind::LoopExit(stop) => Box::pin(async move { Err(Exit::Loop(*stop)) }),
@@ -237,112 +267,146 @@ impl Module {
             }
             ExprKind::EmptySet => Box::pin(async move { Ok(self.empty_set(e.ty.unwrap())) }),
             ExprKind::Transform(..) => unreachable!(),
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Atom(_) | Applied::Set(_))) =>
-                Box::pin(self.shared_method(base, op, args, env)),
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Array(_))) => Box::pin(async move {
-                let Value::Array(items) = self.eval(base, env).await? else { unreachable!() };
-                let values = self.eval_args(args, env).await?;
-                Ok(match (op.text.as_str(), values.as_slice()) {
-                    ("len", []) => Value::Int(items.len() as i64),
-                    ("get", [Value::Int(i)]) => {
-                        let found = usize::try_from(*i).ok().and_then(|idx| items.get(idx).cloned());
-                        self.option_value(e.ty.unwrap(), found)
-                    }
-                    ("push", [item]) => {
-                        let mut out = items;
-                        out.push(item.clone());
-                        Value::Array(out)
-                    }
-                    ("concat", [Value::Array(other)]) => {
-                        let mut out = items;
-                        out.extend(other.iter().cloned());
-                        Value::Array(out)
-                    }
-                    ("slice", [Value::Int(start), Value::Int(end)]) => {
-                        let len = items.len() as i64;
-                        let lo = (*start).clamp(0, len) as usize;
-                        let hi = (*end).clamp(0, len) as usize;
-                        let out = if lo < hi { items[lo..hi].to_vec() } else { Vec::new() };
-                        Value::Array(out)
-                    }
-                    ("set", [Value::Int(idx), val]) => {
-                        let updated = usize::try_from(*idx)
-                            .ok()
-                            .filter(|&i| i < items.len())
-                            .map(|i| {
-                                let mut copy = items;
-                                copy[i] = val.clone();
-                                Value::Array(copy)
-                            });
-                        self.option_value(e.ty.unwrap(), updated)
-                    }
-                    ("sort", []) => {
-                        let mut sorted = items;
-                        sorted.sort_by(|a, b| a.cmp_scalar(b).expect("checked sortable scalar"));
-                        Value::Array(sorted)
-                    }
-                    ("sort_by", [cmp]) => {
-                        let n = items.len();
-                        if n <= 1 {
-                            Value::Array(items)
-                        } else {
-                            let mut src = items;
-                            let mut width = 1usize;
-                            while width < n {
-                                let mut dst = Vec::with_capacity(n);
-                                let mut left = 0usize;
-                                while left < n {
-                                    let mid = (left + width).min(n);
-                                    let right = (left + 2 * width).min(n);
-                                    let mut i = left;
-                                    let mut j = mid;
-                                    while i < mid && j < right {
-                                        let Value::Int(ord) = self
-                                            .call_value(
-                                                cmp.clone(),
-                                                &[src[i].clone(), src[j].clone()],
-                                                env,
-                                            )
-                                            .await?
-                                        else {
-                                            unreachable!("checked int comparator")
-                                        };
-                                        if ord <= 0 {
+            ExprKind::Method(base, op, args)
+                if matches!(
+                    Applied::of(base.ty.unwrap(), &self.applied),
+                    Some(Applied::Atom(_) | Applied::Set(_))
+                ) =>
+            {
+                Box::pin(self.shared_method(base, op, args, env))
+            }
+            ExprKind::Method(base, op, args)
+                if matches!(
+                    Applied::of(base.ty.unwrap(), &self.applied),
+                    Some(Applied::Array(_))
+                ) =>
+            {
+                Box::pin(async move {
+                    let Value::Array(items) = self.eval(base, env).await? else {
+                        unreachable!()
+                    };
+                    let values = self.eval_args(args, env).await?;
+                    Ok(match (op.text.as_str(), values.as_slice()) {
+                        ("len", []) => Value::Int(items.len() as i64),
+                        ("get", [Value::Int(i)]) => {
+                            let found = usize::try_from(*i)
+                                .ok()
+                                .and_then(|idx| items.get(idx).cloned());
+                            self.option_value(e.ty.unwrap(), found)
+                        }
+                        ("push", [item]) => {
+                            let mut out = items;
+                            out.push(item.clone());
+                            Value::Array(out)
+                        }
+                        ("concat", [Value::Array(other)]) => {
+                            let mut out = items;
+                            out.extend(other.iter().cloned());
+                            Value::Array(out)
+                        }
+                        ("slice", [Value::Int(start), Value::Int(end)]) => {
+                            let len = items.len() as i64;
+                            let lo = (*start).clamp(0, len) as usize;
+                            let hi = (*end).clamp(0, len) as usize;
+                            let out = if lo < hi {
+                                items[lo..hi].to_vec()
+                            } else {
+                                Vec::new()
+                            };
+                            Value::Array(out)
+                        }
+                        ("set", [Value::Int(idx), val]) => {
+                            let updated = usize::try_from(*idx)
+                                .ok()
+                                .filter(|&i| i < items.len())
+                                .map(|i| {
+                                    let mut copy = items;
+                                    copy[i] = val.clone();
+                                    Value::Array(copy)
+                                });
+                            self.option_value(e.ty.unwrap(), updated)
+                        }
+                        ("sort", []) => {
+                            let mut sorted = items;
+                            sorted
+                                .sort_by(|a, b| a.cmp_scalar(b).expect("checked sortable scalar"));
+                            Value::Array(sorted)
+                        }
+                        ("sort_by", [cmp]) => {
+                            let n = items.len();
+                            if n <= 1 {
+                                Value::Array(items)
+                            } else {
+                                let mut src = items;
+                                let mut width = 1usize;
+                                while width < n {
+                                    let mut dst = Vec::with_capacity(n);
+                                    let mut left = 0usize;
+                                    while left < n {
+                                        let mid = (left + width).min(n);
+                                        let right = (left + 2 * width).min(n);
+                                        let mut i = left;
+                                        let mut j = mid;
+                                        while i < mid && j < right {
+                                            let Value::Int(ord) = self
+                                                .call_value(
+                                                    cmp.clone(),
+                                                    &[src[i].clone(), src[j].clone()],
+                                                    env,
+                                                )
+                                                .await?
+                                            else {
+                                                unreachable!("checked int comparator")
+                                            };
+                                            if ord <= 0 {
+                                                dst.push(src[i].clone());
+                                                i += 1;
+                                            } else {
+                                                dst.push(src[j].clone());
+                                                j += 1;
+                                            }
+                                        }
+                                        while i < mid {
                                             dst.push(src[i].clone());
                                             i += 1;
-                                        } else {
+                                        }
+                                        while j < right {
                                             dst.push(src[j].clone());
                                             j += 1;
                                         }
+                                        left += 2 * width;
                                     }
-                                    while i < mid {
-                                        dst.push(src[i].clone());
-                                        i += 1;
-                                    }
-                                    while j < right {
-                                        dst.push(src[j].clone());
-                                        j += 1;
-                                    }
-                                    left += 2 * width;
+                                    src = dst;
+                                    width *= 2;
                                 }
-                                src = dst;
-                                width *= 2;
+                                Value::Array(src)
                             }
-                            Value::Array(src)
                         }
-                    }
-                    _ => unreachable!("checked Array method"),
+                        _ => unreachable!("checked Array method"),
+                    })
                 })
-            }),
-            ExprKind::Method(base, op, _) if op.text == "len" && matches!(Applied::of(base.ty.unwrap(), &self.applied), Some(Applied::Map(..))) => Box::pin(async move {
-                let Value::Map(m) = self.eval(base, env).await? else { unreachable!() };
-                Ok(Value::Int(m.entries.len() as i64))
-            }),
-            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => Box::pin(async move {
-                let target = self.eval(base, env).await?;
-                let values = self.eval_args(args, env).await?;
-                self.call_value(target, &values, env).await
-            }),
+            }
+            ExprKind::Method(base, op, _)
+                if op.text == "len"
+                    && matches!(
+                        Applied::of(base.ty.unwrap(), &self.applied),
+                        Some(Applied::Map(..))
+                    ) =>
+            {
+                Box::pin(async move {
+                    let Value::Map(m) = self.eval(base, env).await? else {
+                        unreachable!()
+                    };
+                    Ok(Value::Int(m.entries.len() as i64))
+                })
+            }
+            ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
+                Box::pin(async move {
+                    let target = self.eval(base, env).await?;
+                    let values = self.eval_args(args, env).await?;
+                    self.call_value(target, &values, env).await
+                })
+            }
             ExprKind::Signal(name, op, _, args) => Box::pin(self.signal(name, *op, args, env)),
             ExprKind::ExtractOption(base) => Box::pin(async move {
                 let Value::Aggregate(v) = self.eval(base, env).await? else {
@@ -365,9 +429,10 @@ impl Module {
                     unreachable!()
                 };
                 let k = self.map_key(key, paths, env).await?;
-                m.entries.get(&k).cloned().ok_or_else(|| {
-                    Exit::Failure(error(failure::FAILED, e.span, "missing map key"))
-                })
+                m.entries
+                    .get(&k)
+                    .cloned()
+                    .ok_or_else(|| Exit::Failure(error(failure::FAILED, e.span, "missing map key")))
             }),
             ExprKind::MapOptionGet(base, key, paths) => Box::pin(async move {
                 let Value::Map(m) = self.eval(base, env).await? else {
@@ -447,7 +512,12 @@ impl Module {
             ExprKind::ConstructionBound(bounds, field, arg) => Box::pin(async move {
                 let v = self.eval(arg, env).await?.into_number();
                 if !bounds.contains(v) {
-                    return Err(error("R0002", e.span, format!("constructor field {field} outside refinement interval")).into());
+                    return Err(error(
+                        "R0002",
+                        e.span,
+                        format!("constructor field {field} outside refinement interval"),
+                    )
+                    .into());
                 }
                 Ok(Value::Number(v))
             }),
@@ -511,15 +581,14 @@ impl Module {
                         scope.insert(n.text.clone(), val.clone());
                     }
                 }
-                let clone_owner = if matches!(
-                    value.kind,
-                    ExprKind::Engine(engine::Operation::Clone, _)
-                ) && arm.variant.text == "Some"
-                {
-                    v.fields.first().map(|(_, val)| val.clone())
-                } else {
-                    None
-                };
+                let clone_owner =
+                    if matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
+                        && arm.variant.text == "Some"
+                    {
+                        v.fields.first().map(|(_, val)| val.clone())
+                    } else {
+                        None
+                    };
                 Ok(match self.eval_block(&arm.body, scope).await {
                     Ok(val) => val.unwrap(),
                     Err(exit) => {
@@ -544,7 +613,9 @@ impl Module {
                 Ok(Value::String(text))
             }),
             ExprKind::JsonDecode(target_ty, _, arg) => Box::pin(async move {
-                let Value::String(src) = self.eval(arg, env).await? else { unreachable!() };
+                let Value::String(src) = self.eval(arg, env).await? else {
+                    unreachable!()
+                };
                 Ok(match json_codec::decode_value(self, *target_ty, &src) {
                     Ok(val) => self.variant_value(e.ty.unwrap(), "Ok", Some(val)),
                     Err(msg) => self.variant_value(e.ty.unwrap(), "Err", Some(Value::String(msg))),
@@ -581,11 +652,15 @@ impl Module {
                     } else {
                         0.0
                     }),
-                    (numeric::MathOp::Min, [Value::Int(a), Value::Int(b)]) => Value::Int((*a).min(*b)),
+                    (numeric::MathOp::Min, [Value::Int(a), Value::Int(b)]) => {
+                        Value::Int((*a).min(*b))
+                    }
                     (numeric::MathOp::Min, [Value::Number(a), Value::Number(b)]) => {
                         Value::Number(a.min(*b))
                     }
-                    (numeric::MathOp::Max, [Value::Int(a), Value::Int(b)]) => Value::Int((*a).max(*b)),
+                    (numeric::MathOp::Max, [Value::Int(a), Value::Int(b)]) => {
+                        Value::Int((*a).max(*b))
+                    }
                     (numeric::MathOp::Max, [Value::Number(a), Value::Number(b)]) => {
                         Value::Number(a.max(*b))
                     }
@@ -648,10 +723,12 @@ impl Module {
                         Some(v) => v,
                         None => {
                             if i >= 16_777_216 {
-                                return Err(
-                                    error("R0002", e.span, "array size exceeds runtime limit")
-                                        .into(),
-                                );
+                                return Err(error(
+                                    "R0002",
+                                    e.span,
+                                    "array size exceeds runtime limit",
+                                )
+                                .into());
                             }
                             Value::Int(i as i64)
                         }
@@ -708,23 +785,41 @@ impl Module {
                     .unwrap())
             }),
             ExprKind::Realm(RealmExpr::Spawner(n)) => Box::pin(async move {
-                let Some(Type::Realm(RealmType::Spawner(mask))) = e.ty else { unreachable!() };
+                let Some(Type::Realm(RealmType::Spawner(mask))) = e.ty else {
+                    unreachable!()
+                };
                 Ok(env.scopes[&n.text].spawner(self, mask))
             }),
-            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Realm(RealmType::Spawner(_)))) => Box::pin(async move {
-                let Value::SourceTask(handle) = self.eval(owner, env).await? else { unreachable!() };
-                Ok(handle.submit(self, e.ty.unwrap(), body, env, moved))
-            }),
-            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) if matches!(owner.ty, Some(Type::Owner(_))) => Box::pin(async move {
-                let ExprKind::Name(n) = &owner.kind else { unreachable!() };
-                env.scopes[&n.text].spawn_completion(self, e.ty.unwrap(), body, env, moved)
-            }),
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved))
+                if matches!(owner.ty, Some(Type::Realm(RealmType::Spawner(_)))) =>
+            {
+                Box::pin(async move {
+                    let Value::SourceTask(handle) = self.eval(owner, env).await? else {
+                        unreachable!()
+                    };
+                    Ok(handle.submit(self, e.ty.unwrap(), body, env, moved))
+                })
+            }
+            ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved))
+                if matches!(owner.ty, Some(Type::Owner(_))) =>
+            {
+                Box::pin(async move {
+                    let ExprKind::Name(n) = &owner.kind else {
+                        unreachable!()
+                    };
+                    env.scopes[&n.text].spawn_completion(self, e.ty.unwrap(), body, env, moved)
+                })
+            }
             ExprKind::Realm(RealmExpr::Dispose(work)) => Box::pin(async move {
-                let Value::SourceTask(work) = self.eval(work, env).await? else { unreachable!() };
+                let Value::SourceTask(work) = self.eval(work, env).await? else {
+                    unreachable!()
+                };
                 work.dispose(self, &env.task).await
             }),
             ExprKind::Realm(RealmExpr::Await(completion)) => Box::pin(async move {
-                let Value::SourceTask(completion) = self.eval(completion, env).await? else { unreachable!() };
+                let Value::SourceTask(completion) = self.eval(completion, env).await? else {
+                    unreachable!()
+                };
                 Ok(completion.observe(self, e.ty.unwrap(), &env.task).await)
             }),
             ExprKind::Realm(_) => Box::pin(async move {
@@ -806,7 +901,9 @@ impl Module {
             }),
             ExprKind::Engine(op, args) => Box::pin(async move {
                 let args = self.eval_args(args, env).await?;
-                if *op == engine::Operation::GetPlayers {self.model_snapshot_events(env).await?;}
+                if *op == engine::Operation::GetPlayers {
+                    self.model_snapshot_events(env).await?;
+                }
                 Ok(if *op == engine::Operation::WaitForChild {
                     env.task.engine_return(self, async {
                         let result = self.model_operation(*op, &args, e.ty.unwrap(), e.span)?;
@@ -833,8 +930,8 @@ impl Module {
                     .unwrap();
                 let mut frame = env.callee();
                 for ((param, _), arg) in f.params.iter().zip(args) {
-                    if let ExprKind::ChannelArg(n)=&arg.kind {
-                        frame.channels.insert(param.text.clone(),env.endpoint(n));
+                    if let ExprKind::ChannelArg(n) = &arg.kind {
+                        frame.channels.insert(param.text.clone(), env.endpoint(n));
                         continue;
                     }
                     let slot = if let ExprKind::Inout(place) = &arg.kind {
@@ -854,8 +951,11 @@ impl Module {
                     let origin = cause.source.as_ref().map(|s| s.path.display().to_string());
                     let message = format!(
                         "dependency returned no checked result ({} at {} bytes {}..{}): {}",
-                        cause.code, origin.as_deref().unwrap_or(&n.text), cause.span.start,
-                        cause.span.end, cause.message
+                        cause.code,
+                        origin.as_deref().unwrap_or(&n.text),
+                        cause.span.start,
+                        cause.span.end,
+                        cause.message
                     );
                     Exit::Diagnostic(error("V0002", e.span, message).at(&env.source))
                 })

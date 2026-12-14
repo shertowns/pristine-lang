@@ -39,7 +39,11 @@ fn report_matches_release_bodies() {
             .collect();
         assert_eq!(found.len(), 1, "{name}/{op}: {rows:?}");
         let row = found[0];
-        let helper = if op == "number_div" { "chk_div(" } else { "chk_f(" };
+        let helper = if op == "number_div" {
+            "chk_div("
+        } else {
+            "chk_f("
+        };
         let body = body(&code, name);
         if raw.is_empty() {
             assert_eq!(row["status"], "retained", "{row}");

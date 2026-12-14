@@ -1,13 +1,13 @@
-mod stmt;
-mod expr;
 mod contracts;
 mod effects;
-mod remote_decl;
+mod expr;
 mod nominal;
+mod realm;
+mod remote_decl;
 #[path = "parse/generic.rs"]
 mod schemes;
+mod stmt;
 mod task_scope;
-mod realm;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -130,11 +130,18 @@ pub(crate) fn top_level_mods(src: &str) -> Result<Vec<(String, Span, Span)>> {
                 }
                 let Some(semi) = tokens.get(i + 2).filter(|t| t.s == ";") else {
                     let span = tokens.get(i + 2).map_or(name_tok.span, |t| t.span);
-                    return Err(error("E0002", span, "expected ';' after module declaration"));
+                    return Err(error(
+                        "E0002",
+                        span,
+                        "expected ';' after module declaration",
+                    ));
                 };
                 out.push((
                     name_tok.s.to_owned(),
-                    Span { start, end: semi.span.end },
+                    Span {
+                        start,
+                        end: semi.span.end,
+                    },
                     name_tok.span,
                 ));
                 i += 2;
@@ -204,9 +211,10 @@ impl<'a> Parser<'a> {
     }
     fn name(&mut self) -> Result<Name> {
         let t = self.peek();
-        if t.s.starts_with("__release_") || !t
-            .s
-            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        if t.s.starts_with("__release_")
+            || !t
+                .s
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             || matches!(
                 t.s,
                 "record"
@@ -244,32 +252,56 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
-        if self.take("Connection") { self.has_scopes = true; return Ok(Type::Owner(OwnerKind::Connection)); }
-        if matches!(self.peek().s, "Scope" | "TaskScope") { return Ok(Type::Owner(self.owner_type()?)); }
-        if let Some((kind, _)) = self.resources.get(self.peek().s) { let ty = Type::Owner(*kind); self.at += 1; return Ok(ty); }
-        if matches!(self.peek().s,"Sender"|"Receiver"|"OneshotSender"|"OneshotReceiver") {
-            let constructor=self.peek().s;
-            self.at+=1;
+        if self.take("Connection") {
+            self.has_scopes = true;
+            return Ok(Type::Owner(OwnerKind::Connection));
+        }
+        if matches!(self.peek().s, "Scope" | "TaskScope") {
+            return Ok(Type::Owner(self.owner_type()?));
+        }
+        if let Some((kind, _)) = self.resources.get(self.peek().s) {
+            let ty = Type::Owner(*kind);
+            self.at += 1;
+            return Ok(ty);
+        }
+        if matches!(
+            self.peek().s,
+            "Sender" | "Receiver" | "OneshotSender" | "OneshotReceiver"
+        ) {
+            let constructor = self.peek().s;
+            self.at += 1;
             self.expect("<")?;
-            let payload=self.ty()?;
+            let payload = self.ty()?;
             self.close_angle()?;
-            let kind=if constructor.ends_with("Sender"){channels::Kind::Sender}else{channels::Kind::Receiver};
-            self.has_scopes=true;
-            self.has_scheduler=true;
-            return Ok(Applied::intern(&mut self.applied,Applied::Endpoint(kind,payload,constructor.starts_with("Oneshot"))));
+            let kind = if constructor.ends_with("Sender") {
+                channels::Kind::Sender
+            } else {
+                channels::Kind::Receiver
+            };
+            self.has_scopes = true;
+            self.has_scheduler = true;
+            return Ok(Applied::intern(
+                &mut self.applied,
+                Applied::Endpoint(kind, payload, constructor.starts_with("Oneshot")),
+            ));
         }
         if self.take("Spawner") {
             self.has_scopes = true;
             self.has_scheduler = true;
             return Ok(Type::Realm(RealmType::Spawner(self.task_bound()?)));
         }
-        if self.take("Panic") { self.has_realm = true; return Ok(Type::Realm(RealmType::Panic)); }
+        if self.take("Panic") {
+            self.has_realm = true;
+            return Ok(Type::Realm(RealmType::Panic));
+        }
         if self.take("fn") {
             return self.callable_type();
         }
         if self.take("(") {
             let fields = self.list(")", |p| p.ty())?;
-            if fields.is_empty() { return Ok(Type::Unit); }
+            if fields.is_empty() {
+                return Ok(Type::Unit);
+            }
             if fields.len() < 2 {
                 return Err(self.expected("at least two tuple components"));
             }
@@ -290,7 +322,10 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
-        if matches!(self.peek().s, "Option" | "Result" | "Map" | "Set" | "atom" | "Completion") {
+        if matches!(
+            self.peek().s,
+            "Option" | "Result" | "Map" | "Set" | "atom" | "Completion"
+        ) {
             let constructor = self.peek().s;
             self.at += 1;
             self.expect("<")?;
@@ -328,12 +363,20 @@ impl<'a> Parser<'a> {
             self.close_angle()?;
             let ty = Applied::intern(&mut self.applied, shape);
             if matches!(constructor, "atom" | "Set" | "Completion") && !self.in_alias {
-                self.shared_types.push((ty, Span { start, end: self.tokens[self.at-1].span.end }));
+                self.shared_types.push((
+                    ty,
+                    Span {
+                        start,
+                        end: self.tokens[self.at - 1].span.end,
+                    },
+                ));
             }
             Ok(ty)
         } else if let Some(kind) = match self.peek().s {
-            "UiBuilder" => Some(UiType::Builder), "UiView" => Some(UiType::View),
-            "UiSurface" => Some(UiType::Surface), _ => None,
+            "UiBuilder" => Some(UiType::Builder),
+            "UiView" => Some(UiType::View),
+            "UiSurface" => Some(UiType::Surface),
+            _ => None,
         } {
             self.at += 1;
             self.has_ui = true;
@@ -348,8 +391,14 @@ impl<'a> Parser<'a> {
             self.at += 1;
             Ok(Type::Asset(kind))
         } else if let Some(kind) = spatial::Kind::named(self.peek().s).filter(|kind| {
-            matches!(kind, spatial::Kind::Vector | spatial::Kind::Pose | spatial::Kind::Color | spatial::Kind::Hit)
-                || !(self.types.contains_key(self.peek().s) || self.aliases.contains_key(self.peek().s))
+            matches!(
+                kind,
+                spatial::Kind::Vector
+                    | spatial::Kind::Pose
+                    | spatial::Kind::Color
+                    | spatial::Kind::Hit
+            ) || !(self.types.contains_key(self.peek().s)
+                || self.aliases.contains_key(self.peek().s))
         }) {
             self.at += 1;
             self.has_engine = true;
@@ -419,17 +468,67 @@ impl<'a> Parser<'a> {
             }
             self.types.get(&n.text).copied().ok_or_else(|| {
                 const BUILTIN_TYPES: &[&str] = &[
-                    "int", "number", "bool", "string", "bytes", "u32", "i32",
-                    "Array", "Map", "Set", "Option", "Result", "atom",
-                    "Instance", "Folder", "Model", "Player", "AudioPlayer", "BasePart",
-                    "Part", "MeshPart", "Humanoid", "Sound", "ProximityPrompt", "Highlight",
-                    "Attachment", "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
-                    "Camera", "CameraSubject", "GuiObject", "GuiButton", "Frame", "ScreenGui",
-                    "TextLabel", "TextButton", "ImageLabel", "ImageButton", "TextBox",
-                    "CanvasGroup", "ScrollingFrame",
-                    "Vector2", "Vector3", "CFrame", "Color3", "UDim", "UDim2", "Font",
-                    "SpatialHit", "Connection", "Scope", "TaskScope", "AppScope",
-                    "UiBuilder", "UiView", "UiSurface", "ImageAsset", "SoundAsset", "MeshAsset",
+                    "int",
+                    "number",
+                    "bool",
+                    "string",
+                    "bytes",
+                    "u32",
+                    "i32",
+                    "Array",
+                    "Map",
+                    "Set",
+                    "Option",
+                    "Result",
+                    "atom",
+                    "Instance",
+                    "Folder",
+                    "Model",
+                    "Player",
+                    "AudioPlayer",
+                    "BasePart",
+                    "Part",
+                    "MeshPart",
+                    "Humanoid",
+                    "Sound",
+                    "ProximityPrompt",
+                    "Highlight",
+                    "Attachment",
+                    "PointLight",
+                    "SpotLight",
+                    "SurfaceLight",
+                    "ParticleEmitter",
+                    "Camera",
+                    "CameraSubject",
+                    "GuiObject",
+                    "GuiButton",
+                    "Frame",
+                    "ScreenGui",
+                    "TextLabel",
+                    "TextButton",
+                    "ImageLabel",
+                    "ImageButton",
+                    "TextBox",
+                    "CanvasGroup",
+                    "ScrollingFrame",
+                    "Vector2",
+                    "Vector3",
+                    "CFrame",
+                    "Color3",
+                    "UDim",
+                    "UDim2",
+                    "Font",
+                    "SpatialHit",
+                    "Connection",
+                    "Scope",
+                    "TaskScope",
+                    "AppScope",
+                    "UiBuilder",
+                    "UiView",
+                    "UiSurface",
+                    "ImageAsset",
+                    "SoundAsset",
+                    "MeshAsset",
                 ];
                 let hint = suggest(
                     &n.text,
@@ -457,12 +556,27 @@ pub(super) fn module_at(
     let mut types = std::collections::HashMap::new();
     for (i, w) in tokens.windows(2).enumerate() {
         let is_remote = w[0].s == "remote"
-            && w[1].s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && w[1]
+                .s
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && tokens.get(i + 2).is_some_and(|t| t.s == "{");
-        if !is_remote && !matches!(w[0].s, "record" | "enum") { continue; }
-        if i > 0 && tokens[i-1].s == "resource" && tokens.get(i+3).is_some_and(|t| matches!(t.s,"deinit"|"async")) { continue; }
+        if !is_remote && !matches!(w[0].s, "record" | "enum") {
+            continue;
+        }
+        if i > 0
+            && tokens[i - 1].s == "resource"
+            && tokens
+                .get(i + 3)
+                .is_some_and(|t| matches!(t.s, "deinit" | "async"))
+        {
+            continue;
+        }
         let id = Type::Nominal(offset + types.len());
-        let key = if is_remote { format!("{}.Request", w[1].s) } else { w[1].s.into() };
+        let key = if is_remote {
+            format!("{}.Request", w[1].s)
+        } else {
+            w[1].s.into()
+        };
         if types.insert(key, id).is_some() {
             return Err(error("E0202", w[1].span, "duplicate type"));
         }
@@ -520,12 +634,15 @@ pub(super) fn module_at(
             p.expect(";")?;
             for function in functions_list {
                 let file_id = source_file.map_or(0, |s| s.file_id_at(function.span.start));
-                if let Some(alias_ty) = available.get(&(alias.text.clone(), format!("{}.Request", function.text))) {
+                if let Some(alias_ty) =
+                    available.get(&(alias.text.clone(), format!("{}.Request", function.text)))
+                {
                     let key = format!("{}.Request", function.text);
                     if p.types.contains_key(&key) {
-                        let same_from_other_file = remote_origins.get(&key).is_some_and(|(a, n, f)| {
-                            a == &alias.text && n == &function.text && *f != file_id
-                        });
+                        let same_from_other_file =
+                            remote_origins.get(&key).is_some_and(|(a, n, f)| {
+                                a == &alias.text && n == &function.text && *f != file_id
+                            });
                         if !same_from_other_file {
                             return Err(error("E0202", function.span, "duplicate remote import"));
                         }
@@ -533,7 +650,9 @@ pub(super) fn module_at(
                         p.types.insert(key.clone(), alias_ty.body);
                         remote_origins.insert(key, (alias.text.clone(), function.text, file_id));
                     }
-                } else if let Some(&ty) = available.get(&(alias.text.clone(), function.text.clone())) {
+                } else if let Some(&ty) =
+                    available.get(&(alias.text.clone(), function.text.clone()))
+                {
                     if !ty.public {
                         return Err(error("E0402", function.span, "private type alias"));
                     }
@@ -550,7 +669,10 @@ pub(super) fn module_at(
                         }
                     } else {
                         p.aliases.insert(function.text.clone(), ty);
-                        alias_origins.insert(function.text.clone(), (alias.text.clone(), function.text, file_id));
+                        alias_origins.insert(
+                            function.text.clone(),
+                            (alias.text.clone(), function.text, file_id),
+                        );
                     }
                 } else {
                     imports.push((alias.clone(), function));
@@ -572,7 +694,9 @@ pub(super) fn module_at(
                     let ty = p.ty()?;
                     Ok((name, p.inline_refinement(ty)?))
                 })?)
-            } else { None };
+            } else {
+                None
+            };
             tests.push(Test {
                 params,
                 source: None,
@@ -599,7 +723,12 @@ pub(super) fn module_at(
                 let value = p.expr(0)?;
                 constants::Constant::validate_literal(&value)?;
                 p.take(";");
-                constants.push(constants::Constant { name, public, ty, value });
+                constants.push(constants::Constant {
+                    name,
+                    public,
+                    ty,
+                    value,
+                });
                 continue;
             }
             if p.take("remote") {
@@ -609,13 +738,19 @@ pub(super) fn module_at(
                 continue;
             }
             if p.take("resource") {
-                if p.peek().s == "record" && p.tokens.get(p.at+1).is_some_and(|n| p.types.contains_key(n.s)) {
+                if p.peek().s == "record"
+                    && p.tokens
+                        .get(p.at + 1)
+                        .is_some_and(|n| p.types.contains_key(n.s))
+                {
                     p.has_scopes = true;
                     p.has_scheduler = true;
                     let mut declaration = p.declaration()?;
                     declaration.resource = true;
                     declarations.push(declaration);
-                } else { functions.push(p.resource_declaration()?); }
+                } else {
+                    functions.push(p.resource_declaration()?);
+                }
                 continue;
             }
             if p.take("signal") {
@@ -661,7 +796,11 @@ pub(super) fn module_at(
             while p.take("ensures") {
                 ensures.push(p.expr(0)?);
             }
-            for (n, ty) in &params { if matches!(ty, Type::Owner(_)) { p.scope_names.push(n.text.clone()); } }
+            for (n, ty) in &params {
+                if matches!(ty, Type::Owner(_)) {
+                    p.scope_names.push(n.text.clone());
+                }
+            }
             let body = p.activation_block()?;
             p.scope_names.clear();
             for param in &type_params {

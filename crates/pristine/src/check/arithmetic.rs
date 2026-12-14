@@ -15,7 +15,11 @@ impl Checker {
         locals: &Locals,
         hint: Option<Type>,
     ) -> Result<Type> {
-        let ty = self.expr(e, locals, hint.filter(|t| matches!(t, Type::I32 | Type::U32)))?;
+        let ty = self.expr(
+            e,
+            locals,
+            hint.filter(|t| matches!(t, Type::I32 | Type::U32)),
+        )?;
         match ty {
             Type::I32 | Type::U32 => Ok(ty),
             _ => Err(error("E0201", e.span, "expected i32 or u32 operand")),

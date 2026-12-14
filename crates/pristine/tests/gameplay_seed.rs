@@ -78,7 +78,10 @@ fn built_server_uses_unseeded_random_and_checks_host_results() {
             "world.rbxlx",
         ],
     ));
-    assert_eq!(luau_analyze::check_rbxlx("entropy", &root.join("world.rbxlx")), 3);
+    assert_eq!(
+        luau_analyze::check_rbxlx("entropy", &root.join("world.rbxlx")),
+        3
+    );
     fs::write(
         root.join("seed.luau"),
         include_str!("fixtures/spatial/seed.luau"),

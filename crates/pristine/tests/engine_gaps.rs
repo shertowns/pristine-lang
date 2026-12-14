@@ -148,12 +148,22 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
     .unwrap();
 
     let place = root.join("place.rbxlx");
-    if let Err(err) = link_realms(&server, Some(&client), &rojo, LinkOutput::Place(&place), None) {
-        panic!("link failed: {:?}", match err {
-            pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
-            pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
-            pristine::project::InputError::Load(m) => m,
-        });
+    if let Err(err) = link_realms(
+        &server,
+        Some(&client),
+        &rojo,
+        LinkOutput::Place(&place),
+        None,
+    ) {
+        panic!(
+            "link failed: {:?}",
+            match err {
+                pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+                pristine::project::InputError::Verification(r) =>
+                    format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+                pristine::project::InputError::Load(m) => m,
+            }
+        );
     }
     assert!(luau_analyze::check_rbxlx("callbacks_place", &place) > 0);
 
@@ -164,7 +174,10 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
     )
     .unwrap();
     let missing_cap = compile_input(&client);
-    assert!(missing_cap.is_err(), "expected missing remotes capability error");
+    assert!(
+        missing_cap.is_err(),
+        "expected missing remotes capability error"
+    );
 
     // Yielding inside a UI click handler must still fail.
     let bad_yield = root.join("bad_yield");
@@ -179,7 +192,10 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
         "pub fn bad() -> UiView { UiCore.button(\"x\").on_click(|| { sleep(0.1) }) }\n",
     )
     .unwrap();
-    assert!(compile_input(&bad_yield).is_err(), "yielding inside on_click must be rejected");
+    assert!(
+        compile_input(&bad_yield).is_err(),
+        "yielding inside on_click must be rejected"
+    );
 }
 
 #[test]
@@ -227,7 +243,9 @@ pub fn bad(s: AppScope, f: Folder) uses writes { Engine.onTouched(s, f, h) }
     let run_err = m.run("watch", &[]).err().unwrap();
     assert_eq!(run_err.code, "E0301");
     assert!(
-        run_err.message.contains("Engine.onInputBegan requires the Luau client runtime"),
+        run_err
+            .message
+            .contains("Engine.onInputBegan requires the Luau client runtime"),
         "unexpected error: {}",
         run_err.message
     );
@@ -373,7 +391,10 @@ test "messagingSubscribe disconnects on scope dispose" {
 
     let module = compile_input(root).ok().unwrap();
     // 1. Reference interpreter check.
-    assert_eq!(module.run("test_world_and_datastore", &[]).unwrap(), Value::Bool(true));
+    assert_eq!(
+        module.run("test_world_and_datastore", &[]).unwrap(),
+        Value::Bool(true)
+    );
 
     // Check Engine.hitInstance in reference interpreter (both valid Part and protected DataStore).
     let wall = ModelInstance::new("Part", "BrickWall", vec![], false, true);
@@ -388,7 +409,9 @@ test "messagingSubscribe disconnects on scope dispose" {
         }))
     });
     assert_eq!(
-        module.run("check_hit", &[Value::Engine(exclude.clone())]).unwrap(),
+        module
+            .run("check_hit", &[Value::Engine(exclude.clone())])
+            .unwrap(),
         Value::String("BrickWall".into())
     );
     let secret = ModelInstance::new("DataStore", "Hidden", vec![], false, false);
@@ -430,7 +453,10 @@ test "messagingSubscribe disconnects on scope dispose" {
         "pub fn bad() -> Result<Option<string>, string> uses reads, yields, io(datastore) { Engine.datastoreUpdate(\"S\", \"k\", |cur| { let _ = Engine.getPlayers(); cur }) }\n",
     )
     .unwrap();
-    assert!(compile_input(&bad_ds).is_err(), "effectful datastoreUpdate transform must be rejected");
+    assert!(
+        compile_input(&bad_ds).is_err(),
+        "effectful datastoreUpdate transform must be rejected"
+    );
 }
 
 #[test]
@@ -530,11 +556,15 @@ pub fn bad_prop_vec(part: Part) uses writes {
 
     let place = root.join("cli.rbxlx");
     if let Err(err) = link_realms(root, None, &rojo, LinkOutput::Place(&place), None) {
-        panic!("link failed: {:?}", match err {
-            pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
-            pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
-            pristine::project::InputError::Load(m) => m,
-        });
+        panic!(
+            "link failed: {:?}",
+            match err {
+                pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+                pristine::project::InputError::Verification(r) =>
+                    format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+                pristine::project::InputError::Load(m) => m,
+            }
+        );
     }
     assert!(luau_analyze::check_rbxlx("cli_clone_linked", &place) > 0);
     let module_src = luau_analyze::rbxlx_sources(&place)
@@ -777,11 +807,17 @@ pub fn attach_respawn(app: AppScope, p: Player, counter: atom<int>) uses writes 
     alice.set_character(Some(hero.clone()));
     module.set_model_players(vec![alice.clone()]);
     assert_eq!(
-        module.run("owner_id", &[Value::Engine(hero)]).unwrap().to_string(),
+        module
+            .run("owner_id", &[Value::Engine(hero)])
+            .unwrap()
+            .to_string(),
         "Some(777)"
     );
     assert_eq!(
-        module.run("owner_id", &[Value::Engine(npc)]).unwrap().to_string(),
+        module
+            .run("owner_id", &[Value::Engine(npc)])
+            .unwrap()
+            .to_string(),
         "None"
     );
 
@@ -814,7 +850,10 @@ pub fn attach_respawn(app: AppScope, p: Player, counter: atom<int>) uses writes 
             );
         }
     }
-    let mod_src = sources.into_iter().find(|s| s.contains("owner_id")).unwrap();
+    let mod_src = sources
+        .into_iter()
+        .find(|s| s.contains("owner_id"))
+        .unwrap();
     let mod_path = root.join("life_mod.luau");
     fs::write(&mod_path, mod_src).unwrap();
     let driver = root.join("life_driver.luau");

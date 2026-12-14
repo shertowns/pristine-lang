@@ -48,7 +48,10 @@ pub(crate) fn resolve_location(
     let offset = resolved.start.min(actual.text.len());
     let before = &actual.text[..offset];
     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
-    let col = before.rsplit('\n').next().map_or(1, |s| s.chars().count() + 1);
+    let col = before
+        .rsplit('\n')
+        .next()
+        .map_or(1, |s| s.chars().count() + 1);
     let display = route.unwrap_or_else(|| {
         actual
             .path

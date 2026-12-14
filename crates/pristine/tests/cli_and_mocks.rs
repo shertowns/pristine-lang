@@ -65,19 +65,34 @@ test "datastore, messaging, and marketplace work in memory" {
     .unwrap();
 
     // Test via Rust API with HTTP + GamePass mocks configured.
-    let module = compile_input(root).unwrap_or_else(|e| panic!("compile server mock crate: {}", match e {
-        pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
-        pristine::project::InputError::Verification(r) => format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
-        pristine::project::InputError::Load(m) => m,
-    }));
+    let module = compile_input(root).unwrap_or_else(|e| {
+        panic!(
+            "compile server mock crate: {}",
+            match e {
+                pristine::project::InputError::Source(d) => format!("{}: {}", d.code, d.message),
+                pristine::project::InputError::Verification(r) =>
+                    format!("{}: {}", r.diagnostic.code, r.diagnostic.message),
+                pristine::project::InputError::Load(m) => m,
+            }
+        )
+    });
     module.set_model_http_response("https://api.test/status", "{\"ok\":true}");
     module.set_model_game_pass(42, 777, true);
     let http_val = module
-        .run("fetch_url", &[pristine::Value::String("https://api.test/status".into())])
+        .run(
+            "fetch_url",
+            &[pristine::Value::String("https://api.test/status".into())],
+        )
         .expect("run mocked httpGet");
-    assert!(http_val.to_string().contains("{\"ok\":true}"), "got {http_val}");
+    assert!(
+        http_val.to_string().contains("{\"ok\":true}"),
+        "got {http_val}"
+    );
     let vip_val = module
-        .run("check_vip", &[pristine::Value::Int(42), pristine::Value::Int(777)])
+        .run(
+            "check_vip",
+            &[pristine::Value::Int(42), pristine::Value::Int(777)],
+        )
         .expect("run mocked userOwnsGamePass");
     assert!(vip_val.to_string().contains("true"), "got {vip_val}");
 
@@ -116,8 +131,12 @@ fn bindings_props_cli_lists_classes_properties_and_suggests_typos() {
     let body: serde_json::Value = serde_json::from_slice(&part.stdout).unwrap();
     assert_eq!(body["class"], "Part");
     let props = body["properties"].as_array().unwrap();
-    assert!(props.iter().any(|p| p["name"] == "Anchored" && p["writable"] == true));
-    assert!(props.iter().any(|p| p["name"] == "ClassName" && p["writable"] == false));
+    assert!(props
+        .iter()
+        .any(|p| p["name"] == "Anchored" && p["writable"] == true));
+    assert!(props
+        .iter()
+        .any(|p| p["name"] == "ClassName" && p["writable"] == false));
 
     let typo = Command::new(pristine_bin())
         .args(["bindings", "props", "part"])
@@ -141,7 +160,11 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
         .args(["init", srv.to_str().unwrap(), "--realm", "server"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "init server: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "init server: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     for backend in ["reference", "lune"] {
         let t = Command::new(pristine_bin())
             .args(["test", srv.to_str().unwrap(), "--backend", backend])
@@ -160,7 +183,11 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
         .args(["init", dual.to_str().unwrap(), "--realm", "dual"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "init dual: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "init dual: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     for realm in ["shared", "server", "client"] {
         let package = dual.join(realm);
         support::assert_ok(support::cli("verify", &package, &["--json"]));
@@ -226,10 +253,23 @@ test "bad test" {
         .into_iter::<serde_json::Value>()
         .map(|r| r.expect("valid NDJSON diagnostic"))
         .collect();
-    assert_eq!(diags.len(), 4, "expected 4 independent errors, got {diags:?}");
-    assert!(diags[0]["message"].as_str().unwrap().contains("did you mean 'Anchored'?"));
-    assert!(diags[1]["message"].as_str().unwrap().contains("did you mean 'count'?"));
-    assert!(diags[2]["message"].as_str().unwrap().contains("did you mean 'json_encode'?"));
+    assert_eq!(
+        diags.len(),
+        4,
+        "expected 4 independent errors, got {diags:?}"
+    );
+    assert!(diags[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("did you mean 'Anchored'?"));
+    assert!(diags[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("did you mean 'count'?"));
+    assert!(diags[2]["message"]
+        .as_str()
+        .unwrap()
+        .contains("did you mean 'json_encode'?"));
     assert_eq!(diags[3]["code"], "E0201");
 
     // Text mode includes source snippets with carets for every error.
@@ -252,16 +292,35 @@ test "bad test" {
         .output()
         .unwrap();
     assert!(!load_out.status.success());
-    let parsed: serde_json::Value = serde_json::from_slice(&load_out.stderr).expect("valid JSON on load error");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&load_out.stderr).expect("valid JSON on load error");
     assert_eq!(parsed["code"], "E0000");
 
     // Verify hints on Engine op, type name, and effect name.
-    let e_op = pristine::compile("pub fn f(x: Folder) -> Option<Instance> uses reads { Engine.fndChild(x, \"a\") }").err().unwrap();
-    assert!(e_op.message.contains("did you mean 'findChild'?"), "{}", e_op.message);
-    let e_ty = pristine::compile("pub fn f(x: Int) -> int { x }").err().unwrap();
-    assert!(e_ty.message.contains("did you mean 'int'?"), "{}", e_ty.message);
+    let e_op = pristine::compile(
+        "pub fn f(x: Folder) -> Option<Instance> uses reads { Engine.fndChild(x, \"a\") }",
+    )
+    .err()
+    .unwrap();
+    assert!(
+        e_op.message.contains("did you mean 'findChild'?"),
+        "{}",
+        e_op.message
+    );
+    let e_ty = pristine::compile("pub fn f(x: Int) -> int { x }")
+        .err()
+        .unwrap();
+    assert!(
+        e_ty.message.contains("did you mean 'int'?"),
+        "{}",
+        e_ty.message
+    );
     let e_eff = pristine::compile("pub fn f() uses raeds {}").err().unwrap();
-    assert!(e_eff.message.contains("did you mean 'reads'?"), "{}", e_eff.message);
+    assert!(
+        e_eff.message.contains("did you mean 'reads'?"),
+        "{}",
+        e_eff.message
+    );
 }
 
 #[test]
@@ -289,7 +348,13 @@ test "gamma fails two" {
     for backend in ["reference", "lune"] {
         // Run all tests in JSON mode: reports 1 passed and 2 failed (does not stop at first failure).
         let out = Command::new(pristine_bin())
-            .args(["test", file.to_str().unwrap(), "--backend", backend, "--json"])
+            .args([
+                "test",
+                file.to_str().unwrap(),
+                "--backend",
+                backend,
+                "--json",
+            ])
             .output()
             .unwrap();
         assert!(!out.status.success(), "expected failure on {backend}");

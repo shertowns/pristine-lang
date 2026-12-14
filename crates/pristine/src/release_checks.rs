@@ -199,7 +199,14 @@ impl Env {
         sub
     }
 
-    fn bind_value(&mut self, name: &str, e: &Expr, is_var: bool, default_full: bool, applied: &[Applied]) {
+    fn bind_value(
+        &mut self,
+        name: &str,
+        e: &Expr,
+        is_var: bool,
+        default_full: bool,
+        applied: &[Applied],
+    ) {
         let rhs_range = if e.ty == Some(Type::Int) {
             eval_range(e, self).or_else(|| default_full.then(|| Range::full(Vec::new())))
         } else {
@@ -385,7 +392,8 @@ impl Proofs {
                         });
                     }
                 }
-                env.ranges.insert(n.text.clone(), Range { lo, hi, premises });
+                env.ranges
+                    .insert(n.text.clone(), Range { lo, hi, premises });
             }
         }
         if f.checked_entry {
@@ -438,7 +446,11 @@ impl Proofs {
             mutated
                 .iter()
                 .filter_map(|m| {
-                    let lo = env.ranges.get(m).filter(|r| r.is_non_empty() && r.lo >= 0)?.lo;
+                    let lo = env
+                        .ranges
+                        .get(m)
+                        .filter(|r| r.is_non_empty() && r.lo >= 0)?
+                        .lo;
                     let ok = cond_mutated.is_none_or(|cm| !cm.contains(m))
                         && is_monotone_non_decreasing(m, body, env);
                     ok.then(|| (m.clone(), lo))
@@ -518,7 +530,13 @@ impl Proofs {
             Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                 self.expr(e, env, applied);
                 record_unconditional_squares(e, env);
-                env.bind_value(&n.text, e, matches!(stmt, Statement::Var(..)), true, applied);
+                env.bind_value(
+                    &n.text,
+                    e,
+                    matches!(stmt, Statement::Var(..)),
+                    true,
+                    applied,
+                );
             }
             Statement::LetTuple(names, e) => {
                 self.expr(e, env, applied);
@@ -598,7 +616,8 @@ impl Proofs {
                 self.expr(first, env, applied);
                 self.expr(end, env, applied);
                 let mut loop_env = Self::enter_loop_env(env, body, None, true);
-                let first_r = eval_range(first, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
+                let first_r =
+                    eval_range(first, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
                 let end_r = eval_range(end, &loop_env).unwrap_or_else(|| Range::full(Vec::new()));
                 let end_uppers = extract_range_end_uppers(end, &loop_env);
                 let end_var = match &end.kind {
@@ -858,8 +877,14 @@ impl Proofs {
                                 if let Some(cr) = count_r {
                                     premises.extend(cr.premises);
                                 }
-                                sub.ranges
-                                    .insert(params[0].text.clone(), Range { lo: 0, hi, premises });
+                                sub.ranges.insert(
+                                    params[0].text.clone(),
+                                    Range {
+                                        lo: 0,
+                                        hi,
+                                        premises,
+                                    },
+                                );
                                 if let ExprKind::Name(cn) = &xs[0].kind {
                                     if sub.is_immutable(&cn.text) {
                                         sub.add_upper_margin(&params[0].text, cn.text.clone(), 0);
@@ -957,7 +982,10 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
             let (lo, hi) = if r.lo >= 0 {
                 (r.lo, r.hi)
             } else if r.hi <= 0 {
-                ((-r.hi as i128).min(MAX_INT as i128) as i64, (-r.lo as i128).min(MAX_INT as i128) as i64)
+                (
+                    (-r.hi as i128).min(MAX_INT as i128) as i64,
+                    (-r.lo as i128).min(MAX_INT as i128) as i64,
+                )
             } else {
                 let m = (-(r.lo as i128)).max(r.hi as i128).min(MAX_INT as i128) as i64;
                 (0, m)
@@ -1066,8 +1094,7 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
                     && !crate::emit::expr_can_fail(&args[0])
                     && !crate::emit::expr_can_fail(&args[1]) =>
                 {
-                    eval_range(&args[1], env)
-                        .is_some_and(|d| d.is_non_empty() && d.lo >= 1)
+                    eval_range(&args[1], env).is_some_and(|d| d.is_non_empty() && d.lo >= 1)
                 }
                 _ => false,
             };
@@ -1100,9 +1127,7 @@ fn eval_range(e: &Expr, env: &Env) -> Option<Range> {
                 None
             }
         }
-        ExprKind::If(c, yes, no)
-            if yes.statements.is_empty() && no.statements.is_empty() =>
-        {
+        ExprKind::If(c, yes, no) if yes.statements.is_empty() && no.statements.is_empty() => {
             let mut yes_env = env.clone();
             narrow(&mut yes_env, c, true, "guard-true");
             let mut no_env = env.clone();
@@ -1164,7 +1189,11 @@ fn prove_int_bin(op: Op, a: &Expr, b: &Expr, env: &Env) -> Option<RangeProof> {
     if matches!(op, Op::Add | Op::Sub) {
         if let (ExprKind::Name(n), ExprKind::Int(delta)) = (&a.kind, &b.kind) {
             let range = env.ranges.get(&n.text)?;
-            let delta = if matches!(op, Op::Sub) { -*delta } else { *delta };
+            let delta = if matches!(op, Op::Sub) {
+                -*delta
+            } else {
+                *delta
+            };
             let lo = range.lo as i128 + delta as i128;
             let hi = range.hi as i128 + delta as i128;
             if range.is_non_empty() && lo >= -MAX_INT as i128 && hi <= MAX_INT as i128 {
@@ -1194,8 +1223,7 @@ fn prove_int_bin(op: Op, a: &Expr, b: &Expr, env: &Env) -> Option<RangeProof> {
         let mut premises = ar.premises;
         premises.extend(br.premises);
         let may_neg_zero = matches!(op, Op::Mul)
-            && ((ar.lo < 0 && br.lo <= 0 && br.hi >= 0)
-                || (br.lo < 0 && ar.lo <= 0 && ar.hi >= 0));
+            && ((ar.lo < 0 && br.lo <= 0 && br.hi >= 0) || (br.lo < 0 && ar.lo <= 0 && ar.hi >= 0));
         return Some(RangeProof {
             input,
             input_range,
@@ -1521,16 +1549,13 @@ fn is_in_bounds(arr_key: &str, index: &Expr, env: &Env) -> bool {
                 for l in lens {
                     match l {
                         SymLen::Const(k) if ir.hi < *k => return true,
-                        SymLen::Var(u)
-                            if env.ranges.get(u).is_some_and(|ur| ur.lo > ir.hi) =>
-                        {
+                        SymLen::Var(u) if env.ranges.get(u).is_some_and(|ur| ur.lo > ir.hi) => {
                             return true;
                         }
                         SymLen::VarPlus(u, c)
-                            if env
-                                .ranges
-                                .get(u)
-                                .is_some_and(|ur| ur.lo >= 0 && ur.lo as i128 + *c as i128 > ir.hi as i128) =>
+                            if env.ranges.get(u).is_some_and(|ur| {
+                                ur.lo >= 0 && ur.lo as i128 + *c as i128 > ir.hi as i128
+                            }) =>
                         {
                             return true;
                         }
@@ -1666,18 +1691,21 @@ fn narrow(env: &mut Env, c: &Expr, truth: bool, kind: &'static str) {
                     (Op::Ge, true) | (Op::Lt, false) => (&y.text, &x.text, false),
                     _ => return,
                 };
-                let (Some(lo_r), Some(hi_r)) =
-                    (env.ranges.get(lo_name).cloned(), env.ranges.get(hi_name).cloned())
-                else {
+                let (Some(lo_r), Some(hi_r)) = (
+                    env.ranges.get(lo_name).cloned(),
+                    env.ranges.get(hi_name).cloned(),
+                ) else {
                     return;
                 };
                 let delta = i128::from(strict);
                 if let Some(r) = env.ranges.get_mut(lo_name) {
-                    r.hi = r.hi.min((hi_r.hi as i128 - delta).max(-MAX_INT as i128) as i64);
+                    r.hi =
+                        r.hi.min((hi_r.hi as i128 - delta).max(-MAX_INT as i128) as i64);
                     r.premises.push(Premise { kind, span: c.span });
                 }
                 if let Some(r) = env.ranges.get_mut(hi_name) {
-                    r.lo = r.lo.max((lo_r.lo as i128 + delta).min(MAX_INT as i128) as i64);
+                    r.lo =
+                        r.lo.max((lo_r.lo as i128 + delta).min(MAX_INT as i128) as i64);
                     r.premises.push(Premise { kind, span: c.span });
                 }
                 if strict {
@@ -1884,11 +1912,13 @@ pub(crate) fn collect_opaque_callers(
         opaque.insert(init.clone());
     }
     for c in &module.constants {
-        c.value.walk(|n| collect_call_shape_node(n, None, &mut opaque));
+        c.value
+            .walk(|n| collect_call_shape_node(n, None, &mut opaque));
     }
     if include_tests {
         for t in &module.tests {
-            t.body.walk(|n| collect_call_shape_node(n, None, &mut opaque));
+            t.body
+                .walk(|n| collect_call_shape_node(n, None, &mut opaque));
         }
     }
     let mut seen = HashSet::new();

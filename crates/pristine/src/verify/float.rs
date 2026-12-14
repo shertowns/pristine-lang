@@ -54,7 +54,10 @@ fn refinement(
         return Err(unknown("expected a direct refinement constructor"));
     };
     let value = enc.expr(&args[0], env, path)?;
-    let inside = enc.bind(Type::Bool, in_bounds(&value, bounds.lower(), bounds.upper()))?;
+    let inside = enc.bind(
+        Type::Bool,
+        in_bounds(&value, bounds.lower(), bounds.upper()),
+    )?;
     Ok((value, inside))
 }
 

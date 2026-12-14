@@ -58,10 +58,7 @@ pub(super) fn marker(source: &str) -> Result<Option<&str>, String> {
         }
     }
     let stray_slot = slot.or_else(|| checksum_line.strip_prefix(GENERATED));
-    if stray_slot.is_some()
-        || checksum_line.starts_with(HASH)
-        || slot_line.starts_with(HASH)
-    {
+    if stray_slot.is_some() || checksum_line.starts_with(HASH) || slot_line.starts_with(HASH) {
         let marker = stray_slot.map_or_else(
             || "the original slot marker".into(),
             |s| format!("{SLOT}{s}"),

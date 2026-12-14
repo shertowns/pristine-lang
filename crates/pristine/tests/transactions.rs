@@ -7,7 +7,8 @@ const PURCHASE: &str = include_str!("fixtures/transactions/purchase.pr");
 
 #[test]
 fn cli_purchase_control() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transactions/purchase.pr");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transactions/purchase.pr");
     for backend in ["reference", "lune"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pristine"));
         command

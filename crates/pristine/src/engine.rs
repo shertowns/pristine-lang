@@ -126,9 +126,15 @@ const OP_CLIENT: u8 = 2;
 const OP_RESULT: u8 = 4;
 
 macro_rules! op_flag_bit {
-    (sub) => { OP_SUB };
-    (client) => { OP_CLIENT };
-    (result) => { OP_RESULT };
+    (sub) => {
+        OP_SUB
+    };
+    (client) => {
+        OP_CLIENT
+    };
+    (result) => {
+        OP_RESULT
+    };
 }
 
 macro_rules! define_operations {
@@ -302,12 +308,23 @@ impl Operation {
                     .chain(spatial::Op::ALL_NAMES)
                     .copied(),
             );
-            error("E0231", n.span, with_hint("unknown reviewed engine operation", hint))
+            error(
+                "E0231",
+                n.span,
+                with_hint("unknown reviewed engine operation", hint),
+            )
         })
     }
 }
 
-pub(crate) fn emit_runtime(code: &mut String, linked: bool, analytics: bool, spatial: bool, client: bool, target: &EmitTarget<'_>) {
+pub(crate) fn emit_runtime(
+    code: &mut String,
+    linked: bool,
+    analytics: bool,
+    spatial: bool,
+    client: bool,
+    target: &EmitTarget<'_>,
+) {
     code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);

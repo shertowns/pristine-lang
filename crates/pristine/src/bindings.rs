@@ -244,16 +244,71 @@ impl Binding {
                     && callback.returns[0] == ret
             };
             let (ok, kind) = if self.access == "install" {
-                (check(0, "serial", &["io(datastore)", "yields"], "redelivered_receipt", "defer_until_confirmed", &[&["ReceiptInfo"]], &["ProductPurchaseDecision"]), "marketplace receipt")
+                (
+                    check(
+                        0,
+                        "serial",
+                        &["io(datastore)", "yields"],
+                        "redelivered_receipt",
+                        "defer_until_confirmed",
+                        &[&["ReceiptInfo"]],
+                        &["ProductPurchaseDecision"],
+                    ),
+                    "marketplace receipt",
+                )
             } else if self.declared_on == "RunService" {
-                let pos = if self.member == "BindToRenderStep" { 2 } else { 0 };
-                (check(pos, "frame", &["reads", "writes"], "frame", "unit", &[&["number"]], &[]), "frame")
+                let pos = if self.member == "BindToRenderStep" {
+                    2
+                } else {
+                    0
+                };
+                (
+                    check(
+                        pos,
+                        "frame",
+                        &["reads", "writes"],
+                        "frame",
+                        "unit",
+                        &[&["number"]],
+                        &[],
+                    ),
+                    "frame",
+                )
             } else if self.access == "connect" {
-                (check(0, "no_yield", &["reads", "writes"], "signal", "unit", &[&["Player"], &["Instance"]], &[]), "event")
+                (
+                    check(
+                        0,
+                        "no_yield",
+                        &["reads", "writes"],
+                        "signal",
+                        "unit",
+                        &[&["Player"], &["Instance"]],
+                        &[],
+                    ),
+                    "event",
+                )
             } else if self.declared_on == "MessagingService" && self.member == "SubscribeAsync" {
-                (check(1, "no_yield", &["reads", "writes"], "signal", "unit", &[&["string"]], &[]), "messaging")
+                (
+                    check(
+                        1,
+                        "no_yield",
+                        &["reads", "writes"],
+                        "signal",
+                        "unit",
+                        &[&["string"]],
+                        &[],
+                    ),
+                    "messaging",
+                )
             } else {
-                (callback.context == "no_yield" && callback.invocation == "retry_on_conflict" && callback.effects.is_empty() && callback.nil == "cancel_without_write" && !callback.returns.is_empty(), "transform")
+                (
+                    callback.context == "no_yield"
+                        && callback.invocation == "retry_on_conflict"
+                        && callback.effects.is_empty()
+                        && callback.nil == "cancel_without_write"
+                        && !callback.returns.is_empty(),
+                    "transform",
+                )
             };
             if !ok {
                 return Err(format!("unreviewed {kind} callback"));
@@ -267,9 +322,21 @@ impl Binding {
                 "bool"
                     | "string"
                     | "finite_positive_seconds"
-                    | "CFrame" | "Vector3" | "RaycastParams" | "OverlapParams" | "Array<Instance>" | "Option<SpatialHit>" | "Option<Vector3>"
-                    | "AttributeValue" | "TweenInfo" | "PropertyGoal" | "Tween"
-                    | "Result<string, string>" | "Result<(), string>" | "Result<bool, string>" | "Result<Option<string>, string>"
+                    | "CFrame"
+                    | "Vector3"
+                    | "RaycastParams"
+                    | "OverlapParams"
+                    | "Array<Instance>"
+                    | "Option<SpatialHit>"
+                    | "Option<Vector3>"
+                    | "AttributeValue"
+                    | "TweenInfo"
+                    | "PropertyGoal"
+                    | "Tween"
+                    | "Result<string, string>"
+                    | "Result<(), string>"
+                    | "Result<bool, string>"
+                    | "Result<Option<string>, string>"
                     | "transform"
                     | "Instance"
                     | "Option<Model>"
@@ -302,9 +369,17 @@ impl Binding {
     /// Metadata eligibility for a checked ordinary wrapper. An adapter still has to
     /// validate the dynamic receiver and enforce the indicated result handling.
     pub fn check_ordinary(&self, realm: crate::packages::Realm) -> Result<()> {
-        if self.result_handling == "spatial_adapter" {return Err("requires the pinned spatial adapter".into());}
-        if matches!(self.result_handling.as_str(), "world_adapter" | "service_adapter" | "service_result") {
-            return Err(format!("requires the pinned {} adapter", self.result_handling));
+        if self.result_handling == "spatial_adapter" {
+            return Err("requires the pinned spatial adapter".into());
+        }
+        if matches!(
+            self.result_handling.as_str(),
+            "world_adapter" | "service_adapter" | "service_result"
+        ) {
+            return Err(format!(
+                "requires the pinned {} adapter",
+                self.result_handling
+            ));
         }
         if self.result_handling == "players_adapter" {
             return Err("requires the pinned native players adapter".into());
@@ -344,7 +419,15 @@ fn property_contract(property: &Property, read: bool) -> Correction {
     };
     Correction {
         realm: property.realm.clone(),
-        context: if matches!(property.result_handling.as_deref(),Some("camera_adapter"|"spatial_adapter")) { "frame" } else { "no_yield" }.into(),
+        context: if matches!(
+            property.result_handling.as_deref(),
+            Some("camera_adapter" | "spatial_adapter")
+        ) {
+            "frame"
+        } else {
+            "no_yield"
+        }
+        .into(),
         effects: vec![if read { "reads" } else { "writes" }.into()],
         overloads: vec![Signature { arguments, returns }],
         callback: None,
@@ -378,7 +461,8 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
-            "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera" | "http" | "messaging" => Some(route.clone()),
+            "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera"
+            | "http" | "messaging" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -395,7 +479,10 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                 .classes
                 .get(ancestor)
                 .ok_or_else(|| format!("unreviewed ancestor {ancestor}"))?;
-            if ancestor_route != "unprotected" && ancestor_route != route && !(matches!(receiver.as_str(), "WorldRoot" | "Workspace") && ancestor == "Model") {
+            if ancestor_route != "unprotected"
+                && ancestor_route != route
+                && !(matches!(receiver.as_str(), "WorldRoot" | "Workspace") && ancestor == "Model")
+            {
                 return Err(format!("receiver {receiver} dropped its inherited adapter"));
             }
             for member in &class.members {
@@ -447,12 +534,16 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         vec![("call", security, method.clone())]
                     }
                     ("Callback", Security::Method(security)) => {
-                        let callback = review.callbacks.get(&key)
+                        let callback = review
+                            .callbacks
+                            .get(&key)
                             .ok_or_else(|| format!("unreviewed engine callback {key}"))?;
                         let params = member.parameters.as_deref().unwrap_or_default();
                         if key != "MarketplaceService.ProcessReceipt"
                             || engine_type.name != "ProductPurchaseDecision"
-                            || !params.iter().map(|p| (p.name.as_str(), p.ty.name.as_str()))
+                            || !params
+                                .iter()
+                                .map(|p| (p.name.as_str(), p.ty.name.as_str()))
                                 .eq([("receiptInfo", "Dictionary")])
                             || callback.callback.is_none()
                         {
@@ -504,7 +595,10 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         }
                         if property.result_handling.as_deref() == Some("owned_parent_transfer") {
                             vec![("write", write, property_contract(property, false))]
-                        } else if matches!(key.as_str(), "Player.Character" | "Workspace.CurrentCamera" | "ObjectValue.Value") {
+                        } else if matches!(
+                            key.as_str(),
+                            "Player.Character" | "Workspace.CurrentCamera" | "ObjectValue.Value"
+                        ) {
                             vec![("read", read, property_contract(property, true))]
                         } else {
                             vec![
@@ -516,7 +610,10 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                     _ => return Err(format!("unreviewed member or security shape for {key}")),
                 };
                 for (access, security, contract) in accessors {
-                    let realm = if matches!(adapter.as_deref(), Some("store" | "players" | "analytics" | "marketplace")) {
+                    let realm = if matches!(
+                        adapter.as_deref(),
+                        Some("store" | "players" | "analytics" | "marketplace")
+                    ) {
                         "server".into()
                     } else {
                         contract.realm
@@ -660,7 +757,13 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             } else {
                 for s in specs {
                     let mode = if s.writable { "rw" } else { "ro" };
-                    println!("{}: {} ({}, {})", s.name, s.ty.display_name(), mode, s.declared_on);
+                    println!(
+                        "{}: {} ({}, {})",
+                        s.name,
+                        s.ty.display_name(),
+                        mode,
+                        s.declared_on
+                    );
                 }
             }
         }
@@ -680,11 +783,23 @@ mod tests {
     use serde_json::{json, Value};
 
     fn remove_security_label(api: &mut Value) {
-        let class = api["Classes"].as_array_mut().unwrap().iter_mut()
-            .find(|c| c["Name"] == "AudioPlayer").unwrap();
-        let member = class["Members"].as_array_mut().unwrap().iter_mut()
-            .find(|m| m["Name"] == "IsPlaying").unwrap();
-        member["Security"].as_object_mut().unwrap().remove("Write").unwrap();
+        let class = api["Classes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["Name"] == "AudioPlayer")
+            .unwrap();
+        let member = class["Members"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|m| m["Name"] == "IsPlaying")
+            .unwrap();
+        member["Security"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Write")
+            .unwrap();
     }
 
     #[test]

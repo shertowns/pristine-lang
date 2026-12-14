@@ -81,7 +81,10 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     assert_eq!(descendant(&root), Value::Bool(true));
     audio.set_parent(None);
     assert_eq!(descendant(&root), Value::Bool(false));
-    assert_eq!(m.run("playing", std::slice::from_ref(&h)).unwrap(), Value::Bool(true));
+    assert_eq!(
+        m.run("playing", std::slice::from_ref(&h)).unwrap(),
+        Value::Bool(true)
+    );
     assert_eq!(
         m.run("cloneAndDispose", std::slice::from_ref(&h)).unwrap(),
         Value::Bool(true)
@@ -121,7 +124,8 @@ fn emitted_source_uses_opaque_handles_and_matches_reference() {
     let emitted = m.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("handles", &emitted);
     std::fs::write(&file, emitted).unwrap();
-    let handles = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/handles.luau");
+    let handles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/handles.luau");
     support::run_lune_file(&handles, &[file.to_str().unwrap()]);
 }
 
@@ -230,13 +234,28 @@ fn typed_narrowing_allows_audio_properties_after_yields() {
 #[test]
 fn engine_handle_dump_driven_properties() {
     for (source, expected) in [
-        ("fn f(h: AudioPlayer) uses writes { h.setIsPlaying(true) }", "read-only"),
-        ("fn f(h: Folder) uses writes { h.setClassName(\"X\") }", "read-only"),
-        ("fn f(h: Folder) -> string uses reads { h.NotARealProp }", "unknown Roblox property"),
-        ("fn f(h: Folder) uses writes { var x = h; x.Name = \"X\" }", "setName"),
+        (
+            "fn f(h: AudioPlayer) uses writes { h.setIsPlaying(true) }",
+            "read-only",
+        ),
+        (
+            "fn f(h: Folder) uses writes { h.setClassName(\"X\") }",
+            "read-only",
+        ),
+        (
+            "fn f(h: Folder) -> string uses reads { h.NotARealProp }",
+            "unknown Roblox property",
+        ),
+        (
+            "fn f(h: Folder) uses writes { var x = h; x.Name = \"X\" }",
+            "setName",
+        ),
         ("fn f(h: Folder) -> string { h.Name }", "reads"),
         ("fn f(h: Folder) uses reads { h.setName(\"X\") }", "writes"),
-        ("fn f(h: Instance) -> bool uses reads { h.IsPlaying }", "unknown Roblox property"),
+        (
+            "fn f(h: Instance) -> bool uses reads { h.IsPlaying }",
+            "unknown Roblox property",
+        ),
     ] {
         let err = compile(source).err().expect(source);
         assert!(err.message.contains(expected), "{source}: {}", err.message);
@@ -259,21 +278,61 @@ pub fn narrowedPlaying(i: Instance) -> bool uses reads {
     luau_analyze::check("engine_dump_props", &luau);
 
     let folder = Value::Engine(ModelInstance::new("Folder", "Lobby", vec![], false, true));
-    let audio = Value::Engine(ModelInstance::new("AudioPlayer", "Theme", vec![], true, true));
+    let audio = Value::Engine(ModelInstance::new(
+        "AudioPlayer",
+        "Theme",
+        vec![],
+        true,
+        true,
+    ));
     let model = Value::Engine(ModelInstance::new("Model", "Rig", vec![], false, true));
 
-    assert_eq!(m.run("folderName", std::slice::from_ref(&folder)).unwrap(), Value::String("Lobby".into()));
-    assert_eq!(m.run("folderClass", std::slice::from_ref(&folder)).unwrap(), Value::String("Folder".into()));
-    m.run("renameFolder", &[folder.clone(), Value::String("Arena".into())]).unwrap();
-    assert_eq!(m.run("folderName", std::slice::from_ref(&folder)).unwrap(), Value::String("Arena".into()));
-    assert_eq!(m.run("audioPlaying", std::slice::from_ref(&audio)).unwrap(), Value::Bool(true));
-    assert_eq!(m.run("modelName", std::slice::from_ref(&model)).unwrap(), Value::String("Rig".into()));
-    assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&audio)).unwrap(), Value::Bool(true));
-    assert_eq!(m.run("narrowedPlaying", std::slice::from_ref(&folder)).unwrap(), Value::Bool(false));
+    assert_eq!(
+        m.run("folderName", std::slice::from_ref(&folder)).unwrap(),
+        Value::String("Lobby".into())
+    );
+    assert_eq!(
+        m.run("folderClass", std::slice::from_ref(&folder)).unwrap(),
+        Value::String("Folder".into())
+    );
+    m.run(
+        "renameFolder",
+        &[folder.clone(), Value::String("Arena".into())],
+    )
+    .unwrap();
+    assert_eq!(
+        m.run("folderName", std::slice::from_ref(&folder)).unwrap(),
+        Value::String("Arena".into())
+    );
+    assert_eq!(
+        m.run("audioPlaying", std::slice::from_ref(&audio)).unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        m.run("modelName", std::slice::from_ref(&model)).unwrap(),
+        Value::String("Rig".into())
+    );
+    assert_eq!(
+        m.run("narrowedPlaying", std::slice::from_ref(&audio))
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        m.run("narrowedPlaying", std::slice::from_ref(&folder))
+            .unwrap(),
+        Value::Bool(false)
+    );
     // Dump-driven properties default cleanly and round-trip in the reference property bag.
-    assert_eq!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(), Value::Number(0.0));
-    m.run("setAudioVolume", &[audio.clone(), Value::Number(0.75)]).unwrap();
-    assert_eq!(m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(), Value::Number(0.75));
+    assert_eq!(
+        m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(),
+        Value::Number(0.0)
+    );
+    m.run("setAudioVolume", &[audio.clone(), Value::Number(0.75)])
+        .unwrap();
+    assert_eq!(
+        m.run("audioVolume", std::slice::from_ref(&audio)).unwrap(),
+        Value::Number(0.75)
+    );
 
     // Run emitted Luau under Lune with real @lune/roblox instances!
     let dir = tempfile::tempdir().unwrap();

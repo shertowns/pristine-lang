@@ -71,9 +71,7 @@ impl Remote {
                     Applied::Map(
                         Type::String | Type::Bytes | Type::Int | Type::Bool | Type::I32 | Type::U32,
                         v,
-                    ) => {
-                        visit(*v, span, decls, applied, active, done)
-                    }
+                    ) => visit(*v, span, decls, applied, active, done),
                     _ => Err(error(
                         "E0252",
                         span,
@@ -169,7 +167,10 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                     } else {
                         ""
                     };
-                    format!("kind='array',item=wire_types[{}]{opt}", schema(*t, m, out, types))
+                    format!(
+                        "kind='array',item=wire_types[{}]{opt}",
+                        schema(*t, m, out, types)
+                    )
                 }
                 Applied::Option(t) => format!(
                     "kind='option',boxed={},id=-{},item=wire_types[{}]",

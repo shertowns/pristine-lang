@@ -77,12 +77,30 @@ test "phase 4.1 spatial math and parallel vector return" {
     let luau = run_both_backends("phase4_spatial", source);
 
     let hot = fn_body(&luau, "hot_math");
-    assert!(!hot.contains("engine.spatial.x("), "Engine.x not inlined:\n{hot}");
-    assert!(!hot.contains("engine.spatial.position("), "Engine.position not folded:\n{hot}");
-    assert!(!hot.contains("sp_pos("), "Engine.x(Engine.position(cf)) still allocated:\n{hot}");
-    assert!(!hot.contains("sp_right("), "Engine.x(Engine.rightVector(cf)) still allocated:\n{hot}");
-    assert!(!hot.contains("sp_up("), "Engine.y(Engine.upVector(cf)) still allocated:\n{hot}");
-    assert!(!hot.contains("sp_look("), "Engine.z(Engine.lookVector(cf)) still allocated:\n{hot}");
+    assert!(
+        !hot.contains("engine.spatial.x("),
+        "Engine.x not inlined:\n{hot}"
+    );
+    assert!(
+        !hot.contains("engine.spatial.position("),
+        "Engine.position not folded:\n{hot}"
+    );
+    assert!(
+        !hot.contains("sp_pos("),
+        "Engine.x(Engine.position(cf)) still allocated:\n{hot}"
+    );
+    assert!(
+        !hot.contains("sp_right("),
+        "Engine.x(Engine.rightVector(cf)) still allocated:\n{hot}"
+    );
+    assert!(
+        !hot.contains("sp_up("),
+        "Engine.y(Engine.upVector(cf)) still allocated:\n{hot}"
+    );
+    assert!(
+        !hot.contains("sp_look("),
+        "Engine.z(Engine.lookVector(cf)) still allocated:\n{hot}"
+    );
     assert!(
         hot.contains("sp_dist(") || hot.contains("math.sqrt("),
         "magnitude(delta(a,b)) not fused:\n{hot}"
@@ -90,7 +108,10 @@ test "phase 4.1 spatial math and parallel vector return" {
     assert!(!hot.contains("sp_delta("), "delta still allocated:\n{hot}");
     assert!(!hot.contains("sp_scale("), "scale still allocated:\n{hot}");
     assert!(!hot.contains("sp_add("), "add still allocated:\n{hot}");
-    assert!(!hot.contains("sp_pt_world("), "pointToWorld still allocated:\n{hot}");
+    assert!(
+        !hot.contains("sp_pt_world("),
+        "pointToWorld still allocated:\n{hot}"
+    );
 
     // Verify pub fn returns are frozen and cross-module / raw tables are rejected.
     let driver = format!(
@@ -284,15 +305,36 @@ test "phase 4.3 ascii case, trim fast path, and unit enum singletons" {
     let luau = run_both_backends("phase4_strings_enums", source);
 
     let norm = fn_body(&luau, "normalize");
-    assert!(norm.contains("string.lower("), "ascii_lower not lowered to string.lower:\n{norm}");
-    assert!(norm.contains("string.upper("), "ascii_upper not lowered to string.upper:\n{norm}");
-    assert!(!luau.contains("byte_ops.lower"), "byte_ops.lower should be removed");
-    assert!(!luau.contains("text_ops.ascii_upper"), "text_ops.ascii_upper should be removed");
+    assert!(
+        norm.contains("string.lower("),
+        "ascii_lower not lowered to string.lower:\n{norm}"
+    );
+    assert!(
+        norm.contains("string.upper("),
+        "ascii_upper not lowered to string.upper:\n{norm}"
+    );
+    assert!(
+        !luau.contains("byte_ops.lower"),
+        "byte_ops.lower should be removed"
+    );
+    assert!(
+        !luau.contains("text_ops.ascii_upper"),
+        "text_ops.ascii_upper should be removed"
+    );
 
     let loop_fn = fn_body(&luau, "classify_loop");
-    assert!(!loop_fn.contains("seal("), "unit enum in loop still calls seal():\n{loop_fn}");
-    assert!(loop_fn.contains("UE_"), "unit enum not hoisted to UE_* singleton:\n{loop_fn}");
-    assert!(luau.contains("local UE_"), "missing hoisted UE_* declaration");
+    assert!(
+        !loop_fn.contains("seal("),
+        "unit enum in loop still calls seal():\n{loop_fn}"
+    );
+    assert!(
+        loop_fn.contains("UE_"),
+        "unit enum not hoisted to UE_* singleton:\n{loop_fn}"
+    );
+    assert!(
+        luau.contains("local UE_"),
+        "missing hoisted UE_* declaration"
+    );
 }
 
 #[test]
@@ -347,19 +389,40 @@ test "phase 4.4 per-function extern analysis preserves direct_inout and avoids a
 
     // Pure `bump_pair` must use direct_inout (no `.get()` / `.set()` cell) despite Engine/Parallel/resource in module!
     let bump = fn_body(&luau, "bump_pair");
-    assert!(!bump.contains(".get()"), "pure inout helper disabled direct_inout:\n{bump}");
-    assert!(!bump.contains(".set("), "pure inout helper disabled direct_inout:\n{bump}");
+    assert!(
+        !bump.contains(".get()"),
+        "pure inout helper disabled direct_inout:\n{bump}"
+    );
+    assert!(
+        !bump.contains(".set("),
+        "pure inout helper disabled direct_inout:\n{bump}"
+    );
 
     // Pure `for x in xs` loop must NOT call array_snapshot or array_snapshot_1!
     let pure_sum = fn_body(&luau, "pure_sum_with_spatial");
-    assert!(!pure_sum.contains("array_snapshot("), "pure loop emitted recursive array_snapshot:\n{pure_sum}");
-    assert!(!pure_sum.contains("array_snapshot_1("), "pure loop emitted array_snapshot_1:\n{pure_sum}");
-    assert!(!pure_sum.contains("set = function("), "pure caller allocated inout closure cell:\n{pure_sum}");
+    assert!(
+        !pure_sum.contains("array_snapshot("),
+        "pure loop emitted recursive array_snapshot:\n{pure_sum}"
+    );
+    assert!(
+        !pure_sum.contains("array_snapshot_1("),
+        "pure loop emitted array_snapshot_1:\n{pure_sum}"
+    );
+    assert!(
+        !pure_sum.contains("set = function("),
+        "pure caller allocated inout closure cell:\n{pure_sum}"
+    );
 
     // `run_with_resource_in_loop` (which calls dispose(g) in the loop) MUST snapshot 1D array via non-recursive `array_snapshot_1`!
     let res_loop = fn_body(&luau, "run_with_resource_in_loop");
-    assert!(res_loop.contains("array_snapshot_1("), "resource loop missing array_snapshot_1:\n{res_loop}");
-    assert!(!luau.contains("local function array_snapshot<"), "1D-only module emitted unused recursive array_snapshot");
+    assert!(
+        res_loop.contains("array_snapshot_1("),
+        "resource loop missing array_snapshot_1:\n{res_loop}"
+    );
+    assert!(
+        !luau.contains("local function array_snapshot<"),
+        "1D-only module emitted unused recursive array_snapshot"
+    );
 }
 
 #[test]
@@ -379,9 +442,18 @@ test "flat concat and int_text edge values" {
 "#;
     let luau = run_both_backends("phase4_flat_concat", source);
     let body = fn_body(&luau, "fmt_label");
-    assert!(body.contains("n_int_text("), "int_text should lower to local n_int_text:\n{body}");
-    assert!(!body.contains("text_ops.int_text"), "int_text should not call text_ops.int_text:\n{body}");
-    assert!(!body.contains(".. ("), "nested concat was not flattened:\n{body}");
+    assert!(
+        body.contains("n_int_text("),
+        "int_text should lower to local n_int_text:\n{body}"
+    );
+    assert!(
+        !body.contains("text_ops.int_text"),
+        "int_text should not call text_ops.int_text:\n{body}"
+    );
+    assert!(
+        !body.contains(".. ("),
+        "nested concat was not flattened:\n{body}"
+    );
 }
 
 #[test]
@@ -480,22 +552,52 @@ test "sroa geometry, var reassignment, and dual direct_inout parity" {
 
     // `rot_box` local body must have zero spatial table allocations (`sp_add`/`sp_scale`/`sp_right`/`sp_vec`).
     let rot = fn_body(&luau, "rot_box");
-    assert!(!rot.contains("sp_right("), "rot_box still allocates rightVector:\n{rot}");
-    assert!(!rot.contains("sp_scale("), "rot_box still allocates scale:\n{rot}");
-    assert!(!rot.contains("sp_add("), "rot_box still allocates add:\n{rot}");
-    assert!(!rot.contains("sp_vec("), "rot_box still allocates vec:\n{rot}");
+    assert!(
+        !rot.contains("sp_right("),
+        "rot_box still allocates rightVector:\n{rot}"
+    );
+    assert!(
+        !rot.contains("sp_scale("),
+        "rot_box still allocates scale:\n{rot}"
+    );
+    assert!(
+        !rot.contains("sp_add("),
+        "rot_box still allocates add:\n{rot}"
+    );
+    assert!(
+        !rot.contains("sp_vec("),
+        "rot_box still allocates vec:\n{rot}"
+    );
 
     // `check_sat` local body must pass cross product as 3 scalar registers with zero `sp_cross`.
     let sat = fn_body(&luau, "check_sat");
-    assert!(!sat.contains("sp_cross("), "check_sat still allocates sp_cross:\n{sat}");
-    assert!(!sat.contains("sp_pos("), "check_sat still allocates sp_pos:\n{sat}");
+    assert!(
+        !sat.contains("sp_cross("),
+        "check_sat still allocates sp_cross:\n{sat}"
+    );
+    assert!(
+        !sat.contains("sp_pos("),
+        "check_sat still allocates sp_pos:\n{sat}"
+    );
 
     // `gather_points` local body must use direct_inout (no `.get()`/`.set()`), no `snapshot(`, no `arr_push_local(`.
     let gather = fn_body(&luau, "gather_points");
-    assert!(!gather.contains(".get()"), "gather_points local lost direct_inout:\n{gather}");
-    assert!(!gather.contains("snapshot("), "gather_points snapshotted immutable Vector3:\n{gather}");
-    assert!(!gather.contains("arr_push_local("), "gather_points froze read-only ForArray target:\n{gather}");
-    assert!(gather.contains("table.insert("), "gather_points should push in-place:\n{gather}");
+    assert!(
+        !gather.contains(".get()"),
+        "gather_points local lost direct_inout:\n{gather}"
+    );
+    assert!(
+        !gather.contains("snapshot("),
+        "gather_points snapshotted immutable Vector3:\n{gather}"
+    );
+    assert!(
+        !gather.contains("arr_push_local("),
+        "gather_points froze read-only ForArray target:\n{gather}"
+    );
+    assert!(
+        gather.contains("table.insert("),
+        "gather_points should push in-place:\n{gather}"
+    );
 
     // Verify shadowing and unused overflowed component in Vector3 SROA traps R0001 in BOTH Reference and Lune,
     // and external pub fn inout wrapper preserves eager write-back on panic (B3.4).
@@ -535,7 +637,10 @@ pub fn call_internal_inout() -> int {
 "#;
     let checked = compile(overflow_src).expect("check overflow_src");
     let ref_err = checked.run("trigger_overflow", &[]);
-    assert!(ref_err.is_err(), "reference must trap on unused Vector3 y overflow");
+    assert!(
+        ref_err.is_err(),
+        "reference must trap on unused Vector3 y overflow"
+    );
     let rel_luau = checked
         .emit_with_options(EmitTarget::Module, EmitOptions::release())
         .expect("emit release");
@@ -626,9 +731,18 @@ test "aot json codec roundtrip, canonical and non-canonical edge cases" {
 }
 "#;
     let luau = run_both_backends("phase4_aot_json", source);
-    assert!(luau.contains("_je.r0("), "release json_encode must use AOT _je.r0");
-    assert!(luau.contains("_jd.r0("), "release json_decode must use AOT _jd.r0");
-    assert!(luau.contains("buffer.readu32("), "AOT json_decode must emit buffer.readu32 fast path");
+    assert!(
+        luau.contains("_je.r0("),
+        "release json_encode must use AOT _je.r0"
+    );
+    assert!(
+        luau.contains("_jd.r0("),
+        "release json_decode must use AOT _jd.r0"
+    );
+    assert!(
+        luau.contains("buffer.readu32("),
+        "AOT json_decode must emit buffer.readu32 fast path"
+    );
 }
 
 #[test]
@@ -887,7 +1001,9 @@ test "sroa soundness, scoping, and geometry parity" {{
     );
     // Finding #3: `check_profile_scope` must keep the dot product inside `profile_scope`'s closure.
     let prof_body = fn_body(&luau, "check_profile_scope");
-    let prof_idx = prof_body.find("profile_scope(").expect("profile_scope call");
+    let prof_idx = prof_body
+        .find("profile_scope(")
+        .expect("profile_scope call");
     assert!(
         !prof_body[..prof_idx].contains("math.sqrt") && !prof_body[..prof_idx].contains("error("),
         "vec3_pre escaped before profile_scope:\n{prof_body}"
@@ -1134,6 +1250,12 @@ test "concat 260, empty enum, wide 210-field record, and AOT JSON RFC 8259 edge 
 "#
     );
     let luau = run_both_backends("phase4_concat_and_json_edges", &source);
-    assert!(luau.contains("local _f: any"), "wide record encoder should reuse single _f local");
-    assert!(luau.contains("local _g: {[number]: any} = {}"), "wide record decoder (>24 fields) should use _g table");
+    assert!(
+        luau.contains("local _f: any"),
+        "wide record encoder should reuse single _f local"
+    );
+    assert!(
+        luau.contains("local _g: {[number]: any} = {}"),
+        "wide record decoder (>24 fields) should use _g table"
+    );
 }

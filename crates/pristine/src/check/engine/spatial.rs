@@ -48,15 +48,13 @@ impl Checker {
             self.acquires = true;
             self.check_scope_owner(owner, locals)?;
             let row = row.unwrap();
-            let result_ty = if op == CameraOverride { pose } else { Type::Unit };
-            let mut contract = self.binding_event_contract(
-                row,
-                handler,
-                vec![number],
-                result_ty,
-                locals,
-                span,
-            )?;
+            let result_ty = if op == CameraOverride {
+                pose
+            } else {
+                Type::Unit
+            };
+            let mut contract =
+                self.binding_event_contract(row, handler, vec![number], result_ty, locals, span)?;
             if op == CameraOverride {
                 for (class, member, access) in [
                     ("Workspace", "CurrentCamera", "read"),
@@ -76,18 +74,31 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let (params, result) = match op {
-            Font => (vec![Type::String, Type::Spatial(Kind::FontWeight), Type::Spatial(Kind::FontStyle)], Type::Spatial(Kind::Font)),
+            Font => (
+                vec![
+                    Type::String,
+                    Type::Spatial(Kind::FontWeight),
+                    Type::Spatial(Kind::FontStyle),
+                ],
+                Type::Spatial(Kind::Font),
+            ),
             Vector2 => (vec![number; 2], Type::Spatial(Kind::Vector2)),
             Center => (vec![], Type::Spatial(Kind::Vector2)),
             UDim => (vec![number, Type::Int], Type::Spatial(Kind::UDim)),
             Radius => (vec![Type::Int], Type::Spatial(Kind::UDim)),
-            UDim2 => (vec![number, Type::Int, number, Type::Int], Type::Spatial(Kind::UDim2)),
+            UDim2 => (
+                vec![number, Type::Int, number, Type::Int],
+                Type::Spatial(Kind::UDim2),
+            ),
             Px => (vec![Type::Int, Type::Int], Type::Spatial(Kind::UDim2)),
             Fill => (vec![], Type::Spatial(Kind::UDim2)),
             NumberKeypoint => (vec![number; 3], Type::Spatial(Kind::NumberSequenceKeypoint)),
             NumberSequence => {
                 let points = Applied::Array(Type::Spatial(Kind::NumberSequenceKeypoint));
-                (vec![Applied::intern(&mut self.applied, points)], Type::Spatial(Kind::NumberSequence))
+                (
+                    vec![Applied::intern(&mut self.applied, points)],
+                    Type::Spatial(Kind::NumberSequence),
+                )
             }
             Rgb => (vec![Type::Int; 3], Type::Spatial(Kind::Color)),
             Vector => (vec![number; 3], vector),
@@ -98,9 +109,15 @@ impl Checker {
             Scale => (vec![vector, number], vector),
             Dot | Distance => (vec![vector, vector], number),
             Magnitude | X | Y | Z => (vec![vector], number),
-            Unit => (vec![vector], Applied::intern(&mut self.applied, Applied::Option(vector))),
+            Unit => (
+                vec![vector],
+                Applied::intern(&mut self.applied, Applied::Option(vector)),
+            ),
             LerpVector => (vec![vector, vector, number], vector),
-            LookAt => (vec![vector, vector], Applied::intern(&mut self.applied, Applied::Option(pose))),
+            LookAt => (
+                vec![vector, vector],
+                Applied::intern(&mut self.applied, Applied::Option(pose)),
+            ),
             LerpPose => (vec![pose, pose, number], pose),
             RightVector | UpVector | LookVector => (vec![pose], vector),
             PointToWorld | DirectionToWorld | PointToLocal | DirectionToLocal => {
@@ -122,17 +139,26 @@ impl Checker {
             ),
             PartsInBox => (
                 vec![pose, vector],
-                Applied::intern(&mut self.applied, Applied::Array(Type::Engine(HandleClass::Instance))),
+                Applied::intern(
+                    &mut self.applied,
+                    Applied::Array(Type::Engine(HandleClass::Instance)),
+                ),
             ),
             PartsInRadius => (
                 vec![vector, number],
-                Applied::intern(&mut self.applied, Applied::Array(Type::Engine(HandleClass::Instance))),
+                Applied::intern(
+                    &mut self.applied,
+                    Applied::Array(Type::Engine(HandleClass::Instance)),
+                ),
             ),
             HitDistance => (vec![hit], number),
             HitPosition | HitNormal => (vec![hit], vector),
             HitInstance => (
                 vec![hit],
-                Applied::intern(&mut self.applied, Applied::Option(Type::Engine(HandleClass::Instance))),
+                Applied::intern(
+                    &mut self.applied,
+                    Applied::Option(Type::Engine(HandleClass::Instance)),
+                ),
             ),
             Heartbeat | RenderStep | CameraOverride => unreachable!(),
         };

@@ -111,9 +111,13 @@ fn linked_sources_are_reproducible_across_checkouts_and_identify_each_realm() {
         for (realm, slot) in [("server", "server.lua"), ("client", "client.luau")] {
             let manifest = f.path(&format!("{realm}/pristine.toml"));
             let old = format!("steering-{realm}");
-            let text = fs::read_to_string(&manifest).unwrap().replace(&old, "steering");
+            let text = fs::read_to_string(&manifest)
+                .unwrap()
+                .replace(&old, "steering");
             fs::write(manifest, text).unwrap();
-            let marker = fs::read_to_string(f.path(slot)).unwrap().replace(&old, "steering");
+            let marker = fs::read_to_string(f.path(slot))
+                .unwrap()
+                .replace(&old, "steering");
             fs::write(f.path(slot), marker).unwrap();
             let src = f.path(&format!("{realm}/src/lib.pr"));
             let text = fs::read_to_string(&src).unwrap() + "\npub fn probe() { assert false }";
@@ -122,9 +126,12 @@ fn linked_sources_are_reproducible_across_checkouts_and_identify_each_realm() {
         passed(f.emit());
         let sources = f.sources();
         for (index, realm) in [(1, "server"), (4, "client")] {
-            assert!(sources[index].contains(&format!("assertion failed at {realm}/steering/src/lib.pr:")));
+            assert!(sources[index]
+                .contains(&format!("assertion failed at {realm}/steering/src/lib.pr:")));
         }
-        assert!(sources.iter().all(|s| !s.contains(f.tmp.path().to_str().unwrap())));
+        assert!(sources
+            .iter()
+            .all(|s| !s.contains(f.tmp.path().to_str().unwrap())));
         sources
     };
     assert_eq!(generate(), generate());

@@ -15,7 +15,9 @@ impl Module {
                 Some(Applied::Map(k, _)) => k,
                 _ => unreachable!(),
             };
-            let Value::Map(map) = self.eval(source, env).await? else { unreachable!() };
+            let Value::Map(map) = self.eval(source, env).await? else {
+                unreachable!()
+            };
             for (path, value) in &map.entries {
                 let key_value = match path.as_slice() {
                     [maps::Component::Text(text)] => Value::String(text.clone()),
@@ -29,7 +31,9 @@ impl Module {
                     [maps::Component::Bool(b)] => Value::Bool(*b),
                     [maps::Component::Player(p)] => Value::Engine(p.0.clone()),
                     [maps::Component::Tag(t)] => {
-                        let Type::Nominal(id) = key_ty else { unreachable!() };
+                        let Type::Nominal(id) = key_ty else {
+                            unreachable!()
+                        };
                         self.model_nominal(&self.declarations[id], Some(t.clone()), Vec::new())
                     }
                     _ => unreachable!("checked flat map key"),
@@ -96,16 +100,21 @@ impl Module {
         env.source.clone_from(&f.source);
         for (name, ty) in &f.params {
             if *ty == Type::Owner(OwnerKind::Connection) && !env.scopes.contains_key(&name.text) {
-                let Value::ChannelToken(token) = env.slots[&name.text].read() else { unreachable!() };
+                let Value::ChannelToken(token) = env.slots[&name.text].read() else {
+                    unreachable!()
+                };
                 let owner = token.0.move_handle();
                 env.incoming.push(owner.clone());
                 env.scopes.insert(name.text.clone(), owner);
             }
-            if matches!(ty,Type::Nominal(_)) {
-                if let Value::ChannelToken(token)=env.slots[&name.text].read() {
-                    let owner=token.0.move_handle();
+            if matches!(ty, Type::Nominal(_)) {
+                if let Value::ChannelToken(token) = env.slots[&name.text].read() {
+                    let owner = token.0.move_handle();
                     env.incoming.push(owner.clone());
-                    env.insert(name.text.clone(),Value::ChannelToken(channel::Token(owner)));
+                    env.insert(
+                        name.text.clone(),
+                        Value::ChannelToken(channel::Token(owner)),
+                    );
                 }
             }
             if matches!(Applied::of(*ty,&self.applied),Some(Applied::Endpoint(kind,_,one)) if kind!=channels::Kind::Sender || one)
@@ -168,10 +177,10 @@ impl Module {
         env: &Env,
     ) -> Eval<Vec<maps::Component>> {
         let key = self.eval(expr, env).await?;
-        Ok(Self::key_components(&key,paths))
+        Ok(Self::key_components(&key, paths))
     }
 
-    pub(super) fn key_components(key:&Value,paths:&maps::KeyPaths)->Vec<maps::Component> {
+    pub(super) fn key_components(key: &Value, paths: &maps::KeyPaths) -> Vec<maps::Component> {
         let mut components = Vec::new();
         for (fields, tag) in paths.leaves() {
             let mut value = key;
@@ -199,7 +208,11 @@ impl Module {
         components
     }
 
-    pub(super) fn eval_block<'a>(&'a self, b: &'a Block, env: Env) -> Evaluation<'a, Option<Value>> {
+    pub(super) fn eval_block<'a>(
+        &'a self,
+        b: &'a Block,
+        env: Env,
+    ) -> Evaluation<'a, Option<Value>> {
         Box::pin(scheduler::block(self, b, env))
     }
 
@@ -214,7 +227,9 @@ impl Module {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                     let v = self.eval(e, env).await?;
                     if e.ty == Some(Type::Owner(OwnerKind::Connection)) {
-                        let Value::ChannelToken(token) = v else { unreachable!() };
+                        let Value::ChannelToken(token) = v else {
+                            unreachable!()
+                        };
                         env.scopes.insert(n.text.clone(), token.0.clone());
                         actions.owners.push(token.0);
                     } else {
@@ -275,17 +290,29 @@ impl Module {
                     }
                     env.drained.insert(n.text.clone(), values);
                 }
-                Statement::MoveOwner(new,old) => { env.scopes.insert(new.text.clone(), env.scopes[&old.text].clone()); }
-                Statement::Own(parent, child) => env.scopes[&parent.text].own(&env.scopes[&child.text]),
-                Statement::PassOwner(op,n) => {
+                Statement::MoveOwner(new, old) => {
+                    env.scopes
+                        .insert(new.text.clone(), env.scopes[&old.text].clone());
+                }
+                Statement::Own(parent, child) => {
+                    env.scopes[&parent.text].own(&env.scopes[&child.text])
+                }
+                Statement::PassOwner(op, n) => {
                     let owner = &env.scopes[&n.text];
-                    if op.text == "dispose" { owner.drain(self, &env.task,true).await?; }
-                    else {
-                        let f = self.functions.iter().find(|f| f.name.text == op.text).unwrap();
+                    if op.text == "dispose" {
+                        owner.drain(self, &env.task, true).await?;
+                    } else {
+                        let f = self
+                            .functions
+                            .iter()
+                            .find(|f| f.name.text == op.text)
+                            .unwrap();
                         let mut frame = env.callee();
                         frame.incoming.push(owner.clone());
-                        frame.scopes.insert(f.params[0].0.text.clone(), owner.clone());
-                        self.call_env(f,frame).await?;
+                        frame
+                            .scopes
+                            .insert(f.params[0].0.text.clone(), owner.clone());
+                        self.call_env(f, frame).await?;
                     }
                 }
                 Statement::Channel(tx, rx, _, one) => {
@@ -323,23 +350,36 @@ impl Module {
                     self.iterate_map(key, item, source, body, env).await?;
                 }
                 Statement::ForSet(n, source, body, paths) => {
-                    self.iterate_set(n, source, body, paths.as_ref(), env).await?;
+                    self.iterate_set(n, source, body, paths.as_ref(), env)
+                        .await?;
                 }
                 Statement::ForArray(n, source, body) => {
-                    let Value::Array(items) = self.eval(source, env).await? else { unreachable!() };
+                    let Value::Array(items) = self.eval(source, env).await? else {
+                        unreachable!()
+                    };
                     for item in items {
-                        if self.iteration([(n, item)], body, env).await? { break; }
+                        if self.iteration([(n, item)], body, env).await? {
+                            break;
+                        }
                     }
                 }
                 Statement::ForRange(n, first, end, body) => {
-                    let Value::Int(first) = self.eval(first, env).await? else { unreachable!() };
-                    let Value::Int(end) = self.eval(end, env).await? else { unreachable!() };
+                    let Value::Int(first) = self.eval(first, env).await? else {
+                        unreachable!()
+                    };
+                    let Value::Int(end) = self.eval(end, env).await? else {
+                        unreachable!()
+                    };
                     for i in first..end {
-                        if self.iteration([(n, Value::Int(i))], body, env).await? { break; }
+                        if self.iteration([(n, Value::Int(i))], body, env).await? {
+                            break;
+                        }
                     }
                 }
                 Statement::WhileBounded(cond, bound, body) => {
-                    let Value::Int(limit) = self.eval(bound, env).await? else { unreachable!() };
+                    let Value::Int(limit) = self.eval(bound, env).await? else {
+                        unreachable!()
+                    };
                     for _ in 0..limit.max(0) {
                         if self.eval(cond, env).await? != Value::Bool(true) {
                             break;
@@ -350,19 +390,19 @@ impl Module {
                     }
                 }
                 Statement::ForReceiver(n, src, body) => {
-                    let receiver=env.endpoint(src).move_owner();
+                    let receiver = env.endpoint(src).move_owner();
                     actions.owners.push(Scope::endpoint(receiver.clone()));
-                    while let Some(item)=receiver.receive(&env.task, src.span).await? {
-                        let mut inner=env.clone();
-                        channel::track_payload(&item,&mut inner.incoming);
-                        inner.insert(n.text.clone(),item);
-                        match self.eval_block(body,inner).await {
+                    while let Some(item) = receiver.receive(&env.task, src.span).await? {
+                        let mut inner = env.clone();
+                        channel::track_payload(&item, &mut inner.incoming);
+                        inner.insert(n.text.clone(), item);
+                        match self.eval_block(body, inner).await {
                             Ok(_) | Err(Exit::Loop(false)) => {}
                             Err(Exit::Loop(true)) => break,
                             Err(failure) => return Err(failure),
                         }
                     }
-                    receiver.drop_owner(self,&env.task).await?;
+                    receiver.drop_owner(self, &env.task).await?;
                 }
                 Statement::ForDrained(n, src, body) => {
                     for item in env.drained.remove(&src.text).unwrap() {
@@ -377,23 +417,39 @@ impl Module {
                         for arg in args {
                             fields.push(self.eval(arg, env).await?);
                         }
-                        self.resource_counts.borrow_mut().entry(name.text.clone()).or_default().acquired += 1;
+                        self.resource_counts
+                            .borrow_mut()
+                            .entry(name.text.clone())
+                            .or_default()
+                            .acquired += 1;
                     }
                     let scope = Scope::token(cleanup.as_ref().map(|(name, _)| name), fields);
                     env.scopes.insert(n.text.clone(), scope.clone());
                     actions.owners.push(scope);
                 }
-                Statement::Group { race, arms, bindings, types, .. } => {
+                Statement::Group {
+                    race,
+                    arms,
+                    bindings,
+                    types,
+                    ..
+                } => {
                     let values = Scope::group(self, env, *race, arms).await?;
                     for ((name, ty), value) in bindings.iter().zip(types).zip(values) {
                         channel::track_payload(&value, &mut actions.owners);
                         if matches!(ty, Type::Owner(_)) {
-                            let Value::ChannelToken(token) = value else { unreachable!() };
+                            let Value::ChannelToken(token) = value else {
+                                unreachable!()
+                            };
                             env.scopes.insert(name.text.clone(), token.0);
-                        } else { env.insert(name.text.clone(), value); }
+                        } else {
+                            env.insert(name.text.clone(), value);
+                        }
                     }
                 }
-                Statement::Branch(n,body,moved) | Statement::Spawn(n, body, moved) => env.scopes[&n.text].spawn(n.span, body, env, moved)?,
+                Statement::Branch(n, body, moved) | Statement::Spawn(n, body, moved) => {
+                    env.scopes[&n.text].spawn(n.span, body, env, moved)?
+                }
                 Statement::Drain(n, cancel) => {
                     env.scopes[&n.text].drain(self, &env.task, *cancel).await?
                 }
@@ -405,24 +461,32 @@ impl Module {
                     let k = self.map_key(key, paths, env).await?;
                     let v = self.eval(value, env).await?;
                     env.slot(place).update(|slot| {
-                        let Value::Map(map) = slot else { unreachable!() };
+                        let Value::Map(map) = slot else {
+                            unreachable!()
+                        };
                         Rc::make_mut(map).entries.insert(k, v);
                     });
                 }
                 Statement::MapRemove(place, key, paths) => {
                     let k = self.map_key(key, paths, env).await?;
                     env.slot(place).update(|slot| {
-                        let Value::Map(map) = slot else { unreachable!() };
+                        let Value::Map(map) = slot else {
+                            unreachable!()
+                        };
                         Rc::make_mut(map).entries.remove(&k);
                     });
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
-                    let Value::Int(idx) = self.eval(index, env).await? else { unreachable!() };
+                    let Value::Int(idx) = self.eval(index, env).await? else {
+                        unreachable!()
+                    };
                     let val = self.eval(value, env).await?;
                     let mut out_of_bounds = false;
                     env.slot(place).update(|slot| {
-                        let Value::Array(items) = slot else { unreachable!() };
+                        let Value::Array(items) = slot else {
+                            unreachable!()
+                        };
                         match usize::try_from(idx).ok().filter(|&i| i < items.len()) {
                             Some(i) => items[i] = val,
                             None => out_of_bounds = true,

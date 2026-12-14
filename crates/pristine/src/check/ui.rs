@@ -65,15 +65,15 @@ impl Checker {
             }
             (
                 View,
-                event @ ("on_input"
-                | "on_click"
-                | "on_hover"
-                | "on_press"
-                | "on_text_change"
+                event @ ("on_input" | "on_click" | "on_hover" | "on_press" | "on_text_change"
                 | "on_submit"),
             ) => {
                 let [handler] = args else {
-                    return Err(error("E0205", op.span, format!("{event} requires a handler")));
+                    return Err(error(
+                        "E0205",
+                        op.span,
+                        format!("{event} requires a handler"),
+                    ));
                 };
                 let params = match event {
                     "on_hover" | "on_press" | "on_submit" => vec![Type::Bool],
@@ -104,7 +104,11 @@ impl Checker {
                 };
                 let state_ty = self.expr(state_arg, locals, None)?;
                 let Some(Applied::Atom(item)) = Applied::of(state_ty, &self.applied) else {
-                    return Err(error("E0201", state_arg.span, "mount_state requires an atom"));
+                    return Err(error(
+                        "E0201",
+                        state_arg.span,
+                        "mount_state requires an atom",
+                    ));
                 };
                 matches_type(
                     self.ui_callback(render, item, Some(view), locals)?,

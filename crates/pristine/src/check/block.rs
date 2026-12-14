@@ -1,12 +1,20 @@
 use super::*;
 
 impl Checker {
-    pub(super) fn branch_endpoints(locals:&Locals, owners:&[Name])->Vec<Name> {
-        owners.iter().filter(|n| {
-            if locals.shadows_capture(n) { return false; }
-            let ep=locals.endpoints[&n.text];
-            !ep.consumed && !ep.copyable() && matches!(ep.kind,channels::Kind::Sender|channels::Kind::Payload)
-        }).cloned().collect()
+    pub(super) fn branch_endpoints(locals: &Locals, owners: &[Name]) -> Vec<Name> {
+        owners
+            .iter()
+            .filter(|n| {
+                if locals.shadows_capture(n) {
+                    return false;
+                }
+                let ep = locals.endpoints[&n.text];
+                !ep.consumed
+                    && !ep.copyable()
+                    && matches!(ep.kind, channels::Kind::Sender | channels::Kind::Payload)
+            })
+            .cloned()
+            .collect()
     }
     pub(super) fn block(
         &mut self,
@@ -46,27 +54,52 @@ impl Checker {
         Ok(())
     }
 
-    pub(super) fn block_moves(&mut self, b: &mut Block, mut locals: Locals, hint: Option<Type>,
-        inherited: &[Name], moved: &mut HashSet<String>) -> Result<Option<Type>> {
+    pub(super) fn block_moves(
+        &mut self,
+        b: &mut Block,
+        mut locals: Locals,
+        hint: Option<Type>,
+        inherited: &[Name],
+        moved: &mut HashSet<String>,
+    ) -> Result<Option<Type>> {
         let connection_result = std::mem::take(&mut locals.connection_result);
         let can_defer = std::mem::take(&mut locals.task_defer);
         let arm_result = std::mem::take(&mut locals.arm_result);
         let mut owned = std::mem::take(&mut locals.incoming);
-        for n in &owned { if locals.arm_owners.contains_key(&n.text) { continue; } self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?; }
+        for n in &owned {
+            if locals.arm_owners.contains_key(&n.text) {
+                continue;
+            }
+            self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?;
+        }
         let mut channel_owners = std::mem::take(&mut locals.incoming_endpoints);
         channel_owners.extend_from_slice(inherited);
         for n in &channel_owners {
-            let ep=locals.endpoints[&n.text];
-            if !locals.capture_uses.contains_key(&n.text) && ep.kind==channels::Kind::Payload && self.owned_record(ep.item) { self.record_effects(ep.item,&locals,n.span)?; }
+            let ep = locals.endpoints[&n.text];
+            if !locals.capture_uses.contains_key(&n.text)
+                && ep.kind == channels::Kind::Payload
+                && self.owned_record(ep.item)
+            {
+                self.record_effects(ep.item, &locals, n.span)?;
+            }
         }
         for s in &mut b.statements {
-            let mutable_record = match s { Statement::Var(n,_,_) => Some(n.clone()), _ => None };
-            if self.record_statement(s,&mut locals,&mut owned,&mut channel_owners)? {
-                if let Some(n)=mutable_record {locals.places.insert(n.text,locals.failure_depth);}
+            let mutable_record = match s {
+                Statement::Var(n, _, _) => Some(n.clone()),
+                _ => None,
+            };
+            if self.record_statement(s, &mut locals, &mut owned, &mut channel_owners)? {
+                if let Some(n) = mutable_record {
+                    locals.places.insert(n.text, locals.failure_depth);
+                }
                 continue;
             }
-            if matches!(s, Statement::Channel(..)) { self.acquires = true; }
-            if self.channel_statement(s, &mut locals, &mut channel_owners, &owned)? { continue; }
+            if matches!(s, Statement::Channel(..)) {
+                self.acquires = true;
+            }
+            if self.channel_statement(s, &mut locals, &mut channel_owners, &owned)? {
+                continue;
+            }
             if let Statement::IndexSet(place, key, value) = s {
                 let place = place.clone();
                 let ty = self.writable_place(&place, &locals)?;
@@ -79,7 +112,11 @@ impl Checker {
                         *s = Statement::MapSet(place, key, value, paths);
                     }
                     Some(Applied::Array(item)) => {
-                        matches_type(self.expr(key, &locals, Some(Type::Int))?, Type::Int, key.span)?;
+                        matches_type(
+                            self.expr(key, &locals, Some(Type::Int))?,
+                            Type::Int,
+                            key.span,
+                        )?;
                         matches_type(self.expr(value, &locals, Some(item))?, item, value.span)?;
                         let (key, value) = (take_expr(key), take_expr(value));
                         *s = Statement::ArraySet(place, key, value);
@@ -138,10 +175,22 @@ impl Checker {
             }
             let mutable = matches!(s, Statement::Var(..));
             match s {
-                Statement::ForArray(..) | Statement::ForSet(..) | Statement::ForReceiver(..) | Statement::ForOwnerMap(..) | Statement::UnpackRecord(..) | Statement::DrainOwnerMap(..) | Statement::MoveEndpoint(..) | Statement::PayloadLet(..) | Statement::Channel(..) | Statement::SenderCopy(..) | Statement::FinishQueue(..) | Statement::ForDrained(..) => unreachable!(),
+                Statement::ForArray(..)
+                | Statement::ForSet(..)
+                | Statement::ForReceiver(..)
+                | Statement::ForOwnerMap(..)
+                | Statement::UnpackRecord(..)
+                | Statement::DrainOwnerMap(..)
+                | Statement::MoveEndpoint(..)
+                | Statement::PayloadLet(..)
+                | Statement::Channel(..)
+                | Statement::SenderCopy(..)
+                | Statement::FinishQueue(..)
+                | Statement::ForDrained(..) => unreachable!(),
                 Statement::ForMap(key, item, source, body) => {
                     let ty = self.expr(source, &locals, None)?;
-                    let Some(Applied::Map(key_ty, value_ty)) = Applied::of(ty, &self.applied) else {
+                    let Some(Applied::Map(key_ty, value_ty)) = Applied::of(ty, &self.applied)
+                    else {
                         return Err(error("E0201", source.span, "pair iteration requires a map"));
                     };
                     let flat_key = matches!(
@@ -167,17 +216,29 @@ impl Checker {
                 }
                 Statement::ForRange(n, first, end, body) => {
                     for bound in [first, end] {
-                        matches_type(self.expr(bound, &locals, Some(Type::Int))?, Type::Int, bound.span)?;
+                        matches_type(
+                            self.expr(bound, &locals, Some(Type::Int))?,
+                            Type::Int,
+                            bound.span,
+                        )?;
                     }
                     self.finite_loop(n, Type::Int, body, &locals)?;
                 }
                 Statement::WhileBounded(cond, bound, body) => {
-                    matches_type(self.expr(bound, &locals, Some(Type::Int))?, Type::Int, bound.span)?;
+                    matches_type(
+                        self.expr(bound, &locals, Some(Type::Int))?,
+                        Type::Int,
+                        bound.span,
+                    )?;
                     let mut cond_locals = locals.clone();
                     cond_locals
                         .nonzero
                         .retain(|name| !cond_locals.places.contains_key(name));
-                    matches_type(self.expr(cond, &cond_locals, Some(Type::Bool))?, Type::Bool, cond.span)?;
+                    matches_type(
+                        self.expr(cond, &cond_locals, Some(Type::Bool))?,
+                        Type::Bool,
+                        cond.span,
+                    )?;
                     let mut inner = cond_locals.guarded(cond, true);
                     inner.receiver_outer = Some(
                         locals
@@ -207,11 +268,16 @@ impl Checker {
                     }
                     locals.introduce_owner(new, locals.owner_types[&old.text], &mut owned)?;
                 }
-                Statement::Own(parent, child) if locals.types.get(&parent.text) == Some(&Type::Realm(RealmType::AppScope)) => {
+                Statement::Own(parent, child)
+                    if locals.types.get(&parent.text)
+                        == Some(&Type::Realm(RealmType::AppScope)) =>
+                {
                     self.app_own(parent, child, &mut locals, &owned)?;
                 }
-                Statement::Own(parent, child) => self.scope_own(parent, child, &mut locals, &owned)?,
-                Statement::PassOwner(op,n) => self.pass_owner(op,n,&mut locals,&owned)?,
+                Statement::Own(parent, child) => {
+                    self.scope_own(parent, child, &mut locals, &owned)?
+                }
+                Statement::PassOwner(op, n) => self.pass_owner(op, n, &mut locals, &owned)?,
                 Statement::Branch(n, body, moved) => {
                     self.charge(&tasks::scope_contract(), &locals, n.span)?;
                     locals.require_open(n)?;
@@ -302,7 +368,9 @@ impl Checker {
                         } else if self.owned_record(*ty) || self.token_kind(*ty).is_some() {
                             if let Some(kind) = self.token_kind(*ty) {
                                 self.charge(&kind.contract(), &locals, name.span)?;
-                            } else { self.record_effects(*ty, &locals, name.span)?; }
+                            } else {
+                                self.record_effects(*ty, &locals, name.span)?;
+                            }
                             channel::introduce(
                                 &mut locals,
                                 &mut channel_owners,
@@ -320,7 +388,9 @@ impl Checker {
                     }
                 }
                 Statement::Spawn(n, body, moved) => {
-                    if !matches!(locals.owner_types.get(&n.text),Some(OwnerKind::Task(_))) {return Err(error("E0232", n.span,"spawn requires a task scope"));}
+                    if !matches!(locals.owner_types.get(&n.text), Some(OwnerKind::Task(_))) {
+                        return Err(error("E0232", n.span, "spawn requires a task scope"));
+                    }
                     self.spawn(n, body, &mut locals, &channel_owners, moved, None)?;
                 }
                 Statement::Defer(span, body, task_scoped) => {
@@ -332,7 +402,15 @@ impl Checker {
                     }
                 }
                 Statement::Drain(n, cancel) => {
-                    if let Some(kind) = locals.owner_types.get(&n.text) { if !kind.close_only() || (!*cancel && !matches!(kind, OwnerKind::Task(_))) {return Err(error("E0232",n.span,"invalid cleanup operation for this owner"));} }
+                    if let Some(kind) = locals.owner_types.get(&n.text) {
+                        if !kind.close_only() || (!*cancel && !matches!(kind, OwnerKind::Task(_))) {
+                            return Err(error(
+                                "E0232",
+                                n.span,
+                                "invalid cleanup operation for this owner",
+                            ));
+                        }
+                    }
                     locals.require_open(n)?;
                     if !owned.iter().any(|o| o.text == n.text) {
                         return Err(error(
@@ -346,12 +424,20 @@ impl Checker {
                         .insert(n.text.clone(), tasks::ScopeState::Closed);
                 }
                 Statement::Let(name, annot, e) | Statement::Var(name, annot, e) => {
-                    let ty = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut e.kind {
+                    let ty = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) =
+                        &mut e.kind
+                    {
                         let ExprKind::Name(n) = &owner.kind else {
                             return Err(error("E0232", owner.span, "expected task scope"));
                         };
-                        let Some(kind @ OwnerKind::Task(_)) = locals.owner_types.get(&n.text).copied() else {
-                            return Err(error("E0232", owner.span, "immediately match submission and dispose rejected work"));
+                        let Some(kind @ OwnerKind::Task(_)) =
+                            locals.owner_types.get(&n.text).copied()
+                        else {
+                            return Err(error(
+                                "E0232",
+                                owner.span,
+                                "immediately match submission and dispose rejected work",
+                            ));
                         };
                         owner.ty = Some(Type::Owner(kind));
                         let hint = annot.and_then(|t| match Applied::of(t, &self.applied) {
@@ -362,14 +448,22 @@ impl Checker {
                         e.ty = Some(ty);
                         ty
                     } else {
-                        if !mutable {self.connection_capture(e, &mut locals, &owned)?;}
+                        if !mutable {
+                            self.connection_capture(e, &mut locals, &owned)?;
+                        }
                         self.expr_result(e, &locals, *annot, !mutable)?
                     };
                     if let Some(expected) = annot {
                         matches_type(ty, *expected, e.span)?;
                     }
                     if ty == Type::Owner(OwnerKind::Connection) {
-                        self.acquire_owner(name, OwnerKind::Connection, None, &mut locals, &mut owned)?;
+                        self.acquire_owner(
+                            name,
+                            OwnerKind::Connection,
+                            None,
+                            &mut locals,
+                            &mut owned,
+                        )?;
                         continue;
                     }
                     bind(&mut locals, name, ty)?;
@@ -390,7 +484,11 @@ impl Checker {
                 Statement::LetTuple(names, e) => {
                     let ty = self.expr(e, &locals, None)?;
                     let Some(Applied::Tuple(items)) = Applied::of(ty, &self.applied) else {
-                        return Err(error("E0201", e.span, "expected a tuple value to destructure"));
+                        return Err(error(
+                            "E0201",
+                            e.span,
+                            "expected a tuple value to destructure",
+                        ));
                     };
                     if items.len() != names.len() {
                         return Err(error(
@@ -440,9 +538,15 @@ impl Checker {
                     } else if left == right || b_exits {
                         left
                     } else {
-                        return Err(error("E0230", c.span, "both branches must consume the same endpoints"));
+                        return Err(error(
+                            "E0230",
+                            c.span,
+                            "both branches must consume the same endpoints",
+                        ));
                     };
-                    for name in fallthrough { locals.endpoints.get_mut(&name).unwrap().consumed = true; }
+                    for name in fallthrough {
+                        locals.endpoints.get_mut(&name).unwrap().consumed = true;
+                    }
                     if binding.is_none() {
                         if a_exits && b.statements.is_empty() && b.value.is_none() {
                             locals.record_guard(c, false);
@@ -479,7 +583,9 @@ impl Checker {
             if arm_result {
                 self.arm_tail(e, hint, &mut locals, &owned)?;
             }
-            if !self.record_tail(e,hint,&mut locals,&owned,&channel_owners)? { self.channel_consume(e, &mut locals, &channel_owners,&owned)?; }
+            if !self.record_tail(e, hint, &mut locals, &owned, &channel_owners)? {
+                self.channel_consume(e, &mut locals, &channel_owners, &owned)?;
+            }
         }
         let value = b
             .value
@@ -499,15 +605,30 @@ impl Checker {
             })
             .transpose()?;
         for owner in &channel_owners {
-            if locals.shadows_capture(owner) { continue; }
-            if inherited.iter().any(|n| n.text == owner.text && n.span == owner.span) {
-                if locals.endpoints[&owner.text].consumed {moved.insert(owner.text.clone());}
+            if locals.shadows_capture(owner) {
+                continue;
+            }
+            if inherited
+                .iter()
+                .any(|n| n.text == owner.text && n.span == owner.span)
+            {
+                if locals.endpoints[&owner.text].consumed {
+                    moved.insert(owner.text.clone());
+                }
                 continue;
             }
             let ep = locals.endpoints[&owner.text];
-            if let Some(candidate) = locals.capture_uses.get(&owner.text).filter(|c| c.declaration == owner.span.start) {
-                if ep.consumed { candidate.used.set(true); }
-                if !candidate.used.get() { continue; }
+            if let Some(candidate) = locals
+                .capture_uses
+                .get(&owner.text)
+                .filter(|c| c.declaration == owner.span.start)
+            {
+                if ep.consumed {
+                    candidate.used.set(true);
+                }
+                if !candidate.used.get() {
+                    continue;
+                }
                 if ep.kind == channels::Kind::Payload && self.owned_record(ep.item) {
                     self.record_effects(ep.item, &locals, owner.span)?;
                 }
@@ -517,7 +638,11 @@ impl Checker {
                     }
                 }
             }
-            if ep.obligation() || ep.kind==channels::Kind::Drained && !ep.consumed && resource::is_affine(ep.item,&self.applied,&self.declarations) {
+            if ep.obligation()
+                || ep.kind == channels::Kind::Drained
+                    && !ep.consumed
+                    && resource::is_affine(ep.item, &self.applied, &self.declarations)
+            {
                 let message = match ep.kind {
                     channels::Kind::Payload => "channel payload must be moved or released",
                     channels::Kind::Drained => "iterate the Drained to handle its owned payloads",
@@ -529,7 +654,11 @@ impl Checker {
         for n in owned {
             if let Some(used) = locals.arm_owners.get(&n.text) {
                 if locals.scopes[&n.text] == tasks::ScopeState::Open && used.get() {
-                    return Err(error("E0230", n.span,"captured owner must be consumed by its arm"));
+                    return Err(error(
+                        "E0230",
+                        n.span,
+                        "captured owner must be consumed by its arm",
+                    ));
                 }
                 if locals.scopes[&n.text] == tasks::ScopeState::Closed {
                     used.set(true);
@@ -537,9 +666,17 @@ impl Checker {
                 }
                 continue;
             }
-            if n.text.starts_with("0branches_") { continue; }
+            if n.text.starts_with("0branches_") {
+                continue;
+            }
             if locals.scopes[&n.text] == tasks::ScopeState::Open {
-                return Err(if matches!(locals.owner_types[&n.text],OwnerKind::Task(_)) {error("E0230", n.span, "TaskScope must be closed or joined")} else { error("E0232",n.span,"resource must be consumed") });
+                return Err(
+                    if matches!(locals.owner_types[&n.text], OwnerKind::Task(_)) {
+                        error("E0230", n.span, "TaskScope must be closed or joined")
+                    } else {
+                        error("E0232", n.span, "resource must be consumed")
+                    },
+                );
             }
         }
         Ok(value)
@@ -561,7 +698,12 @@ impl Checker {
         }
     }
 
-    pub(super) fn value_block(&mut self, b: &mut Block, locals: Locals, hint: Option<Type>) -> Result<Type> {
+    pub(super) fn value_block(
+        &mut self,
+        b: &mut Block,
+        locals: Locals,
+        hint: Option<Type>,
+    ) -> Result<Type> {
         let always_ret = block_always_returns(b);
         match self.block(b, locals, hint)? {
             Some(ty) => Ok(ty),

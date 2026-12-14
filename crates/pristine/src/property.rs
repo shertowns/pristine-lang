@@ -165,7 +165,8 @@ impl Input {
             };
             // Assign generator slots in declaration order. Render the resulting
             // record in the same canonical field order as the evaluator.
-            let mut members = fields.iter()
+            let mut members = fields
+                .iter()
                 .map(|(n, t)| (n.text.clone(), Self::build(m, *t, pools, rng)))
                 .collect::<Vec<_>>();
             members.sort_by(|a, b| a.0.cmp(&b.0));
@@ -193,9 +194,11 @@ impl Input {
                 i + 1,
                 i + 1
             ),
-            Self::Record(_, name, fs) if display => {
-                luau_named_list(&format!("{name} {{ "), fs.iter().map(|(n, v)| (n.as_str(), v)), " }")
-            }
+            Self::Record(_, name, fs) if display => luau_named_list(
+                &format!("{name} {{ "),
+                fs.iter().map(|(n, v)| (n.as_str(), v)),
+                " }",
+            ),
             Self::Record(id, _, fs) => format!(
                 "seal({id}, {{{}}})",
                 fs.iter()
@@ -314,7 +317,15 @@ impl Cases {
         }
         Ok(())
     }
-    pub fn emit(&self, t: &Test, params: &[(Name, Type)], seed: u64, location: Option<String>, body: &str, out: &mut String) {
+    pub fn emit(
+        &self,
+        t: &Test,
+        params: &[(Name, Type)],
+        seed: u64,
+        location: Option<String>,
+        body: &str,
+        out: &mut String,
+    ) {
         out.push_str("do\n");
         for (name, ty, display) in [("values", "any", false), ("labels", "string", true)] {
             writeln!(out, "local {name}: {{{{{ty}}}}} = {{").unwrap();
@@ -358,10 +369,17 @@ impl Cases {
         });
         let msg = luau_named_list(
             &format!("{} (", heading(t, seed, location)),
-            params.iter().zip(&self.inputs).map(|((n, _), v)| (n.text.as_str(), v)),
+            params
+                .iter()
+                .zip(&self.inputs)
+                .map(|((n, _), v)| (n.text.as_str(), v)),
             "): ",
         );
-        writeln!(out, "        error({msg} .. tostring(failure), 0)\n    end\nend\nend").unwrap();
+        writeln!(
+            out,
+            "        error({msg} .. tostring(failure), 0)\n    end\nend\nend"
+        )
+        .unwrap();
     }
 }
 
@@ -372,7 +390,10 @@ fn luau_named_list<'a>(
 ) -> String {
     let mut parts = vec![strings::luau_literal(prefix)];
     for (i, (n, v)) in items.into_iter().enumerate() {
-        parts.push(strings::luau_literal(&format!("{}{n} = ", if i == 0 { "" } else { ", " })));
+        parts.push(strings::luau_literal(&format!(
+            "{}{n} = ",
+            if i == 0 { "" } else { ", " }
+        )));
         parts.push(v.luau(true));
     }
     parts.push(strings::luau_literal(suffix));

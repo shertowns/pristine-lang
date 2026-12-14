@@ -43,7 +43,10 @@ pub fn sample_bounded(x: number, y: number, z: number) -> number {
     let mut checks = String::new();
     for &(x, y, z) in cases {
         let Value::Number(ref_val) = module
-            .run("sample", &[Value::Number(x), Value::Number(y), Value::Number(z)])
+            .run(
+                "sample",
+                &[Value::Number(x), Value::Number(y), Value::Number(z)],
+            )
             .expect("reference noise")
         else {
             panic!("expected number");
@@ -151,26 +154,59 @@ pub fn oob_write(idx: int) -> Array<int> {
     );
     // No host filesystem paths or .pr locations leaked into Luau or MAP.json.
     let root_str = root.to_string_lossy();
-    assert!(!rel_luau.contains(root_str.as_ref()), "leaked host dir in release Luau");
-    assert!(!rel_luau.contains(".pr:"), "leaked .pr location in release Luau");
+    assert!(
+        !rel_luau.contains(root_str.as_ref()),
+        "leaked host dir in release Luau"
+    );
+    assert!(
+        !rel_luau.contains(".pr:"),
+        "leaked .pr location in release Luau"
+    );
     let without_lit = rel_luau.replace("\"v_secret_param f_width\"", "");
-    assert!(!without_lit.contains("secret_param"), "unmangled param in release Luau:\n{rel_luau}");
-    assert!(!without_lit.contains("secret_local"), "unmangled local in release Luau:\n{rel_luau}");
-    assert!(!rel_luau.contains("local function f_width"), "unmangled local fn in release Luau");
+    assert!(
+        !without_lit.contains("secret_param"),
+        "unmangled param in release Luau:\n{rel_luau}"
+    );
+    assert!(
+        !without_lit.contains("secret_local"),
+        "unmangled local in release Luau:\n{rel_luau}"
+    );
+    assert!(
+        !rel_luau.contains("local function f_width"),
+        "unmangled local fn in release Luau"
+    );
     // Preserved string literals, record fields, and public exports.
-    assert!(rel_luau.contains("\"v_secret_param f_width\""), "corrupted string literal");
-    assert!(rel_luau.contains(".f_width"), "corrupted record field access");
-    assert!(rel_luau.contains("[\"run_all\"] = functions.f_run_all"), "corrupted export");
+    assert!(
+        rel_luau.contains("\"v_secret_param f_width\""),
+        "corrupted string literal"
+    );
+    assert!(
+        rel_luau.contains(".f_width"),
+        "corrupted record field access"
+    );
+    assert!(
+        rel_luau.contains("[\"run_all\"] = functions.f_run_all"),
+        "corrupted export"
+    );
 
     // Sourcemap uses project-relative routes and still resolves mangled assert line.
-    assert!(!map_json.contains(root_str.as_ref()), "leaked host dir in MAP.json:\n{map_json}");
+    assert!(
+        !map_json.contains(root_str.as_ref()),
+        "leaked host dir in MAP.json:\n{map_json}"
+    );
     let smap: SourceMap = serde_json::from_str(&map_json).unwrap();
     let assert_line = rel_luau
         .lines()
         .enumerate()
-        .find_map(|(i, l)| l.contains("assert(").then_some(i + 1).filter(|_| l.contains("\"R0002\"")))
+        .find_map(|(i, l)| {
+            l.contains("assert(")
+                .then_some(i + 1)
+                .filter(|_| l.contains("\"R0002\""))
+        })
         .expect("release assert line");
-    let entry = smap.lookup(assert_line).expect("sourcemap entry for release assert");
+    let entry = smap
+        .lookup(assert_line)
+        .expect("sourcemap entry for release assert");
     assert!(entry.file.ends_with("src/helper.pr"), "got {}", entry.file);
     assert_eq!(entry.symbol, "check_positive");
 
@@ -295,11 +331,26 @@ pub fn invalidated_after_inout(n: int) -> int {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(!gf.contains("arr_set_raw("), "grid_fill still has arr_set_raw:\n{gf}");
-    assert!(gf.contains("v_grid[v_idx + 1] ="), "grid_fill missing direct write:\n{gf}");
-    assert!(gf.contains("local v_row_off: number = (v_j * v_n)"), "row_off kept chk_i:\n{gf}");
-    assert!(gf.contains("local v_idx: number = (v_row_off + v_i)"), "idx kept chk_i:\n{gf}");
-    assert!(!gf.contains("or 0"), "grid_fill kept redundant fallback on proven reads:\n{gf}");
+    assert!(
+        !gf.contains("arr_set_raw("),
+        "grid_fill still has arr_set_raw:\n{gf}"
+    );
+    assert!(
+        gf.contains("v_grid[v_idx + 1] ="),
+        "grid_fill missing direct write:\n{gf}"
+    );
+    assert!(
+        gf.contains("local v_row_off: number = (v_j * v_n)"),
+        "row_off kept chk_i:\n{gf}"
+    );
+    assert!(
+        gf.contains("local v_idx: number = (v_row_off + v_i)"),
+        "idx kept chk_i:\n{gf}"
+    );
+    assert!(
+        !gf.contains("or 0"),
+        "grid_fill kept redundant fallback on proven reads:\n{gf}"
+    );
 
     // Inspect clamped_subrect: zero arr_set_raw.
     let cs = dev
@@ -310,7 +361,10 @@ pub fn invalidated_after_inout(n: int) -> int {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(!cs.contains("arr_set_raw("), "clamped_subrect still has arr_set_raw:\n{cs}");
+    assert!(
+        !cs.contains("arr_set_raw("),
+        "clamped_subrect still has arr_set_raw:\n{cs}"
+    );
 
     // Inspect unproved_write and invalidated_after_inout: MUST retain bounds checks!
     let uw = dev
@@ -320,12 +374,18 @@ pub fn invalidated_after_inout(n: int) -> int {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(uw.contains("arr_set_raw("), "unproved_write dropped bounds check:\n{uw}");
+    assert!(
+        uw.contains("arr_set_raw("),
+        "unproved_write dropped bounds check:\n{uw}"
+    );
 
     // Reference vs Lune parity & sound runtime traps.
     let ref_gf = module.run("grid_fill", &[Value::Int(5)]).unwrap();
     let ref_cs = module
-        .run("clamped_subrect", &[Value::Int(6), Value::Int(-3), Value::Int(2)])
+        .run(
+            "clamped_subrect",
+            &[Value::Int(6), Value::Int(-3), Value::Int(2)],
+        )
         .unwrap();
     assert_eq!(ref_cs, Value::Int(9));
     assert_eq!(
@@ -509,7 +569,10 @@ test "cow snapshot isolation and falsy/option defaults" {
         .split("\nfunction functions.")
         .next()
         .unwrap();
-    assert!(!fast_body.contains("attempt("), "unexpected attempt in fast_paths:\n{fast_body}");
+    assert!(
+        !fast_body.contains("attempt("),
+        "unexpected attempt in fast_paths:\n{fast_body}"
+    );
     assert!(
         !fast_body.contains("finite_iteration("),
         "unexpected finite_iteration in fast_paths:\n{fast_body}"
@@ -520,7 +583,10 @@ test "cow snapshot isolation and falsy/option defaults" {
     // Verify coalesced float trees still trap R0001 on intermediate overflow.
     for fn_name in ["overflow_diff", "overflow_zero"] {
         assert_eq!(
-            module.run(fn_name, &[Value::Number(f64::MAX)]).unwrap_err().code,
+            module
+                .run(fn_name, &[Value::Number(f64::MAX)])
+                .unwrap_err()
+                .code,
             "R0001"
         );
     }
@@ -599,9 +665,18 @@ pub fn float_unbounded(x: number) -> number {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(!rd.contains("get = function"), "run_direct still allocated inout cell:\n{rd}");
-    assert!(rd.contains("table.freeze(v_buf)"), "hoisted loop freeze missing:\n{rd}");
-    assert!(!rd.contains("shallow_snapshot(v_buf)"), "shallow_snapshot not hoisted:\n{rd}");
+    assert!(
+        !rd.contains("get = function"),
+        "run_direct still allocated inout cell:\n{rd}"
+    );
+    assert!(
+        rd.contains("table.freeze(v_buf)"),
+        "hoisted loop freeze missing:\n{rd}"
+    );
+    assert!(
+        !rd.contains("shallow_snapshot(v_buf)"),
+        "shallow_snapshot not hoisted:\n{rd}"
+    );
 
     // Float bounds: all ops in float_bounds are proven finite (0 chk_f), while x + x retains chk_f.
     let fb = dev
@@ -611,7 +686,10 @@ pub fn float_unbounded(x: number) -> number {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(!fb.contains("chk_f("), "proven finite float_bounds kept chk_f:\n{fb}");
+    assert!(
+        !fb.contains("chk_f("),
+        "proven finite float_bounds kept chk_f:\n{fb}"
+    );
     let fu = dev
         .split_once("function functions.f_float_unbounded(")
         .unwrap()
@@ -621,7 +699,10 @@ pub fn float_unbounded(x: number) -> number {
         .unwrap();
     assert!(fu.contains("chk_f("), "unbounded sum lost chk_f:\n{fu}");
     assert_eq!(
-        module.run("float_unbounded", &[Value::Number(f64::MAX)]).unwrap_err().code,
+        module
+            .run("float_unbounded", &[Value::Number(f64::MAX)])
+            .unwrap_err()
+            .code,
         "R0001"
     );
 

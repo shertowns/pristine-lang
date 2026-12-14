@@ -38,12 +38,10 @@ pub(super) fn is_scalarizable_vec3_producer(
                 | S::PointToWorld
         ),
         ExprKind::Call(n, _) => {
-            scalar_fns
-                .get(&n.text)
-                .is_some_and(|sig| sig.return_vec3)
-                || inline_fns.get(&n.text).is_some_and(|f| {
-                    f.result == Type::Spatial(spatial::Kind::Vector)
-                })
+            scalar_fns.get(&n.text).is_some_and(|sig| sig.return_vec3)
+                || inline_fns
+                    .get(&n.text)
+                    .is_some_and(|f| f.result == Type::Spatial(spatial::Kind::Vector))
         }
         ExprKind::Name(_) => true,
         _ => false,
@@ -135,40 +133,42 @@ pub(super) fn collect_non_sroa_vec3(
             use spatial::Op as S;
             match &e.kind {
                 ExprKind::Name(_) => {}
-                ExprKind::Engine(engine::Operation::Spatial(op), args) => match (op, args.as_slice()) {
-                    (S::Vector, [x, y, z]) => {
-                        self.visit_expr(x);
-                        self.visit_expr(y);
-                        self.visit_expr(z);
+                ExprKind::Engine(engine::Operation::Spatial(op), args) => {
+                    match (op, args.as_slice()) {
+                        (S::Vector, [x, y, z]) => {
+                            self.visit_expr(x);
+                            self.visit_expr(y);
+                            self.visit_expr(z);
+                        }
+                        (S::Add | S::Delta | S::Cross, [a, b]) => {
+                            self.visit_vec3_consumed(a);
+                            self.visit_vec3_consumed(b);
+                        }
+                        (S::Scale, [v, s]) => {
+                            self.visit_vec3_consumed(v);
+                            self.visit_expr(s);
+                        }
+                        (S::LerpVector, [a, b, t]) => {
+                            self.visit_vec3_consumed(a);
+                            self.visit_vec3_consumed(b);
+                            self.visit_expr(t);
+                        }
+                        (S::RightVector | S::UpVector | S::LookVector | S::Position, [cf]) => {
+                            self.visit_expr(cf);
+                        }
+                        (
+                            S::DirectionToLocal
+                            | S::DirectionToWorld
+                            | S::PointToLocal
+                            | S::PointToWorld,
+                            [cf, v],
+                        ) => {
+                            self.visit_expr(cf);
+                            self.visit_vec3_consumed(v);
+                        }
+                        _ => self.visit_expr(e),
                     }
-                    (S::Add | S::Delta | S::Cross, [a, b]) => {
-                        self.visit_vec3_consumed(a);
-                        self.visit_vec3_consumed(b);
-                    }
-                    (S::Scale, [v, s]) => {
-                        self.visit_vec3_consumed(v);
-                        self.visit_expr(s);
-                    }
-                    (S::LerpVector, [a, b, t]) => {
-                        self.visit_vec3_consumed(a);
-                        self.visit_vec3_consumed(b);
-                        self.visit_expr(t);
-                    }
-                    (S::RightVector | S::UpVector | S::LookVector | S::Position, [cf]) => {
-                        self.visit_expr(cf);
-                    }
-                    (
-                        S::DirectionToLocal
-                        | S::DirectionToWorld
-                        | S::PointToLocal
-                        | S::PointToWorld,
-                        [cf, v],
-                    ) => {
-                        self.visit_expr(cf);
-                        self.visit_vec3_consumed(v);
-                    }
-                    _ => self.visit_expr(e),
-                },
+                }
                 ExprKind::Call(n, args) => {
                     self.visit_call_args(n, args);
                 }
@@ -326,9 +326,7 @@ fn is_trivially_finite_scalar(e: &Expr) -> bool {
             xs,
         ) => xs.iter().all(is_trivially_finite_scalar),
         Engine(
-            engine::Operation::Spatial(
-                spatial::Op::X | spatial::Op::Y | spatial::Op::Z,
-            ),
+            engine::Operation::Spatial(spatial::Op::X | spatial::Op::Y | spatial::Op::Z),
             xs,
         ) => xs.len() == 1 && is_simple_spatial_source(&xs[0]),
         _ => false,
@@ -398,12 +396,12 @@ pub(super) fn is_pure_for_hoist(e: &Expr) -> bool {
         Engine(
             engine::Operation::Spatial(
                 spatial::Op::X
-                    | spatial::Op::Y
-                    | spatial::Op::Z
-                    | spatial::Op::Position
-                    | spatial::Op::RightVector
-                    | spatial::Op::UpVector
-                    | spatial::Op::LookVector,
+                | spatial::Op::Y
+                | spatial::Op::Z
+                | spatial::Op::Position
+                | spatial::Op::RightVector
+                | spatial::Op::UpVector
+                | spatial::Op::LookVector,
             ),
             xs,
         ) => xs.iter().all(is_pure_for_hoist),
@@ -434,7 +432,13 @@ pub(super) fn cframe_axis_components(op: spatial::Op, base: &str) -> Option<[Str
         S::LookVector => ([6, 9, 12], true),
         _ => return None,
     };
-    Some(idxs.map(|i| if neg { format!("(-{base}[{i}])") } else { format!("{base}[{i}]") }))
+    Some(idxs.map(|i| {
+        if neg {
+            format!("(-{base}[{i}])")
+        } else {
+            format!("{base}[{i}]")
+        }
+    }))
 }
 
 impl Emitter<'_> {
@@ -491,11 +495,24 @@ impl Emitter<'_> {
         xyz: [String; 3],
     ) -> [String; 3] {
         let out = self.alloc_vec3_names();
-        emitln!(stmts, "{indent}local {}, {}, {} = {}, {}, {}", out[0], out[1], out[2], xyz[0], xyz[1], xyz[2]);
+        emitln!(
+            stmts,
+            "{indent}local {}, {}, {} = {}, {}, {}",
+            out[0],
+            out[1],
+            out[2],
+            xyz[0],
+            xyz[1],
+            xyz[2]
+        );
         out
     }
 
-    pub(super) fn with_vec3_pre<R>(&mut self, indent: &str, f: impl FnOnce(&mut Self) -> R) -> (String, R) {
+    pub(super) fn with_vec3_pre<R>(
+        &mut self,
+        indent: &str,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (String, R) {
         if !self.sroa_enabled {
             return (String::new(), f(self));
         }
@@ -516,7 +533,11 @@ impl Emitter<'_> {
                     return Some(xyz.clone());
                 }
                 let base = self.simple_cframe_name(e)?;
-                Some([format!("{base}[1]"), format!("{base}[2]"), format!("{base}[3]")])
+                Some([
+                    format!("{base}[1]"),
+                    format!("{base}[2]"),
+                    format!("{base}[3]"),
+                ])
             }
             ExprKind::Engine(engine::Operation::Spatial(op), args) => match (op, args.as_slice()) {
                 (S::Position | S::RightVector | S::UpVector | S::LookVector, [cf]) => {
@@ -527,8 +548,18 @@ impl Emitter<'_> {
                         .iter()
                         .all(|a| self.is_cheap_pure(a) && is_trivially_finite_scalar(a)) =>
                 {
-                    let wrap_neg = |s: String| if s.starts_with('-') { format!("({s})") } else { s };
-                    Some([wrap_neg(self.expr(x)), wrap_neg(self.expr(y)), wrap_neg(self.expr(z))])
+                    let wrap_neg = |s: String| {
+                        if s.starts_with('-') {
+                            format!("({s})")
+                        } else {
+                            s
+                        }
+                    };
+                    Some([
+                        wrap_neg(self.expr(x)),
+                        wrap_neg(self.expr(y)),
+                        wrap_neg(self.expr(z)),
+                    ])
                 }
                 _ => None,
             },
@@ -549,7 +580,10 @@ impl Emitter<'_> {
     }
 
     fn spatial_err(&self) -> String {
-        format!("\"{}\"", err_msg(self.release, "R0001", "nonfinite spatial component"))
+        format!(
+            "\"{}\"",
+            err_msg(self.release, "R0001", "nonfinite spatial component")
+        )
     }
 
     fn emit_finite_check3(&self, stmts: &mut String, indent: &str, xyz: &[String; 3]) {
@@ -598,12 +632,20 @@ impl Emitter<'_> {
             ExprKind::Name(n) => {
                 // Inout Vector3: read `.get()` once into a local temp.
                 let tmp = self.spill_tmp(stmts, indent, &format!("v_{}.get()", n.text));
-                Some([format!("{tmp}[1]"), format!("{tmp}[2]"), format!("{tmp}[3]")])
+                Some([
+                    format!("{tmp}[1]"),
+                    format!("{tmp}[2]"),
+                    format!("{tmp}[3]"),
+                ])
             }
             ExprKind::Field(..) if Place::from_expr(e).is_some() => {
                 let val = self.eval_scalar_expr(stmts, indent, e);
                 let tmp = self.spill_tmp(stmts, indent, &val);
-                Some([format!("{tmp}[1]"), format!("{tmp}[2]"), format!("{tmp}[3]")])
+                Some([
+                    format!("{tmp}[1]"),
+                    format!("{tmp}[2]"),
+                    format!("{tmp}[3]"),
+                ])
             }
             ExprKind::Engine(engine::Operation::Spatial(op), args) => match (op, args.as_slice()) {
                 (S::Vector, [x, y, z]) => {
@@ -614,7 +656,16 @@ impl Emitter<'_> {
                         self.push_scalar_arg(stmts, indent, a, later_io, &mut vals, &mut unspilled);
                     }
                     let out = self.alloc_vec3_names();
-                    emitln!(stmts, "{indent}local {}, {}, {} = {}, {}, {}", out[0], out[1], out[2], vals[0], vals[1], vals[2]);
+                    emitln!(
+                        stmts,
+                        "{indent}local {}, {}, {} = {}, {}, {}",
+                        out[0],
+                        out[1],
+                        out[2],
+                        vals[0],
+                        vals[1],
+                        vals[2]
+                    );
                     if ![x, y, z].iter().all(|a| is_trivially_finite_scalar(a)) {
                         self.emit_finite_check3(stmts, indent, &out);
                     }
@@ -653,7 +704,8 @@ impl Emitter<'_> {
                 }
                 (S::LerpVector, [a, b, t]) => {
                     let t_io = expr_has_inout(t);
-                    let [ax, ay, az] = self.emit_vec3_pair_lhs(stmts, indent, a, expr_has_inout(b) || t_io);
+                    let [ax, ay, az] =
+                        self.emit_vec3_pair_lhs(stmts, indent, a, expr_has_inout(b) || t_io);
                     let [bx, by, bz] = self.emit_vec3_pair_lhs(stmts, indent, b, t_io);
                     let t_expr = self.eval_scalar_expr(stmts, indent, t);
                     let t_atom = self.spill_if_complex(stmts, indent, t_expr);
@@ -662,7 +714,10 @@ impl Emitter<'_> {
                     self.emit_finite_check3(stmts, indent, &out);
                     Some(out)
                 }
-                (S::DirectionToLocal | S::DirectionToWorld | S::PointToLocal | S::PointToWorld, [cf, v]) => {
+                (
+                    S::DirectionToLocal | S::DirectionToWorld | S::PointToLocal | S::PointToWorld,
+                    [cf, v],
+                ) => {
                     let p = if !expr_has_inout(v) {
                         self.simple_cframe_name(cf)
                     } else {
@@ -714,7 +769,15 @@ impl Emitter<'_> {
                     let flat_args = self.emit_scalar_vec3_args(stmts, indent, args, &sig);
                     self.used_local_fns.insert(n.text.clone());
                     let out = self.alloc_vec3_names();
-                    emitln!(stmts, "{indent}local {}, {}, {} = f_{}({})", out[0], out[1], out[2], n.text, flat_args.join(", "));
+                    emitln!(
+                        stmts,
+                        "{indent}local {}, {}, {} = f_{}({})",
+                        out[0],
+                        out[1],
+                        out[2],
+                        n.text,
+                        flat_args.join(", ")
+                    );
                     return Some(out);
                 }
                 None
@@ -759,7 +822,11 @@ impl Emitter<'_> {
         }
         let val = self.eval_scalar_expr(stmts, indent, e);
         let tmp = self.spill_tmp(stmts, indent, &val);
-        [format!("{tmp}[1]"), format!("{tmp}[2]"), format!("{tmp}[3]")]
+        [
+            format!("{tmp}[1]"),
+            format!("{tmp}[2]"),
+            format!("{tmp}[3]"),
+        ]
     }
 
     fn emit_inline_vec3_call(
@@ -872,9 +939,23 @@ impl Emitter<'_> {
         for (i, (arg, &is_v3)) in args.iter().zip(&sig.param_vec3).enumerate() {
             let later_has_inout = args[i + 1..].iter().any(expr_has_inout);
             if is_v3 {
-                self.push_vec3_arg(stmts, indent, arg, later_has_inout, &mut flat, &mut unspilled_impure);
+                self.push_vec3_arg(
+                    stmts,
+                    indent,
+                    arg,
+                    later_has_inout,
+                    &mut flat,
+                    &mut unspilled_impure,
+                );
             } else {
-                self.push_scalar_arg(stmts, indent, arg, later_has_inout, &mut flat, &mut unspilled_impure);
+                self.push_scalar_arg(
+                    stmts,
+                    indent,
+                    arg,
+                    later_has_inout,
+                    &mut flat,
+                    &mut unspilled_impure,
+                );
             }
         }
         flat
@@ -921,12 +1002,30 @@ impl Emitter<'_> {
         } else {
             let names = self.alloc_vec3_names();
             if pre.is_empty() {
-                emitln!(out, "{indent}local {}: number, {}: number, {}: number = {rx}, {ry}, {rz}", names[0], names[1], names[2]);
+                emitln!(
+                    out,
+                    "{indent}local {}: number, {}: number, {}: number = {rx}, {ry}, {rz}",
+                    names[0],
+                    names[1],
+                    names[2]
+                );
             } else {
-                emitln!(out, "{indent}local {}: number, {}: number, {}: number", names[0], names[1], names[2]);
+                emitln!(
+                    out,
+                    "{indent}local {}: number, {}: number, {}: number",
+                    names[0],
+                    names[1],
+                    names[2]
+                );
                 emitln!(out, "{indent}do");
                 out.push_str(&indent_lines(&pre, "  "));
-                emitln!(out, "{indent}  {}, {}, {} = {rx}, {ry}, {rz}", names[0], names[1], names[2]);
+                emitln!(
+                    out,
+                    "{indent}  {}, {}, {} = {rx}, {ry}, {rz}",
+                    names[0],
+                    names[1],
+                    names[2]
+                );
                 emitln!(out, "{indent}end");
             }
             names
@@ -956,9 +1055,16 @@ impl Emitter<'_> {
             let tmp = self.alloc_vec3_tmp();
             let inner = format!("{indent}  ");
             emitln!(out, "{indent}do");
-            emitln!(out, "{inner}local {tmp}: {}", e.ty.unwrap().annotation(self.applied));
+            emitln!(
+                out,
+                "{inner}local {tmp}: {}",
+                e.ty.unwrap().annotation(self.applied)
+            );
             self.emit_value_to(out, &inner, e, stmt_mode, ValueTarget::Assign(&tmp));
-            emitln!(out, "{inner}{bx}, {by}, {bz} = {tmp}[1], {tmp}[2], {tmp}[3]");
+            emitln!(
+                out,
+                "{inner}{bx}, {by}, {bz} = {tmp}[1], {tmp}[2], {tmp}[3]"
+            );
             emitln!(out, "{indent}end");
             return true;
         }
@@ -1006,7 +1112,10 @@ impl Emitter<'_> {
             if pre.is_empty() {
                 emitln!(out, "{indent}do return {ret_expr} end");
             } else {
-                emitln!(out, "{indent}do\n{pre}{ret_indent}return {ret_expr}\n{indent}end");
+                emitln!(
+                    out,
+                    "{indent}do\n{pre}{ret_indent}return {ret_expr}\n{indent}end"
+                );
             }
         } else {
             out.push_str(&pre);
@@ -1096,10 +1205,18 @@ impl Emitter<'_> {
             }
             (S::Dot, [a, b]) => {
                 if let Some((indent, mut pre_buf)) = self.vec3_pre.take() {
-                    let [ax, ay, az] = self.emit_vec3_pair_lhs(&mut pre_buf, &indent, a, expr_has_inout(b));
+                    let [ax, ay, az] =
+                        self.emit_vec3_pair_lhs(&mut pre_buf, &indent, a, expr_has_inout(b));
                     let [bx, by, bz] = self.emit_vec3_components_any(&mut pre_buf, &indent, b);
-                    let tmp = self.spill_tmp(&mut pre_buf, &indent, &format!("{ax} * {bx} + {ay} * {by} + {az} * {bz}"));
-                    emitln!(pre_buf, "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end");
+                    let tmp = self.spill_tmp(
+                        &mut pre_buf,
+                        &indent,
+                        &format!("{ax} * {bx} + {ay} * {by} + {az} * {bz}"),
+                    );
+                    emitln!(
+                        pre_buf,
+                        "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end"
+                    );
                     self.vec3_pre = Some((indent, pre_buf));
                     return Some(tmp);
                 }
@@ -1119,8 +1236,15 @@ impl Emitter<'_> {
                 }
                 if let Some((indent, mut pre_buf)) = self.vec3_pre.take() {
                     let [x, y, z] = self.emit_vec3_components_any(&mut pre_buf, &indent, v);
-                    let tmp = self.spill_tmp(&mut pre_buf, &indent, &format!("math.sqrt({x} * {x} + {y} * {y} + {z} * {z})"));
-                    emitln!(pre_buf, "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end");
+                    let tmp = self.spill_tmp(
+                        &mut pre_buf,
+                        &indent,
+                        &format!("math.sqrt({x} * {x} + {y} * {y} + {z} * {z})"),
+                    );
+                    emitln!(
+                        pre_buf,
+                        "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end"
+                    );
                     self.vec3_pre = Some((indent, pre_buf));
                     return Some(tmp);
                 }
@@ -1130,12 +1254,29 @@ impl Emitter<'_> {
             }
             (S::Distance, [a, b]) => {
                 if let Some((indent, mut pre_buf)) = self.vec3_pre.take() {
-                    let [ax, ay, az] = self.emit_vec3_pair_lhs(&mut pre_buf, &indent, a, expr_has_inout(b));
+                    let [ax, ay, az] =
+                        self.emit_vec3_pair_lhs(&mut pre_buf, &indent, a, expr_has_inout(b));
                     let [bx, by, bz] = self.emit_vec3_components_any(&mut pre_buf, &indent, b);
                     let d = self.alloc_vec3_names();
-                    emitln!(pre_buf, "{indent}local {}, {}, {} = {ax} - {bx}, {ay} - {by}, {az} - {bz}", d[0], d[1], d[2]);
-                    let tmp = self.spill_tmp(&mut pre_buf, &indent, &format!("math.sqrt({0} * {0} + {1} * {1} + {2} * {2})", d[0], d[1], d[2]));
-                    emitln!(pre_buf, "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end");
+                    emitln!(
+                        pre_buf,
+                        "{indent}local {}, {}, {} = {ax} - {bx}, {ay} - {by}, {az} - {bz}",
+                        d[0],
+                        d[1],
+                        d[2]
+                    );
+                    let tmp = self.spill_tmp(
+                        &mut pre_buf,
+                        &indent,
+                        &format!(
+                            "math.sqrt({0} * {0} + {1} * {1} + {2} * {2})",
+                            d[0], d[1], d[2]
+                        ),
+                    );
+                    emitln!(
+                        pre_buf,
+                        "{indent}if {tmp} - {tmp} ~= 0 then error({err}, 0) end"
+                    );
                     self.vec3_pre = Some((indent, pre_buf));
                     return Some(tmp);
                 }

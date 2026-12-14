@@ -37,7 +37,11 @@ impl Queue {
         // Relative deadlines preserve subsecond waits even after a very long
         // earlier sleep. Equal deadlines wake in timer registration order.
         let elapsed = if self.ready.is_empty() {
-            self.timers.values().map(|(remaining, _)| *remaining).reduce(f64::min).unwrap_or(0.0)
+            self.timers
+                .values()
+                .map(|(remaining, _)| *remaining)
+                .reduce(f64::min)
+                .unwrap_or(0.0)
         } else {
             0.0
         };
@@ -84,7 +88,7 @@ struct Children {
     consumed: bool,
     record: Option<(Type, Arc<()>)>,
     fields: Vec<(String, Value)>,
-    entries: Vec<(Vec<maps::Component>,Value,Value)>,
+    entries: Vec<(Vec<maps::Component>, Value, Value)>,
     resources: Vec<Scope>,
     endpoint: Option<channel::Channel>,
     cleanup: Option<(String, Vec<Value>)>,
@@ -94,8 +98,8 @@ struct Children {
 }
 
 mod submission;
-pub use submission::SourceTaskValue;
 use submission::Completion;
+pub use submission::SourceTaskValue;
 
 fn attach(first: &mut Option<Diagnostic>, next: Diagnostic) {
     if let Some(primary) = first {
@@ -151,7 +155,13 @@ impl Scope {
     }
 
     pub(super) fn valid_connection(&self, module: &Arc<()>) -> bool {
-        self.needs_cleanup() && self.0.borrow().signal.as_ref().is_some_and(|(_, _, identity)| Arc::ptr_eq(identity, module))
+        self.needs_cleanup()
+            && self
+                .0
+                .borrow()
+                .signal
+                .as_ref()
+                .is_some_and(|(_, _, identity)| Arc::ptr_eq(identity, module))
     }
 
     pub(super) fn own_connection(&self, id: usize) {
@@ -369,31 +379,41 @@ impl Scope {
         .await;
         let (owners, cleanup, mut first) = {
             let mut state = self.0.borrow_mut();
-            let mut owners=std::mem::take(&mut state.resources);
-            for (_,v) in std::mem::take(&mut state.fields) {channel::track_payload(&v,&mut owners);}
-            for (_,_,v) in std::mem::take(&mut state.entries) {channel::track_payload(&v,&mut owners);}
-            (
-                owners,
-                state.cleanup.take(),
-                state.first.take(),
-            )
+            let mut owners = std::mem::take(&mut state.resources);
+            for (_, v) in std::mem::take(&mut state.fields) {
+                channel::track_payload(&v, &mut owners);
+            }
+            for (_, _, v) in std::mem::take(&mut state.entries) {
+                channel::track_payload(&v, &mut owners);
+            }
+            (owners, state.cleanup.take(), state.first.take())
         };
         let signal = self.0.borrow_mut().signal.take();
         if let Some((name, id, _)) = signal {
-            let registration = module.signal_handlers.borrow_mut().get_mut(&name).unwrap().handlers.remove(&id);
+            let registration = module
+                .signal_handlers
+                .borrow_mut()
+                .get_mut(&name)
+                .unwrap()
+                .handlers
+                .remove(&id);
             if let Some(registration) = registration {
-                if let Err(failure) = registration.disconnect(module, task).await { attach(&mut first, failure.diagnostic()); }
+                if let Err(failure) = registration.disconnect(module, task).await {
+                    attach(&mut first, failure.diagnostic());
+                }
             }
         }
         if let Some(id) = self.0.borrow_mut().connection.take() {
             module.player_handlers.borrow_mut().remove(id);
         }
         let was_cleaning = task.cleaning.replace(true);
-        let endpoint=self.0.borrow_mut().endpoint.take();
-        if let Some(endpoint)=endpoint {
-            if let Err(failure)=Box::pin(endpoint.drop_owner(module,task)).await {attach(&mut first,failure.diagnostic());}
+        let endpoint = self.0.borrow_mut().endpoint.take();
+        if let Some(endpoint) = endpoint {
+            if let Err(failure) = Box::pin(endpoint.drop_owner(module, task)).await {
+                attach(&mut first, failure.diagnostic());
+            }
         }
-        for child in owners.into_iter().rev().filter(|c|c.needs_cleanup()) {
+        for child in owners.into_iter().rev().filter(|c| c.needs_cleanup()) {
             if let Err(failure) = Box::pin(child.drain(module, task, true)).await {
                 attach(&mut first, failure.diagnostic());
             }
@@ -770,17 +790,24 @@ mod channel_schedules {
     #[test]
     fn cancelled_receiver_keeps_its_notification_payload() {
         for cancel_first in [false, true] {
-            let (tx,rx) = Channel::pair(false);
+            let (tx, rx) = Channel::pair(false);
             let task = Task::default();
             let mut receive = std::pin::pin!(rx.receive(&task, Span { start: 0, end: 0 }));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(receive.as_mut().poll(&mut cx).is_pending());
-            if cancel_first { task.cancel(); }
+            if cancel_first {
+                task.cancel();
+            }
             tx.send(Value::Int(7)).unwrap();
-            if !cancel_first { task.cancel(); }
-            assert!(matches!(receive.as_mut().poll(&mut cx),Poll::Ready(Err(Exit::Cancelled))));
-            assert_eq!(task.queue.borrow().ready.len(),1);
-            assert_eq!(rx.finish(),[Value::Int(7)]);
+            if !cancel_first {
+                task.cancel();
+            }
+            assert!(matches!(
+                receive.as_mut().poll(&mut cx),
+                Poll::Ready(Err(Exit::Cancelled))
+            ));
+            assert_eq!(task.queue.borrow().ready.len(), 1);
+            assert_eq!(rx.finish(), [Value::Int(7)]);
         }
     }
 }

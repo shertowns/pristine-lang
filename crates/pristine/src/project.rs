@@ -25,7 +25,11 @@ impl SourceFile {
     fn load(path: PathBuf) -> std::result::Result<Arc<Self>, InputError> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| InputError::Load(format!("{}: {e}", path.display())))?;
-        Ok(Arc::new(Self { path, text, segments: Vec::new() }))
+        Ok(Arc::new(Self {
+            path,
+            text,
+            segments: Vec::new(),
+        }))
     }
 
     /// Load an entry `.pr` file and recursively inline any top-level `mod name;`
@@ -99,7 +103,15 @@ impl SourceFile {
             };
             let mut cursor = 0usize;
             for (mod_name, decl_span, name_span) in mods {
-                push_slice(&file, file_id, route, cursor, decl_span.start, combined, segments);
+                push_slice(
+                    &file,
+                    file_id,
+                    route,
+                    cursor,
+                    decl_span.start,
+                    combined,
+                    segments,
+                );
                 let file_cand = search_dir.join(format!("{mod_name}.pr"));
                 let dir_cand = search_dir.join(&mod_name).join("mod.pr");
                 let has_file = file_cand.is_file();
@@ -146,7 +158,8 @@ impl SourceFile {
                         },
                     ),
                 };
-                let canon = std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
+                let canon =
+                    std::fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
                 if !loaded.insert(canon) {
                     return Err(InputError::Source(
                         error(
@@ -161,16 +174,40 @@ impl SourceFile {
                     combined.push('\n');
                 }
                 let child_file = SourceFile::load(child_path)?;
-                expand(child_file, &child_route, false, loaded, combined, segments, next_id)?;
+                expand(
+                    child_file,
+                    &child_route,
+                    false,
+                    loaded,
+                    combined,
+                    segments,
+                    next_id,
+                )?;
                 if !combined.is_empty() && !combined.ends_with('\n') {
                     combined.push('\n');
                 }
                 cursor = decl_span.end;
             }
-            push_slice(&file, file_id, route, cursor, file.text.len(), combined, segments);
+            push_slice(
+                &file,
+                file_id,
+                route,
+                cursor,
+                file.text.len(),
+                combined,
+                segments,
+            );
             Ok(())
         }
-        expand(root, entry_route, true, &mut loaded, &mut combined, &mut segments, &mut next_id)?;
+        expand(
+            root,
+            entry_route,
+            true,
+            &mut loaded,
+            &mut combined,
+            &mut segments,
+            &mut next_id,
+        )?;
         Ok(Arc::new(Self {
             path: entry_path,
             text: combined,
@@ -199,7 +236,11 @@ impl SourceFile {
         } else {
             (seg.file_offset + (seg.end - seg.start)).max(start)
         };
-        Some((seg.file.clone(), Span { start, end }, seg.relative_route.clone()))
+        Some((
+            seg.file.clone(),
+            Span { start, end },
+            seg.relative_route.clone(),
+        ))
     }
 
     pub(crate) fn file_id_at(&self, byte: usize) -> usize {
@@ -252,13 +293,21 @@ impl GeneratedSource {
                 line_starts: Self::line_starts(&seg.file.text),
             })
             .collect();
-        Self { path, source, line_starts, segments }
+        Self {
+            path,
+            source,
+            line_starts,
+            segments,
+        }
     }
 
     fn format_in(path: &str, text: &str, line_starts: &[usize], byte: usize) -> String {
         let line = line_starts.partition_point(|&start| start <= byte);
         match text.get(line_starts[line - 1]..byte) {
-            Some(prefix) => format!("{path}:{line}:{} at byte {byte}", prefix.chars().count() + 1),
+            Some(prefix) => format!(
+                "{path}:{line}:{} at byte {byte}",
+                prefix.chars().count() + 1
+            ),
             None => format!("{path} at byte {byte}"),
         }
     }
@@ -289,7 +338,9 @@ impl GeneratedSource {
     pub(super) fn location_parts(&self, byte: usize) -> (String, usize, usize) {
         let (path, text, line_starts, offset) = self.resolve_segment(byte);
         let clamped = offset.min(text.len());
-        let line = line_starts.partition_point(|&start| start <= clamped).max(1);
+        let line = line_starts
+            .partition_point(|&start| start <= clamped)
+            .max(1);
         let col = text
             .get(line_starts[line - 1]..clamped)
             .map_or(1, |prefix| prefix.chars().count() + 1);
@@ -361,8 +412,10 @@ impl Build<'_> {
         }
         let source = SourceFile::load_crate(directory.join("src/lib.pr"), "src/lib.pr")?;
         let route = &self.output.source_routes[&source.path];
-        self.output.generated_sources.insert(source.path.clone(),
-            GeneratedSource::new(format!("{root_id}/{route}"), source.clone()));
+        self.output.generated_sources.insert(
+            source.path.clone(),
+            GeneratedSource::new(format!("{root_id}/{route}"), source.clone()),
+        );
         let located = |d: Diagnostic| InputError::Source(d.at(&Some(source.clone())));
         let aliases = package
             .dependencies
@@ -414,7 +467,10 @@ impl Build<'_> {
             let conflicts_with_type = matches!(export, Export::Constant(_))
                 && (module.aliases.contains_key(&name.text)
                     || module.declarations.iter().any(|d| d.name.text == name.text));
-            if imports.contains_key(&name.text) || constants.contains_key(&name.text) || conflicts_with_type {
+            if imports.contains_key(&name.text)
+                || constants.contains_key(&name.text)
+                || conflicts_with_type
+            {
                 let same_from_other_file = !conflicts_with_type
                     && import_origins
                         .get(&name.text)
@@ -430,8 +486,12 @@ impl Build<'_> {
             }
             import_origins.insert(name.text.clone(), (alias.text, file_id));
             match export {
-                Export::Function(signature) => { imports.insert(name.text, signature.clone()); }
-                Export::Constant(constant) => { constants.insert(name.text, constant.clone()); }
+                Export::Function(signature) => {
+                    imports.insert(name.text, signature.clone());
+                }
+                Export::Constant(constant) => {
+                    constants.insert(name.text, constant.clone());
+                }
             }
         }
         let root = directory == self.graph.root;
@@ -464,11 +524,14 @@ impl Build<'_> {
         let mut exports = HashMap::new();
         for (f, name) in module.functions.iter_mut().zip(names) {
             if name == "init" {
-                self.output.initializers.insert(source.path.clone(), f.name.text.clone());
+                self.output
+                    .initializers
+                    .insert(source.path.clone(), f.name.text.clone());
             }
             exports.insert(
                 name,
-                f.public.then(|| Export::Function(check::Signature::imported(f))),
+                f.public
+                    .then(|| Export::Function(check::Signature::imported(f))),
             );
             f.public &= root;
             f.source = Some(source.clone());
@@ -505,8 +568,17 @@ impl Build<'_> {
         }
         for mut remote in module.remotes {
             remote.source = Some(source.clone());
-            if self.output.remotes.iter().any(|r| r.name.text == remote.name.text) {
-                return Err(located(error("E0202", remote.name.span, "duplicate remote endpoint name in project")));
+            if self
+                .output
+                .remotes
+                .iter()
+                .any(|r| r.name.text == remote.name.text)
+            {
+                return Err(located(error(
+                    "E0202",
+                    remote.name.span,
+                    "duplicate remote endpoint name in project",
+                )));
             }
             self.output.remotes.push(remote);
         }
@@ -519,10 +591,14 @@ impl Build<'_> {
         self.output.tests.extend(module.tests);
         // Hash exactly the source snapshot and resolved imports used by this build,
         // including packages that export only types.
-        self.output.proof_inputs.add(format!("{package:?}").as_bytes());
+        self.output
+            .proof_inputs
+            .add(format!("{package:?}").as_bytes());
         self.output.proof_inputs.add(source.text.as_bytes());
         if package.verify {
-            self.output.verify_package(offset).map_err(InputError::Verification)?;
+            self.output
+                .verify_package(offset)
+                .map_err(InputError::Verification)?;
         }
         self.aliases.insert(directory.to_owned(), module.aliases);
         self.exports.insert(directory.to_owned(), exports);
@@ -533,7 +609,10 @@ impl Build<'_> {
 /// A file is standalone. A directory explicitly selects its resolved graph.
 pub fn compile_input(path: &Path) -> BuildResult<Module> {
     if !path.is_dir() {
-        let route = path.file_name().and_then(|s| s.to_str()).unwrap_or("main.pr");
+        let route = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main.pr");
         let source = SourceFile::load_crate(path.to_owned(), route)?;
         let mut module = compile_source(&source.text, Some(&source))
             .map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
@@ -579,11 +658,20 @@ pub(crate) fn compile_graph(
         },
     };
     build.output.proof_inputs.add(b"project");
-    build.output.proof_inputs.add(graph.root.as_os_str().as_encoded_bytes());
+    build
+        .output
+        .proof_inputs
+        .add(graph.root.as_os_str().as_encoded_bytes());
     let root = &graph.packages[&graph.root];
-    source_names(graph, &graph.root, String::new(), &mut build.output.source_routes);
+    source_names(
+        graph,
+        &graph.root,
+        String::new(),
+        &mut build.output.source_routes,
+    );
     build.package(&graph.root, &root.logical_id())?;
-    build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root)).map_err(InputError::Source)?;
+    build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root))
+        .map_err(InputError::Source)?;
     build.output.release = root.release;
     Ok((build.output, build.declaration_ranges))
 }
@@ -594,7 +682,11 @@ mod tests {
 
     #[test]
     fn generated_location_handles_synthetic_offsets() {
-        let source = Arc::new(SourceFile { path: "real.pr".into(), text: "雪\n".into(), segments: Vec::new() });
+        let source = Arc::new(SourceFile {
+            path: "real.pr".into(),
+            text: "雪\n".into(),
+            segments: Vec::new(),
+        });
         let file = GeneratedSource::new("logical.pr".into(), source);
         assert_eq!(file.location(1), "logical.pr at byte 1");
         assert_eq!(file.location(99), "logical.pr at byte 99");

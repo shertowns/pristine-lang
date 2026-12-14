@@ -108,7 +108,11 @@ impl Checker {
         self.charge(
             &EffectContract {
                 // Reading an atom returns the immutable snapshot already published by its writer.
-                context: if effect == Effect::Reads { Context::Frame } else { Context::NoYield },
+                context: if effect == Effect::Reads {
+                    Context::Frame
+                } else {
+                    Context::NoYield
+                },
                 invocation: effects.clone(),
                 authority: effects,
             },
@@ -140,8 +144,13 @@ impl Checker {
     }
 
     pub(super) fn transform_body(
-        &mut self, param: &Name, body: &mut Expr, item: Type, expected: Option<Type>,
-        locals: &Locals, contract: EffectContract,
+        &mut self,
+        param: &Name,
+        body: &mut Expr,
+        item: Type,
+        expected: Option<Type>,
+        locals: &Locals,
+        contract: EffectContract,
     ) -> Result<Type> {
         let mut scope = self.callback_capture(locals);
         bind(&mut scope, param, item)?;
@@ -157,10 +166,18 @@ impl Checker {
         self.enclosing_result = outer_result;
         let actual = result?;
         if acquired {
-            return Err(error("E0222", body.span, "transformation may acquire a resource or register a callback"));
+            return Err(error(
+                "E0222",
+                body.span,
+                "transformation may acquire a resource or register a callback",
+            ));
         }
         if !authorized {
-            return Err(error("E0222", body.span, "transformation exceeds its permitted effects"));
+            return Err(error(
+                "E0222",
+                body.span,
+                "transformation exceeds its permitted effects",
+            ));
         }
         Ok(actual)
     }
@@ -295,13 +312,27 @@ impl Checker {
                     ));
                 };
                 let expected = if atom { item } else { Type::Bool };
-                let effects = if atom { Effects::new() } else {
-                    self.context.invocation.intersection(&Effects::from([Effect::Reads])).copied().collect()
+                let effects = if atom {
+                    Effects::new()
+                } else {
+                    self.context
+                        .invocation
+                        .intersection(&Effects::from([Effect::Reads]))
+                        .copied()
+                        .collect()
                 };
-                let actual = self.transform_body(param, body, item, Some(expected), locals, EffectContract {
-                    context: Context::NoYield.max(self.context.context),
-                    authority: effects.clone(), invocation: effects,
-                })?;
+                let actual = self.transform_body(
+                    param,
+                    body,
+                    item,
+                    Some(expected),
+                    locals,
+                    EffectContract {
+                        context: Context::NoYield.max(self.context.context),
+                        authority: effects.clone(),
+                        invocation: effects,
+                    },
+                )?;
                 matches_type(actual, expected, body.span)?;
                 if atom {
                     self.state_effect(Effect::Writes, locals, op.span)?;

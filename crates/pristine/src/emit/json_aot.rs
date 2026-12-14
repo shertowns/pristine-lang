@@ -11,7 +11,13 @@ fn json_key_str(name: &str) -> String {
 /// Emits a zero-allocation little-endian `buffer.readu32`/`readu16`/`readu8` check
 /// matching `bytes` at 0-based byte offset `p` inside `buf` of length `len`.
 fn emit_buf_match(bytes: &[u8], p: &str) -> String {
-    let at = |i: usize| if i == 0 { p.to_owned() } else { format!("{p} + {i}") };
+    let at = |i: usize| {
+        if i == 0 {
+            p.to_owned()
+        } else {
+            format!("{p} + {i}")
+        }
+    };
     let n = bytes.len();
     let mut parts = vec![format!("{p} + {n} <= len")];
     let mut i = 0usize;
@@ -186,9 +192,12 @@ impl<'a> JsonAotGen<'a> {
                 &format!("if {val} then \"true\" else \"false\""),
                 prefix,
             ),
-            Type::Int | Type::U32 | Type::I32 => {
-                emit_enc_prim(out, indent, &format!("_j_ints[{val}] or _j_int_str({val})"), prefix)
-            }
+            Type::Int | Type::U32 | Type::I32 => emit_enc_prim(
+                out,
+                indent,
+                &format!("_j_ints[{val}] or _j_int_str({val})"),
+                prefix,
+            ),
             Type::Number | Type::Refined(_) => emit_enc_prim(
                 out,
                 indent,
@@ -209,11 +218,18 @@ impl<'a> JsonAotGen<'a> {
                      {indent}  n += 3\n\
                      {indent}else"
                 );
-                emit_enc_prim(out, &format!("{indent}  "), &format!("_j_esc({val})"), prefix);
+                emit_enc_prim(
+                    out,
+                    &format!("{indent}  "),
+                    &format!("_j_esc({val})"),
+                    prefix,
+                );
                 emitln!(out, "{indent}end");
             }
             Type::Applied(id) if matches!(self.applied[id], Applied::Option(_)) => {
-                let Applied::Option(inner) = self.applied[id] else { unreachable!() };
+                let Applied::Option(inner) = self.applied[id] else {
+                    unreachable!()
+                };
                 let null_lit = match prefix {
                     Some(pre) => luau_str(&format!("{pre}null")),
                     None => "\"null\"".into(),
@@ -233,26 +249,30 @@ impl<'a> JsonAotGen<'a> {
     }
 
     fn emit_enc_fn(&self, out: &mut String, ty: Type, fid: usize) {
-        emitln!(out, "function _je.f{fid}(val: any, out: {{string}}, n: number): number");
+        emitln!(
+            out,
+            "function _je.f{fid}(val: any, out: {{string}}, n: number): number"
+        );
         match ty {
-            Type::Applied(id) => match self.applied[id] {
-                Applied::Array(item) => {
-                    let item_is_opt =
-                        matches!(Applied::of(item, self.applied), Some(Applied::Option(_)));
-                    let sub_hoist = self.sub_hoist(item);
-                    emitln!(
+            Type::Applied(id) => {
+                match self.applied[id] {
+                    Applied::Array(item) => {
+                        let item_is_opt =
+                            matches!(Applied::of(item, self.applied), Some(Applied::Option(_)));
+                        let sub_hoist = self.sub_hoist(item);
+                        emitln!(
                         out,
                         "  local len = #val\n  if len == 0 then n += 1; out[n] = \"[]\"; return n end"
                     );
-                    if let Some(sfid) = sub_hoist {
-                        emitln!(out, "  local _sub = _je.f{sfid}");
-                    }
-                    emitln!(out, "  n += 1; out[n] = \"[\"\n  for _i = 1, len do\n    local _v = val[_i]");
-                    if item_is_opt && self.has_present_none {
-                        emitln!(out, "    if _v == present_none then _v = nil end");
-                    }
-                    if item == Type::String {
-                        emitln!(
+                        if let Some(sfid) = sub_hoist {
+                            emitln!(out, "  local _sub = _je.f{sfid}");
+                        }
+                        emitln!(out, "  n += 1; out[n] = \"[\"\n  for _i = 1, len do\n    local _v = val[_i]");
+                        if item_is_opt && self.has_present_none {
+                            emitln!(out, "    if _v == present_none then _v = nil end");
+                        }
+                        if item == Type::String {
+                            emitln!(
                             out,
                             "    if _j_plain(_v) then\n\
                                    out[n + 1] = if _i == 1 then '\"' else ',\"'\n\
@@ -263,32 +283,32 @@ impl<'a> JsonAotGen<'a> {
                                    n += 1; out[n] = if _i == 1 then _j_esc(_v) else (',' .. _j_esc(_v))\n\
                                  end"
                         );
-                    } else {
-                        emitln!(out, "    if _i > 1 then n += 1; out[n] = \",\" end");
-                        if sub_hoist.is_some() {
-                            emitln!(out, "    n = _sub(_v, out, n)");
                         } else {
-                            self.emit_enc_value(out, "    ", item, "_v", None);
+                            emitln!(out, "    if _i > 1 then n += 1; out[n] = \",\" end");
+                            if sub_hoist.is_some() {
+                                emitln!(out, "    n = _sub(_v, out, n)");
+                            } else {
+                                self.emit_enc_value(out, "    ", item, "_v", None);
+                            }
                         }
+                        emitln!(out, "  end\n  n += 1; out[n] = \"]\"");
                     }
-                    emitln!(out, "  end\n  n += 1; out[n] = \"]\"");
-                }
-                Applied::Map(Type::String, val_ty) => {
-                    let val_is_opt =
-                        matches!(Applied::of(val_ty, self.applied), Some(Applied::Option(_)));
-                    let sub_hoist = self.sub_hoist(val_ty);
-                    emitln!(
-                        out,
-                        "  local keys: {{string}} = table.create(map_sizes[val] or 8)\n\
+                    Applied::Map(Type::String, val_ty) => {
+                        let val_is_opt =
+                            matches!(Applied::of(val_ty, self.applied), Some(Applied::Option(_)));
+                        let sub_hoist = self.sub_hoist(val_ty);
+                        emitln!(
+                            out,
+                            "  local keys: {{string}} = table.create(map_sizes[val] or 8)\n\
                            local kc = 0\n\
                            for _k in val do kc += 1; keys[kc] = _k end\n\
                            if kc == 0 then n += 1; out[n] = \"{{}}\"; return n end\n\
                            table.sort(keys)"
-                    );
-                    if let Some(sfid) = sub_hoist {
-                        emitln!(out, "  local _sub = _je.f{sfid}");
-                    }
-                    emitln!(
+                        );
+                        if let Some(sfid) = sub_hoist {
+                            emitln!(out, "  local _sub = _je.f{sfid}");
+                        }
+                        emitln!(
                         out,
                         "  n += 1; out[n] = \"{{\"\n\
                            for _i = 1, kc do\n\
@@ -303,18 +323,19 @@ impl<'a> JsonAotGen<'a> {
                              end\n\
                              local _v = val[_k]"
                     );
-                    if val_is_opt && self.has_present_none {
-                        emitln!(out, "    if _v == present_none then _v = nil end");
+                        if val_is_opt && self.has_present_none {
+                            emitln!(out, "    if _v == present_none then _v = nil end");
+                        }
+                        if sub_hoist.is_some() {
+                            emitln!(out, "    n = _sub(_v, out, n)");
+                        } else {
+                            self.emit_enc_value(out, "    ", val_ty, "_v", None);
+                        }
+                        emitln!(out, "  end\n  n += 1; out[n] = \"}}\"");
                     }
-                    if sub_hoist.is_some() {
-                        emitln!(out, "    n = _sub(_v, out, n)");
-                    } else {
-                        self.emit_enc_value(out, "    ", val_ty, "_v", None);
-                    }
-                    emitln!(out, "  end\n  n += 1; out[n] = \"}}\"");
+                    _ => unreachable!(),
                 }
-                _ => unreachable!(),
-            },
+            }
             Type::Nominal(id) => match &self.decl(id).shape {
                 Shape::Record(fields) => {
                     if fields.is_empty() {
@@ -378,8 +399,12 @@ impl<'a> JsonAotGen<'a> {
     ) {
         let assign = match ty {
             Type::Int => format!("{dst} = _v"),
-            Type::U32 => format!("if _v >= 0 and _v <= 4294967295 then {dst} = _v else _ok = false end"),
-            Type::I32 => format!("if _v >= -2147483648 and _v <= 2147483647 then {dst} = _v else _ok = false end"),
+            Type::U32 => {
+                format!("if _v >= 0 and _v <= 4294967295 then {dst} = _v else _ok = false end")
+            }
+            Type::I32 => format!(
+                "if _v >= -2147483648 and _v <= 2147483647 then {dst} = _v else _ok = false end"
+            ),
             _ => unreachable!(),
         };
         emitln!(
@@ -478,13 +503,28 @@ impl<'a> JsonAotGen<'a> {
             emitln!(out, "{indent}local _f{i}: any = nil");
         }
         for (i, (fname, fty)) in fields.iter().enumerate() {
-            let pre = format!("{}{}:", if i > 0 { "," } else { "" }, json_key_str(&fname.text));
+            let pre = format!(
+                "{}{}:",
+                if i > 0 { "," } else { "" },
+                json_key_str(&fname.text)
+            );
             let bytes = pre.as_bytes();
             let cond = emit_buf_match(bytes, "_p");
             let next_delim = if i + 1 < fields.len() { 44u8 } else { 125u8 };
-            let guard = if i == 0 { cond } else { format!("_ok and {cond}") };
+            let guard = if i == 0 {
+                cond
+            } else {
+                format!("_ok and {cond}")
+            };
             emitln!(out, "{indent}if {guard} then\n{inner}_p += {}", bytes.len());
-            self.emit_fast_field_parse(out, &inner, *fty, &format!("_f{i}"), next_delim, child_depth);
+            self.emit_fast_field_parse(
+                out,
+                &inner,
+                *fty,
+                &format!("_f{i}"),
+                next_delim,
+                child_depth,
+            );
             emitln!(out, "{indent}else _ok = false end");
         }
     }

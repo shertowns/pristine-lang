@@ -53,7 +53,9 @@ impl Checker {
         locals.require_open(child)?;
         let scope = locals.owner_types[&parent.text];
         let resource = locals.owner_types[&child.text];
-        if parent.text == child.text || matches!(scope, OwnerKind::Token { .. } | OwnerKind::Connection) {
+        if parent.text == child.text
+            || matches!(scope, OwnerKind::Token { .. } | OwnerKind::Connection)
+        {
             return Err(error(
                 "E0232",
                 parent.span,

@@ -70,8 +70,16 @@ impl Parser<'_> {
     }
 
     pub(super) fn group_expression(mut group: Statement, span: Span) -> Expr {
-        let value = Some(Box::new(Self::group_value(&mut group,span)));
-        Expr { kind: ExprKind::Block(Block { statements: vec![group], value, span }), span, ty:None }
+        let value = Some(Box::new(Self::group_value(&mut group, span)));
+        Expr {
+            kind: ExprKind::Block(Block {
+                statements: vec![group],
+                value,
+                span,
+            }),
+            span,
+            ty: None,
+        }
     }
 
     pub(super) fn group_value(group: &mut Statement, span: Span) -> Expr {
@@ -170,7 +178,11 @@ impl Parser<'_> {
             self.expect(":")?;
             let ty = self.ty()?;
             if !matches!(Applied::of(ty, &self.applied), Some(Applied::Completion(_))) {
-                return Err(error("E0201", field.span, "resource destructor field requires Completion<T>"));
+                return Err(error(
+                    "E0201",
+                    field.span,
+                    "resource destructor field requires Completion<T>",
+                ));
             }
             fields.push((field, ty));
             self.expect(",")?;
@@ -260,7 +272,10 @@ impl Parser<'_> {
             && ts[1].s == "("
             && ts[3].s == ")"
             && self.scope_names.iter().any(|n| n == ts[2].s)
-            && !matches!(ts[0].s, "spawn" | "detach" | "close" | "join" | "Some" | "Ok" | "Err")
+            && !matches!(
+                ts[0].s,
+                "spawn" | "detach" | "close" | "join" | "Some" | "Ok" | "Err"
+            )
         {
             let op = self.name()?;
             self.at += 1;

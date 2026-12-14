@@ -48,7 +48,8 @@ pub(super) fn plain_block(block: &Block, allow_exit: bool) -> bool {
             | Statement::ForMap(_, _, source, body) => {
                 plain_value(source) && (allow_exit || !block_has_return(body))
             }
-            Statement::ForRange(_, first, end, body) | Statement::WhileBounded(first, end, body) => {
+            Statement::ForRange(_, first, end, body)
+            | Statement::WhileBounded(first, end, body) => {
                 plain_value(first) && plain_value(end) && (allow_exit || !block_has_return(body))
             }
             _ => false,
@@ -93,8 +94,12 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
             | Statement::ForMap(_, _, source, body) => {
                 plain_value(source) && plain_body(body) && direct_return_block(body)
             }
-            Statement::ForRange(_, first, end, body) | Statement::WhileBounded(first, end, body) => {
-                plain_value(first) && plain_value(end) && plain_body(body) && direct_return_block(body)
+            Statement::ForRange(_, first, end, body)
+            | Statement::WhileBounded(first, end, body) => {
+                plain_value(first)
+                    && plain_value(end)
+                    && plain_body(body)
+                    && direct_return_block(body)
             }
             _ => false,
         })
@@ -180,10 +185,16 @@ pub(super) fn block_has_try(block: &Block) -> bool {
 }
 
 fn block_has_ctrl(block: &Block, look_for_try: bool) -> bool {
-    block.value.as_deref().is_some_and(|e| expr_has_ctrl(e, look_for_try))
+    block
+        .value
+        .as_deref()
+        .is_some_and(|e| expr_has_ctrl(e, look_for_try))
         || block.statements.iter().any(|s| {
-            !matches!(s, Statement::Spawn(..) | Statement::Branch(..) | Statement::Group { .. })
-                && s.try_for_each_child(|c| {
+            !matches!(
+                s,
+                Statement::Spawn(..) | Statement::Branch(..) | Statement::Group { .. }
+            ) && s
+                .try_for_each_child(|c| {
                     check_child(
                         c,
                         |e| expr_has_ctrl(e, look_for_try),

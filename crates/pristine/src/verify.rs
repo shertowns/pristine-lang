@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod accounts;
-mod collections;
-pub(crate) mod cache;
 mod aggregate;
+pub(crate) mod cache;
+mod collections;
 mod float;
 mod report;
 mod solver;
@@ -111,7 +111,7 @@ struct Encoding<'a> {
     binary64: bool,
     interval_products: bool,
     product_zero_paths: Vec<String>,
-    intervals: HashMap<String, (f64,f64)>,
+    intervals: HashMap<String, (f64, f64)>,
     sin_terms: Vec<String>,
     var_types: HashMap<String, Type>,
     ret: Option<ReturnState>,
@@ -323,7 +323,9 @@ impl Encoding<'_> {
                         return Err(unknown("for range loop requires constant integer bounds"));
                     };
                     if hi.saturating_sub(lo) > 32 || has_break_or_continue(body) {
-                        return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
+                        return Err(unknown(
+                            "for range loop exceeds unroll budget or uses break/continue",
+                        ));
                     }
                     let outer_keys: Vec<String> = env.keys().cloned().collect();
                     let saved_types = self.var_types.clone();
@@ -351,10 +353,14 @@ impl Encoding<'_> {
                 }
                 Statement::WhileBounded(cond, bound, body) => {
                     let Some(limit) = const_int(bound) else {
-                        return Err(unknown("bounded while loop requires constant integer bound"));
+                        return Err(unknown(
+                            "bounded while loop requires constant integer bound",
+                        ));
                     };
                     if limit > 32 || has_break_or_continue(body) {
-                        return Err(unknown("bounded while loop exceeds unroll budget or uses break/continue"));
+                        return Err(unknown(
+                            "bounded while loop exceeds unroll budget or uses break/continue",
+                        ));
                     }
                     let saved_types = self.var_types.clone();
                     let mut still_running = cur.clone();
@@ -426,11 +432,10 @@ impl Encoding<'_> {
             let cur = self.active_path(path)?;
             let v = self.expr(arg, env, &cur)?;
             self.record_return(&cur, v)?;
-            let dummy_ty = e
-                .ty
-                .filter(|t| self.sort(*t).is_ok())
-                .or_else(|| self.ret.as_ref().map(|r| r.ty))
-                .ok_or_else(|| unknown("unsupported return type"))?;
+            let dummy_ty =
+                e.ty.filter(|t| self.sort(*t).is_ok())
+                    .or_else(|| self.ret.as_ref().map(|r| r.ty))
+                    .ok_or_else(|| unknown("unsupported return type"))?;
             return self.dummy_value(dummy_ty);
         }
         let ty = e.ty.ok_or_else(|| unknown("expected checked expression"))?;
@@ -450,7 +455,8 @@ impl Encoding<'_> {
                     .ok_or_else(|| unknown("missing checked binding"))
             }
             ExprKind::Field(base, field) => {
-                let place = Place::from_expr(base).ok_or_else(|| unknown("unsupported projection"))?;
+                let place =
+                    Place::from_expr(base).ok_or_else(|| unknown("unsupported projection"))?;
                 return env
                     .get(&format!("{}.{}", place.key(), field.text))
                     .cloned()

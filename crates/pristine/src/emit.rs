@@ -5,16 +5,16 @@ macro_rules! emitln {
     }};
 }
 
-mod stmt;
 mod expr;
+mod json_aot;
 mod module;
 mod spatial_sroa;
-mod json_aot;
+mod stmt;
 use super::*;
 use spatial_sroa::ScalarVec3Sig;
-mod realm;
 mod iteration;
 mod profile;
+mod realm;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -180,7 +180,9 @@ fn composite_set(shape: &Applied) -> Option<Type> {
 }
 
 fn applied_id(e: &Expr) -> usize {
-    let Some(Type::Applied(id)) = e.ty else { unreachable!() };
+    let Some(Type::Applied(id)) = e.ty else {
+        unreachable!()
+    };
     id + 1
 }
 
@@ -194,12 +196,14 @@ pub(super) fn is_flat_map_key(ty: Option<Type>) -> bool {
 pub(super) fn same_place(a: &Place, b: &Place) -> bool {
     a.root.text == b.root.text
         && a.fields.len() == b.fields.len()
-        && a.fields.iter().zip(&b.fields).all(|(x, y)| x.text == y.text)
+        && a.fields
+            .iter()
+            .zip(&b.fields)
+            .all(|(x, y)| x.text == y.text)
 }
 
 pub(crate) fn array_uses_sentinel(item: Type, applied: &[Applied]) -> bool {
-    matches!(item, Type::Param(_))
-        || matches!(Applied::of(item, applied), Some(Applied::Option(_)))
+    matches!(item, Type::Param(_)) || matches!(Applied::of(item, applied), Some(Applied::Option(_)))
 }
 
 pub(super) fn check_child(
@@ -351,8 +355,9 @@ fn node_has_extern(
             | ExprKind::FunctionValue(n)
             | ExprKind::InoutTransform(n) => extern_fns.contains(&n.text),
             ExprKind::Method(base, op, args) => {
-                let non_static_cb =
-                    |a: &Expr| !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_));
+                let non_static_cb = |a: &Expr| {
+                    !matches!(a.kind, ExprKind::Closure(..) | ExprKind::FunctionValue(_))
+                };
                 (matches!(base.ty, Some(Type::Ui(_)))
                     && (matches!(
                         op.text.as_str(),
@@ -414,7 +419,9 @@ impl Emitter<'_> {
                 Statement::Assign(place, e) => {
                     if let ExprKind::Method(base, op, args) = &e.kind {
                         if op.text == "push"
-                            && Place::from_expr(base).as_ref().is_some_and(|p| same_place(p, place))
+                            && Place::from_expr(base)
+                                .as_ref()
+                                .is_some_and(|p| same_place(p, place))
                             && !expr_has_inout(&args[0])
                         {
                             self.expr_escapes(&args[0], out);
@@ -431,15 +438,12 @@ impl Emitter<'_> {
                 Statement::ForArray(_, src, body) => {
                     let mut mutated_in_body = HashSet::new();
                     stmt::block_mutates_places(body, &mut mutated_in_body);
-                    let direct_read = !block_has_extern(
-                        body,
-                        &self.extern_fns,
-                        self.applied,
-                        self.declarations,
-                    ) && Place::from_expr(src).as_ref().is_some_and(|p| {
-                        !self.inout.contains(&p.root.text)
-                            && !mutated_in_body.contains(&p.root.text)
-                    });
+                    let direct_read =
+                        !block_has_extern(body, &self.extern_fns, self.applied, self.declarations)
+                            && Place::from_expr(src).as_ref().is_some_and(|p| {
+                                !self.inout.contains(&p.root.text)
+                                    && !mutated_in_body.contains(&p.root.text)
+                            });
                     if !direct_read {
                         self.expr_escapes(src, out);
                     }
@@ -670,7 +674,9 @@ impl Emitter<'_> {
         if let Some(sub) = self.param_subst.get(&n.text) {
             return sub.clone();
         }
-        if let Some(index) = n.text.strip_prefix("$old") { return format!("contract_old_{index}"); }
+        if let Some(index) = n.text.strip_prefix("$old") {
+            return format!("contract_old_{index}");
+        }
         if self.inout.contains(&n.text) {
             format!("v_{}.get()", n.text)
         } else {
@@ -724,7 +730,9 @@ impl Emitter<'_> {
     }
 
     fn location(&self, byte: usize) -> String {
-        self.source.map(|s| s.location(byte)).unwrap_or_else(|| format!("byte {byte}"))
+        self.source
+            .map(|s| s.location(byte))
+            .unwrap_or_else(|| format!("byte {byte}"))
     }
 
     fn map_helper(&mut self, name: &'static str) -> &'static str {
@@ -758,7 +766,8 @@ impl Emitter<'_> {
 
     fn runtime(&mut self) -> String {
         let mut failure = String::new();
-        if self.need_failure_token || self.need_succeed || self.need_propagate || self.need_attempt {
+        if self.need_failure_token || self.need_succeed || self.need_propagate || self.need_attempt
+        {
             failure.push_str("local failure = table.freeze({})\n");
             if self.need_succeed {
                 failure.push_str(
@@ -819,7 +828,11 @@ impl Emitter<'_> {
                         ExprKind::Neg(_) => "neg",
                         _ => op,
                     },
-                    status: if proof.is_some() { "elided" } else { "retained" },
+                    status: if proof.is_some() {
+                        "elided"
+                    } else {
+                        "retained"
+                    },
                     proof: proof.cloned(),
                     float_proof: None,
                 });
@@ -854,7 +867,11 @@ impl Emitter<'_> {
                     function: self.function.clone(),
                     span: e.span,
                     operation,
-                    status: if proof.is_some() { "elided" } else { "retained" },
+                    status: if proof.is_some() {
+                        "elided"
+                    } else {
+                        "retained"
+                    },
                     proof: None,
                     float_proof: proof,
                 });
@@ -973,8 +990,7 @@ impl Emitter<'_> {
                             || check(this, *b, dir, seen)
                     }
                     Applied::Tuple(ts) => {
-                        (rs && this.needs_seal(ty))
-                            || ts.iter().any(|&t| check(this, t, dir, seen))
+                        (rs && this.needs_seal(ty)) || ts.iter().any(|&t| check(this, t, dir, seen))
                     }
                     _ => false,
                 },
@@ -1027,7 +1043,10 @@ impl Emitter<'_> {
                 if k == spatial::Kind::Font {
                     format!("engine.spatial.font({val}.family, engine.spatial.literal('FontWeight', {{{val}.weight}}), engine.spatial.literal('FontStyle', {{{val}.style}}))")
                 } else {
-                    format!("engine.spatial.literal('{}', table.clone({val} :: any))", k.name())
+                    format!(
+                        "engine.spatial.literal('{}', table.clone({val} :: any))",
+                        k.name()
+                    )
                 }
             }
             Type::Nominal(id) => {
@@ -1161,8 +1180,10 @@ impl Emitter<'_> {
     }
     fn guard(&mut self, ty: Type, v: &str) -> String {
         match ty {
-            Type::Owner(kind) => format!("task_state.valid({v}, {})",kind.abi_tag()),
-            Type::Realm(RealmType::Spawner(mask)) => format!("task_state.valid({v}, 'spawner:{mask}')"),
+            Type::Owner(kind) => format!("task_state.valid({v}, {})", kind.abi_tag()),
+            Type::Realm(RealmType::Spawner(mask)) => {
+                format!("task_state.valid({v}, 'spawner:{mask}')")
+            }
             Type::Realm(RealmType::AppScope) => {
                 self.need_realm_host = true;
                 format!("(realm_host ~= nil and {v} == realm_host.app)")
@@ -1184,7 +1205,7 @@ impl Emitter<'_> {
                     format!("(nominal_types[{v}] == -{}{native})", id + 1)
                 }
                 Applied::Admission(_) | Applied::Outcome(_) => "false".into(),
-                Applied::Endpoint(..) => format!("nominal_types[{v}] == -{}",id+1),
+                Applied::Endpoint(..) => format!("nominal_types[{v}] == -{}", id + 1),
                 Applied::Callable(_) => format!("{} ~= nil", self.callable_body(v, id)),
                 Applied::Array(t) => {
                     self.need_valid_array = true;
@@ -1207,7 +1228,11 @@ impl Emitter<'_> {
                     "({v} == nil or (type({v}) == 'table' and nominal_types[{v}] == -{}))",
                     id + 1
                 ),
-                Applied::Atom(_) | Applied::Set(_) | Applied::Map(..) | Applied::Tuple(_) | Applied::Result(_, _) => {
+                Applied::Atom(_)
+                | Applied::Set(_)
+                | Applied::Map(..)
+                | Applied::Tuple(_)
+                | Applied::Result(_, _) => {
                     format!("type({v}) == 'table' and nominal_types[{v}] == -{}", id + 1)
                 }
             },
@@ -1217,7 +1242,9 @@ impl Emitter<'_> {
             Type::String => format!("type({v}) == 'string' and utf8.len({v}) ~= nil"),
             Type::Bool => format!("type({v}) == 'boolean'"),
             Type::Refined(bounds) => format!(
-                "type({v}) == 'number' and {v} >= {:e} and {v} <= {:e}", bounds.lower(), bounds.upper()
+                "type({v}) == 'number' and {v} >= {:e} and {v} <= {:e}",
+                bounds.lower(),
+                bounds.upper()
             ),
             Type::Number => {
                 self.helpers.insert("finite".into());
@@ -1247,7 +1274,11 @@ impl Emitter<'_> {
         let mut out = String::new();
         for (p, ty) in &f.params {
             let v = if self.inout.contains(&p.text) {
-                let msg = err_msg(self.release, "E0301", &format!("invalid inout argument {}", p.text));
+                let msg = err_msg(
+                    self.release,
+                    "E0301",
+                    &format!("invalid inout argument {}", p.text),
+                );
                 emitln!(out, "    assert(type(v_{n}) == 'table' and type(v_{n}.get) == 'function' and type(v_{n}.set) == 'function', '{msg}')", n = p.text);
                 emitln!(out, "    local guard_{} = {}", p.text, self.root(p));
                 format!("guard_{}", p.text)
@@ -1269,7 +1300,11 @@ impl Emitter<'_> {
             } else {
                 self.guard(*ty, &v)
             };
-            let msg = err_msg(self.release, "E0301", &format!("invalid argument {}", p.text));
+            let msg = err_msg(
+                self.release,
+                "E0301",
+                &format!("invalid argument {}", p.text),
+            );
             if ty.is_number() {
                 emitln!(out, "    if not ({condition}) then error('{msg}') end");
             } else {
@@ -1291,7 +1326,11 @@ impl Emitter<'_> {
             };
             let levels = self.array_levels(item);
             if levels != 0 {
-                self.copies.push(format!("{} {}: snapshot mutable native arrays on entry",self.location(p.span.start),p.text));
+                self.copies.push(format!(
+                    "{} {}: snapshot mutable native arrays on entry",
+                    self.location(p.span.start),
+                    p.text
+                ));
                 let snap = if levels == 1 {
                     self.need_array_snapshot_1 = true;
                     format!("array_snapshot_1({v})")
@@ -1310,7 +1349,9 @@ impl Emitter<'_> {
                 let annotation = ty.annotation(self.applied);
                 let freeze_stmt = if self.has_spatial {
                     match module::spatial_wrap_kind(*ty, self.applied, self.declarations) {
-                        Some(kind) => format!("value = {}; ", module::wrap_spatial_value("value", kind)),
+                        Some(kind) => {
+                            format!("value = {}; ", module::wrap_spatial_value("value", kind))
+                        }
                         None => String::new(),
                     }
                 } else {
@@ -1327,7 +1368,6 @@ impl Emitter<'_> {
         }
         out
     }
-
 }
 
 pub(super) fn strip_luau_comments(src: &str) -> String {
@@ -1521,7 +1561,11 @@ pub(super) fn mangle_luau_chunk(
         }
         if b == b'.' {
             if bytes.get(i + 1) == Some(&b'.') {
-                i += if bytes.get(i + 2) == Some(&b'.') { 3 } else { 2 };
+                i += if bytes.get(i + 2) == Some(&b'.') {
+                    3
+                } else {
+                    2
+                };
                 prev = PrevToken::Other;
             } else {
                 i += 1;

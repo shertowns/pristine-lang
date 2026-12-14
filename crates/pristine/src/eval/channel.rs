@@ -106,7 +106,9 @@ impl Channel {
             let mut state = self.state.borrow_mut();
             if self.sender {
                 #[cfg(test)]
-                if !state.sent { task.abandoned_oneshot(); }
+                if !state.sent {
+                    task.abandoned_oneshot();
+                }
                 state.sent = true;
                 state.notify();
                 return Ok(());

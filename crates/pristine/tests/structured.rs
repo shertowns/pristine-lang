@@ -40,7 +40,10 @@ fn reference_groups() {
     let counts = module.resource_counts()["__release_Lease"];
     assert_eq!((counts.acquired, counts.released), (10, 10));
     let folder = Value::Engine(ModelInstance::new("Folder", "root", vec![], false, false));
-    assert_eq!(module.run("engine_probe", &[folder]).unwrap(), Value::Bool(true));
+    assert_eq!(
+        module.run("engine_probe", &[folder]).unwrap(),
+        Value::Bool(true)
+    );
     let counts = module.resource_counts()["__release_Lease"];
     assert_eq!((counts.acquired, counts.released), (12, 12));
 }

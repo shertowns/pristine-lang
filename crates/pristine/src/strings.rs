@@ -56,7 +56,6 @@ string_ops! {
 }
 
 impl Op {
-
     pub fn apply(self, args: &[Value]) -> Value {
         match (self, args) {
             (Self::Concat, [Value::String(a), Value::String(b)]) => {
@@ -103,7 +102,11 @@ impl Op {
                 while hi > 0 && !s.is_char_boundary(hi) {
                     hi -= 1;
                 }
-                Value::String(if lo < hi { s[lo..hi].to_owned() } else { String::new() })
+                Value::String(if lo < hi {
+                    s[lo..hi].to_owned()
+                } else {
+                    String::new()
+                })
             }
             (Self::StrSplit, [Value::String(s), Value::String(sep)]) => {
                 let parts = if sep.is_empty() {

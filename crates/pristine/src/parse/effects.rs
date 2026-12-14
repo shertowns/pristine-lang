@@ -11,8 +11,7 @@ impl Parser<'_> {
         self.expect(";")?;
         let sig = Callable::of(ty, &self.applied)
             .ok_or_else(|| error("E0225", name.span, "signal requires a callable type"))?;
-        if sig.result != Type::Unit || sig.effects.context < Context::NoYield
-        {
+        if sig.result != Type::Unit || sig.effects.context < Context::NoYield {
             return Err(error(
                 "E0225",
                 name.span,
@@ -66,7 +65,11 @@ impl Parser<'_> {
                 "frame" => Context::Frame,
                 _ => {
                     let hint = suggest(token.s, ["serial", "no_yield", "frame"]);
-                    return Err(error("E0221", token.span, with_hint("unknown call context", hint)));
+                    return Err(error(
+                        "E0221",
+                        token.span,
+                        with_hint("unknown call context", hint),
+                    ));
                 }
             }
         } else if invocation.iter().all(|e| *e == Effect::Fails) {
@@ -117,7 +120,15 @@ impl Parser<'_> {
                     .ok_or_else(|| {
                         let hint = suggest(
                             &group.text,
-                            ["analytics", "datastore", "http", "messaging", "marketplace", "remotes", "entropy"],
+                            [
+                                "analytics",
+                                "datastore",
+                                "http",
+                                "messaging",
+                                "marketplace",
+                                "remotes",
+                                "entropy",
+                            ],
                         );
                         error("E0220", group.span, with_hint("unknown io group", hint))
                     })?
@@ -125,7 +136,8 @@ impl Parser<'_> {
                 let effect = Effect::capability(token.s)
                     .filter(|e| !matches!(e, Effect::Io(_)))
                     .ok_or_else(|| {
-                        let hint = suggest(token.s, ["reads", "writes", "yields", "fails", "awaits"]);
+                        let hint =
+                            suggest(token.s, ["reads", "writes", "yields", "fails", "awaits"]);
                         error("E0220", token.span, with_hint("unknown effect", hint))
                     })?;
                 self.at += 1;

@@ -82,11 +82,18 @@ fn separate_crates_casts_units_and_exported_callables() {
 fn nested_refinements_are_checked_before_cli_execution() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("bounds.pr");
-    fs::write(&file, "type Percent = number where 0 <= self && self <= 100
-        pub fn show(p: Result<Option<Percent>,Percent>) -> bool { true }").unwrap();
+    fs::write(
+        &file,
+        "type Percent = number where 0 <= self && self <= 100
+        pub fn show(p: Result<Option<Percent>,Percent>) -> bool { true }",
+    )
+    .unwrap();
     for backend in ["reference", "lune"] {
         for arg in ["Ok(Some(100))", "Ok(None)", "Err(0)"] {
-            assert_eq!(good(cli(&file, "run", &["show", arg, "--backend", backend])).trim(), "true");
+            assert_eq!(
+                good(cli(&file, "run", &["show", arg, "--backend", backend])).trim(),
+                "true"
+            );
         }
         for arg in ["Ok(Some(101))", "Err(-1)"] {
             let out = cli(&file, "run", &["show", arg, "--backend", backend]);

@@ -103,12 +103,21 @@ test "phase 2.1 snapshot, seal, sort_by, and freeze soundness" {
 
     // PrivatePt and local tuple inside `sum_pts` must not emit `seal(`.
     let sum_pts_body = fn_body(&luau, "sum_pts");
-    assert!(!sum_pts_body.contains("seal("), "private record/tuple still sealed:\n{sum_pts_body}");
+    assert!(
+        !sum_pts_body.contains("seal("),
+        "private record/tuple still sealed:\n{sum_pts_body}"
+    );
 
     // `sort_by(|a, b| ...)` emits a direct Luau function without `callable_body(` wrapper.
     let sort_body = fn_body(&luau, "run_private_and_sort");
-    assert!(!sort_body.contains("callable_body("), "sort_by closure wrapped:\n{sort_body}");
-    assert!(!sort_body.contains("shallow_snapshot("), "redundant shallow_snapshot in read-only ops:\n{sort_body}");
+    assert!(
+        !sort_body.contains("callable_body("),
+        "sort_by closure wrapped:\n{sort_body}"
+    );
+    assert!(
+        !sort_body.contains("shallow_snapshot("),
+        "redundant shallow_snapshot in read-only ops:\n{sort_body}"
+    );
 
     // Encode-only and decode-only Array<Option<int>> modules only emit the helper they use.
     let enc_only = compile(
@@ -120,10 +129,19 @@ pub fn make_opts() -> Array<Option<int>> {
     )
     .unwrap();
     let enc_luau = enc_only
-        .emit_with_options(EmitTarget::Module, EmitOptions { release: true, ..Default::default() })
+        .emit_with_options(
+            EmitTarget::Module,
+            EmitOptions {
+                release: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(enc_luau.contains("local function arr_enc("), "{enc_luau}");
-    assert!(!enc_luau.contains("local function arr_dec("), "unused arr_dec emitted:\n{enc_luau}");
+    assert!(
+        !enc_luau.contains("local function arr_dec("),
+        "unused arr_dec emitted:\n{enc_luau}"
+    );
     luau_analyze::check("phase2-enc-only", &enc_luau);
 
     let dec_only = compile(
@@ -138,10 +156,19 @@ pub fn read_opt(xs: Array<Option<int>>, i: int) -> int {
     )
     .unwrap();
     let dec_luau = dec_only
-        .emit_with_options(EmitTarget::Module, EmitOptions { release: true, ..Default::default() })
+        .emit_with_options(
+            EmitTarget::Module,
+            EmitOptions {
+                release: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(dec_luau.contains("local function arr_dec("), "{dec_luau}");
-    assert!(!dec_luau.contains("local function arr_enc("), "unused arr_enc emitted:\n{dec_luau}");
+    assert!(
+        !dec_luau.contains("local function arr_enc("),
+        "unused arr_enc emitted:\n{dec_luau}"
+    );
     luau_analyze::check("phase2-dec-only", &dec_luau);
 }
 
@@ -201,17 +228,35 @@ test "phase 2.2 lifted control flow, direct return, and exact div_floor/mod" {
     let luau = run_both_backends("phase2_iife_divmod", source);
 
     let lifted_body = fn_body(&luau, "lifted_ops");
-    assert!(!lifted_body.contains("(function("), "IIFE still emitted in lifted_ops:\n{lifted_body}");
-    assert!(!lifted_body.contains("catch_return("), "catch_return used in lifted_ops:\n{lifted_body}");
+    assert!(
+        !lifted_body.contains("(function("),
+        "IIFE still emitted in lifted_ops:\n{lifted_body}"
+    );
+    assert!(
+        !lifted_body.contains("catch_return("),
+        "catch_return used in lifted_ops:\n{lifted_body}"
+    );
 
     let dm_body = fn_body(&luau, "fast_div_mod");
-    assert!(!dm_body.contains("n_div_floor("), "n_div_floor not lowered:\n{dm_body}");
-    assert!(!dm_body.contains("n_modulo("), "n_modulo not lowered:\n{dm_body}");
-    assert!(dm_body.contains("math.floor("), "expected math.floor:\n{dm_body}");
+    assert!(
+        !dm_body.contains("n_div_floor("),
+        "n_div_floor not lowered:\n{dm_body}"
+    );
+    assert!(
+        !dm_body.contains("n_modulo("),
+        "n_modulo not lowered:\n{dm_body}"
+    );
+    assert!(
+        dm_body.contains("math.floor("),
+        "expected math.floor:\n{dm_body}"
+    );
 
     // Negative MAX_INT modulo must retain `n_modulo(` for IEEE-754 exactness.
     let neg_body = fn_body(&luau, "exact_neg_huge_mod");
-    assert!(neg_body.contains("n_modulo("), "expected n_modulo retained for huge negative dividend:\n{neg_body}");
+    assert!(
+        neg_body.contains("n_modulo("),
+        "expected n_modulo retained for huge negative dividend:\n{neg_body}"
+    );
 }
 
 #[test]
@@ -288,9 +333,18 @@ test "phase 2.3 interprocedural & closure/parallel float elision" {
 
     // Private kernel receives tight caller intervals: no chk_i, no chk_f, no n_sqrt!
     let kernel_body = fn_body(&luau, "private_kernel");
-    assert!(!kernel_body.contains("chk_i("), "interproc int check not elided:\n{kernel_body}");
-    assert!(!kernel_body.contains("chk_f("), "interproc float check not elided:\n{kernel_body}");
-    assert!(!kernel_body.contains("n_sqrt("), "interproc sqrt not elided:\n{kernel_body}");
+    assert!(
+        !kernel_body.contains("chk_i("),
+        "interproc int check not elided:\n{kernel_body}"
+    );
+    assert!(
+        !kernel_body.contains("chk_f("),
+        "interproc float check not elided:\n{kernel_body}"
+    );
+    assert!(
+        !kernel_body.contains("n_sqrt("),
+        "interproc sqrt not elided:\n{kernel_body}"
+    );
 
     // Parallel.range closure gets FloatProofs elision (`math.sqrt`, no `chk_f`).
     let par_worker = luau
@@ -300,12 +354,21 @@ test "phase 2.3 interprocedural & closure/parallel float elision" {
         .split("\nend\n")
         .next()
         .unwrap();
-    assert!(par_worker.contains("math.sqrt("), "expected math.sqrt in Parallel closure:\n{par_worker}");
-    assert!(!par_worker.contains("chk_f("), "expected chk_f elided in Parallel closure:\n{par_worker}");
+    assert!(
+        par_worker.contains("math.sqrt("),
+        "expected math.sqrt in Parallel closure:\n{par_worker}"
+    );
+    assert!(
+        !par_worker.contains("chk_f("),
+        "expected chk_f elided in Parallel closure:\n{par_worker}"
+    );
 
     // sort_by closure gets FloatProofs elision (`ca * ca < cb * cb`, no `chk_f`).
     let sort_body = fn_body(&luau, "sort_closure_float_work");
-    assert!(!sort_body.contains("chk_f("), "expected chk_f elided in sort_by closure:\n{sort_body}");
+    assert!(
+        !sort_body.contains("chk_f("),
+        "expected chk_f elided in sort_by closure:\n{sort_body}"
+    );
 
     // Soundness: early-return `sneaky_early_return(true) * 1e300` MUST still trap R0001 in --release O2,
     // and `called_from_generic(MAX_INT)` MUST still trap R0001 in --release O2!
@@ -382,7 +445,14 @@ fn is_zero(c: bool, result: int) -> bool { result == 0 }
 "#;
     let m = compile(scalar_src).unwrap();
     assert_eq!(
-        verify(&m, "early_ok", Contract { requires: &["pos"], ensures: &["non_neg"] }),
+        verify(
+            &m,
+            "early_ok",
+            Contract {
+                requires: &["pos"],
+                ensures: &["non_neg"]
+            }
+        ),
         Outcome::Proved
     );
     assert!(matches!(
@@ -390,19 +460,47 @@ fn is_zero(c: bool, result: int) -> bool { result == 0 }
         Outcome::Refuted { args, .. } if args == [Value::Int(3)]
     ));
     assert_eq!(
-        verify(&m, "while_ok", Contract { requires: &["pos"], ensures: &["exact_loop"] }),
+        verify(
+            &m,
+            "while_ok",
+            Contract {
+                requires: &["pos"],
+                ensures: &["exact_loop"]
+            }
+        ),
         Outcome::Proved
     );
     assert_eq!(
-        verify(&m, "while_early_ok", Contract { requires: &["pos"], ensures: &["exact_loop"] }),
+        verify(
+            &m,
+            "while_early_ok",
+            Contract {
+                requires: &["pos"],
+                ensures: &["exact_loop"]
+            }
+        ),
         Outcome::Proved
     );
     assert!(matches!(
-        verify(&m, "while_bug", Contract { requires: &["pos"], ensures: &["exact_loop"] }),
+        verify(
+            &m,
+            "while_bug",
+            Contract {
+                requires: &["pos"],
+                ensures: &["exact_loop"]
+            }
+        ),
         Outcome::Refuted { .. }
     ));
     // Soundness: value-position `if` mutating an outer `var` must NOT falsely prove `result == 0`.
-    let mut_out = verify(&m, "value_if_mutates", Contract { requires: &[], ensures: &["is_zero"] });
+    let mut_out = verify(
+        &m,
+        "value_if_mutates",
+        Contract {
+            requires: &[],
+            ensures: &["is_zero"],
+        },
+    );
     assert!(
         matches!(mut_out, Outcome::Unknown(_) | Outcome::Refuted { .. }),
         "expected Unknown or Refuted for value_if_mutates, got {mut_out:?}"
@@ -459,8 +557,18 @@ fn bad_wildcard(c: Color) -> int
             .unwrap_or_else(|| panic!("missing verify report for {name}"));
         (r.status, r.diagnostic.message.clone())
     };
-    assert_eq!(status_of(&agg_reports, "ok_color").0, "proved", "{:?}", status_of(&agg_reports, "ok_color"));
-    assert_eq!(status_of(&agg_reports, "bad_wildcard").0, "refuted", "{:?}", status_of(&agg_reports, "bad_wildcard"));
+    assert_eq!(
+        status_of(&agg_reports, "ok_color").0,
+        "proved",
+        "{:?}",
+        status_of(&agg_reports, "ok_color")
+    );
+    assert_eq!(
+        status_of(&agg_reports, "bad_wildcard").0,
+        "refuted",
+        "{:?}",
+        status_of(&agg_reports, "bad_wildcard")
+    );
 
     // Collection verifier: `_ =>` wildcard on unit enum in an inout Map contract.
     let coll_src = r#"
@@ -491,8 +599,18 @@ fn bad_record_tier(s: inout Ledger, k: int, hi: bool, mid: bool) -> int
 "#;
     let cm = compile(coll_src).unwrap();
     let coll_reports = cm.verify_contracts();
-    assert_eq!(status_of(&coll_reports, "record_tier").0, "proved", "{:?}", status_of(&coll_reports, "record_tier"));
-    assert_eq!(status_of(&coll_reports, "bad_record_tier").0, "refuted", "{:?}", status_of(&coll_reports, "bad_record_tier"));
+    assert_eq!(
+        status_of(&coll_reports, "record_tier").0,
+        "proved",
+        "{:?}",
+        status_of(&coll_reports, "record_tier")
+    );
+    assert_eq!(
+        status_of(&coll_reports, "bad_record_tier").0,
+        "refuted",
+        "{:?}",
+        status_of(&coll_reports, "bad_record_tier")
+    );
 }
 
 #[test]
@@ -534,7 +652,10 @@ test "phase 2.4 helper inlining preserves results" {
     let luau = run_both_backends("phase2_inline", source);
 
     // `cross2d` should be inlined and its dead `local function f_cross2d` removed.
-    assert!(!luau.contains("local function f_cross2d("), "cross2d was not inlined & pruned:\n{luau}");
+    assert!(
+        !luau.contains("local function f_cross2d("),
+        "cross2d was not inlined & pruned:\n{luau}"
+    );
 
     // Soundness: `swap_add(bump_log(log), MAX_INT)` must execute `bump_log(log)` BEFORE `MAX_INT + 1` fails!
     let order_src = r#"
@@ -559,7 +680,12 @@ pub fn read_log(log: atom<Array<int>>) -> Array<int> uses reads {
     let om_luau = om
         .emit_with_options(
             EmitTarget::Module,
-            EmitOptions { optimize: Some(2), release: true, mangle: false, ..Default::default() },
+            EmitOptions {
+                optimize: Some(2),
+                release: true,
+                mangle: false,
+                ..Default::default()
+            },
         )
         .unwrap();
     luau_analyze::check("phase2-inline-order", &om_luau);
@@ -624,7 +750,11 @@ pub fn run_both(n: int) -> Array<int> uses yields in serial {
 
     fs::write(root.join("boot.server.luau"), "-- pristine:bootstrap\n").unwrap();
     fs::write(root.join("app.luau"), "-- pristine:module app\n").unwrap();
-    fs::write(root.join("worker_pkg.luau"), "-- pristine:module worker_pkg\n").unwrap();
+    fs::write(
+        root.join("worker_pkg.luau"),
+        "-- pristine:module worker_pkg\n",
+    )
+    .unwrap();
 
     let project_json = json!({
         "name": "ParallelPlace",
@@ -655,7 +785,10 @@ pub fn run_both(n: int) -> Array<int> uses yields in serial {
 
     let app_luau = fs::read_to_string(root.join("app.luau")).unwrap();
     let dep_luau = fs::read_to_string(root.join("worker_pkg.luau")).unwrap();
-    assert!(app_luau.contains("[\"$parallel\"] = (state :: any).parallel_ops"), "{app_luau}");
+    assert!(
+        app_luau.contains("[\"$parallel\"] = (state :: any).parallel_ops"),
+        "{app_luau}"
+    );
     assert!(dep_luau.contains("parallel_workers[\"__pw_"), "{dep_luau}");
     assert!(app_luau.contains("parallel_workers[\"__pw_"), "{app_luau}");
 

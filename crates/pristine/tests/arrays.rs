@@ -153,9 +153,16 @@ fn finite_iteration_and_replayable_gameplay_randomness() {
     ] {
         let m = checked(&path);
         m.run_tests().unwrap();
-        analyzer::check("finite_iteration", &m.emit(EmitTarget::Module, None).unwrap());
+        analyzer::check(
+            "finite_iteration",
+            &m.emit(EmitTarget::Module, None).unwrap(),
+        );
         for level in ["0", "1", "2"] {
-            support::assert_ok(support::cli("test", &path, &["--backend", "lune", "--optimize", level]));
+            support::assert_ok(support::cli(
+                "test",
+                &path,
+                &["--backend", "lune", "--optimize", level],
+            ));
         }
     }
     for source in [
@@ -186,6 +193,10 @@ fn raw_nested_arrays_and_lexical_cleanup() {
     let file = temp.path().join("test.pr");
     fs::write(&file, source).unwrap();
     for level in ["0", "1", "2"] {
-        support::assert_ok(support::cli("test", &file, &["--backend", "lune", "--optimize", level]));
+        support::assert_ok(support::cli(
+            "test",
+            &file,
+            &["--backend", "lune", "--optimize", level],
+        ));
     }
 }

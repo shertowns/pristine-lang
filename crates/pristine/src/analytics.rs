@@ -7,7 +7,13 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spatial: bool, client: bool) {
+pub(super) fn emit_engine(
+    code: &mut String,
+    linked: bool,
+    analytics: bool,
+    spatial: bool,
+    client: bool,
+) {
     if analytics {
         code.push_str(if linked {
             "local function deliver(p:any, name:string, value:number) state.analyticsService():LogCustomEvent(p, name, value, nil) end\n"
@@ -20,17 +26,25 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, analytics: bool, spat
         init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, wrap, isClass)\n");
     }
     if spatial {
-        init.push_str("local spatialApi: any = spatialBindings(spatialService, adapterRaw, wrap, valid)\n");
+        init.push_str(
+            "local spatialApi: any = spatialBindings(spatialService, adapterRaw, wrap, valid)\n",
+        );
     } else {
         init.push_str("local spatialApi: any = nil\n");
     }
     let mut methods = String::new();
-    if client { methods.push_str("    client = clientApi,\n"); }
-    if spatial { methods.push_str("    spatial = spatialApi,\n"); }
+    if client {
+        methods.push_str("    client = clientApi,\n");
+    }
+    if spatial {
+        methods.push_str("    spatial = spatialApi,\n");
+    }
     if analytics {
         methods.push_str(include_str!("analytics.luau"));
         if !linked {
-            methods.push_str("    analyticsEvents = function() return table.clone(analyticsEvents) end,\n");
+            methods.push_str(
+                "    analyticsEvents = function() return table.clone(analyticsEvents) end,\n",
+            );
         }
     }
     code.push_str(

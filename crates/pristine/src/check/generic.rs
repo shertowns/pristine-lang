@@ -38,29 +38,26 @@ impl Checker {
                     generic::unify(*pattern, actual, &self.applied, &mut bindings, arg.span);
                 }
             }
-            let unify_bounds_and_hint =
-                |this: &mut Self, bindings: &mut [Option<(Type, Span)>]| {
-                    if bindings.iter().any(Option::is_none) {
-                        for i in 0..count {
-                            if let (Some(bound), Some((actual, arg_span))) =
-                                (sig.bounds.get(i).copied().flatten(), bindings[i])
-                            {
-                                if let Some((_, callable)) = this.callable_type(actual) {
-                                    let actual_ty = Applied::intern(
-                                        &mut this.applied,
-                                        Applied::Callable(callable),
-                                    );
-                                    generic::unify(bound, actual_ty, &this.applied, bindings, arg_span);
-                                }
+            let unify_bounds_and_hint = |this: &mut Self, bindings: &mut [Option<(Type, Span)>]| {
+                if bindings.iter().any(Option::is_none) {
+                    for i in 0..count {
+                        if let (Some(bound), Some((actual, arg_span))) =
+                            (sig.bounds.get(i).copied().flatten(), bindings[i])
+                        {
+                            if let Some((_, callable)) = this.callable_type(actual) {
+                                let actual_ty =
+                                    Applied::intern(&mut this.applied, Applied::Callable(callable));
+                                generic::unify(bound, actual_ty, &this.applied, bindings, arg_span);
                             }
                         }
                     }
-                    if bindings.iter().any(Option::is_none) {
-                        if let Some(expected) = hint {
-                            generic::unify(sig.result, expected, &this.applied, bindings, span);
-                        }
+                }
+                if bindings.iter().any(Option::is_none) {
+                    if let Some(expected) = hint {
+                        generic::unify(sig.result, expected, &this.applied, bindings, span);
                     }
-                };
+                }
+            };
             unify_bounds_and_hint(self, &mut bindings);
             if bindings.iter().any(Option::is_none) {
                 // Visit arguments in evaluation order. A preceding argument
@@ -75,17 +72,17 @@ impl Checker {
                     let open = generic::open(partial, &self.applied);
                     let closure_hint = if matches!(arg.kind, ExprKind::Closure(..)) && open {
                         let candidate = match partial {
-                            Type::Param(i) => sig
-                                .bounds
-                                .get(i as usize)
-                                .copied()
-                                .flatten()
-                                .map(|b| generic::partial_substitute(b, &known, &mut self.applied)),
+                            Type::Param(i) => {
+                                sig.bounds.get(i as usize).copied().flatten().map(|b| {
+                                    generic::partial_substitute(b, &known, &mut self.applied)
+                                })
+                            }
                             _ => Some(partial),
                         };
                         candidate.filter(|t| {
-                            Callable::of(*t, &self.applied)
-                                .is_some_and(|c| c.params.iter().all(|p| !generic::open(*p, &self.applied)))
+                            Callable::of(*t, &self.applied).is_some_and(|c| {
+                                c.params.iter().all(|p| !generic::open(*p, &self.applied))
+                            })
                         })
                     } else {
                         None

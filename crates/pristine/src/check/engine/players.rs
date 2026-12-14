@@ -37,7 +37,10 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let (params, result): (&[Type], Type) = match op {
-            GetPlayers => (&[], Applied::intern(&mut self.applied, Applied::Array(player))),
+            GetPlayers => (
+                &[],
+                Applied::intern(&mut self.applied, Applied::Array(player)),
+            ),
             UserId => (&[player], Type::Int),
             UnderPlayers => (&[player], Type::Bool),
             Character => (

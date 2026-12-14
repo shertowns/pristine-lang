@@ -39,7 +39,10 @@ pub fn emit_if(condition: bool, player: Player, name: string, value: number) use
         )
         .unwrap();
     module
-        .run("emit_unit", &[player.clone(), Value::String("RoundWon".into())])
+        .run(
+            "emit_unit",
+            &[player.clone(), Value::String("RoundWon".into())],
+        )
         .unwrap();
     module
         .run(
@@ -107,7 +110,9 @@ pub fn emit_if(condition: bool, player: Player, name: string, value: number) use
     let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
     luau_analyze::check("analytics_recorder", &code);
     fs::write(tmp.path().join("analytics.luau"), code).unwrap();
-    fs::write(tmp.path().join("driver.luau"),r#"
+    fs::write(
+        tmp.path().join("driver.luau"),
+        r#"
 local player = require("@lune/roblox").Instance.new("Player")
 player.UserId = 17
 local api = require("./analytics")
@@ -129,6 +134,8 @@ assert(events[5].name == "Retry" and events[5].value == 0)
 assert(events[6].name == "Bonus" and events[6].value == 2.5)
 table.clear(events)
 assert(#api["$analyticsEvents"]() == 6)
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     support::run_lune_in(tmp.path(), "driver.luau", &[]);
 }

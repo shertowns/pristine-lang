@@ -44,7 +44,11 @@ fn diagnostic_json(input: &Path, d: &Diagnostic) -> serde_json::Value {
         "span": {"start": d.span.start, "end": d.span.end, "line": line, "column": col}
     });
     if !d.attached.is_empty() {
-        result["attached"] = d.attached.iter().map(|cause| diagnostic_json(input, cause)).collect();
+        result["attached"] = d
+            .attached
+            .iter()
+            .map(|cause| diagnostic_json(input, cause))
+            .collect();
     }
     result
 }
@@ -69,7 +73,9 @@ fn diagnostic_snippet(d: &Diagnostic, line: usize, col: usize) -> Option<String>
         .unwrap_or(1)
         .max(1);
     let carets = "^".repeat(span_chars);
-    Some(format!("  {line_num} | {text}\n  {pad} | {caret_pad}{carets}"))
+    Some(format!(
+        "  {line_num} | {text}\n  {pad} | {caret_pad}{carets}"
+    ))
 }
 
 fn format_single_diagnostic(input: &Path, d: &Diagnostic) -> String {
@@ -267,7 +273,9 @@ fn execute() -> std::result::Result<(), String> {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--realm" => {
-                    let kind = args.next().ok_or("--realm requires shared|server|client|dual")?;
+                    let kind = args
+                        .next()
+                        .ok_or("--realm requires shared|server|client|dual")?;
                     template = pristine::init::Template::parse(&kind)?;
                 }
                 _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
@@ -314,9 +322,20 @@ fn execute() -> std::result::Result<(), String> {
     let mut positionals = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" if matches!(command.as_str(), "check" | "verify" | "check-report" | "test") && !json => json = true,
+            "--json"
+                if matches!(
+                    command.as_str(),
+                    "check" | "verify" | "check-report" | "test"
+                ) && !json =>
+            {
+                json = true
+            }
             "--seed" if command == "test" && seed.is_none() => {
-                seed = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seed requires an unsigned 64-bit integer")?);
+                seed = Some(
+                    args.next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--seed requires an unsigned 64-bit integer")?,
+                );
             }
             "--filter" if command == "test" && filter.is_none() => {
                 filter = Some(args.next().ok_or("--filter requires a substring")?);
@@ -336,7 +355,10 @@ fn execute() -> std::result::Result<(), String> {
                     _ => return Err("optimization level must be 0, 1 or 2".into()),
                 })
             }
-            "--dev-blocked-wait-ms" if matches!(command.as_str(), "build" | "emit-tree") && dev_blocked_wait_ms.is_none() => {
+            "--dev-blocked-wait-ms"
+                if matches!(command.as_str(), "build" | "emit-tree")
+                    && dev_blocked_wait_ms.is_none() =>
+            {
                 dev_blocked_wait_ms =
                     Some(args.next().and_then(|n| n.parse().ok()).ok_or(
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
@@ -350,20 +372,32 @@ fn execute() -> std::result::Result<(), String> {
             {
                 release = true;
             }
-            "--no-native" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_native => {
+            "--no-native"
+                if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_native =>
+            {
                 no_native = true;
             }
-            "--no-mangle" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_mangle => {
+            "--no-mangle"
+                if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_mangle =>
+            {
                 no_mangle = true;
             }
             "--copy-report" if command == "emit" => copy_report = true,
             "--sourcemap" if command == "emit" && sourcemap_out.is_none() => {
                 sourcemap_out = Some(args.next().ok_or("--sourcemap requires an output file")?);
             }
-            "--client" if matches!(command.as_str(), "check" | "build" | "emit-tree") && client_root.is_none() => {
-                client_root = Some(PathBuf::from(args.next().ok_or("--client requires a client project")?));
+            "--client"
+                if matches!(command.as_str(), "check" | "build" | "emit-tree")
+                    && client_root.is_none() =>
+            {
+                client_root = Some(PathBuf::from(
+                    args.next().ok_or("--client requires a client project")?,
+                ));
             }
-            "--rojo" if matches!(command.as_str(), "check" | "build" | "emit-tree") && rojo.is_none() => {
+            "--rojo"
+                if matches!(command.as_str(), "check" | "build" | "emit-tree")
+                    && rojo.is_none() =>
+            {
                 rojo = Some(PathBuf::from(args.next().ok_or("missing Rojo project")?));
             }
             "-o" | "--output"
@@ -380,7 +414,10 @@ fn execute() -> std::result::Result<(), String> {
     }
     let use_lune = backend.as_deref() == Some("lune")
         || (release && matches!(command.as_str(), "run" | "test"));
-    if optimize.is_some() && !matches!(command.as_str(), "emit" | "build" | "emit-tree") && !use_lune {
+    if optimize.is_some()
+        && !matches!(command.as_str(), "emit" | "build" | "emit-tree")
+        && !use_lune
+    {
         return Err("--optimize requires emitted Luau (use --backend lune)".into());
     }
     let options = |module: &pristine::Module| {
@@ -409,12 +446,15 @@ fn execute() -> std::result::Result<(), String> {
         .to_string(),
         InputError::Load(message) => message,
     };
-    if matches!(command.as_str(), "build" | "emit-tree") || rojo.is_some() || client_root.is_some() {
+    if matches!(command.as_str(), "build" | "emit-tree") || rojo.is_some() || client_root.is_some()
+    {
         use pristine::placement::LinkOutput;
         let tree = rojo.ok_or("place linking requires --rojo FILE.project.json")?;
         let destination = match command.as_str() {
             "emit-tree" => LinkOutput::SourceTree,
-            "build" => LinkOutput::Place(Path::new(output.as_deref().ok_or("build requires -o PLACE.rbxlx")?)),
+            "build" => LinkOutput::Place(Path::new(
+                output.as_deref().ok_or("build requires -o PLACE.rbxlx")?,
+            )),
             _ => LinkOutput::Check,
         };
         return pristine::placement::link_realms_with_profiles(
@@ -464,25 +504,45 @@ fn execute() -> std::result::Result<(), String> {
             println!("{output}");
         }
         "check-report" => {
-            let (_, sites) = m.emit_with_check_report(EmitTarget::Module, None).map_err(diag)?;
+            let (_, sites) = m
+                .emit_with_check_report(EmitTarget::Module, None)
+                .map_err(diag)?;
             if json {
                 println!("{}", serde_json::to_string(&sites).unwrap());
             } else {
                 for site in sites {
                     let file = site.file.as_deref().unwrap_or(&path);
-                    let prefix = if site.operation == "postcondition" || site.operation.starts_with("number_") { "" } else { "int " };
-                    print!("{} bytes {}..{} {}: {prefix}{} {}", file.display(), site.span.start,
-                        site.span.end, site.function, site.operation, site.status);
+                    let prefix = if site.operation == "postcondition"
+                        || site.operation.starts_with("number_")
+                    {
+                        ""
+                    } else {
+                        "int "
+                    };
+                    print!(
+                        "{} bytes {}..{} {}: {prefix}{} {}",
+                        file.display(),
+                        site.span.start,
+                        site.span.end,
+                        site.function,
+                        site.operation,
+                        site.status
+                    );
                     if let Some(proof) = site.proof {
-                        print!(" ({} in {:?}, result in {:?}", proof.input, proof.input_range,
-                            proof.result_range);
+                        print!(
+                            " ({} in {:?}, result in {:?}",
+                            proof.input, proof.input_range, proof.result_range
+                        );
                         for p in proof.premises {
                             print!(", {} at bytes {}..{}", p.kind, p.span.start, p.span.end);
                         }
                         print!(")");
                     }
                     if let Some(proof) = site.float_proof {
-                        print!(" (left {:?}, right {:?}, result {:?})", proof.left_range, proof.right_range, proof.result_range);
+                        print!(
+                            " (left {:?}, right {:?}, result {:?})",
+                            proof.left_range, proof.right_range, proof.result_range
+                        );
                     }
                     println!();
                 }
@@ -523,7 +583,9 @@ fn execute() -> std::result::Result<(), String> {
             let backend = if use_lune { "lune" } else { "reference" };
             let replay_cmd = || {
                 let input = path.to_string_lossy().replace('\'', "'\\''");
-                let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
+                let level = optimize
+                    .map(|n| format!(" --optimize {n}"))
+                    .unwrap_or_default();
                 let flt = filter
                     .as_deref()
                     .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
@@ -535,7 +597,8 @@ fn execute() -> std::result::Result<(), String> {
                 };
                 format!("Replay: pristine test '{input}' --backend {backend} --seed {seed}{profile}{level}{flt}")
             };
-            let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> = Vec::new();
+            let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> =
+                Vec::new();
             let mut runner_error = None;
             if use_lune {
                 let (script, map) = m

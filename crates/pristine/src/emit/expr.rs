@@ -12,7 +12,9 @@ pub(super) fn wrap_base(s: &str) -> String {
 }
 
 pub(super) fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
-    let Some(rest) = s.strip_prefix(prefix) else { return false };
+    let Some(rest) = s.strip_prefix(prefix) else {
+        return false;
+    };
     if !rest.starts_with('(') {
         return false;
     }
@@ -32,7 +34,9 @@ pub(super) fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
 
 pub(super) fn wrap_term(s: &str) -> String {
     let simple = !s.is_empty()
-        && (s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && (s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
             || is_single_call_or_grouped(s, "chk_i")
             || is_single_call_or_grouped(s, ""));
     if simple {
@@ -77,13 +81,24 @@ fn block_has_free_names(block: &Block, bound: &HashSet<String>) -> bool {
             | Statement::IndexSet(p, ..) => {
                 !scope.contains(&p.root.text)
                     || s.try_for_each_child(|c| {
-                        check_child(c, |e| expr_has_free_names(e, &scope), |b| block_has_free_names(b, &scope))
+                        check_child(
+                            c,
+                            |e| expr_has_free_names(e, &scope),
+                            |b| block_has_free_names(b, &scope),
+                        )
                     })
                     .is_break()
             }
-            Statement::Discard(_) | Statement::Assert(_) | Statement::WhileBounded(..) | Statement::Defer(..) => s
+            Statement::Discard(_)
+            | Statement::Assert(_)
+            | Statement::WhileBounded(..)
+            | Statement::Defer(..) => s
                 .try_for_each_child(|c| {
-                    check_child(c, |e| expr_has_free_names(e, &scope), |b| block_has_free_names(b, &scope))
+                    check_child(
+                        c,
+                        |e| expr_has_free_names(e, &scope),
+                        |b| block_has_free_names(b, &scope),
+                    )
                 })
                 .is_break(),
             Statement::If(binding, c, a, b) => {
@@ -124,17 +139,61 @@ fn expr_has_free_names(e: &Expr, bound: &HashSet<String>) -> bool {
     match &e.kind {
         Name(n) => !bound.contains(&n.text),
         Inout(p) => !bound.contains(&p.root.text),
-        Int(_) | Number(_) | Bool(_) | String(_) | Unit | FunctionValue(_) | EmptyMap
-        | EmptySet | RobloxEnum(..) | Asset(..) | Scene(_) | LoopExit(_) | Return(_) | Not(_)
-        | Neg(_) | BitNot(_) | Field(..) | CheckedPayload(_) | ExtractOption(_)
-        | NumericUnary(..) | ConstructionBound(..) | Try(_) | Rebind(_) | JsonEncode(_)
-        | JsonDecode(..) | OptionBlock(_) | Bin(..) | ArrayRepeat(..) | MapGet(..)
-        | MapOptionGet(..) | MapContains(..) | ArrayGet(..) | Default(..) | ProfileScope(..)
-        | Array(_) | Tuple(_) | Call(..) | Bracket(..) | Engine(..) | Variant(..)
-        | Instantiate(..) | Primitive(..) | MathOp(..) | StringOp(..) | Method(..) | Invoke(..)
-        | Construct(..) | Block(_) | If(..) => e
+        Int(_)
+        | Number(_)
+        | Bool(_)
+        | String(_)
+        | Unit
+        | FunctionValue(_)
+        | EmptyMap
+        | EmptySet
+        | RobloxEnum(..)
+        | Asset(..)
+        | Scene(_)
+        | LoopExit(_)
+        | Return(_)
+        | Not(_)
+        | Neg(_)
+        | BitNot(_)
+        | Field(..)
+        | CheckedPayload(_)
+        | ExtractOption(_)
+        | NumericUnary(..)
+        | ConstructionBound(..)
+        | Try(_)
+        | Rebind(_)
+        | JsonEncode(_)
+        | JsonDecode(..)
+        | OptionBlock(_)
+        | Bin(..)
+        | ArrayRepeat(..)
+        | MapGet(..)
+        | MapOptionGet(..)
+        | MapContains(..)
+        | ArrayGet(..)
+        | Default(..)
+        | ProfileScope(..)
+        | Array(_)
+        | Tuple(_)
+        | Call(..)
+        | Bracket(..)
+        | Engine(..)
+        | Variant(..)
+        | Instantiate(..)
+        | Primitive(..)
+        | MathOp(..)
+        | StringOp(..)
+        | Method(..)
+        | Invoke(..)
+        | Construct(..)
+        | Block(_)
+        | If(..) => e
             .try_for_each_child(|c| {
-                check_child(c, |x| expr_has_free_names(x, bound), |b| block_has_free_names(b, bound))
+                check_child(
+                    c,
+                    |x| expr_has_free_names(x, bound),
+                    |b| block_has_free_names(b, bound),
+                )
             })
             .is_break(),
         IfLet(n, c, a, b) => {
@@ -145,7 +204,11 @@ fn expr_has_free_names(e: &Expr, bound: &HashSet<String>) -> bool {
         Match(v, arms) => {
             expr_has_free_names(v, bound)
                 || arms.iter().any(|arm| {
-                    block_has_free_names_with(&arm.body, bound, arm.bindings.iter().map(|b| b.text.as_str()))
+                    block_has_free_names_with(
+                        &arm.body,
+                        bound,
+                        arm.bindings.iter().map(|b| b.text.as_str()),
+                    )
                 })
         }
         Closure(ps, b) | EventHandler(ps, b) => {
@@ -215,9 +278,7 @@ impl Emitter<'_> {
                     _ => false,
                 }
             }
-            Bin(Op::Add | Op::Sub | Op::Mul, a, b)
-                if e.ty.is_some_and(|t| t.is_number()) =>
-            {
+            Bin(Op::Add | Op::Sub | Op::Mul, a, b) if e.ty.is_some_and(|t| t.is_number()) => {
                 self.is_float_tree_pure(a) && self.is_float_tree_pure(b)
             }
             Default(a, b) => match &a.kind {
@@ -254,7 +315,11 @@ impl Emitter<'_> {
                             function: self.function.clone(),
                             span: e.span,
                             operation,
-                            status: if proof.is_some() { "elided" } else { "retained" },
+                            status: if proof.is_some() {
+                                "elided"
+                            } else {
+                                "retained"
+                            },
                             proof: None,
                             float_proof: proof,
                         });
@@ -270,9 +335,10 @@ impl Emitter<'_> {
                 ExprKind::Engine(engine::Operation::Spatial(spatial::Op::Dot), args)
                     if self.sroa_enabled && args.len() == 2 =>
                 {
-                    if let (Some([ax, ay, az]), Some([bx, by, bz])) =
-                        (self.emit_vec3_inline(&args[0]), self.emit_vec3_inline(&args[1]))
-                    {
+                    if let (Some([ax, ay, az]), Some([bx, by, bz])) = (
+                        self.emit_vec3_inline(&args[0]),
+                        self.emit_vec3_inline(&args[1]),
+                    ) {
                         return format!("({ax} * {bx} + {ay} * {by} + {az} * {bz})");
                     }
                 }
@@ -289,7 +355,9 @@ impl Emitter<'_> {
                 self.param_subst.contains_key(&n.text) || !self.inout.contains(&n.text)
             }
             ExprKind::Engine(
-                engine::Operation::Spatial(S::Position | S::RightVector | S::UpVector | S::LookVector),
+                engine::Operation::Spatial(
+                    S::Position | S::RightVector | S::UpVector | S::LookVector,
+                ),
                 args,
             ) => {
                 args.len() == 1
@@ -435,7 +503,11 @@ impl Emitter<'_> {
         }
         if matches!(op, failure::Primitive::Mod) && self.proofs.is_mod_safe(e) {
             let vals = self.emit_exprs_ordered(args);
-            return Some(format!("({} % {})", wrap_term(&vals[0]), wrap_term(&vals[1])));
+            return Some(format!(
+                "({} % {})",
+                wrap_term(&vals[0]),
+                wrap_term(&vals[1])
+            ));
         }
         None
     }
@@ -450,7 +522,11 @@ impl Emitter<'_> {
                 bounds.upper()
             )
         } else {
-            format!("n_{}({})", op.luau(), self.emit_exprs_ordered(args).join(", "))
+            format!(
+                "n_{}({})",
+                op.luau(),
+                self.emit_exprs_ordered(args).join(", ")
+            )
         }
     }
 
@@ -564,9 +640,7 @@ impl Emitter<'_> {
         });
         if has_ret && !direct_ret {
             self.need_early_return = true;
-            emitted = format!(
-                "    return catch_return(function(): {ret_ann}\n{emitted}    end)\n"
-            );
+            emitted = format!("    return catch_return(function(): {ret_ann}\n{emitted}    end)\n");
         }
         if has_try {
             self.need_try_result = true;
@@ -652,14 +726,20 @@ impl Emitter<'_> {
                 )
             {
                 let was_unfrozen = self.unfrozen_locals.remove(&place.root.text);
-                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
+                if matches!(
+                    Applied::of(e.ty.unwrap(), self.applied),
+                    Some(Applied::Map(..))
+                ) {
                     let snapshot = self.map_helper("map_snapshot");
                     return format!(
                         "({snapshot}({raw}) :: {})",
                         e.ty.unwrap().annotation(self.applied)
                     );
                 }
-                if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Array(_))) {
+                if matches!(
+                    Applied::of(e.ty.unwrap(), self.applied),
+                    Some(Applied::Array(_))
+                ) {
                     if place.fields.is_empty() && self.frozen_locals.contains(&place.root.text) {
                         return raw;
                     }
@@ -742,12 +822,14 @@ impl Emitter<'_> {
                 let mut prefix_pure = true;
                 let raw = self.emit_expr_after(&mut prefix_pure, key);
                 let path = paths.luau("raw", key.ty.unwrap());
-                let input = input
-                    .as_ref()
-                    .map_or_else(|| "nil".into(), |e| self.emit_expr_after(&mut prefix_pure, e));
-                let limit = limit
-                    .as_ref()
-                    .map_or_else(|| "nil".into(), |v| self.emit_expr_after(&mut prefix_pure, v));
+                let input = input.as_ref().map_or_else(
+                    || "nil".into(),
+                    |e| self.emit_expr_after(&mut prefix_pure, e),
+                );
+                let limit = limit.as_ref().map_or_else(
+                    || "nil".into(),
+                    |v| self.emit_expr_after(&mut prefix_pure, v),
+                );
                 let ty = e.ty.unwrap();
                 let Type::Applied(id) = ty else {
                     unreachable!()
@@ -796,7 +878,9 @@ impl Emitter<'_> {
                     format!("task_state.connection(task_state.subscribe({endpoint}.listen, {handler}, nil))")
                 }
             }
-            ExprKind::RemoteSend(name, _, payload) => format!("wire_senders[{:?}]({})", name.text, self.expr(payload)),
+            ExprKind::RemoteSend(name, _, payload) => {
+                format!("wire_senders[{:?}]({})", name.text, self.expr(payload))
+            }
             ExprKind::Sleep(seconds) => {
                 let msg = err_msg(
                     self.release,
@@ -843,27 +927,52 @@ impl Emitter<'_> {
                     self.expr(base)
                 )
             }
-            ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
-            ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
-            ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
-                format!("{}(-{})", self.map_helper("map_new"), applied_id(e)),
+            ExprKind::InoutTransform(name) => {
+                format!("shared.inout_transform(functions.f_{})", name.text)
+            }
+            ExprKind::Atom(_, value) => {
+                format!("shared.atom(-{}, {})", applied_id(e), self.expr(value))
+            }
+            ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() => {
+                format!("{}(-{})", self.map_helper("map_new"), applied_id(e))
+            }
             ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
             ExprKind::Transform(param, body) => self.with_vec3_boundary(|this| {
                 this.with_vec3_shadow(&[&param.text], |this| {
-                    format!("function(v_{}: any): any return {} end", param.text, this.expr(body))
+                    format!(
+                        "function(v_{}: any): any return {} end",
+                        param.text,
+                        this.expr(body)
+                    )
                 })
             }),
-            ExprKind::Method(base, op, args) if op.text == "transact" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_))) => {
-                let ExprKind::InoutTransform(name) = &args[0].kind else { unreachable!() };
+            ExprKind::Method(base, op, args)
+                if op.text == "transact"
+                    && matches!(
+                        Applied::of(base.ty.unwrap(), self.applied),
+                        Some(Applied::Atom(_))
+                    ) =>
+            {
+                let ExprKind::InoutTransform(name) = &args[0].kind else {
+                    unreachable!()
+                };
                 let mut prefix_pure = true;
                 let base_s = self.emit_expr_after(&mut prefix_pure, base);
                 let request = args
                     .get(1)
                     .map(|arg| format!(", {}", self.emit_expr_after(&mut prefix_pure, arg)))
                     .unwrap_or_default();
-                format!("shared.transact({base_s}, functions.f_{}{request})", name.text)
+                format!(
+                    "shared.transact({base_s}, functions.f_{}{request})",
+                    name.text
+                )
             }
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Atom(_) | Applied::Set(_))) => {
+            ExprKind::Method(base, op, args)
+                if matches!(
+                    Applied::of(base.ty.unwrap(), self.applied),
+                    Some(Applied::Atom(_) | Applied::Set(_))
+                ) =>
+            {
                 let mut prefix_pure = true;
                 let mut vals = Vec::with_capacity(1 + args.len());
                 vals.push(self.emit_expr_after(&mut prefix_pure, base));
@@ -872,14 +981,31 @@ impl Emitter<'_> {
                 }
                 let values = vals.join(", ");
                 let runtime = if let Type::Applied(id) = base.ty.unwrap() {
-                    if composite_set(&self.applied[id]).is_some() { "value_set" } else { "shared" }
-                } else { unreachable!() };
+                    if composite_set(&self.applied[id]).is_some() {
+                        "value_set"
+                    } else {
+                        "shared"
+                    }
+                } else {
+                    unreachable!()
+                };
                 format!("{runtime}.{}({values})", op.text)
             }
-            ExprKind::Method(base, op, args) if matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Array(_))) => {
+            ExprKind::Method(base, op, args)
+                if matches!(
+                    Applied::of(base.ty.unwrap(), self.applied),
+                    Some(Applied::Array(_))
+                ) =>
+            {
                 self.emit_expr_array_method(e, base, op, args)
             }
-            ExprKind::Method(base, op, _) if op.text == "len" && matches!(Applied::of(base.ty.unwrap(), self.applied), Some(Applied::Map(..))) => {
+            ExprKind::Method(base, op, _)
+                if op.text == "len"
+                    && matches!(
+                        Applied::of(base.ty.unwrap(), self.applied),
+                        Some(Applied::Map(..))
+                    ) =>
+            {
                 format!("map_sizes[{}]", self.raw_read(base))
             }
             ExprKind::Method(base, op, args) if matches!(base.ty, Some(Type::Ui(_))) => {
@@ -891,7 +1017,9 @@ impl Emitter<'_> {
                     .luau_literal();
                     let inner = spatial::SpatialValue::Enum(
                         spatial::Kind::BorderStrokePosition,
-                        spatial::Kind::BorderStrokePosition.enum_code("Inner").unwrap(),
+                        spatial::Kind::BorderStrokePosition
+                            .enum_code("Inner")
+                            .unwrap(),
                     )
                     .luau_literal();
                     return self.emit_bound_args(
@@ -910,7 +1038,9 @@ impl Emitter<'_> {
                 for arg in args {
                     values.push(if matches!(arg.kind, ExprKind::EventHandler(..)) {
                         self.emit_expr_after(&mut prefix_pure, arg)
-                    } else if arg.ty.is_some_and(|ty| matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))) {
+                    } else if arg.ty.is_some_and(|ty| {
+                        matches!(Applied::of(ty, self.applied), Some(Applied::Callable(_)))
+                    }) {
                         let s = if prefix_pure {
                             self.checked_callable(arg)
                         } else {
@@ -923,7 +1053,11 @@ impl Emitter<'_> {
                     });
                 }
                 let call = format!("ui_runtime.{}({})", op.text, values.join(", "));
-                if matches!(op.text.as_str(), "mount" | "mount_state") { format!("task_state.connection({call})") } else { call }
+                if matches!(op.text.as_str(), "mount" | "mount_state") {
+                    format!("task_state.connection({call})")
+                } else {
+                    call
+                }
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
@@ -970,7 +1104,8 @@ impl Emitter<'_> {
                 let set = self.store(p, "value");
                 self.copies.push(format!(
                     "{} {}: inout accessor (immediate write-back)",
-                    self.location(e.span.start), p.root.text
+                    self.location(e.span.start),
+                    p.root.text
                 ));
                 format!("{{get = function(): {ty} return {get} end, set = function(value: {ty}) {set} end}}")
             }
@@ -1037,7 +1172,11 @@ impl Emitter<'_> {
                 let base_s = self.read_base_if_no_io(base, std::slice::from_ref(index));
                 let idx_s = self.emit_expr_after(&mut prefix_pure, index);
                 let raw = format!("array_at({base_s}, {idx_s})");
-                let val = if sent { self.decode_array_item(item_ty, raw) } else { raw };
+                let val = if sent {
+                    self.decode_array_item(item_ty, raw)
+                } else {
+                    raw
+                };
                 format!("({val} :: {})", item_ty.annotation(self.applied))
             }
             ExprKind::Tuple(fields) => {
@@ -1177,7 +1316,8 @@ impl Emitter<'_> {
             }
             ExprKind::OptionBlock(body) => {
                 self.need_attempt = true;
-                let expr = self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(body)));
+                let expr =
+                    self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(body)));
                 let present = self.some(
                     e.ty.unwrap(),
                     format!("(value :: {})", body.ty.unwrap().annotation(self.applied)),
@@ -1205,7 +1345,10 @@ impl Emitter<'_> {
                 }
                 self.need_succeed = true;
                 let call = self.emit_primitive_call(op, args);
-                format!("(succeed({call}) :: {})", e.ty.unwrap().annotation(self.applied))
+                format!(
+                    "(succeed({call}) :: {})",
+                    e.ty.unwrap().annotation(self.applied)
+                )
             }
             ExprKind::JsonEncode(arg) => {
                 let arg_ty = arg.ty.unwrap();
@@ -1227,8 +1370,12 @@ impl Emitter<'_> {
                     let id = intern_json_type(&mut self.json_dec_order, *target_ty);
                     format!("(_jd.r{id}({arg_s}, -{}) :: {ann})", applied_id(e))
                 } else {
-                    let schema = json_codec::luau_schema(*target_ty, self.applied, self.declarations);
-                    format!("(json_codec.decode({arg_s}, {schema}, -{}) :: {ann})", applied_id(e))
+                    let schema =
+                        json_codec::luau_schema(*target_ty, self.applied, self.declarations);
+                    format!(
+                        "(json_codec.decode({arg_s}, {schema}, -{}) :: {ann})",
+                        applied_id(e)
+                    )
                 }
             }
             ExprKind::StringOp(op, args) => {
@@ -1237,7 +1384,9 @@ impl Emitter<'_> {
                     strings::Op::Concat | strings::Op::BytesConcat => {
                         return self.emit_concat_chain(e);
                     }
-                    strings::Op::ByteLen | strings::Op::BytesLen => return format!("(#({}))", self.expr(&args[0])),
+                    strings::Op::ByteLen | strings::Op::BytesLen => {
+                        return format!("(#({}))", self.expr(&args[0]))
+                    }
                     strings::Op::BytesContains | strings::Op::StrContains => {
                         let vals = self.emit_exprs_ordered(args);
                         return format!("(string.find({}, {}, 1, true) ~= nil)", vals[0], vals[1]);
@@ -1261,7 +1410,10 @@ impl Emitter<'_> {
                     }
                     // Parentheses discard gsub's second result, the number of replacements.
                     strings::Op::AsciiAlnum => {
-                        return format!("(string.gsub({}, '[^A-Za-z0-9]', ''))", self.expr(&args[0]));
+                        return format!(
+                            "(string.gsub({}, '[^A-Za-z0-9]', ''))",
+                            self.expr(&args[0])
+                        );
                     }
                     strings::Op::TruncateBytes => "truncate_bytes",
                     strings::Op::IntText => {
@@ -1288,7 +1440,9 @@ impl Emitter<'_> {
                     // Modulo a power of two is exact throughout the safe integer
                     // domain. Normalize a possible negative zero to the word zero.
                     numeric::Unary::LowU32 => format!("(({value} % 4294967296) + 0)"),
-                    numeric::Unary::U32ToInt | numeric::Unary::I32ToInt | numeric::Unary::ToNumber => value,
+                    numeric::Unary::U32ToInt
+                    | numeric::Unary::I32ToInt
+                    | numeric::Unary::ToNumber => value,
                     numeric::Unary::LowI32 => {
                         self.helpers.insert("low_i32".into());
                         format!("numeric.low_i32({value})")
@@ -1312,7 +1466,9 @@ impl Emitter<'_> {
                             format!("n_noise({}, {}, {})", vals[0], vals[1], vals[2])
                         }
                     }
-                    numeric::MathOp::Clamp => format!("math.min(math.max({}, {}), {})", vals[0], vals[1], vals[2]),
+                    numeric::MathOp::Clamp => {
+                        format!("math.min(math.max({}, {}), {})", vals[0], vals[1], vals[2])
+                    }
                 }
             }
             ExprKind::Number(n) => format!("{n:e}"),
@@ -1320,7 +1476,9 @@ impl Emitter<'_> {
             ExprKind::Instantiate(..) => unreachable!(),
             ExprKind::Array(items) => self.emit_array_lit(e, items, true),
             ExprKind::ArrayRepeat(val, count) => self.emit_array_repeat(e, val, count, true),
-            ExprKind::RobloxEnum(kind, code) => spatial::SpatialValue::Enum(*kind, *code).luau_literal(),
+            ExprKind::RobloxEnum(kind, code) => {
+                spatial::SpatialValue::Enum(*kind, *code).luau_literal()
+            }
             ExprKind::Asset(_, _, uri) => strings::luau_literal(uri),
             ExprKind::Scene(scene) => scene.emit(),
             ExprKind::String(s) => strings::luau_literal(s),
@@ -1454,14 +1612,17 @@ impl Emitter<'_> {
             ExprKind::Not(a) => format!("(not {})", self.expr(a)),
             ExprKind::If(c, a, b) => {
                 let cond_s = self.expr(c);
-                let (a_s, b_s) = self.with_branch_freeze(|this| this.branch(a), |this| this.branch(b));
+                let (a_s, b_s) =
+                    self.with_branch_freeze(|this| this.branch(a), |this| this.branch(b));
                 format!("(if {cond_s} then {a_s} else {b_s})")
             }
             ExprKind::Bin(op, a, b) => {
                 if matches!(op, Op::Eq | Op::Ne)
                     && matches!(
                         a.ty,
-                        Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_))
+                        Some(
+                            Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_)
+                        )
                     )
                 {
                     self.need_same_value = true;
@@ -1682,7 +1843,11 @@ impl Emitter<'_> {
                     emitln!(out, "{}", if i == 0 { "if true then" } else { "else" });
                 } else {
                     let condition = stmt::match_arm_condition(option, "subject", &a.variant.text);
-                    emitln!(out, "{} {condition} then", if i == 0 { "if" } else { "elseif" });
+                    emitln!(
+                        out,
+                        "{} {condition} then",
+                        if i == 0 { "if" } else { "elseif" }
+                    );
                 }
                 for (bi, n) in a.bindings.iter().enumerate() {
                     if n.text == "_" {
@@ -1698,12 +1863,16 @@ impl Emitter<'_> {
                     );
                     emitln!(out, "local v_{} = {payload}", n.text);
                 }
-                let guard_clone = matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
-                    && a.variant.text == "Some"
-                    && !a.body.statements.is_empty();
+                let guard_clone =
+                    matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
+                        && a.variant.text == "Some"
+                        && !a.body.statements.is_empty();
                 if guard_clone {
                     let owner_name = &a.bindings[0].text;
-                    emitln!(out, "    return (engine.guardOwner(v_{owner_name}, function(): {ret_ty}");
+                    emitln!(
+                        out,
+                        "    return (engine.guardOwner(v_{owner_name}, function(): {ret_ty}"
+                    );
                     out.push_str(&this.block(&a.body, "        "));
                     emitln!(out, "    end) :: {ret_ty})");
                 } else {
@@ -1884,7 +2053,8 @@ impl Emitter<'_> {
                 codec_fields.push(format!("{field} = {f}"));
             }
         }
-        let codec_def = (!codec_fields.is_empty()).then(|| format!("{{{}}}", codec_fields.join(", ")));
+        let codec_def =
+            (!codec_fields.is_empty()).then(|| format!("{{{}}}", codec_fields.join(", ")));
         let (worker_id, worker_fn) = match &worker.kind {
             ExprKind::FunctionValue(n) => {
                 let key = format!("f_{}_{}", n.text, if op.has_shared() { 2 } else { 1 });

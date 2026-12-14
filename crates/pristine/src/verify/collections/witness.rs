@@ -131,7 +131,8 @@ fn witness_value(m: &Module, t: Type, values: &mut impl Iterator<Item = Value>) 
                     })
                     .collect();
                 let value = values.next().ok_or_else(missing)?;
-                #[allow(clippy::mutable_key_type)] // PlayerKey orders by immutable Arc pointer identity.
+                #[allow(clippy::mutable_key_type)]
+                // PlayerKey orders by immutable Arc pointer identity.
                 let mut entries = std::collections::BTreeMap::new();
                 if has {
                     entries.insert(key, value);

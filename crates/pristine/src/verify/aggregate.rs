@@ -277,7 +277,9 @@ fn eval_scrutinee(
     env: &Locals,
     path: &str,
 ) -> Check<Scrutinee> {
-    let ty = scrut.ty.ok_or_else(|| unknown("expected checked scrutinee"))?;
+    let ty = scrut
+        .ty
+        .ok_or_else(|| unknown("expected checked scrutinee"))?;
     if let Type::Nominal(id) = ty {
         if unit_enum_variants(&m.declarations[id]).is_some() {
             let comps = components(m, enc, scrut, env, path)?;
@@ -404,19 +406,27 @@ fn match_components(
         return Err(unknown("non-scalar nested match expression"));
     }
     let mut cases: Vec<(Option<String>, String)> = Vec::new();
-    walk_match_arms(m, enc, scrut, arms, env, path, |enc, arm, cond, arm_env, arm_path| {
-        if !arm.body.statements.is_empty() {
-            return Err(unknown("statements inside nested match arm"));
-        }
-        let val_e = arm
-            .body
-            .value
-            .as_ref()
-            .ok_or_else(|| unknown("missing nested match arm value"))?;
-        let arm_val = enc.expr(val_e, &arm_env, &arm_path)?;
-        cases.push((cond, arm_val));
-        Ok(())
-    })?;
+    walk_match_arms(
+        m,
+        enc,
+        scrut,
+        arms,
+        env,
+        path,
+        |enc, arm, cond, arm_env, arm_path| {
+            if !arm.body.statements.is_empty() {
+                return Err(unknown("statements inside nested match arm"));
+            }
+            let val_e = arm
+                .body
+                .value
+                .as_ref()
+                .ok_or_else(|| unknown("missing nested match arm value"))?;
+            let arm_val = enc.expr(val_e, &arm_env, &arm_path)?;
+            cases.push((cond, arm_val));
+            Ok(())
+        },
+    )?;
     let Some((_, last_val)) = cases.pop() else {
         return Err(unknown("empty match"));
     };
@@ -437,7 +447,15 @@ fn returns(
     path: &str,
     posts: &[Predicate],
 ) -> Check<()> {
-    returns_slice(m, enc, &block.statements, block.value.as_deref(), env, path, posts)
+    returns_slice(
+        m,
+        enc,
+        &block.statements,
+        block.value.as_deref(),
+        env,
+        path,
+        posts,
+    )
 }
 
 fn clear_binding(env: &mut Locals, name: &str) {
@@ -487,10 +505,18 @@ fn returns_slice(
                 };
                 let rest = &stmts[idx + 1..];
                 let bind = Some((n, *ty, matches!(s, Statement::Var(..))));
-                return walk_match_arms(m, enc, scrut, arms, &env, path, |enc, arm, _, arm_env, arm_path| {
-                    let arm_stmts = branch_with_rest(&arm.body, bind, rest);
-                    returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)
-                });
+                return walk_match_arms(
+                    m,
+                    enc,
+                    scrut,
+                    arms,
+                    &env,
+                    path,
+                    |enc, arm, _, arm_env, arm_path| {
+                        let arm_stmts = branch_with_rest(&arm.body, bind, rest);
+                        returns_slice(m, enc, &arm_stmts, tail, arm_env, &arm_path, posts)
+                    },
+                );
             }
             Statement::Let(n, ty, v) | Statement::Var(n, ty, v)
                 if matches!(v.kind, ExprKind::If(..)) =>
@@ -542,7 +568,9 @@ fn returns_slice(
                     return Err(unknown("for range loop requires constant integer bounds"));
                 };
                 if hi.saturating_sub(lo) > 32 || has_break_or_continue(body) {
-                    return Err(unknown("for range loop exceeds unroll budget or uses break/continue"));
+                    return Err(unknown(
+                        "for range loop exceeds unroll budget or uses break/continue",
+                    ));
                 }
                 let mut unrolled = Vec::new();
                 for k in lo..hi {
@@ -562,10 +590,14 @@ fn returns_slice(
             }
             Statement::WhileBounded(cond, bound, body) => {
                 let Some(limit) = const_int(bound) else {
-                    return Err(unknown("bounded while loop requires constant integer bound"));
+                    return Err(unknown(
+                        "bounded while loop requires constant integer bound",
+                    ));
                 };
                 if limit > 8 || has_break_or_continue(body) {
-                    return Err(unknown("bounded while loop exceeds aggregate unroll budget or uses break/continue"));
+                    return Err(unknown(
+                        "bounded while loop exceeds aggregate unroll budget or uses break/continue",
+                    ));
                 }
                 let rest = &stmts[idx + 1..];
                 let mut step_block = Block {
@@ -654,7 +686,9 @@ fn returns_slice(
                 arms,
                 &env,
                 path,
-                |enc, arm, _, arm_env, arm_path| returns(m, enc, &arm.body, arm_env, &arm_path, posts),
+                |enc, arm, _, arm_env, arm_path| {
+                    returns(m, enc, &arm.body, arm_env, &arm_path, posts)
+                },
             );
         }
         ExprKind::Block(b) => return returns(m, enc, b, env, path, posts),

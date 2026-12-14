@@ -40,7 +40,13 @@ impl Parser<'_> {
                 Ok((n, fields))
             })?)
         };
-        Ok(Declaration { id, name, shape, resource: false, wire_fields: false })
+        Ok(Declaration {
+            id,
+            name,
+            shape,
+            resource: false,
+            wire_fields: false,
+        })
     }
     pub(super) fn construct(&mut self, ty: Type) -> Result<ExprKind> {
         if self.take("{") {
@@ -58,7 +64,15 @@ impl Parser<'_> {
                     continue;
                 }
                 let n = self.name()?;
-                let value = if self.take(":") { self.expr(0)? } else { Expr {kind:ExprKind::Name(n.clone()),span:n.span,ty:None} };
+                let value = if self.take(":") {
+                    self.expr(0)?
+                } else {
+                    Expr {
+                        kind: ExprKind::Name(n.clone()),
+                        span: n.span,
+                        ty: None,
+                    }
+                };
                 fields.push((Some(n), value));
                 if !self.take(",") {
                     break;
@@ -112,7 +126,10 @@ impl Parser<'_> {
             let mut is_block = false;
             let body = if self.task_operation()
                 && matches!(self.peek().s, "spawn" | "detach")
-                && self.scope_names.iter().any(|n| n == self.tokens[self.at + 2].s)
+                && self
+                    .scope_names
+                    .iter()
+                    .any(|n| n == self.tokens[self.at + 2].s)
             {
                 let span = self.peek().span;
                 Block {

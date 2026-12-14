@@ -91,10 +91,14 @@ test "scalar only json_encode" {
     let module = compile(source).expect("compile json tests");
     module.run_tests().expect("reference json tests");
 
-    let luau_mod = module.emit(EmitTarget::Module, None).expect("emit json module");
+    let luau_mod = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit json module");
     luau_analyze::check("json-codec-mod", &luau_mod);
 
-    let luau_tests_strict = module.emit(EmitTarget::Tests, None).expect("emit json tests");
+    let luau_tests_strict = module
+        .emit(EmitTarget::Tests, None)
+        .expect("emit json tests");
     luau_analyze::check("json-codec-tests", &luau_tests_strict);
     run_lune(&luau_tests_strict, 0);
     run_lune(&luau_tests_strict, 2);
@@ -193,10 +197,14 @@ test "array sort_by is stable across ties" {
     let module = compile(source).expect("compile array tests");
     module.run_tests().expect("reference array tests");
 
-    let luau_mod = module.emit(EmitTarget::Module, None).expect("emit array module");
+    let luau_mod = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit array module");
     luau_analyze::check("array-sort-mod", &luau_mod);
 
-    let luau_tests_strict = module.emit(EmitTarget::Tests, None).expect("emit array tests");
+    let luau_tests_strict = module
+        .emit(EmitTarget::Tests, None)
+        .expect("emit array tests");
     luau_analyze::check("array-sort-tests", &luau_tests_strict);
     run_lune(&luau_tests_strict, 0);
     run_lune(&luau_tests_strict, 2);

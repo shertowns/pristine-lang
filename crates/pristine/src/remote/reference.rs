@@ -439,36 +439,42 @@ impl Writer {
                 self.length(b.len())?;
                 self.put(b)
             }
-            (Type::Spatial(kind), Value::Spatial(sv)) if value.valid(ty, module) => match (kind, sv) {
-                (spatial::Kind::Vector, spatial::SpatialValue::Vector([x, y, z])) => {
-                    self.put(&x.to_le_bytes())?;
-                    self.put(&y.to_le_bytes())?;
-                    self.put(&z.to_le_bytes())
-                }
-                (spatial::Kind::Pose, spatial::SpatialValue::Pose(p)) => {
-                    for c in p.position.into_iter().chain(p.rotation.into_iter().flatten()) {
-                        self.put(&c.to_le_bytes())?;
+            (Type::Spatial(kind), Value::Spatial(sv)) if value.valid(ty, module) => {
+                match (kind, sv) {
+                    (spatial::Kind::Vector, spatial::SpatialValue::Vector([x, y, z])) => {
+                        self.put(&x.to_le_bytes())?;
+                        self.put(&y.to_le_bytes())?;
+                        self.put(&z.to_le_bytes())
                     }
-                    Ok(())
+                    (spatial::Kind::Pose, spatial::SpatialValue::Pose(p)) => {
+                        for c in p
+                            .position
+                            .into_iter()
+                            .chain(p.rotation.into_iter().flatten())
+                        {
+                            self.put(&c.to_le_bytes())?;
+                        }
+                        Ok(())
+                    }
+                    (spatial::Kind::Color, spatial::SpatialValue::Color(rgb)) => self.put(rgb),
+                    (spatial::Kind::Vector2, spatial::SpatialValue::Vector2([x, y])) => {
+                        self.put(&x.to_le_bytes())?;
+                        self.put(&y.to_le_bytes())
+                    }
+                    (spatial::Kind::UDim, spatial::SpatialValue::UDim(scale, offset)) => {
+                        self.put(&scale.to_le_bytes())?;
+                        self.put(&offset.to_le_bytes())
+                    }
+                    (spatial::Kind::UDim2, spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)])) => {
+                        self.put(&xs.to_le_bytes())?;
+                        self.put(&xo.to_le_bytes())?;
+                        self.put(&ys.to_le_bytes())?;
+                        self.put(&yo.to_le_bytes())
+                    }
+                    (_, spatial::SpatialValue::Enum(_, code)) => self.put(&code.to_le_bytes()),
+                    _ => Err("type"),
                 }
-                (spatial::Kind::Color, spatial::SpatialValue::Color(rgb)) => self.put(rgb),
-                (spatial::Kind::Vector2, spatial::SpatialValue::Vector2([x, y])) => {
-                    self.put(&x.to_le_bytes())?;
-                    self.put(&y.to_le_bytes())
-                }
-                (spatial::Kind::UDim, spatial::SpatialValue::UDim(scale, offset)) => {
-                    self.put(&scale.to_le_bytes())?;
-                    self.put(&offset.to_le_bytes())
-                }
-                (spatial::Kind::UDim2, spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)])) => {
-                    self.put(&xs.to_le_bytes())?;
-                    self.put(&xo.to_le_bytes())?;
-                    self.put(&ys.to_le_bytes())?;
-                    self.put(&yo.to_le_bytes())
-                }
-                (_, spatial::SpatialValue::Enum(_, code)) => self.put(&code.to_le_bytes()),
-                _ => Err("type"),
-            },
+            }
             (Type::Bool, Value::Bool(v)) => self.put(&[u8::from(*v)]),
             (Type::I32, Value::I32(v)) => self.put(&v.to_le_bytes()),
             (Type::U32, Value::U32(v)) => self.put(&v.to_le_bytes()),

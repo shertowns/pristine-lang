@@ -93,7 +93,10 @@ impl SourceTaskValue {
             module.variant_value(
                 admission,
                 "Ok",
-                Some(Self::into_value(module, SourceTask::Completion(ty, completion))),
+                Some(Self::into_value(
+                    module,
+                    SourceTask::Completion(ty, completion),
+                )),
             )
         } else {
             module.variant_value(
@@ -147,9 +150,10 @@ pub(super) fn publish(
     produced: Option<Value>,
 ) {
     let outcome = match failure {
-        Some(diagnostic) => {
-            Outcome::Panicked(SourceTaskValue::into_value(module, SourceTask::Panic(diagnostic)))
-        }
+        Some(diagnostic) => Outcome::Panicked(SourceTaskValue::into_value(
+            module,
+            SourceTask::Panic(diagnostic),
+        )),
         None if task.stopping.get() => Outcome::Cancelled,
         None => Outcome::Done(produced.expect("successful task returned a value")),
     };

@@ -6,12 +6,12 @@ mod constants;
 mod contracts;
 pub use contracts::AssetKind;
 mod resource;
-pub use resource::{OwnerKind, Counts as ResourceCounts};
+pub use resource::{Counts as ResourceCounts, OwnerKind};
 mod callable;
 use callable::{Callable, SignalOp};
 mod engine;
-pub mod spatial;
 mod engine_model;
+pub mod spatial;
 pub use engine::HandleClass;
 pub use engine_model::ModelInstance;
 
@@ -20,21 +20,21 @@ pub enum ModelPlayerEvent {
     Added,
     Removing,
 }
+mod analytics;
 mod channels;
 mod check;
 mod emit;
-pub mod release_checks;
 mod eval;
 mod failure;
 mod generic;
 mod json_codec;
 mod maps;
-mod analytics;
-mod remote;
 mod nominal;
 pub mod numeric;
 pub mod parallel;
 mod quantity;
+pub mod release_checks;
+mod remote;
 pub use quantity::Bounds;
 mod parse;
 mod strings;
@@ -44,15 +44,15 @@ pub mod placement;
 pub mod project;
 use project::SourceFile;
 use std::sync::Arc;
-pub mod verify;
 pub mod init;
 pub mod sourcemap;
+pub mod verify;
 pub use sourcemap::{SourceEntry, SourceMap};
 
 mod property;
-pub use property::DEFAULT_PROPERTY_SEED;
 pub use eval::{camera::ModelCamera, TestOutcome, Value};
 pub use numeric::MAX_INT;
+pub use property::DEFAULT_PROPERTY_SEED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Span {
@@ -189,7 +189,11 @@ impl Applied {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum UiType { Builder, View, Surface }
+pub enum UiType {
+    Builder,
+    View,
+    Surface,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
@@ -343,7 +347,12 @@ enum ExprKind {
     ),
     Field(Box<Expr>, Name),
     RobloxPropertyRead(Box<Expr>, HandleClass, bindings::properties::PropertyId),
-    RobloxPropertyWrite(Box<Expr>, HandleClass, bindings::properties::PropertyId, Box<Expr>),
+    RobloxPropertyWrite(
+        Box<Expr>,
+        HandleClass,
+        bindings::properties::PropertyId,
+        Box<Expr>,
+    ),
     Match(Box<Expr>, Vec<Arm>),
     Int(i64),
     Number(f64),
@@ -429,7 +438,13 @@ enum Statement {
     PassOwner(Name, Name),
     Spawn(Name, Block, Vec<Name>),
     Branch(Name, Block, Vec<Name>),
-    Group { race: bool, arms: Vec<(Block, Vec<Name>)>, bindings: Vec<Name>, hint: Option<Type>, types: Vec<Type> },
+    Group {
+        race: bool,
+        arms: Vec<(Block, Vec<Name>)>,
+        bindings: Vec<Name>,
+        hint: Option<Type>,
+        types: Vec<Type>,
+    },
     Drain(Name, bool), // true for close, false for join
     Defer(Span, Block, bool),
     MapSet(Place, Expr, Expr, maps::KeyPaths),
@@ -470,11 +485,31 @@ impl Expr {
     ) -> std::ops::ControlFlow<B> {
         use ExprKind::*;
         match &self.kind {
-            RobloxEnum(..) | Scene(_) | Asset(..) | UiBuilder | LoopExit(_) | Return(None)
-            | Unit | TransferredToken(..) | ClosePayload(_) | MoveField(_) | MoveRecord(_)
-            | ReleaseRecord(_) | OwnerMapNew | ChannelArg(_) | FunctionValue(_)
-            | InoutTransform(_) | EmptySet | EmptyMap | Inout(_) | Int(_) | Number(_)
-            | Bool(_) | String(_) | Name(_) | Realm(RealmExpr::Spawner(_)) => {}
+            RobloxEnum(..)
+            | Scene(_)
+            | Asset(..)
+            | UiBuilder
+            | LoopExit(_)
+            | Return(None)
+            | Unit
+            | TransferredToken(..)
+            | ClosePayload(_)
+            | MoveField(_)
+            | MoveRecord(_)
+            | ReleaseRecord(_)
+            | OwnerMapNew
+            | ChannelArg(_)
+            | FunctionValue(_)
+            | InoutTransform(_)
+            | EmptySet
+            | EmptyMap
+            | Inout(_)
+            | Int(_)
+            | Number(_)
+            | Bool(_)
+            | String(_)
+            | Name(_)
+            | Realm(RealmExpr::Spawner(_)) => {}
             ConstructionBound(_, _, x)
             | NumericUnary(_, x)
             | JsonEncode(x)
@@ -834,7 +869,8 @@ pub struct Module {
     has_realm: bool,
     has_spatial: bool,
     has_engine: bool,
-    signal_handlers: std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
+    signal_handlers:
+        std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
     has_scopes: bool,
     has_scheduler: bool,
     map_keys: Vec<(Type, Span)>,

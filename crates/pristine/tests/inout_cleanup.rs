@@ -76,7 +76,11 @@ fn luau_cleanup() {
 fn cli_cancels_lune_timer_cleanly() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inout_cleanup.pr");
     for level in ["0", "1", "2"] {
-        let out = support::cli("run", &source, &["immediate_winner", "--backend", "lune", "--optimize", level]);
+        let out = support::cli(
+            "run",
+            &source,
+            &["immediate_winner", "--backend", "lune", "--optimize", level],
+        );
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
         assert!(

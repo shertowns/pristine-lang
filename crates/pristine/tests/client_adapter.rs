@@ -19,7 +19,10 @@ fn rejects_unreviewed_operations_and_incompatible_consumers() {
         ("server", SOURCE.into(), "client crate"),
         (
             "client",
-            SOURCE.replace("Engine.partSubject(part)", "Engine.partSubject(Engine.workspace())"),
+            SOURCE.replace(
+                "Engine.partSubject(part)",
+                "Engine.partSubject(Engine.workspace())",
+            ),
             "E0201",
         ),
         (
@@ -67,8 +70,12 @@ fn exercises_standalone_and_linked_client_bindings() {
             "client.rbxlx",
         ],
     ));
-    assert_eq!(luau_analyze::check_rbxlx("linked", &root.join("client.rbxlx")), 2);
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client_adapter/driver.luau");
+    assert_eq!(
+        luau_analyze::check_rbxlx("linked", &root.join("client.rbxlx")),
+        2
+    );
+    let driver =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client_adapter/driver.luau");
     support::run_lune_in(root, driver.to_str().unwrap(), &[]);
 }
 

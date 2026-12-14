@@ -162,7 +162,11 @@ fn conditional_replay_requires_a_checked_return_from_the_dependency() {
     let contract = "pub fn debit(x:inout int)->int ensures result == x";
 
     for padding in ["", &format!("//{}\n", "雪".repeat(180))] {
-        fs::write(&dependency, format!("{padding}{contract} {{ assert false; x }}")).unwrap();
+        fs::write(
+            &dependency,
+            format!("{padding}{contract} {{ assert false; x }}"),
+        )
+        .unwrap();
         let out = cli("verify", &caller, &["--json"]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let rows: Vec<Value> = serde_json::from_slice(&out.stderr).unwrap();
@@ -173,7 +177,9 @@ fn conditional_replay_requires_a_checked_return_from_the_dependency() {
         assert_eq!(row["file"], json!(source.canonicalize().unwrap()));
         assert_eq!(row["span"]["start"], charge.find("charge").unwrap());
         let message = row["message"].as_str().unwrap();
-        assert!(message.contains("dependency returned no checked result") && message.contains("R0002"));
+        assert!(
+            message.contains("dependency returned no checked result") && message.contains("R0002")
+        );
         assert!(message.contains(dependency.canonicalize().unwrap().to_str().unwrap()));
     }
 
@@ -183,7 +189,10 @@ fn conditional_replay_requires_a_checked_return_from_the_dependency() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let rows: Vec<Value> = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(rows[0]["code"], "V0001");
-    assert_eq!(rows[0]["span"]["start"], charge.find("result == 0").unwrap());
+    assert_eq!(
+        rows[0]["span"]["start"],
+        charge.find("result == 0").unwrap()
+    );
     assert!(rows[0]["model"]["x"].is_i64());
 
     // An assertion reached in the caller after a checked return is refutable.

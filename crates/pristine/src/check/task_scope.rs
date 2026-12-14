@@ -40,7 +40,9 @@ impl Checker {
         hint: Option<Type>,
     ) -> Result<Type> {
         locals.require_open(n)?;
-        let OwnerKind::Task(mask) = locals.owner_types[&n.text] else { unreachable!() };
+        let OwnerKind::Task(mask) = locals.owner_types[&n.text] else {
+            unreachable!()
+        };
         let origin = locals.scope_origins.get(&n.text).copied();
         let forbidden = self.self_spawners(locals, origin, mask);
         let outer = std::mem::replace(&mut locals.forbidden_spawners, forbidden);
@@ -72,7 +74,13 @@ impl Checker {
         accesses: Option<&mut HashMap<String, Access>>,
         cfg: ArmCheck<'_>,
     ) -> Result<Type> {
-        let ArmCheck { span, owners, scopes, hint, structured } = cfg;
+        let ArmCheck {
+            span,
+            owners,
+            scopes,
+            hint,
+            structured,
+        } = cfg;
         let mut capture = self.callback_capture(locals);
         capture.arm_result = structured;
         if accesses.is_some() {

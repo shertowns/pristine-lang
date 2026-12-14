@@ -77,18 +77,28 @@ end
 
 #[test]
 fn standalone_boundaries_preserve_the_origin_without_a_task_host() {
-    let code = compile(BOUNDARIES).unwrap().emit(EmitTarget::Module, None).unwrap();
+    let code = compile(BOUNDARIES)
+        .unwrap()
+        .emit(EmitTarget::Module, None)
+        .unwrap();
     luau_analyze::check("profile_control", &code);
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("module.luau"), code).unwrap();
-    fs::write(dir.path().join("run.luau"), format!("{CHECK_BOUNDARIES}{}", r#"
+    fs::write(
+        dir.path().join("run.luau"),
+        format!(
+            "{CHECK_BOUNDARIES}{}",
+            r#"
 local luau = require("@lune/luau")
 local source = require("@lune/fs").readFile("module.luau")
 for level = 0, 2 do
     local m = luau.load(luau.compile(source, {optimizationLevel = level}))()
     checkBoundaries(m)
     assert(#m["$profileEvents"] == 12)
-end"#)).unwrap();
+end"#
+        ),
+    )
+    .unwrap();
     support::run_lune_in(dir.path(), "run.luau", &[]);
 }
 

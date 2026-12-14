@@ -30,7 +30,11 @@ fn copy_checked_in(manifest_dir: &Path, out_dir: &Path) {
         let src = bindings.join(file);
         let dst = out_dir.join(file);
         fs::copy(&src, &dst).unwrap_or_else(|err| {
-            panic!("failed to copy {} to {}: {err}", src.display(), dst.display())
+            panic!(
+                "failed to copy {} to {}: {err}",
+                src.display(),
+                dst.display()
+            )
         });
     }
 }

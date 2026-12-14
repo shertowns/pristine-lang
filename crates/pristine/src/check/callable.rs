@@ -104,8 +104,7 @@ impl Checker {
     ) -> Result<bool> {
         let (op, args, parent) = match &e.kind {
             ExprKind::Call(op, args)
-                if self.has_function(&op.text)
-                    && !locals.types.contains_key(&op.text) =>
+                if self.has_function(&op.text) && !locals.types.contains_key(&op.text) =>
             {
                 (op, args, None)
             }

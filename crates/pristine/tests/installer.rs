@@ -299,11 +299,36 @@ fn rejects_unowned_and_integer_connections_at_the_operation() {
     let dir = fixture();
     let prefix = "signal event:fn() in no_yield; fn cb() in no_yield {} ";
     for (body, token, code, message) in [
-        ("event.connect(cb);", "event.connect(cb)", "E0232", "resource value requires a consuming operation"),
-        ("let unused = event.connect(cb)", "unused", "E0232", "resource must be consumed"),
-        ("let c: int = event.connect(cb)", "event.connect(cb)", "E0201", "expected Int, found Owner(Connection)"),
-        ("let c = event.connect(cb) dispose(c) dispose(c)", "c", "E0230", "resource already consumed"),
-        ("event.disconnect(1);", "disconnect", "E0225", "unknown signal operation"),
+        (
+            "event.connect(cb);",
+            "event.connect(cb)",
+            "E0232",
+            "resource value requires a consuming operation",
+        ),
+        (
+            "let unused = event.connect(cb)",
+            "unused",
+            "E0232",
+            "resource must be consumed",
+        ),
+        (
+            "let c: int = event.connect(cb)",
+            "event.connect(cb)",
+            "E0201",
+            "expected Int, found Owner(Connection)",
+        ),
+        (
+            "let c = event.connect(cb) dispose(c) dispose(c)",
+            "c",
+            "E0230",
+            "resource already consumed",
+        ),
+        (
+            "event.disconnect(1);",
+            "disconnect",
+            "E0225",
+            "unknown signal operation",
+        ),
     ] {
         let source = format!("{prefix}pub fn bad() uses writes {{{body}}}");
         root(dir.path(), &source, "'writes'");
@@ -322,6 +347,10 @@ fn entered_handler_outlives_disconnection_on_both_delivery_schedules() {
     let api = module.emit(pristine::EmitTarget::Module, None).unwrap();
     luau_analyze::check("connection-lifetime", &api);
     fs::write(dir.path().join("api.luau"), api).unwrap();
-    fs::write(dir.path().join("drive.luau"), include_str!("fixtures/installer/lifetime.luau")).unwrap();
+    fs::write(
+        dir.path().join("drive.luau"),
+        include_str!("fixtures/installer/lifetime.luau"),
+    )
+    .unwrap();
     support::run_lune_in(dir.path(), "drive.luau", &[]);
 }

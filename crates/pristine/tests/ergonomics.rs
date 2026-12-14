@@ -68,22 +68,65 @@ pub fn spread_leading_and_trailing(base: Config, b: int) -> int {
 "#;
 
     let module = compile(source).unwrap();
-    assert_eq!(module.run("grade", &[Value::Int(95)]).unwrap(), Value::String("A".into()));
-    assert_eq!(module.run("grade", &[Value::Int(82)]).unwrap(), Value::String("B".into()));
-    assert_eq!(module.run("grade", &[Value::Int(71)]).unwrap(), Value::String("C".into()));
-    assert_eq!(module.run("grade", &[Value::Int(40)]).unwrap(), Value::String("F".into()));
+    assert_eq!(
+        module.run("grade", &[Value::Int(95)]).unwrap(),
+        Value::String("A".into())
+    );
+    assert_eq!(
+        module.run("grade", &[Value::Int(82)]).unwrap(),
+        Value::String("B".into())
+    );
+    assert_eq!(
+        module.run("grade", &[Value::Int(71)]).unwrap(),
+        Value::String("C".into())
+    );
+    assert_eq!(
+        module.run("grade", &[Value::Int(40)]).unwrap(),
+        Value::String("F".into())
+    );
 
-    assert_eq!(module.run("classify_stmt", &[Value::Int(-3)]).unwrap(), Value::Int(-1));
-    assert_eq!(module.run("classify_stmt", &[Value::Int(0)]).unwrap(), Value::Int(0));
-    assert_eq!(module.run("classify_stmt", &[Value::Int(5)]).unwrap(), Value::Int(11));
-    assert_eq!(module.run("classify_stmt", &[Value::Int(20)]).unwrap(), Value::Int(2));
+    assert_eq!(
+        module.run("classify_stmt", &[Value::Int(-3)]).unwrap(),
+        Value::Int(-1)
+    );
+    assert_eq!(
+        module.run("classify_stmt", &[Value::Int(0)]).unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        module.run("classify_stmt", &[Value::Int(5)]).unwrap(),
+        Value::Int(11)
+    );
+    assert_eq!(
+        module.run("classify_stmt", &[Value::Int(20)]).unwrap(),
+        Value::Int(2)
+    );
 
-    assert_eq!(module.run("omitted_else_chain", &[Value::Int(1)]).unwrap(), Value::Int(11));
-    assert_eq!(module.run("omitted_else_chain", &[Value::Int(2)]).unwrap(), Value::Int(21));
-    assert_eq!(module.run("omitted_else_chain", &[Value::Int(3)]).unwrap(), Value::Int(1));
+    assert_eq!(
+        module.run("omitted_else_chain", &[Value::Int(1)]).unwrap(),
+        Value::Int(11)
+    );
+    assert_eq!(
+        module.run("omitted_else_chain", &[Value::Int(2)]).unwrap(),
+        Value::Int(21)
+    );
+    assert_eq!(
+        module.run("omitted_else_chain", &[Value::Int(3)]).unwrap(),
+        Value::Int(1)
+    );
 
-    assert_eq!(module.run("discard_and_unit_if", &[Value::Bool(false)]).unwrap(), Value::Int(7));
-    assert_eq!(module.run("discard_and_unit_if", &[Value::Bool(true)]).unwrap(), Value::Int(17));
+    assert_eq!(
+        module
+            .run("discard_and_unit_if", &[Value::Bool(false)])
+            .unwrap(),
+        Value::Int(7)
+    );
+    assert_eq!(
+        module
+            .run("discard_and_unit_if", &[Value::Bool(true)])
+            .unwrap(),
+        Value::Int(17)
+    );
 
     let luau = module.emit(EmitTarget::Module, None).unwrap();
     luau_analyze::check("ergonomics", &luau);
@@ -169,10 +212,17 @@ fn multi_file_crate_compiles_tests_emits_and_reports_exact_submodule_locations()
 
     let module = compile_input(&app).unwrap_or_else(|e| match e {
         InputError::Load(msg) => panic!("load error: {msg}"),
-        InputError::Source(d) => panic!("source error: {} ({:?})", d.message, d.source.map(|s| s.path.clone())),
+        InputError::Source(d) => panic!(
+            "source error: {} ({:?})",
+            d.message,
+            d.source.map(|s| s.path.clone())
+        ),
         InputError::Verification(_) => panic!("verification error"),
     });
-    assert_eq!(module.run("run_all", &[Value::Int(5)]).unwrap(), Value::Int(40));
+    assert_eq!(
+        module.run("run_all", &[Value::Int(5)]).unwrap(),
+        Value::Int(40)
+    );
     assert_eq!(module.test_count(), 1);
     module.run_tests().unwrap();
 

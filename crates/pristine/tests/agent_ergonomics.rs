@@ -100,7 +100,11 @@ fn mod_submodules_keep_duplicate_private_helpers_isolated() {
     match err {
         pristine::project::InputError::Source(d) => {
             assert_eq!(d.code, "E0202");
-            assert!(d.message.contains("ambiguous private function"), "{}", d.message);
+            assert!(
+                d.message.contains("ambiguous private function"),
+                "{}",
+                d.message
+            );
         }
         _ => panic!("expected source diagnostic"),
     }
@@ -225,7 +229,11 @@ test "step 4 ergonomics" {
     module.run_tests().expect("reference step 4");
     let reports = module.verify_contracts();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].status, "proved", "{}", reports[0].diagnostic.message);
+    assert_eq!(
+        reports[0].status, "proved",
+        "{}",
+        reports[0].diagnostic.message
+    );
     let luau = module.emit(EmitTarget::Module, None).expect("emit step 4");
     luau_analyze::check("step4-ergonomics", &luau);
 
@@ -235,10 +243,21 @@ test "step 4 ergonomics" {
     fs::write(&file, source).unwrap();
     for opt in ["0", "2"] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", opt])
+            .args([
+                "test",
+                file.to_str().unwrap(),
+                "--backend",
+                "lune",
+                "--optimize",
+                opt,
+            ])
             .output()
             .unwrap();
-        assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "O{opt}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // Error cases for tuple destructuring.
@@ -385,7 +404,9 @@ test "multi-param generics" {
 "#;
     let module = compile(source).expect("compile multi-param generics");
     module.run_tests().expect("reference multi-param generics");
-    let luau = module.emit(EmitTarget::Module, None).expect("emit multi-param generics");
+    let luau = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit multi-param generics");
     luau_analyze::check("multi-param-generics", &luau);
 
     let dir = tempfile::tempdir().unwrap();
@@ -393,10 +414,21 @@ test "multi-param generics" {
     fs::write(&file, source).unwrap();
     for opt in ["0", "2"] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", opt])
+            .args([
+                "test",
+                file.to_str().unwrap(),
+                "--backend",
+                "lune",
+                "--optimize",
+                opt,
+            ])
             .output()
             .unwrap();
-        assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "O{opt}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // Dense optional arrays via aliases and generic higher-order functions now compile and run.
@@ -410,7 +442,10 @@ test "multi-param generics" {
     // Error cases: wrong alias arity, wrong explicit call arity.
     for (bad, code) in [
         ("type Pair<A, B> = (A, B); fn f(p: Pair<int>) {}", "E0201"),
-        ("fn id2<A, B>(a: A, b: B) -> A { a } fn f() -> int { id2<int>(1, 2) }", "E0201"),
+        (
+            "fn id2<A, B>(a: A, b: B) -> A { a } fn f() -> int { id2<int>(1, 2) }",
+            "E0201",
+        ),
     ] {
         let err = compile(bad).err().expect(bad);
         assert_eq!(err.code, code, "{bad}: {}", err.message);
@@ -457,26 +492,50 @@ pub fn clone_unwind_before_consume(tpl: Folder, parent: Folder) -> Instance uses
 }
 "#;
     let module = compile(source).expect("compile relaxed clone");
-    let luau = module.emit(EmitTarget::Module, None).expect("emit relaxed clone");
+    let luau = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit relaxed clone");
     luau_analyze::check("relaxed-clone", &luau);
 
-    let tpl = Value::Engine(pristine::ModelInstance::new("Folder", "tpl", vec![], false, true));
-    let root = Value::Engine(pristine::ModelInstance::new("Folder", "root", vec![], false, false));
+    let tpl = Value::Engine(pristine::ModelInstance::new(
+        "Folder",
+        "tpl",
+        vec![],
+        false,
+        true,
+    ));
+    let root = Value::Engine(pristine::ModelInstance::new(
+        "Folder",
+        "root",
+        vec![],
+        false,
+        false,
+    ));
 
     let configured = module
-        .run("clone_and_configure", &[tpl.clone(), root.clone(), Value::String("Boss".into())])
+        .run(
+            "clone_and_configure",
+            &[tpl.clone(), root.clone(), Value::String("Boss".into())],
+        )
         .unwrap();
     assert!(configured.to_string().starts_with("Some("), "{configured}");
     assert_eq!(
-        module.run("clone_dispose_with_statements", std::slice::from_ref(&tpl)).unwrap(),
+        module
+            .run("clone_dispose_with_statements", std::slice::from_ref(&tpl))
+            .unwrap(),
         Value::Int(11)
     );
-    assert!(module.run("clone_unwind_before_consume", &[tpl, root]).is_err());
+    assert!(module
+        .run("clone_unwind_before_consume", &[tpl, root])
+        .is_err());
 
     let counts = module.resource_counts()["OwnedInstance"];
     assert_eq!(counts.acquired, 3);
     assert_eq!(counts.transferred, 1);
-    assert_eq!(counts.released, 2, "unwind before parent_to must still dispose OwnedInstance");
+    assert_eq!(
+        counts.released, 2,
+        "unwind before parent_to must still dispose OwnedInstance"
+    );
 
     // Negative cases must still be rejected.
     for bad in [
@@ -553,7 +612,9 @@ test "relaxed channels" {
     let lease = module.resource_counts().values().next().copied().unwrap();
     assert_eq!((lease.acquired, lease.released), (1, 1));
 
-    let luau = module.emit(EmitTarget::Module, None).expect("emit relaxed channels");
+    let luau = module
+        .emit(EmitTarget::Module, None)
+        .expect("emit relaxed channels");
     luau_analyze::check("relaxed-channels", &luau);
 
     let dir = tempfile::tempdir().unwrap();
@@ -561,10 +622,21 @@ test "relaxed channels" {
     fs::write(&file, source).unwrap();
     for opt in ["0", "2"] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
-            .args(["test", file.to_str().unwrap(), "--backend", "lune", "--optimize", opt])
+            .args([
+                "test",
+                file.to_str().unwrap(),
+                "--backend",
+                "lune",
+                "--optimize",
+                opt,
+            ])
             .output()
             .unwrap();
-        assert!(out.status.success(), "O{opt}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "O{opt}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // Affine safety must still hold: double-consuming or short-circuiting oneshot send is rejected.

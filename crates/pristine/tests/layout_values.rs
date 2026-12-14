@@ -61,7 +61,9 @@ fn native_layout_values_match_lune() {
     luau_analyze::check("layout_values", &code);
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("api.luau"), code).unwrap();
-    fs::write(dir.path().join("test.luau"), r#"
+    fs::write(
+        dir.path().join("test.luau"),
+        r#"
         local rbx = require("@lune/roblox")
         local load = require("@lune/luau").load
         local code = require("@lune/fs").readFile("api.luau")
@@ -75,6 +77,8 @@ fn native_layout_values_match_lune() {
         assert(not pcall(api.anchor, 0, 1e100))
         assert(not pcall(api.anchor, 0/0, 0))
         assert(not pcall(api.radius, math.huge, 0))
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     support::run_lune_in(dir.path(), "test.luau", &[]);
 }

@@ -1,22 +1,22 @@
-mod block;
-mod expr;
 mod arithmetic;
-mod remote_events;
-mod shared;
-mod ui;
-mod records;
-mod owners;
+mod block;
 #[path = "check/callable.rs"]
 mod callables;
+mod channel;
+mod expr;
 #[path = "check/engine.rs"]
 mod handles;
 #[path = "check/generic.rs"]
 mod instantiation;
+mod owners;
+mod payload;
+mod realm;
+mod records;
+mod remote_events;
+mod shared;
 mod spawner;
 mod task_scope;
-mod realm;
-mod channel;
-mod payload;
+mod ui;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -202,7 +202,8 @@ impl Locals {
 
     fn shadow_unused_capture(&mut self, n: &Name) {
         if let Some(candidate) = self.capture_uses.get_mut(&n.text) {
-            if !candidate.shadowed && !candidate.used.get()
+            if !candidate.shadowed
+                && !candidate.used.get()
                 && (candidate.consumed_at_entry || !self.endpoints[&n.text].consumed)
             {
                 candidate.shadowed = true;
@@ -212,7 +213,9 @@ impl Locals {
     }
 
     fn shadows_capture(&self, owner: &Name) -> bool {
-        self.capture_uses.get(&owner.text).is_some_and(|c| c.declaration == owner.span.start && c.shadowed)
+        self.capture_uses
+            .get(&owner.text)
+            .is_some_and(|c| c.declaration == owner.span.start && c.shadowed)
     }
 
     fn speculative(&self) -> Self {
@@ -294,14 +297,19 @@ impl Locals {
                 let eff = if truth { *op } else { negate(*op) };
                 let flipped = eff.flip_comparison().unwrap_or(eff);
                 for (value, lit, cmp) in [(a, b, eff), (b, a, flipped)] {
-                    let Some(c) = literal_number(lit) else { continue };
+                    let Some(c) = literal_number(lit) else {
+                        continue;
+                    };
                     if !proves_nonzero(cmp, c) {
                         continue;
                     }
                     let target = match &value.kind {
                         ExprKind::Name(n) => Some(n),
                         ExprKind::MathOp(numeric::MathOp::Abs, args) => match args.as_slice() {
-                            [Expr { kind: ExprKind::Name(n), .. }] => Some(n),
+                            [Expr {
+                                kind: ExprKind::Name(n),
+                                ..
+                            }] => Some(n),
                             _ => None,
                         },
                         _ => None,
@@ -384,8 +392,16 @@ struct Checker {
 }
 
 fn check_deinit_effects(authority: &Effects, acquires: bool, span: Span) -> Result<()> {
-    if acquires || authority.iter().any(|e| !matches!(e, Effect::Reads | Effect::Writes)) {
-        return Err(error("E0232", span, "deinit may only read or write and cannot acquire or register resources"));
+    if acquires
+        || authority
+            .iter()
+            .any(|e| !matches!(e, Effect::Reads | Effect::Writes))
+    {
+        return Err(error(
+            "E0232",
+            span,
+            "deinit may only read or write and cannot acquire or register resources",
+        ));
     }
     Ok(())
 }
@@ -402,13 +418,22 @@ fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
 }
 fn consume_owner(n: &Name, owned: &[Name], locals: &mut Locals) -> Result<()> {
     locals.require_open(n)?;
-    if !owned.iter().any(|local| local.text == n.text) {return Err(error("E0232", n.span,"move the owner in its declaring block"));}
-    locals.scopes.insert(n.text.clone(), tasks::ScopeState::Closed);
+    if !owned.iter().any(|local| local.text == n.text) {
+        return Err(error(
+            "E0232",
+            n.span,
+            "move the owner in its declaring block",
+        ));
+    }
+    locals
+        .scopes
+        .insert(n.text.clone(), tasks::ScopeState::Closed);
     Ok(())
 }
 fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
     locals.shadow_unused_capture(name);
-    if locals.endpoints.contains_key(&name.text) || locals.scopes.contains_key(&name.text)
+    if locals.endpoints.contains_key(&name.text)
+        || locals.scopes.contains_key(&name.text)
         || locals.types.insert(name.text.clone(), ty).is_some()
     {
         return Err(error(
@@ -424,18 +449,51 @@ impl Checker {
         self.references.clear();
         realm::check_init(f)?;
         self.bounds = f.bounds.clone();
-        if resource::is_affine(f.result, &self.applied, &self.declarations) && !self.owned_record(f.result) && f.result != Type::Owner(OwnerKind::Connection) {
-            return Err(error("E0232", f.name.span, "returning owners requires a consuming result"));
+        if resource::is_affine(f.result, &self.applied, &self.declarations)
+            && !self.owned_record(f.result)
+            && f.result != Type::Owner(OwnerKind::Connection)
+        {
+            return Err(error(
+                "E0232",
+                f.name.span,
+                "returning owners requires a consuming result",
+            ));
         }
-        if self.owned_record(f.result) && (f.type_params > 0 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
-            return Err(error("E0232",f.name.span,"owned record result requires unconditional concrete transfer"));
+        if self.owned_record(f.result)
+            && (f.type_params > 0
+                || !f.requires.is_empty()
+                || !f.ensures.is_empty()
+                || f.effects.invocation.contains(&Effect::Fails))
+        {
+            return Err(error(
+                "E0232",
+                f.name.span,
+                "owned record result requires unconditional concrete transfer",
+            ));
         }
-        if f.result == Type::Owner(OwnerKind::Connection) && (!f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails)) {
-            return Err(error("E0232", f.name.span, "Connection result requires unconditional transfer"));
+        if f.result == Type::Owner(OwnerKind::Connection)
+            && (!f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails))
+        {
+            return Err(error(
+                "E0232",
+                f.name.span,
+                "Connection result requires unconditional transfer",
+            ));
         }
-        for (n,t) in &f.params {
-            if !matches!(Applied::of(*t,&self.applied),Some(Applied::Endpoint(..))) && resource::is_affine(*t, &self.applied, &self.declarations) && !self.owned_record(*t) && !(matches!(t,Type::Owner(_)) && f.type_params == 0 && f.params.len()==1 && f.result==Type::Unit) {
-                return Err(error("E0232",n.span,"expected a single concrete consuming owner parameter"));
+        for (n, t) in &f.params {
+            if !matches!(Applied::of(*t, &self.applied), Some(Applied::Endpoint(..)))
+                && resource::is_affine(*t, &self.applied, &self.declarations)
+                && !self.owned_record(*t)
+                && !(matches!(t, Type::Owner(_))
+                    && f.type_params == 0
+                    && f.params.len() == 1
+                    && f.result == Type::Unit)
+            {
+                return Err(error(
+                    "E0232",
+                    n.span,
+                    "expected a single concrete consuming owner parameter",
+                ));
             }
         }
         for t in f.params.iter().map(|p| p.1).chain([f.result]) {
@@ -451,24 +509,61 @@ impl Checker {
         let mut locals = Locals::default();
         for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
             if self.owned_record(*ty) {
-                if f.type_params > 0 || *inout || f.params.len()!=1 || !f.requires.is_empty() || !f.ensures.is_empty() || f.effects.invocation.contains(&Effect::Fails) {
-                    return Err(error("E0232",p.span,"record requires a single unconditional consuming parameter"));
+                if f.type_params > 0
+                    || *inout
+                    || f.params.len() != 1
+                    || !f.requires.is_empty()
+                    || !f.ensures.is_empty()
+                    || f.effects.invocation.contains(&Effect::Fails)
+                {
+                    return Err(error(
+                        "E0232",
+                        p.span,
+                        "record requires a single unconditional consuming parameter",
+                    ));
                 }
-                self.bind_payload(&mut locals,p,*ty)?;
+                self.bind_payload(&mut locals, p, *ty)?;
                 continue;
             }
-            if let Some(Applied::Endpoint(kind,item,one))=Applied::of(*ty,&self.applied) {
-                if *inout || !f.requires.is_empty() || !f.ensures.is_empty() {return Err(error("E0230",p.span,"endpoint requires an unconditional by-value parameter"));}
-                self.check_channel_payload(item,p.span)?;
-                bind(&mut locals,p,*ty)?;
+            if let Some(Applied::Endpoint(kind, item, one)) = Applied::of(*ty, &self.applied) {
+                if *inout || !f.requires.is_empty() || !f.ensures.is_empty() {
+                    return Err(error(
+                        "E0230",
+                        p.span,
+                        "endpoint requires an unconditional by-value parameter",
+                    ));
+                }
+                self.check_channel_payload(item, p.span)?;
+                bind(&mut locals, p, *ty)?;
                 locals.types.remove(&p.text);
-                locals.endpoints.insert(p.text.clone(),channels::Endpoint{kind,item,one,consumed:false});
+                locals.endpoints.insert(
+                    p.text.clone(),
+                    channels::Endpoint {
+                        kind,
+                        item,
+                        one,
+                        consumed: false,
+                    },
+                );
                 locals.incoming_endpoints.push(p.clone());
                 continue;
             }
             if let Type::Owner(kind) = ty {
-                if *inout || !f.requires.is_empty() || !f.ensures.is_empty() { return Err(error("E0232", p.span, "owner requires an unconditional by-value parameter")); }
-                if locals.scopes.insert(p.text.clone(), tasks::ScopeState::Open).is_some() || locals.types.contains_key(&p.text) {return Err(error("E0202", p.span, "duplicate owner"));}
+                if *inout || !f.requires.is_empty() || !f.ensures.is_empty() {
+                    return Err(error(
+                        "E0232",
+                        p.span,
+                        "owner requires an unconditional by-value parameter",
+                    ));
+                }
+                if locals
+                    .scopes
+                    .insert(p.text.clone(), tasks::ScopeState::Open)
+                    .is_some()
+                    || locals.types.contains_key(&p.text)
+                {
+                    return Err(error("E0202", p.span, "duplicate owner"));
+                }
                 locals.owner_types.insert(p.text.clone(), *kind);
                 locals.incoming.push(p.clone());
                 continue;
@@ -618,7 +713,10 @@ impl Checker {
             error(
                 "E0204",
                 span,
-                with_hint(format!("unknown Roblox property '{prop_name}' on {class}"), hint),
+                with_hint(
+                    format!("unknown Roblox property '{prop_name}' on {class}"),
+                    hint,
+                ),
             )
         })?;
         if require_writable && !spec.writable {
@@ -707,8 +805,11 @@ impl Checker {
         let Type::Nominal(id) = t else {
             return Err(error("E0201", base, "expected record"));
         };
-        let accessible = self.declarations.get(&id)
-            .filter(|d| id >= self.first_local_declaration || d.wire_fields || self.constant_records.contains(&id));
+        let accessible = self.declarations.get(&id).filter(|d| {
+            id >= self.first_local_declaration
+                || d.wire_fields
+                || self.constant_records.contains(&id)
+        });
         let Some(Shape::Record(fs)) = accessible.map(|d| &d.shape) else {
             return Err(error("E0201", base, "expected local record"));
         };
@@ -723,7 +824,9 @@ impl Checker {
     fn writable_place(&self, place: &Place, locals: &Locals) -> Result<Type> {
         locals.available(place, place.root.span)?;
         let mut ty = locals.writable(&place.root)?;
-        if let Some(access) = locals.arm_places.get(&place.root.text) { access.set(Some(Access::Write)); }
+        if let Some(access) = locals.arm_places.get(&place.root.text) {
+            access.set(Some(Access::Write));
+        }
         for field in &place.fields {
             ty = self.field_type(ty, field, place.root.span)?;
         }
@@ -744,13 +847,24 @@ impl Checker {
                 _ => None,
             },
             Type::Applied(id) => Some(match self.applied[id] {
-                Applied::Admission(t) => vec![variant("Ok", Some(t)), variant("Err", Some(Type::Realm(RealmType::Work)))],
-                Applied::Outcome(t) => vec![variant("Done", Some(t)), variant("Cancelled", None), variant("Panicked", Some(Type::Realm(RealmType::Panic)))],
+                Applied::Admission(t) => vec![
+                    variant("Ok", Some(t)),
+                    variant("Err", Some(Type::Realm(RealmType::Work))),
+                ],
+                Applied::Outcome(t) => vec![
+                    variant("Done", Some(t)),
+                    variant("Cancelled", None),
+                    variant("Panicked", Some(Type::Realm(RealmType::Panic))),
+                ],
                 Applied::Completion(_) => return None,
                 Applied::Option(t) => vec![variant("Some", Some(t)), variant("None", None)],
-                Applied::Atom(_) | Applied::Set(_) | Applied::Endpoint(..) | Applied::Callable(_) | Applied::Array(_) | Applied::Map(..) | Applied::Tuple(_) => {
-                    return None
-                }
+                Applied::Atom(_)
+                | Applied::Set(_)
+                | Applied::Endpoint(..)
+                | Applied::Callable(_)
+                | Applied::Array(_)
+                | Applied::Map(..)
+                | Applied::Tuple(_) => return None,
                 Applied::Result(t, e) => vec![variant("Ok", Some(t)), variant("Err", Some(e))],
             }),
             _ => None,
@@ -769,7 +883,11 @@ impl Checker {
             return Ok(None);
         }
         let place = Place::from_expr(base).ok_or_else(|| {
-            error("E0211", base.span, format!("{} requires a mutable place", method.text))
+            error(
+                "E0211",
+                base.span,
+                format!("{} requires a mutable place", method.text),
+            )
         })?;
         let ty = self.writable_place(&place, locals)?;
         let Some(Applied::Map(k, v)) = Applied::of(ty, &self.applied) else {
@@ -822,7 +940,11 @@ pub(super) fn module(
     function_symbols: &mut HashSet<String>,
 ) -> Result<()> {
     if m.has_ui && realm != packages::Realm::Client {
-        return Err(error("E0231", Span { start: 0, end: 0 }, "UI requires a client package"));
+        return Err(error(
+            "E0231",
+            Span { start: 0, end: 0 },
+            "UI requires a client package",
+        ));
     }
     let mut constant_records = HashSet::new();
     for constant in constants.values() {
@@ -887,11 +1009,17 @@ pub(super) fn module(
     }
     for remote in &m.remotes {
         if realm != packages::Realm::Shared {
-            return Err(error("E0252", remote.name.span, "declare the remote schema in a shared crate"));
+            return Err(error(
+                "E0252",
+                remote.name.span,
+                "declare the remote schema in a shared crate",
+            ));
         }
         let records = remote.validate(&c.declarations, &c.applied)?;
         for decl in &mut m.declarations {
-            if matches!(decl.id, Type::Nominal(id) if records.contains(&id)) { decl.wire_fields = true; }
+            if matches!(decl.id, Type::Nominal(id) if records.contains(&id)) {
+                decl.wire_fields = true;
+            }
         }
     }
     c.validate_shared_types(&m.shared_types)?;
@@ -901,8 +1029,10 @@ pub(super) fn module(
     for constant in &mut m.constants {
         let span = constant.name.span;
         let name = &constant.name.text;
-        if c.functions.contains_key(name) || c.constants.contains_key(name)
-            || m.aliases.contains_key(name) || m.declarations.iter().any(|d| d.name.text == *name)
+        if c.functions.contains_key(name)
+            || c.constants.contains_key(name)
+            || m.aliases.contains_key(name)
+            || m.declarations.iter().any(|d| d.name.text == *name)
         {
             return Err(error("E0202", span, "duplicate constant name"));
         }
@@ -928,7 +1058,11 @@ pub(super) fn module(
     for (index, f) in m.functions.iter().enumerate() {
         let name = &f.name.text;
         if c.constants.contains_key(name) {
-            return Err(error("E0202", f.name.span, "function conflicts with constant name"));
+            return Err(error(
+                "E0202",
+                f.name.span,
+                "function conflicts with constant name",
+            ));
         }
         if c.functions.contains_key(name) {
             return Err(error("E0202", f.name.span, "duplicate function"));
@@ -1089,7 +1223,11 @@ pub(super) fn module(
                 t.body.statements.push(Statement::Discard(*unit));
             }
             if t.params.is_some() && (c.acquires || !c.authority.is_empty()) {
-                return Err(error("E0250", t.name.span, "property requires pure logic without resource acquisition"));
+                return Err(error(
+                    "E0250",
+                    t.name.span,
+                    "property requires pure logic without resource acquisition",
+                ));
             }
             check_capabilities(&c.authority, capabilities, t.name.span)?;
             Ok(())

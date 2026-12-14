@@ -28,8 +28,8 @@ fn map_key_and_failure_checks() {
 
 #[test]
 fn scalar_verifier_reports_unknown_for_map_operations() {
-    let m =
-        compile("fn f()->int { var m:Map<bool,int>=Map.new() m.set(false,42) m[false] ?? 0 }").unwrap();
+    let m = compile("fn f()->int { var m:Map<bool,int>=Map.new() m.set(false,42) m[false] ?? 0 }")
+        .unwrap();
     assert!(matches!(
         verify(&m, "f", Contract::default()),
         Outcome::Unknown(_)

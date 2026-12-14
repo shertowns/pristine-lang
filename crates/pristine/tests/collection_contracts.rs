@@ -224,7 +224,11 @@ fn unit_parameters_have_exactly_one_inhabitant() {
         );
         fs::write(&file, source).unwrap();
         let out = cli("verify", &file, &["--json"]);
-        let bytes = if out.status.success() { &out.stdout } else { &out.stderr };
+        let bytes = if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
         let report: Value = serde_json::from_slice(bytes).unwrap();
         assert_eq!(out.status.success(), code == "V0000", "{report}");
         assert_eq!(report[0]["code"], code, "{report}");
