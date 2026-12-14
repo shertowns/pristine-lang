@@ -293,8 +293,8 @@ Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `n
 
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn`.
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
-- `pristine verify` encodes arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, `var` + assignments, `if`/`else if`, bounded constant `for i in range(a, b)` (≤32 iters), records, enums, maps, and binary64 contracts to Z3 (`V0000` proved, `V0001` refuted with counterexample, `V0002` unchecked dependency, `V0003` unknown/timeout).
-- Set `verify = true` in `pristine.toml` to require Z3 proof on build. Proved overflow checks are elided automatically (`pristine check-report`); pass `--release` to `emit`/`build`/`emit-tree` for `--!native`, `--!optimize 2`, mangling, inline guards, and compact errors.
+- `pristine verify` sends arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, assignments, branches, constant ranges (≤32 iterations), records, enums, maps and binary64 contracts to Z3. It can follow pure, non-generic, same-package helpers with `ensures` and by-value int/bool signatures up to eight calls deep.
+- `verify = true` requires proof on build. Proved rows in `verify --json` include `runtime_checks`. See `pristine check-report` for elided checks. Release output defaults to `--!native`, `--!optimize 2`, mangling, inline guards and compact errors.
 
 ---
 
@@ -308,7 +308,7 @@ version = "0.1.0"
 realm = "client"                          # "shared" (default) | "server" | "client" | "plugin"
 capabilities = ["reads", "writes"]        # subset of the 12 capabilities; omitted => ["fails"]
 verify = false                            # true => Z3 must prove all contracts on build
-release = false                           # reserved manifest flag; use CLI `--release` for release Luau codegen
+release = false                           # Luau profile per realm root, CLI flags override
 
 [dependencies]
 random = { path = "../../std/random" }
@@ -328,14 +328,14 @@ pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
+pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--release] [--optimize 0|1|2]
 pristine verify FILE_OR_PROJECT [--json]
 pristine resolve PROJECT [--offline]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
-`pristine check` reports all independent errors across functions/tests in one pass (with source snippets + "did you mean?" hints, or NDJSON under `--json`). `pristine test` runs all matching tests on both reference and Lune backends (with `.pr` source-mapped stack traces on Lune).
+`pristine check` reports independent errors with snippets and hints (NDJSON with `--json`). `run` and `test` default to the reference interpreter. Use `--backend lune` for Luau or `--release` for release Luau on Lune. Incomplete runs fail.
 
 ### Diagnostic Code Quick-Map
 - `E0001`–`E0002`: Lexer / syntax error.
@@ -347,8 +347,8 @@ pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|instal
 - `E0260`–`E0262`: Placement, `scene`, or `asset` error.
 - `E0301`–`E0302`: Runtime/CLI entry argument or host error.
 - `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.
-- `R0001`–`R0006`: Runtime numeric overflow/non-finite (`R0001`), `assert`/refinement/bounds failure (`R0002`), division/unreachable (`R0003`), unhandled `fails` (`R0004`), recursive signal (`R0005`), postcondition violation (`R0006`).
-- `V0000`–`V0004`: Z3 proved (`V0000`), refuted (`V0001`), dependency assumption (`V0002`), unknown/timeout (`V0003`), unsupported (`V0004`).
+- `R0001` numeric error, `R0002` assertion/refinement/bounds failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
+- `V0000` proved, `V0001` refuted, `V0002` unknown, `V0003` timeout, `V0004` no declared contracts.
 
 ---
 
