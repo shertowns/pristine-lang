@@ -6,6 +6,10 @@ use std::process::{Command, Output};
 use support::{assert_ok, luau_analyze as analyzer};
 
 fn link(example: &Path, layout: &Path, place: Option<&Path>) -> Output {
+    link_profile(example, layout, place, false)
+}
+
+fn link_profile(example: &Path, layout: &Path, place: Option<&Path>, release: bool) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
     cmd.arg(if place.is_some() { "build" } else { "check" })
         .arg(example.join("server"))
@@ -15,6 +19,9 @@ fn link(example: &Path, layout: &Path, place: Option<&Path>) -> Output {
         .arg(layout);
     if let Some(place) = place {
         cmd.arg("-o").arg(place);
+    }
+    if release {
+        cmd.arg("--release");
     }
     cmd.output().unwrap()
 }
@@ -27,14 +34,16 @@ fn two_client_steering_and_atomic_place_validation() {
     let layout = example.join("dive.project.json");
     let output = scratch.path().join("game.rbxlx");
     assert_ok(link(&example, &layout, None));
-    assert_ok(link(&example, &layout, Some(&output)));
-
-    let xml = fs::read_to_string(&output).unwrap();
-    assert_eq!(analyzer::check_rbxlx("steering", &output), 6);
     let place_driver = root.join("crates/pristine/tests/fixtures/steering/place.luau");
-    for level in ["0", "1", "2"] {
-        support::run_lune_file(&place_driver, &[output.to_str().unwrap(), level]);
+    for release in [false, true] {
+        assert_ok(link_profile(&example, &layout, Some(&output), release));
+        assert_eq!(analyzer::check_rbxlx("steering", &output), 6);
+        for level in ["0", "1", "2"] {
+            let log = support::run_lune_file(&place_driver, &[output.to_str().unwrap(), level]);
+            assert!(log.lines().any(|line| line == "steering complete"));
+        }
     }
+    let xml = fs::read_to_string(&output).unwrap();
 
     let original = fs::read_to_string(layout).unwrap();
     let bad = scratch.path().join("bad.project.json");

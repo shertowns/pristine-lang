@@ -24,6 +24,33 @@ fn json_result(command: &str, path: &Path, success: bool) -> Json {
 }
 
 #[test]
+fn scalar_helper_calls_use_real_bodies_and_check_the_callers_obligations() {
+    let dir = support::temp_project(
+        "[crate]\nname='helpers'\nversion='1.0.0'\nverify=true\n",
+        "fn nonnegative(x: int) -> int ensures result >= 0 { if x < 0 { 0 } else { x } }
+         pub fn clamp(x: int) -> int ensures result >= 0 { nonnegative(x) }
+         fn step(x: int) -> int requires x >= 0 ensures result >= 0 { x }
+         pub fn safe(x: int) -> int ensures result >= 0 { step(clamp(x)) }",
+    );
+    let file = dir.path().join("src/lib.pr");
+    let checked = json_result("verify", dir.path(), true);
+    let advisory = json_result("verify", &file, true);
+    assert_eq!(checked[2]["runtime_checks"]["preconditions"], true);
+    assert_eq!(advisory[2]["runtime_checks"]["preconditions"], false);
+    assert_eq!(checked[3]["status"], "proved");
+    let source = fs::read_to_string(&file).unwrap();
+    fs::write(&file, source.replace("step(clamp(x))", "step(x)")).unwrap();
+    let error = json_result("verify", dir.path(), false);
+    assert_eq!(error[0]["status"], "refuted", "{error}");
+    assert!(error[0]["message"].as_str().unwrap().contains("R0003"));
+    // A false assertion on a helper must never be assumed in its caller.
+    fs::write(&file, source.replace("if x < 0 { 0 } else { x }", "x")).unwrap();
+    let false_proof = json_result("verify", &file, false);
+    assert_eq!(false_proof[1]["status"], "refuted", "{false_proof}");
+    assert!(false_proof[1]["model"]["x"].as_i64().unwrap() < 0);
+}
+
+#[test]
 fn debit_and_floating_cli_reports() {
     let path = fixture("debit.pr");
     assert_eq!(json_result("verify", &path, true)[0]["status"], "proved");

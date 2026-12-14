@@ -135,7 +135,7 @@ impl Module {
     }
 
     pub fn emit(&self, target: Target<'_>, optimize: Option<u8>) -> Result<String> {
-        self.emit_with_options(target, EmitOptions::dev(optimize))
+        self.emit_with_options(target, self.default_emit_options(optimize))
     }
 
     pub fn emit_with_options(&self, target: Target<'_>, options: EmitOptions) -> Result<String> {
@@ -148,7 +148,7 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_with_copy_report_options(target, EmitOptions::dev(optimize))
+        self.emit_with_copy_report_options(target, self.default_emit_options(optimize))
     }
 
     pub fn emit_with_copy_report_options(
@@ -165,7 +165,7 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, sourcemap::SourceMap)> {
-        self.emit_with_sourcemap_options(target, EmitOptions::dev(optimize))
+        self.emit_with_sourcemap_options(target, self.default_emit_options(optimize))
     }
 
     pub fn emit_with_sourcemap_options(
@@ -267,6 +267,10 @@ impl Module {
             strip_tail_comments(&mut out, 0);
         }
         let header_len = out.len();
+        let has_callables = self
+            .applied
+            .iter()
+            .any(|a| matches!(a, Applied::Callable(_)));
         let has_seal = self.has_spatial
             || !self.declarations.is_empty()
             || !self.applied.is_empty()
@@ -280,11 +284,7 @@ impl Module {
             let (seal_luau, _) = include_str!("../nominal.luau").split_once("\nlocal function same_value").unwrap();
             out.push_str(seal_luau);
             out.push('\n');
-            if self
-                .applied
-                .iter()
-                .any(|a| matches!(a, Applied::Callable(_)))
-            {
+            if has_callables {
                 out.push_str("local callable_bounds: {[number]: {[number]: boolean}} = {}\n");
                 for (id, shape) in self.applied.iter().enumerate() {
                     let Applied::Callable(target) = shape else {
@@ -411,7 +411,6 @@ impl Module {
             } else {
                 "local function present_none() end\n"
             });
-            maps_offset = Some(out.len());
         }
         let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
         if emit_remotes {
@@ -442,7 +441,9 @@ impl Module {
             }
             out.push_str(include_str!("../shared.luau"));
         }
+        let mut map_helpers = HashSet::new();
         if !composite_sets.is_empty() {
+            map_helpers.insert("map_set".to_owned());
             out.push_str(include_str!("../value_set.luau"));
             let declarations = self.declarations.iter().map(|d| {
                 let Type::Nominal(id) = d.id else { unreachable!() };
@@ -577,7 +578,8 @@ impl Module {
                 external_entry,
                 include_tests,
             ),
-            need_failure_token: has_maps,
+            map_helpers,
+            has_callables,
             parallel_worker_prefix,
             inline_fns,
             extern_fns,
@@ -1092,7 +1094,7 @@ impl Module {
                     let raw_old = emitter.raw(place);
                     let captured = match ty {
                         Some(t) if matches!(Applied::of(t, &self.applied), Some(Applied::Map(..))) => {
-                            format!("map_snapshot({raw_old})")
+                            format!("{}({raw_old})", emitter.map_helper("map_snapshot"))
                         }
                         Some(Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_)) => {
                             emitter.snapshots = true;
@@ -1347,6 +1349,7 @@ impl Module {
                 let args = args
                     .iter()
                     .zip(&f.inout).zip(&f.params).map(|((v, io), (_, t))| {
+                        emitter.require_literal_helpers(v);
                         let literal = v.luau_literal(&self.applied);
                         if !io || direct_cli { return literal; }
                         let ty = t.luau();
@@ -1495,7 +1498,7 @@ impl Module {
         if emitter.need_try_result {
             insert_rt(&mut out, mutation_offset, try_result_luau);
         }
-        if out.contains("callable_body(") {
+        if emitter.need_callable_body {
             let mut callable = format!("{}\n", include_str!("../callable.luau"));
             if options.release {
                 callable = strip_luau_comments(&callable)
@@ -1577,35 +1580,14 @@ impl Module {
                 &format!("local function same_value{same_value_luau}"),
             );
         }
-        if let Some(m_offset) = maps_offset {
-            let mut needed_maps = HashSet::new();
-            let sections: Vec<_> = include_str!("../maps.luau")
-                .split("--@helper ")
-                .skip(1)
-                .collect();
-            for section in &sections {
-                let (header, _) = section.split_once('\n').unwrap();
-                let name = header.split_whitespace().next().unwrap();
-                if out.contains(&format!("{name}(")) {
-                    needed_maps.insert(name.to_owned());
-                }
-            }
-            let mut selected = Vec::new();
-            for section in sections.into_iter().rev() {
-                let (header, body) = section.split_once('\n').unwrap();
-                let mut names = header.split_whitespace();
-                if needed_maps.contains(names.next().unwrap()) {
-                    needed_maps.extend(names.map(str::to_owned));
-                    selected.push(body);
-                }
-            }
-            let mut map_code = String::new();
-            for body in selected.into_iter().rev() {
-                map_code.push_str(body);
-            }
-            if !map_code.is_empty() {
-                insert_rt(&mut out, m_offset, &map_code);
-            }
+        if !emitter.map_helpers.is_empty() {
+            let map_code =
+                runtime_helpers(include_str!("../maps.luau"), &mut emitter.map_helpers).concat();
+            insert_rt(
+                &mut out,
+                maps_offset.expect("map helper requires map state"),
+                &map_code,
+            );
         }
         if emitter.need_realm_host {
             out.insert_str(
@@ -2019,7 +2001,7 @@ pub(super) fn wrap_spatial_value(expr: &str, kind: SpatialWrap) -> String {
                 format!("function(...: any): any return engine.spatial.{fr}(_fn(...)) end")
             };
             format!(
-                "(function(_c: any): any if type(_c) ~= 'table' or type(_c.invoke) ~= 'function' then return _c end; local _fn = _c.invoke; local _w = table.freeze({{invoke = {body}}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
+                "(function(_c: any): any if type(_c) ~= 'table' or type(_c.invoke) ~= 'function' then return _c end; local _fn = _c.invoke; local _w = table.freeze({{invoke = {body}, identity = _c.identity}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
             )
         }
     }

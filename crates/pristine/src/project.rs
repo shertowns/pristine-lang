@@ -345,6 +345,7 @@ struct Build<'a> {
     aliases: BTreeMap<PathBuf, HashMap<String, generic::Alias>>,
     graph: &'a packages::Resolution,
     exports: BTreeMap<PathBuf, Exports>,
+    function_symbols: std::collections::HashSet<String>,
     output: Module,
     declaration_ranges: BTreeMap<PathBuf, std::ops::Range<usize>>,
 }
@@ -441,6 +442,13 @@ impl Build<'_> {
         } else {
             format!("{}_", self.exports.len())
         };
+        // Imports and bootstrap lookup use source names, even when checking
+        // allocates a different internal symbol for a private declaration.
+        let names: Vec<_> = module
+            .functions
+            .iter()
+            .map(|f| f.name.text.clone())
+            .collect();
         check::module(
             &mut module,
             imports,
@@ -450,15 +458,16 @@ impl Build<'_> {
             Some(&package.capabilities),
             package.realm,
             Some(&source),
+            &mut self.function_symbols,
         )
         .map_err(located)?;
         let mut exports = HashMap::new();
-        for f in &mut module.functions {
-            if &f.name.text[prefix.len()..] == "init" {
+        for (f, name) in module.functions.iter_mut().zip(names) {
+            if name == "init" {
                 self.output.initializers.insert(source.path.clone(), f.name.text.clone());
             }
             exports.insert(
-                f.name.text[prefix.len()..].to_owned(),
+                name,
                 f.public.then(|| Export::Function(check::Signature::imported(f))),
             );
             f.public &= root;
@@ -526,8 +535,8 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
     if !path.is_dir() {
         let route = path.file_name().and_then(|s| s.to_str()).unwrap_or("main.pr");
         let source = SourceFile::load_crate(path.to_owned(), route)?;
-        let mut module =
-            compile_source(&source.text).map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
+        let mut module = compile_source(&source.text, Some(&source))
+            .map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
         for f in &mut module.functions {
             f.source = Some(source.clone());
         }
@@ -563,6 +572,7 @@ pub(crate) fn compile_graph(
         declaration_ranges: Default::default(),
         aliases: Default::default(),
         exports: BTreeMap::new(),
+        function_symbols: Default::default(),
         output: Module {
             project: true,
             ..Default::default()

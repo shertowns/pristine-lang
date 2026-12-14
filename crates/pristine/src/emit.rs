@@ -90,6 +90,9 @@ struct Emitter<'a> {
     applied: &'a [Applied],
     declarations: &'a [Declaration],
     helpers: HashSet<String>,
+    map_helpers: HashSet<String>,
+    need_callable_body: bool,
+    has_callables: bool,
     need_failure_token: bool,
     need_succeed: bool,
     need_propagate: bool,
@@ -524,6 +527,24 @@ fn block_can_fail(b: &Block) -> bool {
             _ => true,
         })
 }
+
+// Runtime sections are in dependency order. A reverse pass picks up each
+// helper's prerequisites before emitting the selected bodies in source order.
+fn runtime_helpers<'a>(source: &'a str, required: &mut HashSet<String>) -> Vec<&'a str> {
+    let mut selected = Vec::new();
+    let sections = source.split("--@helper ").skip(1).collect::<Vec<_>>();
+    for section in sections.into_iter().rev() {
+        let (header, body) = section.split_once('\n').unwrap();
+        let mut names = header.split_whitespace();
+        if required.contains(names.next().unwrap()) {
+            required.extend(names.map(str::to_owned));
+            selected.push(body);
+        }
+    }
+    selected.reverse();
+    selected
+}
+
 impl Emitter<'_> {
     pub(super) fn with_vec3_boundary<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved_ret_v3 = std::mem::replace(&mut self.return_vec3, false);
@@ -706,6 +727,35 @@ impl Emitter<'_> {
         self.source.map(|s| s.location(byte)).unwrap_or_else(|| format!("byte {byte}"))
     }
 
+    fn map_helper(&mut self, name: &'static str) -> &'static str {
+        self.map_helpers.insert(name.to_owned());
+        name
+    }
+
+    // Call arguments are rendered by Value::luau_literal, outside expr().
+    fn require_literal_helpers(&mut self, value: &Value) {
+        match value {
+            Value::Map(map) => {
+                self.map_helper("map_new");
+                if !map.entries.is_empty() {
+                    // This covers nested maps too.
+                    self.map_helper("map_set");
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.require_literal_helpers(item);
+                }
+            }
+            Value::Aggregate(record) => {
+                for (_, field) in record.fields() {
+                    self.require_literal_helpers(field);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn runtime(&mut self) -> String {
         let mut failure = String::new();
         if self.need_failure_token || self.need_succeed || self.need_propagate || self.need_attempt {
@@ -729,30 +779,14 @@ impl Emitter<'_> {
         if self.helpers.is_empty() {
             return failure;
         }
-        // Helpers are in dependency order so a single reverse pass closes the
-        // set of required definitions, including constants and local functions.
         let (source, _) = numeric::LUAU.split_once("--@end").unwrap();
-        let mut selected = Vec::new();
-        for section in source
-            .split("--@helper ")
-            .skip(1)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
-            let (header, body) = section.split_once('\n').unwrap();
-            let mut names = header.split_whitespace();
-            if self.helpers.contains(names.next().unwrap()) {
-                self.helpers.extend(names.map(str::to_owned));
-                selected.push(body);
-            }
-        }
+        let selected = runtime_helpers(source, &mut self.helpers);
         let mut out = if selected.iter().any(|body| body.contains("numeric.")) {
             String::from("local numeric = {}\n")
         } else {
             String::new()
         };
-        for body in selected.into_iter().rev() {
+        for body in selected {
             out.push_str(body);
         }
         out.push_str(&failure);
@@ -1113,11 +1147,17 @@ impl Emitter<'_> {
         }
     }
 
+    fn callable_body(&mut self, value: &str, id: usize) -> String {
+        self.need_callable_body = true;
+        format!("callable_body({value}, -{})", id + 1)
+    }
+
     fn checked_callable(&mut self, value: &Expr) -> String {
         let Some(Type::Applied(id)) = value.ty else {
             unreachable!()
         };
-        format!("callable_body({}, -{})", self.expr(value), id + 1)
+        let expr = self.expr(value);
+        self.callable_body(&expr, id)
     }
     fn guard(&mut self, ty: Type, v: &str) -> String {
         match ty {
@@ -1145,7 +1185,7 @@ impl Emitter<'_> {
                 }
                 Applied::Admission(_) | Applied::Outcome(_) => "false".into(),
                 Applied::Endpoint(..) => format!("nominal_types[{v}] == -{}",id+1),
-                Applied::Callable(_) => format!("callable_body({v}, -{}) ~= nil", id + 1),
+                Applied::Callable(_) => format!("{} ~= nil", self.callable_body(v, id)),
                 Applied::Array(t) => {
                     self.need_valid_array = true;
                     if array_uses_sentinel(t, self.applied) {

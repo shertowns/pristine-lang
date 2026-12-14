@@ -71,7 +71,7 @@ pub fn scaffold(dir: &Path, template: Template) -> std::result::Result<Vec<Strin
                     r#"pub record Counter { value: int }
 
 pub fn increment(c: Counter, delta: int) -> Counter
-    requires delta >= 0 && c.value >= 0
+    requires delta >= 0 && c.value >= 0 && delta <= 9007199254740991 - c.value
     ensures result.value >= c.value
 {
     Counter { value: c.value + delta }
@@ -154,7 +154,7 @@ test "format label" {
 }
 
 pub fn next_seq(seq: int) -> int
-    requires seq >= 0
+    requires seq >= 0 && seq < 9007199254740991
     ensures result == seq + 1
 {
     seq + 1
@@ -179,7 +179,9 @@ use shared::next_seq;
 
 fn on_ping(player: Player, msg: Ping.Request) uses reads, writes in no_yield {
     let _ = Engine.userId(player)
-    let _ = next_seq(msg.seq)
+    if msg.seq >= 0 && msg.seq < 9007199254740991 {
+        let _ = next_seq(msg.seq)
+    }
 }
 
 fn init(app: AppScope) uses reads, writes, io(remotes) {
@@ -205,7 +207,9 @@ test "server uses shared helper" {
 use shared::next_seq;
 
 pub fn send_ping(seq: int) uses writes, io(remotes) in no_yield {
-    Ping.send(Ping.Request { seq: next_seq(seq) })
+    if seq >= 0 && seq < 9007199254740991 {
+        Ping.send(Ping.Request { seq: next_seq(seq) })
+    }
 }
 
 test "client uses shared helper" {

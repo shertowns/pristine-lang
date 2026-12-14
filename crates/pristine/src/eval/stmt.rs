@@ -352,7 +352,7 @@ impl Module {
                 Statement::ForReceiver(n, src, body) => {
                     let receiver=env.endpoint(src).move_owner();
                     actions.owners.push(Scope::endpoint(receiver.clone()));
-                    while let Some(item)=receiver.receive(&env.task).await? {
+                    while let Some(item)=receiver.receive(&env.task, src.span).await? {
                         let mut inner=env.clone();
                         channel::track_payload(&item,&mut inner.incoming);
                         inner.insert(n.text.clone(),item);

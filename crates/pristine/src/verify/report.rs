@@ -16,6 +16,9 @@ pub struct Report {
     pub status: &'static str,
     pub diagnostic: Diagnostic,
     pub normal_return_assumptions: Vec<ReturnAssumption>,
+    /// Runtime enforcement is separate from the outcome of symbolic verification.
+    pub checks_preconditions: bool,
+    pub checks_return_for_verified_callers: bool,
 }
 
 /// Machine-readable entry values from a reproduced counterexample.
@@ -29,12 +32,19 @@ pub fn model_json(value: &Value) -> serde_json::Value {
         Value::Aggregate(tuple) if tuple.is_tuple() => {
             tuple.fields().iter().map(|(_, v)| model_json(v)).collect()
         }
-        Value::Aggregate(record) => record
-            .fields()
-            .iter()
-            .map(|(name, field)| (name.clone(), model_json(field)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
+        Value::Aggregate(value) => {
+            let fields = value
+                .fields()
+                .iter()
+                .map(|(name, field)| (name.clone(), model_json(field)))
+                .collect::<serde_json::Map<_, _>>();
+            // A variant's payload can itself contain a field named "tag".
+            match value.tag() {
+                Some(tag) if fields.is_empty() => serde_json::json!({ "tag": tag }),
+                Some(tag) => serde_json::json!({ "tag": tag, "fields": fields }),
+                None => fields.into(),
+            }
+        }
         Value::Map(map) => map
             .entries
             .iter()
@@ -153,6 +163,8 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
         status,
         diagnostic,
         normal_return_assumptions,
+        checks_preconditions: f.checked_entry && !f.requires.is_empty(),
+        checks_return_for_verified_callers: f.checked_return && !f.ensures.is_empty(),
     }
 }
 

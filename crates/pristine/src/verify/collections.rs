@@ -19,7 +19,7 @@ pub(super) fn applies(m: &Module, f: &Function) -> bool {
 type Frame = HashMap<String, (Type, String)>;
 struct Machine<'a> {
     m: &'a Module,
-    enc: Encoding,
+    enc: Encoding<'a>,
     declared: HashSet<String>,
     stack: Vec<String>,
     returns: String,

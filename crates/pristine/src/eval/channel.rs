@@ -152,14 +152,14 @@ impl Channel {
         s.notify();
         s.items.drain(..).collect()
     }
-    pub async fn receive(&self, task: &Task) -> Eval<Option<Value>> {
+    pub async fn receive(&self, task: &Task, span: Span) -> Eval<Option<Value>> {
         assert!(!self.sender && self.live.get() && !self.state.borrow().sealed);
         let ready = {
             let s = self.state.borrow();
             !s.items.is_empty() || s.sealed || s.one && s.sent
         };
         let turn = task
-            .receive_turn(ready, || {
+            .receive_turn(ready, span, || {
                 self.state.borrow_mut().reader = Some(task.clone())
             })
             .await;
@@ -233,7 +233,10 @@ mod tests {
                 assert!(captured.drop_owner(&module, &task).await.is_ok());
                 assert_eq!(tx.send(Value::Int(19)), Err(Value::Int(19)));
                 assert_eq!(module.resource_counts()[&name.text].released, prior + 1);
-            });
+                Ok(())
+            })
+            .map_err(Exit::diagnostic)
+            .unwrap();
         }
     }
 
@@ -251,12 +254,14 @@ mod tests {
                 if send { writer.send(Value::Int(5)).unwrap(); }
                 assert!(writer.drop_owner(&module, &task).await.is_ok());
                 assert!(writer.drop_owner(&module, &task).await.is_ok());
-                assert!(matches!(reader.receive(&task).await, Ok(value) if value == send.then_some(Value::Int(5))));
+                let span = module.functions[0].name.span;
+                assert!(matches!(reader.receive(&task, span).await, Ok(value) if value == send.then_some(Value::Int(5))));
             }
             let (tx, rx) = Channel::pair(true);
             let writer = tx.move_owner();
             assert!(rx.drop_owner(&module, &task).await.is_ok());
             assert_eq!(writer.send(Value::Int(4)), Err(Value::Int(4)));
-        });
+            Ok(())
+        }).map_err(Exit::diagnostic).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 //! with PRISTINE_DIFF_SEED to explore another reproducible corpus.
 mod support;
 
-use pristine::{compile, EmitTarget, Value, MAX_INT};
+use pristine::{compile, EmitOptions, EmitTarget, Value, MAX_INT};
 use std::fmt::Write;
 
 struct Generator(u64);
@@ -87,11 +87,11 @@ const INPUTS: &[(i64, i64)] = &[
     (3, -(MAX_INT / 3 + 1)),
 ];
 
-fn run_batch(script: &str, level: u8, seed: u64) {
-    let stdout = support::run_lune(script);
+fn run_batch(script: &str, profile: EmitOptions, seed: u64) {
+    let stdout = support::run_lune_opt(script, profile.optimize.unwrap());
     assert!(
         stdout.lines().any(|line| line == "batch complete"),
-        "seed {seed}, optimize {level}: missing batch complete\n{stdout}"
+        "seed {seed}, {profile:?}: missing batch complete\n{stdout}"
     );
 }
 
@@ -109,6 +109,19 @@ fn seeded_public_module_results_match_luau() {
         ("bool", "flag || positive(x * y)".into()),
         (
             "int",
+            "var n = x; if flag { step(inout n, y) } else { n }".into(),
+        ),
+        (
+            "int",
+            "var n = x; let a = [step(inout n, y), n]; a[1] ?? x".into(),
+        ),
+        (
+            "int",
+            "var m: Map<int,int> = Map.new(); m.set(x, y); m[y] ?? x".into(),
+        ),
+        ("int", "if flag { return x } x + y".into()),
+        (
+            "int",
             "if flag { let z = x + y z } else { assert x != y y }".into(),
         ),
     ];
@@ -118,13 +131,16 @@ fn seeded_public_module_results_match_luau() {
     }
 
     let mut suites = (0..=2)
-        .map(|level| format!("--!optimize {level}\n"))
+        .map(|level| EmitOptions::dev(Some(level)))
+        .chain([EmitOptions::release()])
+        .map(|profile| (profile, String::new()))
         .collect::<Vec<_>>();
     for (case, (ty, body)) in bodies.iter().enumerate() {
         let source = format!(
             "pub fn probe(x:int, y:int, flag:bool)->{ty} {{ {body} }}\n\
             fn select_int(p:bool, a:int, b:int)->int {{ if p {{a}} else {{b}} }}\n\
-            fn positive(a:int)->bool {{ a > 0 }}"
+             fn positive(a:int)->bool {{ a > 0 }}\n\
+             fn step(n: inout int, delta: int) -> int {{ n = n + delta; n }}"
         );
         let module = compile(&source)
             .unwrap_or_else(|e| panic!("seed {seed}, case {case}: {e:?}\n{source}"));
@@ -151,9 +167,15 @@ fn seeded_public_module_results_match_luau() {
 actual: ]] .. tostring(actual)) end end").unwrap();
             }
         }
-        for (level, suite) in suites.iter_mut().enumerate() {
-            let code = module.emit(EmitTarget::Module, Some(level as u8)).unwrap();
-            assert!(code.starts_with(&format!("--!optimize {level}\n")));
+        for (profile, suite) in &mut suites {
+            let code = module
+                .emit_with_options(EmitTarget::Module, *profile)
+                .unwrap();
+            let level = profile.optimize.unwrap();
+            assert!(code
+                .lines()
+                .take(2)
+                .any(|line| line == format!("--!optimize {level}")));
             writeln!(
                 suite,
                 "do\nlocal m = (function()\n{code}\nend)()\n{checks}end"
@@ -161,8 +183,8 @@ actual: ]] .. tostring(actual)) end end").unwrap();
             .unwrap();
         }
     }
-    for (level, mut script) in suites.into_iter().enumerate() {
+    for (profile, mut script) in suites {
         script.push_str("print('batch complete')\n");
-        run_batch(&script, level as u8, seed);
+        run_batch(&script, profile, seed);
     }
 }

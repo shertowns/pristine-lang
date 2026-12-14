@@ -4,13 +4,17 @@ local function seal<T>(id: number, value: T): T
     return value
 end
 
-local function same_value(a: any, b: any): boolean
+local function same_value(a: any, b: any, callable_types: {[number]: {[number]: boolean}}?): boolean
     if a == b then return true end
-    if type(a) ~= "table" or type(b) ~= "table" or nominal_types[a] ~= nominal_types[b] then
-        return false
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    local id = nominal_types[a]
+    if id ~= nominal_types[b] then return false end
+    -- Export wrappers can change invoke without changing callable identity.
+    if callable_types and id and callable_types[id] then
+        return a.identity == b.identity
     end
     for key, value in a do
-        if not same_value(value, b[key]) then return false end
+        if not same_value(value, b[key], callable_types) then return false end
     end
     for key in b do
         if a[key] == nil then return false end

@@ -1,0 +1,176 @@
+mod support;
+
+use pristine::{compile, EmitOptions, EmitTarget};
+use support::{luau_analyze, run_lune_opt};
+
+fn modes() -> [EmitOptions; 2] {
+    [EmitOptions::dev(Some(0)), EmitOptions::release()]
+}
+
+#[test]
+fn matching_and_closing_a_displaced_resource_emits_strict_unit() {
+    let m = compile(include_str!(
+        "fixtures/diagnostics/record-map-unhandled/control.pr"
+    ))
+    .unwrap();
+    for mode in modes() {
+        let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("displaced-resource", &output);
+    }
+}
+
+#[test]
+fn string_literals_do_not_select_runtime_helpers() {
+    for (prefix, literal) in [
+        ("", "callable_body("),
+        (
+            "pub fn empty() -> Array<Option<int>> { [None] }",
+            "map_new(",
+        ),
+        (
+            "pub fn empty() -> Map<int,int> { Map.new() }",
+            "map_remove(",
+        ),
+    ] {
+        let label = |text| {
+            compile(&format!(
+                r#"{prefix} pub fn label() -> string {{ "{text}" }}"#
+            ))
+            .unwrap()
+        };
+        let control = literal.replace('(', "!");
+        for mode in modes() {
+            let actual = label(literal)
+                .emit_with_options(EmitTarget::Module, mode)
+                .unwrap();
+            let expected = label(&control)
+                .emit_with_options(EmitTarget::Module, mode)
+                .unwrap();
+            assert_eq!(actual, expected.replace(&control, literal));
+            luau_analyze::check("literal-helpers", &actual);
+        }
+    }
+}
+
+#[test]
+fn map_dependencies_include_runtime_calls_and_nested_argument_literals() {
+    let m = compile(
+        r#"
+        record Bag { data: Array<Map<int,int>> }
+        pub fn make() -> Bag {
+            var m: Map<int,int> = Map.new()
+            m.set(1, 7)
+            Bag { data: [m] }
+        }
+        pub fn read(b: Bag) -> int { b.data[0][1] ?? 0 }
+        pub fn erase(m: inout Map<(int,int),int>) { m.remove((1,2)) }
+    "#,
+    )
+    .unwrap();
+    let args = [m.run("make", &[]).unwrap()];
+    let sets = compile("pub fn empty() -> Set<(int,int)> { Set.new() }").unwrap();
+    for mode in modes() {
+        let module = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        // map_remove calls map_contains. A flat local write does not need map_set.
+        luau_analyze::check("map-helpers", &module);
+        assert_eq!(module.matches("local function map_contains(").count(), 1);
+        assert!(!module.contains("local function map_set("));
+        let call = m
+            .emit_with_options(EmitTarget::Call("read", &args), mode)
+            .unwrap();
+        luau_analyze::check("nested-map-call", &call);
+        assert_eq!(run_lune_opt(&call, mode.optimize.unwrap()).trim(), "7");
+        let set = sets.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("composite-set-helpers", &set);
+        assert_eq!(set.matches("local function map_set(").count(), 1);
+    }
+}
+
+#[test]
+fn spatial_export_wrappers_preserve_callable_identity() {
+    let m = compile(
+        r#"
+        type Factory = fn() -> Vector3
+        fn vector() -> Vector3 { Engine.vector(1.0, 2.0, 3.0) }
+        pub fn named() -> Factory { vector }
+        pub fn make() -> Factory { || vector() }
+        pub fn forward(f: Factory) -> Factory { f }
+        pub fn same(a: Factory, b: Factory) -> bool { a == b }
+        pub fn is_named(f: Factory) -> bool { f == vector }
+        "#,
+    )
+    .unwrap();
+    let named = [m.run("named", &[]).unwrap()];
+    for mode in modes() {
+        let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("callable-spatial-export", &output);
+        let call = m
+            .emit_with_options(EmitTarget::Call("is_named", &named), mode)
+            .unwrap();
+        assert_eq!(run_lune_opt(&call, mode.optimize.unwrap()).trim(), "true");
+        let script = format!(
+            r#"
+            local api = (function()
+            {output}
+            end)()
+            local f = api.make()
+            assert(api.same(f, api.forward(f)))
+            assert(not api.same(f, api.make()))
+            assert(api.same(api.named(), api.named()))
+            assert(table.isfrozen(f.invoke()))
+            print("ok")
+            "#
+        );
+        assert_eq!(run_lune_opt(&script, mode.optimize.unwrap()).trim(), "ok");
+    }
+}
+
+#[test]
+fn reordered_runtime_arguments_are_evaluated_once_in_the_selected_branch() {
+    let project = support::temp_project(
+        "[crate]\nname='ordered_ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n",
+        r#"
+        fn step(n: inout int, digit: int) -> int { n = n * 10 + digit; digit }
+        fn use_view(view: UiView) -> bool { true }
+        pub fn rim(run: bool) -> int {
+            var n = 0
+            let widget = if run {
+                UiCore.text(int_text(step(inout n, 1))).rim(
+                    int_text(step(inout n, 2)), Engine.rgb(step(inout n, 3), 0, 0),
+                    to_number(step(inout n, 4)), to_number(step(inout n, 5)) * 0.1)
+            } else { UiCore.text("skip") }
+            n
+        }
+        pub fn lazy(run: bool) -> int {
+            var n = 0
+            let ok = run && use_view(UiCore.text("x").rim(
+                int_text(step(inout n, 1)), Engine.rgb(0,0,0), to_number(step(inout n, 2)), 0.0))
+            n
+        }
+        pub fn repeat_order() -> int {
+            var n = 0
+            let xs = Array.repeat(step(inout n, 1), step(inout n, 2))
+            assert xs == [1, 1]
+            n
+        }
+        "#,
+    );
+    for flags in [&[][..], &["--release"][..]] {
+        let output = support::assert_ok(support::cli("emit", project.path(), flags));
+        luau_analyze::check("ordered-ui", &output);
+        let script = format!(
+            r#"
+            local api = (function()
+            {output}
+            end)()
+            assert(api.rim(true) == 12345 and api.rim(false) == 0)
+            assert(api.lazy(true) == 12 and api.lazy(false) == 0)
+            assert(api.repeat_order() == 12)
+            print("ok")
+        "#
+        );
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&script, level).trim(), "ok");
+        }
+    }
+}

@@ -626,14 +626,15 @@ impl Emitter<'_> {
                 Statement::MapSet(place, key, value, paths) => {
                     let root = self.raw(place);
                     if place.fields.is_empty() && is_flat_map_key(key.ty) {
+                        let set = self.map_helper("map_set_local");
                         let key_s = self.expr(key);
                         let value_s = self.expr(value);
                         self.frozen_locals.remove(&place.root.text);
                         self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) && !expr_has_inout(value) {
-                            emitln!(out, "{indent}v_{} = map_set_local({root}, {key_s}, {value_s})", place.root.text);
+                            emitln!(out, "{indent}v_{} = {set}({root}, {key_s}, {value_s})", place.root.text);
                         } else {
-                            let store = self.store(place, &format!("map_set_local({root}, key, assigned)"));
+                            let store = self.store(place, &format!("{set}({root}, key, assigned)"));
                             emitln!(out, "{indent}do local key = {key_s}; local assigned = {value_s}; {store} end");
                         }
                         self.copies.push(format!("{} {}: map set clones a published root on first write", self.location(place.root.span.start), place.root.text));
@@ -647,19 +648,25 @@ impl Emitter<'_> {
                         "{} {}: map set clones the updated key path",
                         self.location(place.root.span.start), place.root.text
                     ));
-                    let store = self.store(place, &format!("map_set({root}, path, assigned)"));
+                    let set = self.map_helper("map_set");
+                    let store = self.store(place, &format!("{set}({root}, path, assigned)"));
                     emitln!(out, "{indent}do local path = {path}; local assigned = {value}; {store} end");
                 }
                 Statement::MapRemove(place, key, paths) => {
                     let root = self.raw(place);
                     if place.fields.is_empty() && is_flat_map_key(key.ty) {
+                        let remove = self.map_helper("map_remove_local");
                         let key_s = self.expr(key);
                         self.frozen_locals.remove(&place.root.text);
                         self.unfrozen_locals.remove(&place.root.text);
                         if !self.inout.contains(&place.root.text) && !expr_has_inout(key) {
-                            emitln!(out, "{indent}v_{} = map_remove_local({root}, {key_s})", place.root.text);
+                            emitln!(
+                                out,
+                                "{indent}v_{} = {remove}({root}, {key_s})",
+                                place.root.text
+                            );
                         } else {
-                            let store = self.store(place, &format!("map_remove_local({root}, key)"));
+                            let store = self.store(place, &format!("{remove}({root}, key)"));
                             emitln!(out, "{indent}do local key = {key_s}; {store} end");
                         }
                         continue;
@@ -667,7 +674,8 @@ impl Emitter<'_> {
                     let path = paths.luau(&self.expr(key), key.ty.unwrap());
                     self.frozen_locals.remove(&place.root.text);
                     self.unfrozen_locals.remove(&place.root.text);
-                    let store = self.store(place, &format!("map_remove({root}, path)"));
+                    let remove = self.map_helper("map_remove");
+                    let store = self.store(place, &format!("{remove}({root}, path)"));
                     emitln!(out, "{indent}do local path = {path}; {store} end");
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),

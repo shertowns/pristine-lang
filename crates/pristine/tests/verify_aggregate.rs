@@ -7,6 +7,31 @@ use support::{cli, luau_analyze};
 const MUTANT: &str = include_str!("fixtures/contracts/aggregate/mutant.pr");
 const CONTROL: &str = include_str!("fixtures/contracts/aggregate/control.pr");
 
+#[test]
+fn counterexamples_keep_enum_and_option_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("variants.pr");
+    fs::write(
+        &path,
+        r#"
+        enum Color { Red, Green }
+        fn red(c: Color) -> int ensures result > 0 { match c { Color.Red => 0, _ => 1 } }
+        fn green(c: Color) -> int ensures result > 0 { match c { Color.Red => 1, _ => 0 } }
+        fn some(o: Option<int>) -> int ensures result > 0 { match o { Some(n) => 0, None => 1 } }
+        fn none(o: Option<int>) -> int ensures result > 0 { match o { Some(n) => 1, None => 0 } }
+    "#,
+    )
+    .unwrap();
+    let out = cli("verify", &path, &["--json"]);
+    assert!(!out.status.success());
+    let models: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(models[0]["model"]["c"]["tag"], "Red");
+    assert_eq!(models[1]["model"]["c"]["tag"], "Green");
+    assert_eq!(models[2]["model"]["o"]["tag"], "Some");
+    assert!(models[2]["model"]["o"]["fields"]["0"].is_i64());
+    assert_eq!(models[3]["model"]["o"]["tag"], "None");
+}
+
 fn project(source: &str) -> tempfile::TempDir {
     support::temp_project(
         "[crate]\nname='fighting'\nversion='1.0.0'\nverify=true\n",

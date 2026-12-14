@@ -76,16 +76,14 @@ impl Checker {
                 }
             }
             ExprKind::Bracket(n, _) => self
-                .functions
-                .get(&n.text)
+                .signature(&n.text)
                 .map(|s| s.result)
                 .or_else(|| failure::Primitive::named(&n.text).map(|op| op.result())),
             ExprKind::Block(b) => b.value.as_ref().and_then(|v| self.anchor(v, locals)),
             ExprKind::OptionBlock(_) => None,
             ExprKind::Default(a, b) => self.anchor(a, locals).or_else(|| self.anchor(b, locals)),
             ExprKind::Call(n, _) => self
-                .functions
-                .get(&n.text)
+                .signature(&n.text)
                 .filter(|s| s.type_params == 0)
                 .map(|s| s.result)
                 .or_else(|| {
@@ -196,6 +194,22 @@ impl Checker {
     }
 
     pub(super) fn expr_result(&mut self, e: &mut Expr, locals: &Locals, hint: Option<Type>, accept_connection: bool) -> Result<Type> {
+        // A left-associated sum has one AST level per operand. Keep the much
+        // larger call and constructor checking frame off that recursive path.
+        if let ExprKind::Bin(op, a, b) = &mut e.kind {
+            let ty = self.binary(*op, a, b, locals, hint, e.span)?;
+            return self.finish_expr(e, locals, hint, accept_connection, ty);
+        }
+        self.nonbinary_expr(e, locals, hint, accept_connection)
+    }
+
+    fn nonbinary_expr(
+        &mut self,
+        e: &mut Expr,
+        locals: &Locals,
+        hint: Option<Type>,
+        accept_connection: bool,
+    ) -> Result<Type> {
         if let Some((family, item)) = self.roblox_enum_path(e, locals) {
             let kind = spatial::Kind::enum_family(&family.text).ok_or_else(||
                 error("E0204", family.span, format!("unknown Roblox enum family {}", family.text)))?;
@@ -206,7 +220,7 @@ impl Checker {
         }
         if let ExprKind::Call(n, args) = &mut e.kind {
             if n.text == "old"
-                && (locals.post_snapshots.is_some() || !self.functions.contains_key("old"))
+                && (locals.post_snapshots.is_some() || !self.has_function("old"))
             {
                 let invalid = || {
                     error(
@@ -451,7 +465,7 @@ impl Checker {
             return Ok(Type::Unit);
         }
         let mut rewrite = None;
-        let mut ty = match &mut e.kind {
+        let ty = match &mut e.kind {
             ExprKind::ConstructionBound(b, _, arg) => {
                 let actual = self.expr(arg, locals, Some(Type::Number))?;
                 matches_type(actual, Type::Number, arg.span)?;
@@ -1561,6 +1575,14 @@ impl Checker {
                         if let (Some((actual_ty, src)), Some(target)) =
                             (self.callable_type(actual), Callable::of(t, &self.applied))
                         {
+                            // A borrowed slot must accept every callable the callee can write back.
+                            if matches!(arg.kind, ExprKind::Inout(_)) {
+                                return Err(error(
+                                    "E0201",
+                                    arg.span,
+                                    "inout callable must match the parameter type and effects exactly",
+                                ));
+                            }
                             src.fits(&target, arg.span)?;
                             rebind_callable(arg, actual_ty);
                             arg.ty = Some(t);
@@ -1584,12 +1606,23 @@ impl Checker {
                 matches_type(self.expr(a, locals, None)?, Type::Bool, a.span)?;
                 Type::Bool
             }
-            ExprKind::Bin(op, a, b) => self.binary(*op, a, b, locals, hint, e.span)?,
+            ExprKind::Bin(..) => unreachable!("checked in expr_result"),
             ExprKind::If(c, a, b) => self.check_if_expr(None, c, a, b, locals, hint)?,
         };
         if let Some(kind) = rewrite {
             e.kind = kind;
         }
+        self.finish_expr(e, locals, hint, accept_connection, ty)
+    }
+
+    fn finish_expr(
+        &self,
+        e: &mut Expr,
+        locals: &Locals,
+        hint: Option<Type>,
+        accept_connection: bool,
+        mut ty: Type,
+    ) -> Result<Type> {
         if resource::is_affine(ty, &self.applied, &self.declarations) {
             let transfers_connection = accept_connection
                 && ty == Type::Owner(OwnerKind::Connection)

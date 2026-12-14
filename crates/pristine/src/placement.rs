@@ -2,7 +2,7 @@
 //! never their realm, location, ClassName, or execution context.
 use crate::packages::{self, Realm};
 use crate::project::{compile_graph, InputError};
-use crate::{strings::luau_literal, EmitOptions, EmitTarget, Type};
+use crate::{strings::luau_literal, EmitOptions, EmitTarget, Module, Type};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -617,13 +617,13 @@ pub fn link_realms(
     output: LinkOutput<'_>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
 ) -> std::result::Result<(), InputError> {
-    link_realms_with_options(
+    link_realms_with_profiles(
         first,
         client,
         rojo_project,
         output,
         dev_blocked_wait_ms,
-        EmitOptions::default(),
+        |module| module.default_emit_options(None),
     )
 }
 
@@ -634,6 +634,25 @@ pub fn link_realms_with_options(
     output: LinkOutput<'_>,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
     options: EmitOptions,
+) -> std::result::Result<(), InputError> {
+    link_realms_with_profiles(
+        first,
+        client,
+        rojo_project,
+        output,
+        dev_blocked_wait_ms,
+        |_| options,
+    )
+}
+
+/// Select emission options per root after resolving each realm's manifest.
+pub fn link_realms_with_profiles(
+    first: &Path,
+    client: Option<&Path>,
+    rojo_project: &Path,
+    output: LinkOutput<'_>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+    options: impl Fn(&Module) -> EmitOptions,
 ) -> std::result::Result<(), InputError> {
     let err = InputError::Load;
     let primary = compile_realm(first, client.map(|_| Realm::Server))?;
@@ -666,10 +685,16 @@ pub fn link_realms_with_options(
         &document,
         client.map(|_| "server"),
         dev_blocked_wait_ms,
-        options,
+        options(&primary.module),
     )?;
     if let Some(other) = secondary {
-        replacements.extend(link_realm(&other, &document, Some("client"), None, options)?);
+        replacements.extend(link_realm(
+            &other,
+            &document,
+            Some("client"),
+            None,
+            options(&other.module),
+        )?);
     }
     drop(document);
     let path = match output {

@@ -19,10 +19,11 @@ pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [-
 pristine verify FILE_OR_PROJECT [--json]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--optimize 0|1|2]
+pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--release] [--optimize 0|1|2]
 
-run and test default to the reference interpreter. Lune uses PRISTINE_LUNE,
+run and test default to the reference interpreter. --release selects Lune.
+Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
 
 fn diagnostic_location<'a>(input: &'a Path, d: &'a Diagnostic) -> (&'a Path, usize, usize) {
@@ -110,6 +111,12 @@ fn diagnostic(input: &Path, d: Diagnostic, json: bool) -> String {
 
 fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_json::Value {
     let mut row = diagnostic_json(path, &report.diagnostic);
+    if report.status == "proved" {
+        row["runtime_checks"] = serde_json::json!({
+            "preconditions": report.checks_preconditions,
+            "postconditions_for_verified_callers": report.checks_return_for_verified_callers,
+        });
+    }
     if !report.normal_return_assumptions.is_empty() {
         row["normal_return_assumptions"] = serde_json::json!(report.normal_return_assumptions);
     }
@@ -130,7 +137,7 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
 fn run_lune_output(
     script: &str,
     optimize: Option<u8>,
-) -> std::result::Result<std::process::Output, String> {
+) -> std::result::Result<(std::process::Output, bool), String> {
     let runner = env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -165,10 +172,28 @@ fn run_lune_output(
     } else {
         input.write_all(script.as_bytes())
     };
+    // Lune can exit successfully with the main coroutine still suspended.
+    // Only the CLI adds this marker, after the call or the entire test suite.
+    const DONE: &str = "__PRISTINE_RUN_COMPLETE__";
+    let result = result.and_then(|_| writeln!(input, "\nprint('{DONE}')"));
     drop(input);
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut output = child.wait_with_output().map_err(|e| e.to_string())?;
     result.map_err(|e| format!("cannot write Lune script: {e}"))?;
-    Ok(output)
+    let complete = [b"\n".as_slice(), b"\r\n"].into_iter().any(|ending| {
+        let Some(prefix) = output
+            .stdout
+            .strip_suffix(ending)
+            .and_then(|bytes| bytes.strip_suffix(DONE.as_bytes()))
+        else {
+            return false;
+        };
+        if !prefix.is_empty() && !prefix.ends_with(b"\n") {
+            return false;
+        }
+        output.stdout.truncate(prefix.len());
+        true
+    });
+    Ok((output, complete))
 }
 
 fn unescape_lune_field(s: &str) -> String {
@@ -199,7 +224,7 @@ fn lune(
     optimize: Option<u8>,
     sourcemap: Option<&pristine::SourceMap>,
 ) -> std::result::Result<(), String> {
-    let output = run_lune_output(script, optimize)?;
+    let (output, complete) = run_lune_output(script, optimize)?;
     if !output.stdout.is_empty() {
         let _ = std::io::stdout().write_all(&output.stdout);
     }
@@ -216,6 +241,9 @@ fn lune(
     }
     if !output.stderr.is_empty() {
         let _ = std::io::stderr().write_all(&output.stderr);
+    }
+    if !complete {
+        return Err("R0007: Lune exited before the function completed".into());
     }
     Ok(())
 }
@@ -314,7 +342,12 @@ fn execute() -> std::result::Result<(), String> {
                         "--dev-blocked-wait-ms requires a positive integer in milliseconds",
                     )?);
             }
-            "--release" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !release => {
+            "--release"
+                if matches!(
+                    command.as_str(),
+                    "emit" | "build" | "emit-tree" | "test" | "run"
+                ) && !release =>
+            {
                 release = true;
             }
             "--no-native" if matches!(command.as_str(), "emit" | "build" | "emit-tree") && !no_native => {
@@ -342,24 +375,25 @@ fn execute() -> std::result::Result<(), String> {
             _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
         }
     }
-    let use_lune = backend.as_deref() == Some("lune");
+    if release && backend.as_deref() == Some("reference") {
+        return Err("--release requires the Lune backend".into());
+    }
+    let use_lune = backend.as_deref() == Some("lune")
+        || (release && matches!(command.as_str(), "run" | "test"));
     if optimize.is_some() && !matches!(command.as_str(), "emit" | "build" | "emit-tree") && !use_lune {
         return Err("--optimize requires emitted Luau (use --backend lune)".into());
     }
-    let mut emit_options = if release {
-        pristine::EmitOptions::release()
-    } else {
-        pristine::EmitOptions::dev(optimize)
+    let options = |module: &pristine::Module| {
+        let mut options = if release {
+            pristine::EmitOptions::release()
+        } else {
+            module.default_emit_options(None)
+        };
+        options.optimize = optimize.or(options.optimize);
+        options.native &= !no_native;
+        options.mangle &= !no_mangle;
+        options
     };
-    if let Some(level) = optimize {
-        emit_options.optimize = Some(level);
-    }
-    if no_native {
-        emit_options.native = false;
-    }
-    if no_mangle {
-        emit_options.mangle = false;
-    }
     let diag = |d| diagnostic(&path, d, json);
     let input_error = |e| match e {
         InputError::Source(d) => diag(d),
@@ -383,17 +417,18 @@ fn execute() -> std::result::Result<(), String> {
             "build" => LinkOutput::Place(Path::new(output.as_deref().ok_or("build requires -o PLACE.rbxlx")?)),
             _ => LinkOutput::Check,
         };
-        return pristine::placement::link_realms_with_options(
+        return pristine::placement::link_realms_with_profiles(
             &path,
             client_root.as_deref(),
             &tree,
             destination,
             dev_blocked_wait_ms,
-            emit_options,
+            options,
         )
         .map_err(input_error);
     }
     let m = compile_input(&path).map_err(input_error)?;
+    let emit_options = options(&m);
     match command.as_str() {
         "verify" => {
             let reports = m.verify_contracts();
@@ -486,25 +521,30 @@ fn execute() -> std::result::Result<(), String> {
         "test" => {
             let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
             let backend = if use_lune { "lune" } else { "reference" };
-            let replay_cmd = |include_filter: bool| {
+            let replay_cmd = || {
                 let input = path.to_string_lossy().replace('\'', "'\\''");
                 let level = optimize.map(|n| format!(" --optimize {n}")).unwrap_or_default();
                 let flt = filter
                     .as_deref()
-                    .filter(|_| include_filter)
                     .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
                     .unwrap_or_default();
-                format!("Replay: pristine test '{input}' --backend {backend} --seed {seed}{level}{flt}")
+                let profile = if use_lune && emit_options.release {
+                    " --release"
+                } else {
+                    ""
+                };
+                format!("Replay: pristine test '{input}' --backend {backend} --seed {seed}{profile}{level}{flt}")
             };
             let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> = Vec::new();
+            let mut runner_error = None;
             if use_lune {
                 let (script, map) = m
-                    .emit_with_sourcemap(
+                    .emit_with_sourcemap_options(
                         EmitTarget::FilteredTests(seed, filter.as_deref()),
-                        optimize,
+                        emit_options,
                     )
                     .map_err(diag)?;
-                let output = run_lune_output(&script, optimize)?;
+                let (output, complete) = run_lune_output(&script, emit_options.optimize)?;
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 for line in stdout.lines() {
                     if let Some(rest) = line.strip_prefix("__PRISTINE_TEST_PASS__\t") {
@@ -519,27 +559,32 @@ fn execute() -> std::result::Result<(), String> {
                         println!("{line}");
                     }
                 }
-                if !output.status.success() {
+                let expected: Vec<_> = m
+                    .test_names()
+                    .filter(|name| filter.as_ref().is_none_or(|f| name.contains(f)))
+                    .collect();
+                let accounted = rows
+                    .iter()
+                    .map(|r| r.0.as_str())
+                    .eq(expected.iter().copied());
+                if !output.status.success() || !complete || !accounted {
                     let stderr = map.annotate_stack(&String::from_utf8_lossy(&output.stderr));
                     if !stderr.is_empty() && !json {
                         let _ = std::io::stderr().write_all(stderr.as_bytes());
                     }
-                    let msg = if stderr.is_empty() {
+                    let msg = if output.status.success() {
+                        let missing = expected
+                            .get(rows.len())
+                            .map(|name| format!(", next expected test {name:?}"))
+                            .unwrap_or_default();
+                        format!("R0007: incomplete Lune test run (received {} of {} expected results{missing})",
+                            rows.len(), expected.len())
+                    } else if stderr.is_empty() {
                         format!("Lune exited with {}", output.status)
                     } else {
                         stderr
                     };
-                    if json {
-                        return Err(serde_json::json!({
-                            "passed": rows.iter().filter(|r| r.1).count(),
-                            "failed": rows.iter().filter(|r| !r.1).count() + 1,
-                            "seed": seed,
-                            "backend": backend,
-                            "error": msg,
-                        })
-                        .to_string());
-                    }
-                    return Err(format!("{msg}\n{}", replay_cmd(false)));
+                    runner_error = Some((msg, expected.len()));
                 }
             } else {
                 for outcome in m.run_tests_filtered(seed, filter.as_deref()) {
@@ -554,9 +599,9 @@ fn execute() -> std::result::Result<(), String> {
                 }
             }
             let passed = rows.iter().filter(|r| r.1).count();
-            let failed = rows.len() - passed;
+            let failed = rows.len() - passed + usize::from(runner_error.is_some());
             if json {
-                let report = serde_json::json!({
+                let mut report = serde_json::json!({
                     "passed": passed,
                     "failed": failed,
                     "seed": seed,
@@ -572,6 +617,11 @@ fn execute() -> std::result::Result<(), String> {
                         obj
                     }).collect::<Vec<_>>(),
                 });
+                if let Some((message, expected)) = runner_error {
+                    report["error"] = message.into();
+                    report["expected"] = expected.into();
+                    report["received"] = rows.len().into();
+                }
                 let encoded = serde_json::to_string(&report).map_err(|e| e.to_string())?;
                 if failed > 0 {
                     return Err(encoded);
@@ -588,8 +638,11 @@ fn execute() -> std::result::Result<(), String> {
                         }
                     }
                 }
+                if let Some((message, _)) = runner_error {
+                    report.push(message);
+                }
                 report.push(format!("{passed} passed, {failed} failed"));
-                report.push(replay_cmd(true));
+                report.push(replay_cmd());
                 return Err(report.join("\n"));
             } else {
                 println!("{passed} tests passed");
@@ -602,9 +655,9 @@ fn execute() -> std::result::Result<(), String> {
             let values = m.parse_args(name, rest).map_err(diag)?;
             if use_lune {
                 let (script, map) = m
-                    .emit_with_sourcemap(EmitTarget::Call(name, &values), optimize)
+                    .emit_with_sourcemap_options(EmitTarget::Call(name, &values), emit_options)
                     .map_err(diag)?;
-                lune(&script, optimize, Some(&map))?;
+                lune(&script, emit_options.optimize, Some(&map))?;
             } else {
                 println!("{}", m.run(name, &values).map_err(diag)?);
             }

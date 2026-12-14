@@ -71,7 +71,7 @@ impl Checker {
         if locals.types.contains_key(&callee.text) {
             return Ok(());
         }
-        let Some(sig) = self.functions.get(&callee.text) else {
+        let Some(sig) = self.signature(&callee.text) else {
             return Ok(());
         };
         for (arg, param) in args.iter_mut().zip(&sig.params) {

@@ -99,6 +99,14 @@ fn schema_field(
     format!("{{name={name:?},{slot_kv},schema=({schema} :: any),opt={opt}}}")
 }
 
+// Match the reference codec's sorted JSON object keys without changing the
+// declaration layout. Enum payload slots are positional and stay in source order.
+pub(crate) fn sorted_record_fields(fields: &[(Name, Type)]) -> Vec<(Name, Type)> {
+    let mut sorted = fields.to_vec();
+    sorted.sort_unstable_by(|a, b| a.0.text.cmp(&b.0.text));
+    sorted
+}
+
 /// Emit a Luau schema descriptor literal for a validated JSON type.
 pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declaration]) -> String {
     match ty {
@@ -120,7 +128,7 @@ pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declara
         },
         Type::Nominal(id) => match &declarations.get(id).expect("nominal declaration").shape {
             Shape::Record(fields) => {
-                let entries: Vec<_> = fields
+                let entries: Vec<_> = sorted_record_fields(fields)
                     .iter()
                     .map(|(n, fty)| schema_field(&n.text, &format!("key='f_{}'", n.text), *fty, applied, declarations))
                     .collect();

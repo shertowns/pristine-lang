@@ -40,6 +40,132 @@ fn lune_cli_runs_calls_and_inline_tests() {
     assert_eq!(test.stdout, b"2 tests passed\n");
 }
 
+#[test]
+#[ignore = "requires pinned Lune"]
+fn lune_rejects_suspended_calls_and_partial_test_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("suspended.pr");
+    std::fs::write(
+        &file,
+        r#"
+        pub fn wait() -> Option<int> uses writes, yields {
+            let (tx, rx) = channel<int>()
+            let head = rx.receive()
+            let rest = rx.finish()
+            head
+        }
+        test "before" { assert true }
+        test "blocked" { let x = wait() }
+        test "after" { assert false }
+    "#,
+    )
+    .unwrap();
+    for opts in [&["--backend", "lune"][..], &["--release"]] {
+        let run = |cmd, args: &[&str]| support::cli(cmd, &file, &[opts, args].concat());
+        let call = run("run", &["wait"]);
+        assert!(!call.status.success());
+        assert!(
+            String::from_utf8_lossy(&call.stderr).contains("R0007"),
+            "{call:?}"
+        );
+        let suite = run("test", &["--json"]);
+        assert!(!suite.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&suite.stderr).unwrap();
+        assert_eq!(report["expected"], 3);
+        assert_eq!(report["received"], 1);
+        assert_eq!(report["tests"][0]["name"], "before");
+        assert!(report["error"].as_str().unwrap().contains("blocked"));
+        for (filter, count) in [("before", 1), ("no match", 0)] {
+            let text = support::assert_ok(run("test", &["--json", "--filter", filter]));
+            let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(report["passed"], count);
+            assert_eq!(report["backend"], "lune");
+        }
+        let after = run("test", &["--filter", "after"]);
+        assert!(!after.status.success());
+        assert!(String::from_utf8_lossy(&after.stderr).contains("R0002"));
+    }
+}
+
+#[test]
+fn manifest_release_is_a_default_and_cli_overrides_are_respected() {
+    let package = support::temp_project(
+        "[crate]\nname = 'profiles'\nversion = '1.0.0'\nrelease = true\n",
+        "pub fn value() -> int { 42 }",
+    );
+    let emit = |flags: &[&str]| support::assert_ok(support::cli("emit", package.path(), flags));
+    let release = emit(&[]);
+    assert_eq!(release, emit(&["--release"]));
+    assert!(release.starts_with("--!native\n--!optimize 2\n"));
+    let custom = emit(&["--no-native", "--optimize", "0"]);
+    assert!(custom.starts_with("--!optimize 0\n--!strict\n"));
+    let module = pristine::project::compile_input(package.path())
+        .unwrap_or_else(|_| panic!("profile package failed to compile"));
+    assert_eq!(
+        module.emit(pristine::EmitTarget::Module, None).unwrap(),
+        release
+    );
+    let dev = module
+        .emit_with_options(
+            pristine::EmitTarget::Module,
+            pristine::EmitOptions::dev(None),
+        )
+        .unwrap();
+    assert!(dev.starts_with("--!strict\n"));
+    assert!(!cli("test", &["--backend", "reference", "--release"])
+        .status
+        .success());
+}
+
+#[test]
+fn linked_builds_select_the_profile_of_each_realm_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    support::assert_ok(support::cli("init", root, &["--realm", "dual"]));
+    let manifest = root.join("server/pristine.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        source.replace("[crate]", "[crate]\nrelease = true"),
+    )
+    .unwrap();
+    support::assert_ok(support::cli_in(
+        root,
+        &[
+            "build",
+            "server",
+            "--client",
+            "client",
+            "--rojo",
+            "default.project.json",
+            "-o",
+            "game.rbxlx",
+        ],
+    ));
+    let xml = std::fs::read_to_string(root.join("game.rbxlx")).unwrap();
+    let place = roxmltree::Document::parse(&xml).unwrap();
+    let scripts: Vec<_> = place
+        .descendants()
+        .filter(|node| node.attribute("name") == Some("Source"))
+        .filter_map(|node| node.text())
+        .collect();
+    // Both server package parts share their root profile. The client stays in dev.
+    assert_eq!(
+        scripts
+            .iter()
+            .filter(|s| s.starts_with("--!native\n--!optimize 2\n"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        scripts
+            .iter()
+            .filter(|s| s.contains("--!optimize 2"))
+            .count(),
+        2
+    );
+}
+
 fn failing_label(backend: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("label.pr");

@@ -490,16 +490,17 @@ impl Emitter<'_> {
         let Some(Applied::Array(item_ty)) = Applied::of(e.ty.unwrap(), self.applied) else {
             unreachable!()
         };
-        let mut prefix_pure = true;
-        let val_s = self.emit_expr_after(&mut prefix_pure, val);
-        let count_s = self.emit_expr_after(&mut prefix_pure, count);
-        let val_enc = self.encode_array_item(item_ty, val_s);
         let ann = e.ty.unwrap().annotation(self.applied);
         let body = if !self.is_cheap_pure(val) || !self.is_cheap_pure(count) {
-            format!(
-                "(function() local _v = {val_enc}; return table.create(math.max(0, {count_s}), _v) end)()"
+            let item = self.encode_array_item(item_ty, "_item".into());
+            self.emit_bound_args(
+                &[("_item", val), ("_count", count)],
+                &format!("table.create(math.max(0, _count), {item})"),
             )
         } else {
+            let val_s = self.expr(val);
+            let count_s = self.expr(count);
+            let val_enc = self.encode_array_item(item_ty, val_s);
             format!("table.create(math.max(0, {count_s}), {val_enc})")
         };
         if freeze {
@@ -591,6 +592,21 @@ impl Emitter<'_> {
         }
     }
 
+    // When a runtime call rearranges operands, evaluate them once in source
+    // order. Keep the bindings inside this expression, including in lazy arms.
+    fn emit_bound_args(&mut self, args: &[(&str, &Expr)], body: &str) -> String {
+        self.with_nested_fn(|this| {
+            let mut out = String::from("(function() ");
+            for &(name, arg) in args {
+                let ty = arg.ty.unwrap().annotation(this.applied);
+                let value = this.expr(arg);
+                write!(out, "local {name}: {ty} = {value}; ").unwrap();
+            }
+            write!(out, "return {body} end)()").unwrap();
+            out
+        })
+    }
+
     #[inline(never)]
     fn emit_concat_chain(&mut self, e: &Expr) -> String {
         fn collect_concat<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
@@ -637,7 +653,11 @@ impl Emitter<'_> {
             {
                 let was_unfrozen = self.unfrozen_locals.remove(&place.root.text);
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Map(..))) {
-                    return format!("(map_snapshot({raw}) :: {})", e.ty.unwrap().annotation(self.applied));
+                    let snapshot = self.map_helper("map_snapshot");
+                    return format!(
+                        "({snapshot}({raw}) :: {})",
+                        e.ty.unwrap().annotation(self.applied)
+                    );
                 }
                 if matches!(Applied::of(e.ty.unwrap(), self.applied), Some(Applied::Array(_))) {
                     if place.fields.is_empty() && self.frozen_locals.contains(&place.root.text) {
@@ -686,7 +706,7 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::ReleaseRecord(n) => format!(
-                "(function() (v_{} :: any).drop(); return true end)()",
+                "(function(): true (v_{} :: any).drop(); return true end)()",
                 n.text
             ),
             ExprKind::MoveField(n) | ExprKind::MoveRecord(n) => {
@@ -804,22 +824,29 @@ impl Emitter<'_> {
                 let Type::Applied(id) = e.ty.unwrap() else {
                     unreachable!()
                 };
-                format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, n.text)
+                format!(
+                    "seal(-{}, {{invoke = functions.f_{}, identity = {:?}}})",
+                    id + 1,
+                    n.text,
+                    n.text
+                )
             }
             ExprKind::Rebind(base) => {
-                let Type::Applied(id) = e.ty.unwrap() else {
+                let Type::Applied(from) = base.ty.unwrap() else {
                     unreachable!()
                 };
+                let check = self.callable_body("_c", from);
+                // Change only the registered signature, preserving closure identity.
                 format!(
-                    "seal(-{}, {{invoke = {}}})",
-                    id + 1,
-                    self.checked_callable(base)
+                    "(function(_c: any): any {check}; return seal(-{}, table.clone(_c)) end)({})",
+                    applied_id(e),
+                    self.expr(base)
                 )
             }
             ExprKind::InoutTransform(name) => format!("shared.inout_transform(functions.f_{})", name.text),
             ExprKind::Atom(_, value) => format!("shared.atom(-{}, {})", applied_id(e), self.expr(value)),
             ExprKind::EmptySet if composite_set(&self.applied[applied_id(e) - 1]).is_some() =>
-                format!("map_new(-{})", applied_id(e)),
+                format!("{}(-{})", self.map_helper("map_new"), applied_id(e)),
             ExprKind::EmptySet => format!("seal(-{}, {{}})", applied_id(e)),
             ExprKind::Transform(param, body) => self.with_vec3_boundary(|this| {
                 this.with_vec3_shadow(&[&param.text], |this| {
@@ -867,14 +894,15 @@ impl Emitter<'_> {
                         spatial::Kind::BorderStrokePosition.enum_code("Inner").unwrap(),
                     )
                     .luau_literal();
-                    let mut prefix_pure = true;
-                    let b_s = self.emit_expr_after(&mut prefix_pure, base);
-                    let a1 = self.emit_expr_after(&mut prefix_pure, &args[1]);
-                    let a2 = self.emit_expr_after(&mut prefix_pure, &args[2]);
-                    let a3 = self.emit_expr_after(&mut prefix_pure, &args[3]);
-                    let a0 = self.emit_expr_after(&mut prefix_pure, &args[0]);
-                    return format!(
-                        "ui_runtime.stroke_name(ui_runtime.stroke({b_s}, {a1}, {a2}, {a3}, {border}, {inner}), {a0})",
+                    return self.emit_bound_args(
+                        &[
+                            ("_view", base),
+                            ("_label", &args[0]),
+                            ("_color", &args[1]),
+                            ("_width", &args[2]),
+                            ("_transparency", &args[3]),
+                        ],
+                        &format!("ui_runtime.stroke_name(ui_runtime.stroke(_view, _color, _width, _transparency, {border}, {inner}), _label)"),
                     );
                 }
                 let mut prefix_pure = true;
@@ -958,15 +986,11 @@ impl Emitter<'_> {
                     format!("succeed({value})")
                 }
             }
-            ExprKind::EmptyMap => {
-                let Type::Applied(id) = e.ty.unwrap() else {
-                    unreachable!()
-                };
-                format!("map_new(-{})", id + 1)
-            }
+            ExprKind::EmptyMap => format!("{}(-{})", self.map_helper("map_new"), applied_id(e)),
             ExprKind::MapGet(base, key, paths) => {
                 let (flat, base_s, key_arg) = self.emit_map_lookup(base, key, paths);
-                let fname = if flat { "map_get_scalar" } else { "map_get" };
+                self.need_failure_token = true;
+                let fname = self.map_helper(if flat { "map_get_scalar" } else { "map_get" });
                 format!(
                     "({fname}({base_s}, {key_arg}) :: {})",
                     e.ty.unwrap().annotation(self.applied)
@@ -974,7 +998,11 @@ impl Emitter<'_> {
             }
             ExprKind::MapOptionGet(base, key, paths) => {
                 let (flat, base_s, key_arg) = self.emit_map_lookup(base, key, paths);
-                let fname = if flat { "map_option_get_scalar" } else { "map_option_get" };
+                let fname = self.map_helper(if flat {
+                    "map_option_get_scalar"
+                } else {
+                    "map_option_get"
+                });
                 let mut call_args = vec![base_s, key_arg];
                 if self.applied[applied_id(e) - 1].boxed(self.applied) {
                     call_args.push(format!("-{}", applied_id(e)));
@@ -990,7 +1018,7 @@ impl Emitter<'_> {
                 if flat {
                     format!("(({base_s})[{key_arg}] ~= nil)")
                 } else {
-                    format!("map_contains({base_s}, {key_arg})")
+                    format!("{}({base_s}, {key_arg})", self.map_helper("map_contains"))
                 }
             }
             ExprKind::ArrayGet(base, index) => {
@@ -1330,7 +1358,11 @@ impl Emitter<'_> {
                     unreachable!()
                 };
                 let func = self.emit_closure_fn(params, body, e.ty.unwrap(), None);
-                format!("seal(-{}, {{invoke = {func}}})", id + 1)
+                // Luau can reuse a function object across closure evaluations.
+                format!(
+                    "seal(-{}, {{invoke = {func}, identity = newproxy(false)}})",
+                    id + 1
+                )
             }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
@@ -1436,8 +1468,13 @@ impl Emitter<'_> {
                     let mut prefix_pure = true;
                     let a_s = self.emit_expr_after(&mut prefix_pure, a);
                     let b_s = self.emit_expr_after(&mut prefix_pure, b);
+                    let bounds = if self.has_callables {
+                        ", callable_bounds"
+                    } else {
+                        ""
+                    };
                     return format!(
-                        "({}same_value({a_s}, {b_s}))",
+                        "({}same_value({a_s}, {b_s}{bounds}))",
                         if matches!(op, Op::Ne) { "not " } else { "" },
                     );
                 }
@@ -1746,7 +1783,8 @@ impl Emitter<'_> {
                 if cheap_b && !matches!(ty, Type::Bool | Type::Param(_)) && !is_opt {
                     return format!("(({access} or {fb}) :: {ann})");
                 } else if cheap_b {
-                    return format!("(map_get_scalar_or({base_s}, {key_s}, {fb}) :: {ann})");
+                    let get = self.map_helper("map_get_scalar_or");
+                    return format!("({get}({base_s}, {key_s}, {fb}) :: {ann})");
                 }
                 return format!(
                     "(function(): {ann} local _v = {access}; if _v == nil then return {fb} end; if _v == present_none then return nil :: any end; return _v end)()"

@@ -2,7 +2,7 @@
 //! last child queues the caller behind work already ready at publication.
 use super::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -13,7 +13,6 @@ pub(super) struct Task {
     queue: Rc<RefCell<Queue>>,
     id: usize,
     budget: Rc<Cell<usize>>,
-    waiting: Rc<Cell<bool>>,
     stopping: Rc<Cell<bool>>,
     cleaning: Rc<Cell<bool>>,
     completion: Option<Completion>,
@@ -24,6 +23,7 @@ pub(super) struct Task {
 #[derive(Default)]
 struct Queue {
     ready: VecDeque<Turn>,
+    waiting: BTreeSet<usize>,
     last_id: usize,
     #[cfg(test)]
     abandoned_oneshots: usize,
@@ -47,7 +47,7 @@ impl Queue {
                 return true;
             }
             task.timer.set(None);
-            if task.waiting.replace(false) {
+            if self.waiting.remove(&task.id) {
                 self.ready.push_back(Turn::Resume(task.id));
             }
             false
@@ -55,10 +55,18 @@ impl Queue {
     }
 }
 
+fn no_progress(span: Span) -> Exit {
+    error(
+        "R0007",
+        span,
+        "task cannot make progress: no runnable tasks",
+    )
+    .into()
+}
+
 enum Turn {
     Start(Scope, Block, Box<Env>),
     Resume(usize),
-    Boundary,
 }
 
 #[derive(Clone, Default)]
@@ -459,11 +467,9 @@ impl Task {
     }
 
     pub(super) fn wake_receive(&self) {
-        if self.waiting.replace(false) {
-            self.queue
-                .borrow_mut()
-                .ready
-                .push_back(Turn::Resume(self.id));
+        let mut queue = self.queue.borrow_mut();
+        if queue.waiting.remove(&self.id) {
+            queue.ready.push_back(Turn::Resume(self.id));
         }
     }
 
@@ -505,8 +511,8 @@ impl Task {
         .await
     }
 
-    pub(super) async fn sleep(&self, seconds: f64) -> Eval<()> {
-        self.receive_turn(false, || {
+    pub(super) async fn sleep(&self, seconds: f64, span: Span) -> Eval<()> {
+        self.receive_turn(false, span, || {
             let mut queue = self.queue.borrow_mut();
             queue.timer_sequence += 1;
             let key = queue.timer_sequence;
@@ -516,14 +522,19 @@ impl Task {
         .await
     }
 
-    pub(super) async fn receive_turn(&self, ready: bool, register: impl FnOnce()) -> Eval<()> {
+    pub(super) async fn receive_turn(
+        &self,
+        ready: bool,
+        span: Span,
+        register: impl FnOnce(),
+    ) -> Eval<()> {
         self.checkpoint()?;
         if ready && self.budget.get() < 63 {
             self.budget.set(self.budget.get() + 1);
             return Ok(());
         }
         self.budget.set(0);
-        self.waiting.set(true);
+        self.queue.borrow_mut().waiting.insert(self.id);
         if ready {
             self.wake_receive();
         } else {
@@ -538,6 +549,11 @@ impl Task {
             }
         })
         .await;
+        // A notification or cancellation removes the wait before resuming.
+        // A stalled scheduler instead resumes one blocked task to unwind it.
+        if self.queue.borrow_mut().waiting.remove(&self.id) {
+            return Err(no_progress(span));
+        }
         self.checkpoint()
     }
 
@@ -549,7 +565,7 @@ impl Task {
         }
     }
 
-    pub(super) fn run<T>(&self, module: &Module, root: impl Future<Output = T>) -> T {
+    pub(super) fn run<T>(&self, module: &Module, root: impl Future<Output = Eval<T>>) -> Eval<T> {
         let mut root = std::pin::pin!(root);
         let mut cx = Context::from_waker(Waker::noop());
         let mut parked: HashMap<usize, Pin<Box<dyn Future<Output = ()> + '_>>> = HashMap::new();
@@ -557,49 +573,49 @@ impl Task {
             .borrow_mut()
             .ready
             .push_back(Turn::Resume(self.id));
-        let mut boundary_queued = false;
+        let mut batch = VecDeque::new();
         loop {
-            if !boundary_queued {
-                self.queue.borrow_mut().ready.push_back(Turn::Boundary);
-                boundary_queued = true;
-            }
-            let turn = self
-                .queue
-                .borrow_mut()
-                .ready
-                .pop_front()
-                .expect("unsettled task scope");
-            let (id, mut work) = match turn {
-                Turn::Boundary => {
-                    boundary_queued = false;
-                    let elections = std::mem::take(&mut self.queue.borrow_mut().elections);
-                    for scope in elections {
-                        let mut state = scope.0.borrow_mut();
-                        state.decided = true;
-                        for (id, child) in &state.live {
-                            if Some(*id) != state.winner { child.cancel(); }
+            // Anything made ready during this batch runs in the next one.
+            // Returning from run leaves no boundary marker in a reused queue.
+            std::mem::swap(&mut batch, &mut self.queue.borrow_mut().ready);
+            for turn in batch.drain(..) {
+                let (id, mut work) = match turn {
+                    Turn::Resume(id) if id == self.id => {
+                        if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
+                            return value;
                         }
+                        continue;
                     }
-                    let mut queue = self.queue.borrow_mut();
-                    queue.wake_due_timers();
-                    assert!(!queue.ready.is_empty(), "unsettled task scope");
-                    continue;
+                    Turn::Resume(id) => (id, parked.remove(&id).expect("missing suspended task")),
+                    Turn::Start(scope, body, env) => (
+                        env.task.id,
+                        Box::pin(run_child(module, scope, body, *env))
+                            as Pin<Box<dyn Future<Output = ()>>>,
+                    ),
+                };
+                if work.as_mut().poll(&mut cx).is_pending() {
+                    parked.insert(id, work);
                 }
-                Turn::Resume(id) if id == self.id => {
-                    if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
-                        return value;
+            }
+            let elections = std::mem::take(&mut self.queue.borrow_mut().elections);
+            for scope in elections {
+                let mut state = scope.0.borrow_mut();
+                state.decided = true;
+                for (id, child) in &state.live {
+                    if Some(*id) != state.winner {
+                        child.cancel();
                     }
-                    continue;
                 }
-                Turn::Resume(id) => (id, parked.remove(&id).expect("missing suspended task")),
-                Turn::Start(scope, body, env) => (
-                    env.task.id,
-                    Box::pin(run_child(module, scope, body, *env))
-                        as Pin<Box<dyn Future<Output = ()>>>,
-                ),
-            };
-            if work.as_mut().poll(&mut cx).is_pending() {
-                parked.insert(id, work);
+            }
+            let mut queue = self.queue.borrow_mut();
+            queue.wake_due_timers();
+            if queue.ready.is_empty() {
+                // Let one blocked task report its own source span, release its
+                // owners and cancel siblings via the normal exit path.
+                let Some(&id) = queue.waiting.first() else {
+                    return Err(no_progress(Span { start: 0, end: 0 }));
+                };
+                queue.ready.push_back(Turn::Resume(id));
             }
         }
     }
@@ -710,6 +726,17 @@ mod channel_schedules {
     use crate::eval::channel::Channel;
 
     #[test]
+    fn reused_queue_detects_an_unwakeable_root() {
+        let module = crate::compile("fn noop() {}").unwrap();
+        let task = Task::default();
+        assert!(task.run(&module, async { Ok(()) }).is_ok());
+        let failure = task
+            .run(&module, std::future::pending::<Eval<()>>())
+            .unwrap_err();
+        assert_eq!(failure.diagnostic().code, "R0007");
+    }
+
+    #[test]
     fn cancelled_engine_owner_waits_for_return_and_disposes_it_once() {
         let module = crate::compile("resource Lease { async close {} } resource record Reply { lease: Lease } fn read() -> Reply uses yields { let lease = Lease.new(); Reply { lease } }").unwrap();
         let task = Task::default();
@@ -745,7 +772,7 @@ mod channel_schedules {
         for cancel_first in [false, true] {
             let (tx,rx) = Channel::pair(false);
             let task = Task::default();
-            let mut receive = std::pin::pin!(rx.receive(&task));
+            let mut receive = std::pin::pin!(rx.receive(&task, Span { start: 0, end: 0 }));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(receive.as_mut().poll(&mut cx).is_pending());
             if cancel_first { task.cancel(); }

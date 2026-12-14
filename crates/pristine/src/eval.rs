@@ -199,7 +199,12 @@ impl Value {
                 let Type::Applied(id) = v.ty else {
                     unreachable!()
                 };
-                format!("seal(-{}, {{invoke = functions.f_{}}})", id + 1, v.symbol)
+                format!(
+                    "seal(-{}, {{invoke = functions.f_{}, identity = {:?}}})",
+                    id + 1,
+                    v.symbol,
+                    v.symbol
+                )
             }
             Self::Map(v) => {
                 let Type::Applied(id) = v.ty else {

@@ -1,3 +1,5 @@
+mod support;
+
 use pristine::project::compile_input;
 use std::process::Command;
 
@@ -129,6 +131,10 @@ fn bindings_props_cli_lists_classes_properties_and_suggests_typos() {
 fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
     let dir = tempfile::tempdir().unwrap();
 
+    let shared = dir.path().join("starter");
+    support::assert_ok(support::cli("init", &shared, &[]));
+    support::assert_ok(support::cli("verify", &shared, &["--json"]));
+
     // Server template passes check, reference test, and lune test out of the box.
     let srv = dir.path().join("my-server");
     let out = Command::new(pristine_bin())
@@ -155,6 +161,11 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
         .output()
         .unwrap();
     assert!(out.status.success(), "init dual: {}", String::from_utf8_lossy(&out.stderr));
+    for realm in ["shared", "server", "client"] {
+        let package = dual.join(realm);
+        support::assert_ok(support::cli("verify", &package, &["--json"]));
+        support::assert_ok(support::cli("test", &package, &["--release"]));
+    }
     let place = dual.join("place.rbxlx");
     let build = Command::new(pristine_bin())
         .args([

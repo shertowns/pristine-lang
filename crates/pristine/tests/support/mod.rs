@@ -144,7 +144,11 @@ pub fn run_both_backends(name: &str, source: &str) -> String {
     let file = dir.path().join(format!("{name}.pr"));
     fs::write(&file, source).unwrap();
     for level in ["0", "2"] {
-        assert_ok(cli("test", &file, &["--backend", "lune", "--optimize", level]));
+        assert_ok(cli(
+            "test",
+            &file,
+            &["--backend", "lune", "--optimize", level],
+        ));
     }
 
     // Also emit and execute `EmitTarget::Tests` in release mode at -O2 so SROA,
@@ -155,10 +159,15 @@ pub fn run_both_backends(name: &str, source: &str) -> String {
     let rel_file = dir.path().join(format!("{name}_rel_tests.luau"));
     fs::write(&rel_file, &luau_tests_rel).unwrap();
     let rel_runner = format!(
-        "local fs = require(\"@lune/fs\")\nlocal luau = require(\"@lune/luau\")\nlocal src = fs.readFile({:?})\nlocal fn, err = luau.load(luau.compile(src, {{ optimizationLevel = 2 }}))\nassert(fn, tostring(err))\nfn()\n",
+        "local fs = require(\"@lune/fs\")\nlocal luau = require(\"@lune/luau\")\nlocal src = fs.readFile({:?})\nlocal fn, err = luau.load(luau.compile(src, {{ optimizationLevel = 2 }}))\nassert(fn, tostring(err))\nfn()\nprint('release suite complete')\n",
         rel_file.to_str().unwrap()
     );
-    run_lune(&rel_runner);
+    let output = run_lune(&rel_runner);
+    assert_eq!(
+        output.lines().last(),
+        Some("release suite complete"),
+        "{name}"
+    );
     luau_rel
 }
 

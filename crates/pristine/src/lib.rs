@@ -849,13 +849,31 @@ pub struct Module {
     order: Vec<usize>,
 }
 
-pub fn compile(source: &str) -> Result<Module> {
-    compile_source(source)
+impl Module {
+    /// Test and property names in execution order, before CLI filtering.
+    pub fn test_names(&self) -> impl Iterator<Item = &str> {
+        self.tests.iter().map(|test| test.name.text.as_str())
+    }
+
+    /// The root package chooses the profile. Explicit emission options override it.
+    pub fn default_emit_options(&self, optimize: Option<u8>) -> EmitOptions {
+        if self.release {
+            let mut options = EmitOptions::release();
+            options.optimize = optimize.or(options.optimize);
+            options
+        } else {
+            EmitOptions::dev(optimize)
+        }
+    }
 }
 
-fn compile_source(source: &str) -> Result<Module> {
+pub fn compile(source: &str) -> Result<Module> {
+    compile_source(source, None)
+}
+
+fn compile_source(source: &str, file: Option<&SourceFile>) -> Result<Module> {
     let (mut module, imports) =
-        parse::module_at(source, 0, 0, Vec::new(), &Default::default(), None)?;
+        parse::module_at(source, 0, 0, Vec::new(), &Default::default(), file)?;
     if let Some((alias, _)) = imports.first() {
         return Err(error(
             "E0401",
@@ -872,7 +890,8 @@ fn compile_source(source: &str) -> Result<Module> {
         &[],
         None,
         packages::Realm::Shared,
-        None,
+        file,
+        &mut Default::default(),
     )?;
     module.proof_inputs.add(b"standalone");
     module.proof_inputs.add(source.as_bytes());

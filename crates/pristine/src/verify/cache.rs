@@ -15,6 +15,24 @@ impl Inputs {
         self.0.update((field.len() as u64).to_le_bytes());
         self.0.update(field);
     }
+
+    // Include the original declaration site independently of symbol allocation.
+    // In particular, flattening submodules can preserve text but change scope.
+    fn declaration(&mut self, f: &Function) {
+        self.add(f.name.text.as_bytes());
+        let mut span = f.name.span;
+        if let Some(source) = &f.source {
+            let (file, local) = source
+                .resolve(span)
+                .unwrap_or_else(|| (source.clone(), span));
+            self.add(file.path.as_os_str().as_encoded_bytes());
+            span = local;
+        } else {
+            self.add(b"");
+        }
+        self.add(&(span.start as u64).to_le_bytes());
+        self.add(&(span.end as u64).to_le_bytes());
+    }
 }
 
 fn file_hash(path: &Path) -> Option<[u8; 32]> {
@@ -59,7 +77,7 @@ impl Cache {
             None => user_cache_dir()?,
         };
         let mut inputs = module.proof_inputs.clone();
-        inputs.add(b"pristine-declared-proof-v1");
+        inputs.add(b"pristine-declared-proof-v2");
         // The executing image covers the compiler, verifier, embedded runtime
         // model, build features and fixed solver command-line options.
         static COMPILER: OnceLock<Option<[u8; 32]>> = OnceLock::new();
@@ -81,7 +99,7 @@ impl Cache {
         inputs.add(&solver::timeout_ms().ok()?.to_le_bytes());
         // Package checking promotes entry and return boundaries in phases.
         for f in &module.functions {
-            inputs.add(f.name.text.as_bytes());
+            inputs.declaration(f);
             inputs.add(&[f.checked_entry as u8, f.checked_return as u8]);
         }
         Some(Self {
@@ -97,10 +115,10 @@ pub(super) fn declared(cache: Option<&Cache>, module: &Module, f: &Function) -> 
         return super::declared(module, f);
     };
     let mut inputs = cache.inputs.clone();
-    inputs.add(f.name.text.as_bytes());
+    inputs.declaration(f);
     let key = format!("{:x}", inputs.0.finalize());
     let path = cache.directory.join(&key);
-    let entry = format!("pristine proved v1 {key}\n");
+    let entry = format!("pristine proved v2 {key}\n");
     let hit = std::fs::File::open(&path).is_ok_and(|file| {
         let mut bytes = Vec::with_capacity(entry.len() + 1);
         file.take(entry.len() as u64 + 1)

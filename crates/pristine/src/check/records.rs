@@ -84,7 +84,7 @@ impl Checker {
         if locals.types.contains_key(&op.text) {
             return Ok(None);
         }
-        let Some(sig) = self.functions.get(&op.text) else {
+        let Some(sig) = self.signature(&op.text) else {
             return Ok(None);
         };
         let returns = self.owned_record(sig.result);

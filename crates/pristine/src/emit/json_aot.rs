@@ -321,7 +321,9 @@ impl<'a> JsonAotGen<'a> {
                         emitln!(out, "  n += 1; out[n] = \"{{}}\"");
                     } else {
                         emitln!(out, "  local _f: any");
-                        for (i, (fname, fty)) in fields.iter().enumerate() {
+                        for (i, (fname, fty)) in
+                            json_codec::sorted_record_fields(fields).iter().enumerate()
+                        {
                             let pre = format!(
                                 "{}{}:",
                                 if i == 0 { "{" } else { "," },
@@ -628,7 +630,8 @@ impl<'a> JsonAotGen<'a> {
                     // Speculative canonical-order fast path (zero key allocations, zero hash lookups!).
                     if !fields.is_empty() && fields.len() <= 24 {
                         emitln!(out, "  if depth < 64 then\n    local _p = pos + 1\n    local _ok = true");
-                        self.emit_fast_fields(out, "    ", fields, "depth + 1");
+                        let fields = json_codec::sorted_record_fields(fields);
+                        self.emit_fast_fields(out, "    ", &fields, "depth + 1");
                         let ctor = format!(
                             "{{{}}}",
                             fields

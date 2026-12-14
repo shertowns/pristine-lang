@@ -103,7 +103,11 @@ struct ReturnState {
 }
 
 #[derive(Default)]
-struct Encoding {
+struct Encoding<'a> {
+    // Only the scalar verifier expands same-package helpers. Never assume a
+    // postcondition just because the source declares one.
+    helpers: HashMap<&'a str, &'a Function>,
+    call_depth: usize,
     binary64: bool,
     interval_products: bool,
     product_zero_paths: Vec<String>,
@@ -117,7 +121,7 @@ struct Encoding {
     failures: Vec<String>,
 }
 
-impl Encoding {
+impl Encoding<'_> {
     fn sort(&self, ty: Type) -> Check<&'static str> {
         if self.binary64 && ty.is_number() {
             Ok(float::SORT)
@@ -453,7 +457,7 @@ impl Encoding {
                     .ok_or_else(|| unknown("unsupported record field"));
             }
             ExprKind::Block(b) => return self.block(b, env.clone(), path, Some(ty), false),
-            ExprKind::Call(n, _) => return Err(unknown(format!("unsupported call '{}'", n.text))),
+            ExprKind::Call(n, args) => return self.scalar_call(n, args, env, path),
             ExprKind::Not(x) => format!("(not {})", self.expr(x, env, path)?),
             ExprKind::Neg(x) => format!("(- {})", self.expr(x, env, path)?),
             ExprKind::If(c, a, b) => {
@@ -512,6 +516,36 @@ impl Encoding {
             self.require(&post, &range(&v));
         }
         Ok(v)
+    }
+
+    fn scalar_call(&mut self, n: &Name, args: &[Expr], env: &Locals, path: &str) -> Check<String> {
+        let Some(&callee) = self.helpers.get(n.text.as_str()) else {
+            return Err(unknown(format!("unsupported call '{}'", n.text)));
+        };
+        if self.call_depth >= 8 {
+            return Err(unknown("recursive or deep scalar call"));
+        }
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let active = self.active_path(path)?;
+            values.push(self.expr(arg, env, &active)?);
+        }
+        let active = self.active_path(path)?;
+        let caller_types = std::mem::take(&mut self.var_types);
+        self.call_depth += 1;
+        // Check the argument obligations in the caller's path, then encode
+        // the actual body, including its arithmetic and assertion failures.
+        if !callee.requires.is_empty() {
+            let params = bindings(callee, &values);
+            for pre in &callee.requires {
+                let condition = self.expr(pre, &params, &active)?;
+                self.require(&active, &condition);
+            }
+        }
+        let result = self.function(callee, &values, &active);
+        self.call_depth -= 1;
+        self.var_types = caller_types;
+        result
     }
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
@@ -710,6 +744,28 @@ fn prove(
     }
     let mut enc = Encoding {
         binary64: true,
+        helpers: module
+            .functions
+            .iter()
+            .filter(|g| {
+                let same_package = match (&f.source, &g.source) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                same_package
+                    && !g.ensures.is_empty()
+                    && g.type_params == 0
+                    && !g.checked_return
+                    && !g.inout.contains(&true)
+                    && g.effects.invocation.is_empty()
+                    && matches!(g.result, Type::Int | Type::Bool)
+                    && g.params
+                        .iter()
+                        .all(|(_, t)| matches!(t, Type::Int | Type::Bool))
+            })
+            .map(|g| (g.name.text.as_str(), g))
+            .collect(),
         ..Encoding::default()
     };
     enc.sort(f.result)?;
@@ -777,7 +833,7 @@ fn replay(
         if d.code == "V0002" {
             return unknown(d.message);
         }
-        if !matches!(d.code, "R0001" | "R0002" | "V0001") {
+        if !matches!(d.code, "R0001" | "R0002" | "R0003" | "V0001") {
             return unknown(format!(
                 "counterexample replay failed: {} {}",
                 d.code, d.message
