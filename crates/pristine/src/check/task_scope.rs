@@ -156,18 +156,19 @@ impl Checker {
         for name in owners {
             if uses
                 .get(&name.text)
-                .is_some_and(|c| c.declaration == name.span.start && c.used.get())
+                .is_some_and(|c| c.declaration == name.span.start && c.used.get().is_some())
             {
                 if locals.places.contains_key(&name.text)
                     || locals.captured_places.contains(&name.text)
                 {
-                    return Err(error(
-                        "E0230",
-                        name.span,
-                        "task cannot capture a mutable place",
-                    ));
+                    return Err(
+                        error("E0230", name.span, "task cannot capture a mutable place")
+                            .owner(name, "capture", None),
+                    );
                 }
-                locals.endpoints.get_mut(&name.text).unwrap().consumed = true;
+                let endpoint = locals.endpoints.get_mut(&name.text).unwrap();
+                endpoint.consumed = true;
+                endpoint.consumed_at = uses[&name.text].used.get().filter(|s| *s != name.span);
                 moved.push(name.clone());
             }
         }

@@ -1,0 +1,19 @@
+{
+  "name": "Purchase",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Remotes": {"$className": "Folder", "BuyItem": {"$className": "RemoteEvent"}, "Receipt": {"$className": "RemoteEvent"}}
+    },
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap server"}},
+      "Shop": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/shop-server"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/protocol"}}
+    },
+    "ReplicatedFirst": {
+      "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap client"}},
+      "Shop": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/shop-client"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/protocol"}}
+    }
+  }
+}

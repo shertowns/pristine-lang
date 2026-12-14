@@ -336,22 +336,20 @@ impl Checker {
         }
         if let ExprKind::Name(n) | ExprKind::Bracket(n, _) | ExprKind::Call(n, _) = &e.kind {
             if locals.forbidden_spawners.contains(&n.text) {
-                return Err(error(
-                    "E0230",
-                    n.span,
-                    "task cannot capture its own spawner",
-                ));
+                return Err(
+                    error("E0230", n.span, "task cannot capture its own spawner")
+                        .owner(n, "capture", None),
+                );
             }
         }
         match &e.kind {
             ExprKind::Name(n) | ExprKind::Call(n, _) | ExprKind::Bracket(n, _)
                 if locals.captured_places.contains(&n.text) =>
             {
-                return Err(error(
-                    "E0230",
-                    n.span,
-                    "task cannot capture a mutable place",
-                ));
+                return Err(
+                    error("E0230", n.span, "task cannot capture a mutable place")
+                        .owner(n, "capture", None),
+                );
             }
             _ => {}
         }
@@ -394,11 +392,13 @@ impl Checker {
                     "E0230",
                     n.span,
                     "channel endpoint cannot be copied into a value",
-                ));
+                )
+                .owner(n, "copy", None));
             }
             if locals.scopes.contains_key(&n.text) {
                 locals.require_open(n)?;
-                return Err(error("E0230", n.span, "resource owner cannot be copied"));
+                return Err(error("E0230", n.span, "resource owner cannot be copied")
+                    .owner(n, "copy", None));
             }
         }
         if let ExprKind::Name(name) = &e.kind {
@@ -1870,7 +1870,14 @@ impl Checker {
             ExprKind::Neg(a) => {
                 let ty = self.expr(a, locals, hint)?;
                 if !ty.is_number() && !matches!(ty, Type::Int | Type::I32 | Type::U32) {
-                    return Err(error("E0201", a.span, "expected numeric operand"));
+                    return Err(
+                        error("E0201", a.span, "expected numeric operand").with_facts(
+                            DiagnosticFacts::TypeMismatch {
+                                expected: "numeric".into(),
+                                actual: self.source_type(ty),
+                            },
+                        ),
+                    );
                 }
                 ty.unrefined()
             }
@@ -1914,7 +1921,8 @@ impl Checker {
                     "E0232",
                     e.span,
                     "resource value requires a consuming operation",
-                ));
+                )
+                .ownership("unconsumed"));
             }
         }
         if !generic::supported(ty, &self.applied) {

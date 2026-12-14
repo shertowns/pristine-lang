@@ -3,6 +3,7 @@ mod support;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use support::cli;
 
 fn fixtures() -> PathBuf {
@@ -70,6 +71,48 @@ fn boundary() -> tempfile::TempDir {
         }
     }
     dir
+}
+
+#[test]
+fn verified_inout_dependency_does_not_inherit_the_conditional_summary() {
+    let dir = boundary();
+    let dep = dir.path().join("dependency");
+    let caller = dir.path().join("caller");
+    let manifest = dep.join("pristine.toml");
+    let mut contents = fs::read_to_string(&manifest).unwrap();
+    let cache = dir.path().join("proofs");
+    let verify = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("verify")
+            .arg(path)
+            .arg("--json")
+            .env("PRISTINE_PROOF_CACHE", &cache)
+            .output()
+            .unwrap()
+    };
+    let conditional = verify(&caller);
+    assert!(conditional.status.success(), "{conditional:?}");
+    let reports: Vec<Value> = serde_json::from_slice(&conditional.stdout).unwrap();
+    let purchase = reports
+        .iter()
+        .find(|r| r["function"] == "purchase")
+        .unwrap();
+    assert_eq!(purchase["normal_return_assumptions"][0]["callee"], "debit");
+
+    contents.push_str("\nverify = true\n");
+    fs::write(manifest, contents).unwrap();
+    let verified = verify(&dep);
+    assert!(verified.status.success(), "{verified:?}");
+    // The dependency can prove its own body, but the caller has no rule for
+    // importing that proof. A prior conditional cache hit cannot bridge the gap.
+    for _ in 0..2 {
+        let out = verify(&caller);
+        assert!(!out.status.success());
+        let reports: Vec<Value> = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(reports[0]["function"], "purchase");
+        assert_eq!(reports[0]["code"], "V0002");
+        assert_eq!(reports[0]["status"], "unknown");
+    }
 }
 
 fn verify_release(backend: &[&str]) {

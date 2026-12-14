@@ -131,7 +131,7 @@ pub(super) fn expression(
                 Op::Sub => "fp.sub RNE",
                 Op::Mul => "fp.mul RNE",
                 Op::Div => "fp.div RNE",
-                _ => return Err(unknown("unsupported binary64 operation")),
+                _ => return Err(unsupported("binary64 operation")),
             };
             let term = format!("({symbol} {x} {y})");
             let term = if matches!(op, Op::Ne) {
@@ -206,7 +206,7 @@ pub(super) fn counterexample(
                     Value::Number(x) => format!("#x{:016x}", x.to_bits()),
                     Value::Bool(x) => x.to_string(),
                     Value::Int(x) => smt_int(*x),
-                    _ => return Err(unknown("unsupported model value")),
+                    _ => return Err(unsupported("model value")),
                 };
                 write!(clause, " (= p{i} {atom})").unwrap();
             }

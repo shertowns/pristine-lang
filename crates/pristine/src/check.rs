@@ -3,6 +3,7 @@ mod block;
 #[path = "check/callable.rs"]
 mod callables;
 mod channel;
+pub(crate) mod diagnostics;
 mod expr;
 #[path = "check/engine.rs"]
 mod handles;
@@ -25,7 +26,7 @@ struct CaptureCandidate {
     declaration: usize,
     consumed_at_entry: bool,
     shadowed: bool,
-    used: std::rc::Rc<std::cell::Cell<bool>>,
+    used: std::rc::Rc<std::cell::Cell<Option<Span>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -196,14 +197,14 @@ impl Locals {
 
     fn record_endpoint_use(&self, n: &Name) {
         if let Some(candidate) = self.capture_uses.get(&n.text).filter(|c| !c.shadowed) {
-            candidate.used.set(true);
+            candidate.used.set(Some(n.span));
         }
     }
 
     fn shadow_unused_capture(&mut self, n: &Name) {
         if let Some(candidate) = self.capture_uses.get_mut(&n.text) {
             if !candidate.shadowed
-                && !candidate.used.get()
+                && candidate.used.get().is_none()
                 && (candidate.consumed_at_entry || !self.endpoints[&n.text].consumed)
             {
                 candidate.shadowed = true;
@@ -401,7 +402,8 @@ fn check_deinit_effects(authority: &Effects, acquires: bool, span: Span) -> Resu
             "E0232",
             span,
             "deinit may only read or write and cannot acquire or register resources",
-        ));
+        )
+        .ownership("invalid_deinit"));
     }
     Ok(())
 }
@@ -412,7 +414,8 @@ fn matches_type(actual: Type, expected: Type, span: Span) -> Result<()> {
             "E0201",
             span,
             format!("expected {expected:?}, found {actual:?}"),
-        ));
+        )
+        .with_facts(DiagnosticFacts::PendingTypes { expected, actual }));
     }
     Ok(())
 }
@@ -427,7 +430,7 @@ fn consume_owner(n: &Name, owned: &[Name], locals: &mut Locals) -> Result<()> {
     }
     locals
         .scopes
-        .insert(n.text.clone(), tasks::ScopeState::Closed);
+        .insert(n.text.clone(), tasks::ScopeState::Closed(n.span));
     Ok(())
 }
 fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
@@ -493,7 +496,8 @@ impl Checker {
                     "E0232",
                     n.span,
                     "expected a single concrete consuming owner parameter",
-                ));
+                )
+                .owner(n, "invalid_owner_parameter", None));
             }
         }
         for t in f.params.iter().map(|p| p.1).chain([f.result]) {
@@ -543,6 +547,7 @@ impl Checker {
                         item,
                         one,
                         consumed: false,
+                        consumed_at: None,
                     },
                 );
                 locals.incoming_endpoints.push(p.clone());
@@ -1036,8 +1041,10 @@ pub(super) fn module(
         {
             return Err(error("E0202", span, "duplicate constant name"));
         }
-        let ty = c.expr(&mut constant.value, &Locals::default(), Some(constant.ty))?;
-        matches_type(ty, constant.ty, constant.value.span)?;
+        let ty = c
+            .expr(&mut constant.value, &Locals::default(), Some(constant.ty))
+            .map_err(|d| c.explain(d))?;
+        matches_type(ty, constant.ty, constant.value.span).map_err(|d| c.explain(d))?;
         constants::Constant::collect_types(&constant.value, &mut c.constant_records)?;
         c.constants.insert(name.clone(), constant.clone());
     }
@@ -1121,7 +1128,7 @@ pub(super) fn module(
                     }
                     is_cycle = active[next];
                 }
-                errors.push(diagnostic);
+                errors.push(c.explain(diagnostic));
                 failed[i] = true;
                 complete[i] = true;
                 active[i] = false;
@@ -1234,7 +1241,7 @@ pub(super) fn module(
         })();
         c.authority.clear();
         if let Err(d) = test_res {
-            errors.push(d);
+            errors.push(c.explain(d));
         }
     }
     if !errors.is_empty() {
@@ -1268,7 +1275,10 @@ fn check_capabilities(
             "E0223",
             span,
             format!("crate lacks capability '{}'", missing.capability_name()),
-        ));
+        )
+        .with_facts(DiagnosticFacts::Capability {
+            required: missing.capability_name(),
+        }));
     }
     Ok(())
 }

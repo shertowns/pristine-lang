@@ -14,6 +14,10 @@ pub struct Report {
     pub function: String,
     pub model: Vec<(String, Value)>,
     pub status: &'static str,
+    /// Machine-readable explanation for inconclusive or refuted outcomes.
+    pub reason: Option<(&'static str, String)>,
+    /// True only when the CLI can address this exact declaration by its source name.
+    pub cli_entry: bool,
     pub diagnostic: Diagnostic,
     pub normal_return_assumptions: Vec<ReturnAssumption>,
     /// Runtime enforcement is separate from the outcome of symbolic verification.
@@ -77,7 +81,17 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
     let mut attached = Vec::new();
     let mut model = Vec::new();
     let mut normal_return_assumptions = Vec::new();
-    let (status, code, span, mut message) = match cache::declared(cache, module, f) {
+    let outcome = cache::declared(cache, module, f);
+    let reason = match &outcome {
+        Outcome::Proved => None,
+        Outcome::Refuted { reason, .. } => Some(("counterexample", reason.clone())),
+        Outcome::Unknown(why) => Some(("unknown", why.clone())),
+        Outcome::Unsupported(why) => Some(("unsupported", why.clone())),
+        Outcome::ToolError(why) => Some(("tool_error", why.clone())),
+        Outcome::InvalidConfiguration(why) => Some(("invalid_configuration", (*why).into())),
+        Outcome::Timeout => Some(("timeout", "solver timeout".into())),
+    };
+    let (status, code, span, mut message) = match outcome {
         Outcome::Proved => (
             "proved",
             "V0000",
@@ -118,7 +132,13 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
                 format!("refuted by {name}({inputs}): {reason}"),
             )
         }
-        Outcome::Unknown(reason) => (
+        Outcome::InvalidConfiguration(reason) => (
+            "unknown",
+            "V0002",
+            f.name.span,
+            format!("unknown: {reason}"),
+        ),
+        Outcome::Unknown(reason) | Outcome::Unsupported(reason) | Outcome::ToolError(reason) => (
             "unknown",
             "V0002",
             f.name.span,
@@ -140,8 +160,18 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
             let name = &source.text[callee.name.span.start..callee.name.span.end];
             normal_return_assumptions.push(ReturnAssumption {
                 callee: name.to_owned(),
-                file: source.path.clone(),
-                checks: callee.ensures.iter().map(|clause| clause.span).collect(),
+                file: source
+                    .resolve(callee.name.span)
+                    .map_or_else(|| source.path.clone(), |(file, _)| file.path.clone()),
+                checks: callee
+                    .ensures
+                    .iter()
+                    .map(|clause| {
+                        source
+                            .resolve(clause.span)
+                            .map_or(clause.span, |(_, local)| local)
+                    })
+                    .collect(),
             });
         }
         for assumption in &normal_return_assumptions {
@@ -161,6 +191,8 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
         function: name.into(),
         model,
         status,
+        reason,
+        cli_entry: f.name.text == name && (!module.project || f.public),
         diagnostic,
         normal_return_assumptions,
         checks_preconditions: f.checked_entry && !f.requires.is_empty(),

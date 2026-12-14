@@ -19,6 +19,9 @@ pub struct SourceFile {
     pub path: PathBuf,
     pub text: String,
     pub(crate) segments: Vec<SourceSegment>,
+    // Keep originals for replay, including empty modules and mod declarations
+    // that disappear from the flattened source.
+    pub(crate) originals: Vec<(String, Arc<SourceFile>)>,
 }
 
 impl SourceFile {
@@ -29,6 +32,7 @@ impl SourceFile {
             path,
             text,
             segments: Vec::new(),
+            originals: Vec::new(),
         }))
     }
 
@@ -47,6 +51,7 @@ impl SourceFile {
         }
         let mut combined = String::new();
         let mut segments = Vec::new();
+        let mut originals = Vec::new();
         let mut next_id = 0usize;
         fn push_slice(
             file: &Arc<SourceFile>,
@@ -81,7 +86,9 @@ impl SourceFile {
             combined: &mut String,
             segments: &mut Vec<SourceSegment>,
             next_id: &mut usize,
+            originals: &mut Vec<(String, Arc<SourceFile>)>,
         ) -> BuildResult<()> {
+            originals.push((route.into(), file.clone()));
             let file_id = *next_id;
             *next_id += 1;
             let mods = parse::top_level_mods(&file.text)
@@ -182,6 +189,7 @@ impl SourceFile {
                     combined,
                     segments,
                     next_id,
+                    originals,
                 )?;
                 if !combined.is_empty() && !combined.ends_with('\n') {
                     combined.push('\n');
@@ -207,11 +215,13 @@ impl SourceFile {
             &mut combined,
             &mut segments,
             &mut next_id,
+            &mut originals,
         )?;
         Ok(Arc::new(Self {
             path: entry_path,
             text: combined,
             segments,
+            originals,
         }))
     }
 
@@ -357,6 +367,16 @@ impl Diagnostic {
     fn attach_source(&mut self, src: &Arc<SourceFile>) {
         if self.source.is_none() {
             if let Some((real_file, real_span)) = src.resolve(self.span) {
+                // A move and its subsequent use share a lexical source file.
+                if let Some(DiagnosticFacts::Ownership {
+                    prior_move: Some(previous),
+                    ..
+                }) = self.facts.as_deref_mut()
+                {
+                    if let Some((_, local)) = src.resolve(*previous) {
+                        *previous = local;
+                    }
+                }
                 self.source = Some(real_file);
                 self.span = real_span;
             } else {
@@ -412,6 +432,15 @@ impl Build<'_> {
         }
         let source = SourceFile::load_crate(directory.join("src/lib.pr"), "src/lib.pr")?;
         let route = &self.output.source_routes[&source.path];
+        self.output.test_sources.push(
+            test_runner::Source::package(
+                source.clone(),
+                package,
+                self.graph,
+                &self.output.source_routes,
+            )
+            .map_err(InputError::Load)?,
+        );
         self.output.generated_sources.insert(
             source.path.clone(),
             GeneratedSource::new(format!("{root_id}/{route}"), source.clone()),
@@ -622,6 +651,9 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
         for t in &mut module.tests {
             t.source = Some(source.clone());
         }
+        module
+            .test_sources
+            .push(test_runner::Source::standalone(source));
         return Ok(module);
     }
     let graph = packages::resolve(path, false).map_err(InputError::Load)?;
@@ -686,6 +718,7 @@ mod tests {
             path: "real.pr".into(),
             text: "雪\n".into(),
             segments: Vec::new(),
+            originals: Vec::new(),
         });
         let file = GeneratedSource::new("logical.pr".into(), source);
         assert_eq!(file.location(1), "logical.pr at byte 1");

@@ -224,12 +224,13 @@ impl Checker {
                     return Err(error("E0224", name.span, "expected a named transition"));
                 }
                 let sig = self.ready_signature(name)?;
-                sig.effects
-                    .fits(&EffectContract {
-                        context: Context::NoYield,
-                        ..Default::default()
-                    })
-                    .map_err(|why| error("E0222", name.span, why))?;
+                let bound = EffectContract {
+                    context: Context::NoYield,
+                    ..Default::default()
+                };
+                sig.effects.fits(&bound).map_err(|why| {
+                    error("E0222", name.span, why).effects(&bound, &sig.effects, false)
+                })?;
                 if sig.type_params > 0
                     || sig.acquires
                     || sig.params.first() != Some(&item)
@@ -277,9 +278,9 @@ impl Checker {
                     context: Context::NoYield,
                     ..Default::default()
                 };
-                sig.effects
-                    .fits(&bound)
-                    .map_err(|why| error("E0222", name.span, why))?;
+                sig.effects.fits(&bound).map_err(|why| {
+                    error("E0222", name.span, why).effects(&bound, &sig.effects, false)
+                })?;
                 if sig.type_params > 0
                     || sig.params != [item]
                     || sig.inout != [true]

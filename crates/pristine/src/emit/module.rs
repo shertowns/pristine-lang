@@ -470,9 +470,21 @@ impl Module {
                 out.push_str(include_str!("../atom_state.luau"));
                 out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             }
-            out.push_str("local immutable_handles: {[number]: boolean} = {");
+            out.push_str("local frozen_snapshot_types: {[number]: boolean} = {");
             for (id, ty) in self.applied.iter().enumerate() {
-                if matches!(ty, Applied::Set(_) | Applied::Atom(_)) {
+                // Integer leaves cannot alias a host array. For pair keys, map_set,
+                // map_remove and parallel decoding also freeze each inner table.
+                // Local map builders may still have a mutable root, checked at runtime.
+                let immutable_map = options.release
+                    && match ty {
+                        Applied::Map(Type::Int, Type::Int) => true,
+                        Applied::Map(Type::Applied(key), Type::Int) => matches!(
+                            &self.applied[*key],
+                            Applied::Tuple(parts) if parts == &[Type::Int, Type::Int]
+                        ),
+                        _ => false,
+                    };
+                if immutable_map || matches!(ty, Applied::Set(_) | Applied::Atom(_)) {
                     write!(out, "[-{}] = true, ", id + 1).unwrap();
                 }
             }
@@ -580,10 +592,7 @@ impl Module {
             }
         }
         let receives_pub_inout = self.compute_receives_pub_inout();
-        if matches!(
-            target,
-            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
-        ) {
+        if target.is_tests() {
             for t in &self.tests {
                 collect_block_info(&t.body, &mut called_internally, &mut table_only);
             }
@@ -596,10 +605,7 @@ impl Module {
             Target::Call(name, _) => Some(name),
             _ => None,
         };
-        let include_tests = matches!(
-            target,
-            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
-        );
+        let include_tests = target.is_tests();
         let mut int_proofs =
             release_checks::Proofs::for_module(self, external_entry, include_tests);
         let parallel_worker_prefix = part
@@ -655,11 +661,7 @@ impl Module {
             sroa_enabled: self.has_spatial && options.release && part.is_none() && !report,
             ..Default::default()
         });
-        let do_mangle = options.mangle
-            && !matches!(
-                target,
-                Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _)
-            );
+        let do_mangle = options.mangle && !target.is_tests();
         let mut local_fn_map: HashMap<String, String> = HashMap::new();
         let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
@@ -1350,11 +1352,23 @@ impl Module {
                 }
                 out.push_str("}\n");
             }
-            Target::Tests | Target::SeededTests(_) | Target::FilteredTests(_, _) => {
+            Target::Tests
+            | Target::SeededTests(_)
+            | Target::FilteredTests(..)
+            | Target::ReportedTests { .. } => {
+                let structured = matches!(target, Target::ReportedTests { .. });
+                let root_only = matches!(
+                    target,
+                    Target::ReportedTests {
+                        root_only: true,
+                        ..
+                    }
+                );
                 let (seed, filter, collect_outcomes) = match target {
                     Target::Tests => (property::DEFAULT_PROPERTY_SEED, None, false),
                     Target::SeededTests(seed) => (seed, None, false),
-                    Target::FilteredTests(seed, filter) => (seed, filter, true),
+                    Target::FilteredTests(seed, filter)
+                    | Target::ReportedTests { seed, filter, .. } => (seed, filter, true),
                     _ => unreachable!(),
                 };
                 if collect_outcomes {
@@ -1362,12 +1376,10 @@ impl Module {
                         "local function __pr_escape(s: string): string\n    return (string.gsub(string.gsub(string.gsub(string.gsub(s, '\\\\', '\\\\\\\\'), '\\n', '\\\\n'), '\\r', '\\\\r'), '\\t', '\\\\t'))\nend\n",
                     );
                 }
-                for t in &self.tests {
-                    if let Some(needle) = filter {
-                        if !t.name.text.contains(needle) {
-                            continue;
-                        }
-                    }
+                if structured {
+                    out.push_str(include_str!("../test_report.luau"));
+                }
+                for (index, t) in self.selected_tests(filter, root_only) {
                     if report {
                         emitter.function.clone_from(&t.name.text);
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
@@ -1389,14 +1401,16 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
-                    if collect_outcomes {
+                    if structured {
+                        out.push_str("do\n    local __pr_row = '-'\n    local __ok, __err = xpcall(function()\n");
+                    } else if collect_outcomes {
                         out.push_str("do\n    local __ok, __err = xpcall(function()\n");
                     }
                     let body_start = if let Some(params) = &t.params {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
-                        property::Cases::new(self, params, seed)
-                            .emit(t, params, seed, location, &code, &mut out);
-                        None
+                        let start = property::Cases::new(self, params, seed)
+                            .emit(t, seed, location, &code, &mut out, structured);
+                        structured.then_some(start)
                     } else if t.body.value.is_some() {
                         out.push_str(if collect_outcomes {
                             "    local _ = (function()\n"
@@ -1422,7 +1436,9 @@ impl Module {
                         }
                         Some(start)
                     };
-                    if collect_outcomes {
+                    if structured {
+                        emitln!(out, "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    __pr_report({index}, {}, __ok, __err, __pr_row)\nend", strings::luau_literal(&t.name.text));
+                    } else if collect_outcomes {
                         emitln!(
                             out,
                             "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({0:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({0:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",

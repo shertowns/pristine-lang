@@ -3,8 +3,9 @@
 local function immutable_snapshot(value: any): any
     if type(value) ~= "table" then return value end
     local id = nominal_types[value]
-    if id and immutable_handles[id] then return value end
-    local copy: any = if table.isfrozen(value) then nil else table.clone(value)
+    local frozen = table.isfrozen(value)
+    if frozen and id and frozen_snapshot_types[id] then return value end
+    local copy: any = if frozen then nil else table.clone(value)
     for key, child in value do
         local nextChild = immutable_snapshot(child)
         if nextChild ~= child then

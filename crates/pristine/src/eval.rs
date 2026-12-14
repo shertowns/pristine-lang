@@ -720,10 +720,24 @@ pub struct TestOutcome {
     pub error: Option<Diagnostic>,
 }
 
+/// A checked test identity and its structured result. Property failures carry
+/// the minimized typed arguments separately from the diagnostic.
+#[derive(Debug)]
+pub struct ReportedTest {
+    pub index: usize,
+    pub error: Option<Diagnostic>,
+    pub inputs: Option<serde_json::Value>,
+}
+
 impl Module {
-    fn run_one_test(&self, t: &Test, seed: u64) -> Result<()> {
+    fn run_one_test(
+        &self,
+        t: &Test,
+        seed: u64,
+        inputs: Option<&mut Option<serde_json::Value>>,
+    ) -> Result<()> {
         if let Some(params) = &t.params {
-            property::Cases::new(self, params, seed).check(self, t, seed, |args| {
+            property::Cases::new(self, params, seed).check(self, t, seed, inputs, |args| {
                 let mut env: Env = params
                     .iter()
                     .zip(args)
@@ -747,34 +761,44 @@ impl Module {
             .run(self, self.eval_block(&t.body, env))
             .map_err(|exit| {
                 let mut d = exit.diagnostic();
-                d.message = format!("test {:?}: {}", t.name.text, d.message);
+                if inputs.is_none() {
+                    d.message = format!("test {:?}: {}", t.name.text, d.message);
+                }
                 d.at(&t.source)
             })?;
         Ok(())
     }
 
     pub fn run_tests_filtered(&self, seed: u64, filter: Option<&str>) -> Vec<TestOutcome> {
-        let mut outcomes = Vec::new();
-        for t in &self.tests {
-            if let Some(needle) = filter {
-                if !t.name.text.contains(needle) {
-                    continue;
+        self.selected_tests(filter, false)
+            .map(|(_, t)| {
+                let error = self.run_one_test(t, seed, None).err();
+                TestOutcome {
+                    name: t.name.text.clone(),
+                    passed: error.is_none(),
+                    error,
                 }
-            }
-            match self.run_one_test(t, seed) {
-                Ok(()) => outcomes.push(TestOutcome {
-                    name: t.name.text.clone(),
-                    passed: true,
-                    error: None,
-                }),
-                Err(d) => outcomes.push(TestOutcome {
-                    name: t.name.text.clone(),
-                    passed: false,
-                    error: Some(d),
-                }),
-            }
-        }
-        outcomes
+            })
+            .collect()
+    }
+
+    pub fn run_selected_tests(
+        &self,
+        seed: u64,
+        filter: Option<&str>,
+        root_only: bool,
+    ) -> Vec<ReportedTest> {
+        self.selected_tests(filter, root_only)
+            .map(|(index, t)| {
+                let mut inputs = None;
+                let error = self.run_one_test(t, seed, Some(&mut inputs)).err();
+                ReportedTest {
+                    index,
+                    error,
+                    inputs,
+                }
+            })
+            .collect()
     }
 }
 
@@ -787,7 +811,7 @@ impl Module {
     }
     pub fn run_tests_with_seed(&self, seed: u64) -> Result<()> {
         for t in &self.tests {
-            self.run_one_test(t, seed)?;
+            self.run_one_test(t, seed, None)?;
         }
         Ok(())
     }

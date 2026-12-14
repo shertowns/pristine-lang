@@ -555,12 +555,8 @@ fn link_realm(
             requires,
             declarations: deps.into_iter().map(|d| ranges[d].clone()).collect(),
         };
-        let mut part_opts = options;
-        if root.realm == Realm::Client {
-            part_opts.native = false;
-        }
         let (source, _) = module
-            .emit_linked_options(EmitTarget::Module, part_opts, Some(&part))
+            .emit_linked_options(EmitTarget::Module, options, Some(&part))
             .map_err(InputError::Source)?;
         replacements.push(slot.linked(source));
     }
@@ -667,10 +663,60 @@ pub fn link_realms_with_profiles(
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
     options: impl Fn(&Module) -> EmitOptions,
 ) -> std::result::Result<(), InputError> {
-    let err = InputError::Load;
+    link_realms_report(
+        first,
+        client,
+        rojo_project,
+        output,
+        dev_blocked_wait_ms,
+        options,
+    )
+    .map(|_| ())
+    .map_err(|why| match why {
+        LinkError::Input(e) | LinkError::ClientInput(e) => e,
+        LinkError::Rojo(msg) | LinkError::Link(msg) => InputError::Load(msg),
+    })
+}
+
+pub enum LinkError {
+    Input(InputError),
+    ClientInput(InputError),
+    Rojo(String),
+    Link(String),
+}
+
+impl From<InputError> for LinkError {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
+}
+
+/// Report the options actually used for each realm, including the client native override.
+pub fn link_realms_report(
+    first: &Path,
+    client: Option<&Path>,
+    rojo_project: &Path,
+    output: LinkOutput<'_>,
+    dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
+    options: impl Fn(&Module) -> EmitOptions,
+) -> std::result::Result<Vec<(Realm, EmitOptions)>, LinkError> {
+    let err = LinkError::Link;
+    let link_error = |error| match error {
+        InputError::Load(message) => LinkError::Link(message),
+        other => LinkError::Input(other),
+    };
+    let profile = |compiled: &CompiledRealm| {
+        let realm = compiled.graph.packages[&compiled.graph.root].realm;
+        let mut opts = options(&compiled.module);
+        if realm == Realm::Client {
+            opts.native = false;
+        }
+        (realm, opts)
+    };
+    let mut profiles = Vec::new();
     let primary = compile_realm(first, client.map(|_| Realm::Server))?;
     let secondary = client
-        .map(|path| compile_realm(path, Some(Realm::Client)))
+        .map(|path| compile_realm(path, Some(Realm::Client)).map_err(LinkError::ClientInput))
         .transpose()?;
     if let Some(other) = &secondary {
         // Compare resolved wire types, including types imported into the schema package.
@@ -690,33 +736,34 @@ pub fn link_realms_with_profiles(
             }
         }
     }
-    let mut xml = resolve_place(rojo_project).map_err(err)?;
+    let mut xml = resolve_place(rojo_project).map_err(LinkError::Rojo)?;
     let document =
         Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
+    profiles.push(profile(&primary));
     let mut replacements = link_realm(
         &primary,
         &document,
         client.map(|_| "server"),
         dev_blocked_wait_ms,
-        options(&primary.module),
-    )?;
+        profiles[0].1,
+    )
+    .map_err(link_error)?;
     if let Some(other) = secondary {
-        replacements.extend(link_realm(
-            &other,
-            &document,
-            Some("client"),
-            None,
-            options(&other.module),
-        )?);
+        profiles.push(profile(&other));
+        replacements.extend(
+            link_realm(&other, &document, Some("client"), None, profiles[1].1)
+                .map_err(link_error)?,
+        );
     }
     drop(document);
     let path = match output {
-        LinkOutput::Check => return Ok(()),
+        LinkOutput::Check => return Ok(profiles),
         LinkOutput::SourceTree => {
             drop(xml);
             return live::publish(rojo_project, &replacements, || {
                 verify_live_sources(rojo_project, &replacements)
             })
+            .map(|()| profiles)
             .map_err(err);
         }
         LinkOutput::Place(path) => path,
@@ -738,5 +785,5 @@ pub fn link_realms_with_profiles(
         .map_err(|e| err(format!("{}: {e}", path.display())))?;
     tmp.persist(path)
         .map_err(|e| err(format!("{}: {e}", path.display())))?;
-    Ok(())
+    Ok(profiles)
 }

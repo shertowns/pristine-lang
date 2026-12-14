@@ -9,11 +9,10 @@ impl Checker {
         owners: &[Name],
     ) -> Result<()> {
         if locals.captured_places.contains(&parent.text) {
-            return Err(error(
-                "E0230",
-                parent.span,
-                "task cannot capture a mutable place",
-            ));
+            return Err(
+                error("E0230", parent.span, "task cannot capture a mutable place")
+                    .owner(parent, "capture", None),
+            );
         }
         self.realm_write(parent.span, locals)?;
         consume_owner(child, owners, locals)?;
@@ -40,11 +39,10 @@ impl Checker {
 
     pub(super) fn copyable_task_result(&self, ty: Type, span: Span) -> Result<()> {
         if resource::is_affine(ty, &self.applied, &self.declarations) {
-            return Err(error(
-                "E0230",
-                span,
-                "completion requires a copyable result",
-            ));
+            return Err(
+                error("E0230", span, "completion requires a copyable result")
+                    .ownership("noncopyable_result"),
+            );
         }
         Ok(())
     }
@@ -106,7 +104,7 @@ impl Checker {
         for name in owners {
             if !uses
                 .get(&name.text)
-                .is_some_and(|c| c.declaration == name.span.start && c.used.get())
+                .is_some_and(|c| c.declaration == name.span.start && c.used.get().is_some())
             {
                 continue;
             }
@@ -126,11 +124,15 @@ impl Checker {
                         } else {
                             "app work cannot capture a close-only endpoint"
                         },
-                    ));
+                    )
+                    .owner(name, "close_only_capture", None));
                 }
                 self.charge(&cleanup.contract(), locals, name.span)?;
             }
-            moved.push(name.clone());
+            moved.push(Name {
+                text: name.text.clone(),
+                span: uses[&name.text].used.get().unwrap_or(name.span),
+            });
         }
         if let Some(mask) = bound {
             self.check_moved_spawners(moved, locals, mask)?;
@@ -151,14 +153,16 @@ impl Checker {
                     "E0232",
                     arm.body.span,
                     "rejected work requires immediate dispose(work)",
-                ));
+                )
+                .ownership("unconsumed_work"));
             };
             let ExprKind::Call(dispose, args) = &mut expr.kind else {
                 return Err(error(
                     "E0232",
                     expr.span,
                     "rejected work requires immediate dispose(work)",
-                ));
+                )
+                .ownership("unconsumed_work"));
             };
             if !arm.body.statements.is_empty()
                 || dispose.text != "dispose"
@@ -168,7 +172,8 @@ impl Checker {
                     "E0232",
                     expr.span,
                     "rejected work requires immediate dispose(work)",
-                ));
+                )
+                .ownership("unconsumed_work"));
             }
             expr.kind = ExprKind::Realm(RealmExpr::Dispose(Box::new(args.pop().unwrap())));
         }

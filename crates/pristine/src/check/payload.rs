@@ -24,6 +24,7 @@ impl Checker {
                 item: ty,
                 one: false,
                 consumed: false,
+                consumed_at: None,
             };
             let mut incoming = std::mem::take(&mut locals.incoming_endpoints);
             introduce(locals, &mut incoming, n, ep)?;
@@ -104,7 +105,7 @@ impl Checker {
                     "consume endpoint in its declaring block",
                 ));
             }
-            locals.endpoints.get_mut(&tx.text).unwrap().consumed = true;
+            locals.endpoints.get_mut(&tx.text).unwrap().consume(tx.span);
         }
         e.kind = ExprKind::ChannelOp(tx, op, std::mem::take(args));
         e.ty = Some(result);
@@ -117,6 +118,7 @@ impl Checker {
                 item: result,
                 one: false,
                 consumed: false,
+                consumed_at: None,
             },
         )?;
         Ok(true)
@@ -181,9 +183,9 @@ impl Checker {
         {
             matches_type(ep.item, ty, n.span)?;
             if ep.consumed || !payloads.iter().any(|o| o.text == n.text) {
-                return Err(error("E0230", n.span, "expected a locally owned token"));
+                return Err(ep.unavailable("E0230", n, "expected a locally owned token"));
             }
-            ep.consumed = true;
+            ep.consume(n.span);
         } else {
             let Some(kind) = locals.owner_types.get(&n.text) else {
                 return Err(error("E0230", n.span, "expected a token owner"));
@@ -223,13 +225,13 @@ impl Checker {
             return Ok(false);
         };
         if ep.consumed || !owners.iter().any(|o| o.text == n.text) || locals.failure_depth != 0 {
-            return Err(error(
+            return Err(ep.unavailable(
                 "E0230",
-                n.span,
+                n,
                 "payload already consumed or outside its owning block",
             ));
         }
-        locals.endpoints.get_mut(&n.text).unwrap().consumed = true;
+        locals.endpoints.get_mut(&n.text).unwrap().consume(n.span);
         if let Some(close) = closing {
             let Type::Owner(kind) = ep.item else {
                 return Err(error(

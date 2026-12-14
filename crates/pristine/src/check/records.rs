@@ -49,6 +49,7 @@ impl Checker {
                 item: ty,
                 one: false,
                 consumed: false,
+                consumed_at: None,
             },
         )
     }
@@ -66,9 +67,16 @@ impl Checker {
             .get_mut(&n.text)
             .filter(|e| e.kind == Kind::Payload && e.item == ty && !e.consumed);
         if locals.failure_depth != 0 || !owners.iter().any(|o| o.text == n.text) || ep.is_none() {
-            return Err(error("E0232", n.span, "expected an available local owner"));
+            return Err(match locals.endpoints.get(&n.text) {
+                Some(ep) => ep.unavailable("E0232", n, "expected an available local owner"),
+                None => error("E0232", n.span, "expected an available local owner").owner(
+                    n,
+                    "unavailable",
+                    None,
+                ),
+            });
         }
-        ep.unwrap().consumed = true;
+        ep.unwrap().consume(n.span);
         Ok(())
     }
 
@@ -182,7 +190,7 @@ impl Checker {
                             "expected an available endpoint field",
                         ));
                     }
-                    ep.unwrap().consumed = true;
+                    ep.unwrap().consume(n.span);
                 }
                 arg.kind = ExprKind::MoveField(n.clone());
                 arg.ty = Some(t);
@@ -382,6 +390,7 @@ impl Checker {
                                 item,
                                 one,
                                 consumed: false,
+                                consumed_at: None,
                             },
                         )?;
                     } else {
@@ -440,6 +449,7 @@ impl Checker {
                                 item: v,
                                 one: false,
                                 consumed: false,
+                                consumed_at: None,
                             },
                         )?;
                         *s = Statement::DrainOwnerMap(n.clone(), map);

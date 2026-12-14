@@ -1,0 +1,64 @@
+# Machine-readable CLI reports
+
+Pristine 0.4.0 supports `--json=v1` on `check`, `verify`, `test` and linked `build`. Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
+
+```sh
+pristine check main.pr --json=v1
+pristine test app --root-only --fail-empty --seed 42 --release --json=v1
+pristine verify main.pr --json=v1
+pristine build server --client client --rojo game.project.json -o game.rbxlx --release --json=v1
+```
+
+## Consuming a result
+
+Read one JSON object from stdout even on a nonzero exit. Send logs to stderr. Require a zero exit, `schema_version == 1`, the expected `command`, and `outcome == "ok"`. Treat missing, truncated, malformed or unexpected results as failures. A successful standalone check looks like this.
+
+```json
+{
+  "schema_version": 1,
+  "compiler_version": "0.4.0",
+  "command": "check",
+  "inputs": {"path": "main.pr"},
+  "outcome": "ok",
+  "diagnostics": [],
+  "result": {"checked": true}
+}
+```
+
+| Outcome | Meaning |
+|---|---|
+| `ok` | Command completed successfully. Check test selection as well. |
+| `invalid_input` | Arguments, configuration or inputs could not be loaded. |
+| `failed` | A check, build, assertion, proof or required selection failed. |
+| `inconclusive` | Verification includes an unknown result or timeout without a stronger failure. |
+| `incomplete` | Execution stalled, or the runner returned missing or inconsistent results. |
+| `tool_error` | An external tool could not run successfully. |
+
+Use the input directory for a project, or the file's parent for a standalone source, as the base for relative paths. For linked builds, this is the primary project. Paths may refer to a sibling using `../`. `inputs` also records the client and Rojo paths if applicable. A successful linked check or build reports `result.linked` and resolved per-realm `profiles`. A build includes `output`. The client profile disables native emission.
+
+## Diagnostics
+
+Use `code` and `facts` to decide on a repair. Keep `message` for context. A diagnostic can have `attached` secondary diagnostics. The `file` and `span` may be null. Span `start` and `end` are zero-based, half-open UTF-8 byte offsets. Line and character column are one-based. Respect `precision` values `exact`, `approximate` and `unavailable`. Generated Lune frames can map to a statement with a zero-width span.
+
+- `facts.kind == "type_mismatch"` includes source-level `expected` and `actual` types.
+- `ownership` includes the `binding`, `issue` and an optional `prior_move` byte range.
+- `effects` includes `required_effects`, `declared_effects`, `required_context`, `callee_context` and `failure_context`. A capability diagnostic can name the required capability.
+- For test failures, `facts.test_index` identifies the original test. Tool and selection errors carry their own fields. Allow empty facts and additional fields.
+
+## Test selection and replay
+
+Tests include dependencies by default. `--filter` matches substrings. The v1-only flags `--root-only` and `--fail-empty` combine to require a nonempty root selection. Without the latter, an empty selection can succeed. Check the identities under `result.tests` and compare `selected`, `root_selected`, `completed`, `passed` and `failed`. Stalled or unrun tests do not count as completed.
+
+Rows carry a graph-wide `index`, `package` (null for a file), `root`, `file`, `name`, `kind` and `status`. Use `diagnostic_index` to look up failures in the top-level array. A failed property can include minimized `inputs` keyed by parameter with typed values. The seed is a decimal string so all 64 bits survive a JSON round trip.
+
+```sh
+pristine test crates/pristine/tests/fixtures/properties/seeded.pr --json=v1 --seed 42 --release
+```
+
+This example deliberately fails. Expect code `R0002` and input `n` equal to `{"type":"int","value":2646645908401725}`. To repeat it, execute `result.replay.argv` as an argument vector in the original working directory when `supported` is true. The vector includes the program name. Use the same trusted executable and tool versions. A moved project can supply its new input path. Seeded replay reruns the selection, including shrinking. It checks the source, compiler version and resolved settings against `--replay-fingerprint`. Changed inputs yield `facts.issue == "stale_replay"` if loading and checking still succeed. External tool versions and environmental side effects must be controlled separately.
+
+## Verification
+
+Inspect every required function in `result.proofs`. Only `proved` satisfies a proof requirement. `refuted` includes a model. `unknown` and `timeout` are inconclusive. Use `reason.kind` to distinguish a counterexample, unsupported theory, timeout, invalid configuration, solver error or other unknown result. An early package verification failure can stop enumeration.
+
+Read `normal_return_assumptions` and `runtime_checks` alongside the status. Advisory preconditions can limit a proof's domain while executable code still accepts other inputs. A `rerun.argv` invokes the verifier again. For a refutation, `replay.argv` invokes `run` on the model inputs only when the CLI can represent them. A successful execution can still return a value violating the postcondition. Unsupported witness execution has `supported: false` and null arguments.

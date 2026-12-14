@@ -110,7 +110,7 @@ fn canonical(path: &Path) -> Result<PathBuf> {
 }
 
 // Both paths are absolute. Keep sibling path dependencies relocatable with the project.
-fn location(root: &Path, path: &Path) -> Result<String> {
+pub(super) fn location(root: &Path, path: &Path) -> Result<String> {
     for base in root.ancestors() {
         if let Ok(tail) = path.strip_prefix(base) {
             let up = root.strip_prefix(base).unwrap().components().count();

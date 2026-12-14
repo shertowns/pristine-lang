@@ -4,7 +4,7 @@ Pristine is an experimental, statically typed language that compiles to `--!stri
 
 ## Try it
 
-Build the source for tag `0.3.0` with Rust and a C toolchain. Run the following in the repository root.
+Build the source for tag `0.4.0` with Rust and a C toolchain. Run the following in the repository root.
 
 ```sh
 cargo build --locked --release -p pristine
@@ -34,9 +34,12 @@ pristine emit debit.pr -o debit.luau
 
 The call prints `0`. These commands work with the binary alone.
 
-With Lune installed, run `pristine test debit.pr --release` to test the optimized Luau output. Pristine 0.3.0 also adds Parallel workers and extends contract verification to small pure helpers. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
+With Lune installed, run `pristine test debit.pr --release` to test the optimized Luau output. For automation, use `pristine test debit.pr --json=v1 --root-only --fail-empty`. The [v1 CLI guide](docs/cli-v1.md) covers structured diagnostics, replay and proof outcomes. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
 
 ## Language and tools
+
+- [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
+- [0.4.0 validation](docs/results-0.4.0.md) — release checks, evaluation controls and measured snapshot costs.
 
 - [Complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — single context-window-sized specification covering all syntax, types, effects, builtins, `std/` libraries, unified Roblox Engine/Client/UI APIs, remotes, Rojo linking, contracts, CLI commands, and diagnostic codes.
 - [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `UiCore`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.

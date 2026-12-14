@@ -187,7 +187,8 @@ fn live_files_link_rebuild_and_regenerate() {
     assert_eq!(prop(item(storage, "Authored"), "Source"), AUTHORED);
     let place_driver = repo().join("crates/pristine/tests/fixtures/steering/place.luau");
     let live_place = f.path("live.rbxlx");
-    support::run_lune_file(&place_driver, &[live_place.to_str().unwrap(), "1"]);
+    let report = support::run_linked_scenario(&live_place, "1", &place_driver);
+    assert_eq!(report["result"]["casts"], 4);
 
     let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     for (_, _, file) in SLOTS {

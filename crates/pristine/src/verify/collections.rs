@@ -72,7 +72,7 @@ impl Machine<'_> {
                         .enumerate()
                         .map(|(j, _)| (format!("tagN{i}_{j}"), vec![]))
                         .collect(),
-                    _ => return Err(unknown("unsupported enum payload")),
+                    _ => return Err(unsupported("enum payload")),
                 };
                 (format!("N{i}"), variants)
             }
@@ -94,9 +94,9 @@ impl Machine<'_> {
                         (format!("err{i}"), vec![(format!("bad{i}"), *err)]),
                     ],
                 ),
-                _ => return Err(unknown("unsupported collection type")),
+                _ => return Err(unsupported("collection type")),
             },
-            _ => return Err(unknown("unsupported collection scalar")),
+            _ => return Err(unsupported("collection scalar")),
         };
         if self.declared.insert(id.clone()) {
             let mut cases = Vec::new();
@@ -133,7 +133,7 @@ impl Machine<'_> {
                 }
             }
         }
-        Err(unknown("unsupported record projection"))
+        Err(unsupported("record projection"))
     }
     fn read(&self, p: &Place, env: &Frame) -> Check<(Type, String)> {
         let (mut t, mut v) = env
@@ -240,7 +240,7 @@ impl Machine<'_> {
                 let ctor = match n.text.as_str() {
                     "Ok" => "ok",
                     "Err" => "err",
-                    _ => return Err(unknown("unsupported variant")),
+                    _ => return Err(unsupported("variant")),
                 };
                 app(&format!("{ctor}{i}"), &self.args(args, env, path)?)
             }
@@ -279,14 +279,14 @@ impl Machine<'_> {
                     } else if let Type::Nominal(i) = scrut_ty {
                         let decl = &self.m.declarations[i];
                         if unit_enum_variants(decl).is_none() {
-                            return Err(unknown("unsupported enum payload in match"));
+                            return Err(unsupported("enum payload in match"));
                         }
                         let j = enum_tag_index(decl, &arm.variant.text)
                             .ok_or_else(|| unknown("unknown enum arm"))?;
                         Some(format!("(= {sv} tagN{i}_{j})"))
                     } else if let Type::Applied(i) = scrut_ty {
                         let Applied::Result(ok_ty, err_ty) = self.m.applied[i] else {
-                            return Err(unknown("unsupported match scrutinee"));
+                            return Err(unsupported("match scrutinee"));
                         };
                         match arm.variant.text.as_str() {
                             "Ok" => {
@@ -314,7 +314,7 @@ impl Machine<'_> {
                             _ => return Err(unknown("unknown result arm")),
                         }
                     } else {
-                        return Err(unknown("unsupported match scrutinee"));
+                        return Err(unsupported("match scrutinee"));
                     };
                     let arm_path = match &cond {
                         Some(c) => {
@@ -328,7 +328,7 @@ impl Machine<'_> {
                         &arm.body,
                         &mut arm_env,
                         &arm_path,
-                        "unsupported statement in collection match arm",
+                        "statement in collection match arm",
                         "expected collection match arm result",
                     )?;
                     cases.push((cond, arm_val));
@@ -354,14 +354,14 @@ impl Machine<'_> {
                 ) =>
             {
                 let [key] = args.as_slice() else {
-                    return Err(unknown("unsupported set operation"));
+                    return Err(unsupported("set operation"));
                 };
                 let s = self.expr(base, env, path)?;
                 let k = self.expr(key, env, path)?;
                 match n.text.as_str() {
                     "contains" => format!("(select {s} {k})"),
                     "insert" => format!("(store {s} {k} true)"),
-                    _ => return Err(unknown("unsupported set operation")),
+                    _ => return Err(unsupported("set operation")),
                 }
             }
             ExprKind::Not(x) => format!("(not {})", self.expr(x, env, path)?),
@@ -376,7 +376,7 @@ impl Machine<'_> {
                 let smt = (!matches!(op, Op::Mul))
                     .then(|| smt_binop(*op))
                     .flatten()
-                    .ok_or_else(|| unknown("unsupported collection operator"))?;
+                    .ok_or_else(|| unsupported("collection operator"))?;
                 let v = format!("({smt} {x} {y})");
                 if matches!(op, Op::Add | Op::Sub) {
                     self.require(path, &range(&v));
@@ -389,8 +389,8 @@ impl Machine<'_> {
                 self.call(n, args, &mut env.clone(), path)?
             }
             _ => {
-                return Err(unknown(format!(
-                    "unsupported collection expression at byte {}",
+                return Err(unsupported(format!(
+                    "collection expression at byte {}",
                     e.span.start
                 )))
             }
@@ -418,7 +418,7 @@ impl Machine<'_> {
                     let v = self.expr(e, env, path)?;
                     self.require(path, &v);
                 }
-                _ => return Err(unknown(stmt_err)),
+                _ => return Err(unsupported(stmt_err)),
             }
         }
         self.expr(
@@ -444,7 +444,7 @@ impl Machine<'_> {
             a,
             &mut yes_env,
             &p,
-            "unsupported statement in collection expression branch",
+            "statement in collection expression branch",
             "expected branch value",
         )?;
         let mut no_env = no.clone();
@@ -452,7 +452,7 @@ impl Machine<'_> {
             b,
             &mut no_env,
             &q,
-            "unsupported statement in collection expression branch",
+            "statement in collection expression branch",
             "expected branch value",
         )?;
         Ok(ite(c, &v_yes, &v_no))
@@ -495,7 +495,7 @@ impl Machine<'_> {
                     })
                 || !accounts::boundary(f)
             {
-                return Err(unknown("unsupported checked return assumption"));
+                return Err(unsupported("checked return assumption"));
             }
             for (name, _) in &loans {
                 let ty = frame[name].0;
@@ -538,7 +538,7 @@ impl Machine<'_> {
     }
     fn body(&mut self, f: &Function, env: &mut Frame, entry: &str) -> Check<String> {
         if f.type_params > 0 || !f.effects.invocation.is_empty() {
-            return Err(unknown("unsupported effectful or generic collection body"));
+            return Err(unsupported("effectful or generic collection body"));
         }
         let mut path = entry.to_owned();
         let mut exits = Vec::new();
@@ -578,7 +578,7 @@ impl Machine<'_> {
                     let v = self.expr(e, env, &path)?;
                     self.require(&path, &v);
                 }
-                _ => return Err(unknown("unsupported collection body statement")),
+                _ => return Err(unsupported("collection body statement")),
             }
         }
         let mut result = match &f.body.value {
@@ -616,7 +616,7 @@ impl Machine<'_> {
                 self.map_set(p, k, v, env, path)?;
                 return Ok("unit".into());
             }
-            Err(unknown("unsupported collection block"))
+            Err(unsupported("collection block"))
         } else if let ExprKind::Call(n, args) = &e.kind {
             self.call(n, args, env, path)
         } else {
@@ -637,7 +637,7 @@ impl Machine<'_> {
             Type::Bool | Type::Unit | Type::String => (),
             Type::Nominal(i) => {
                 let Shape::Record(fields) = &self.m.declarations[i].shape else {
-                    return Err(unknown("unsupported input enum"));
+                    return Err(unsupported("input enum"));
                 };
                 for (j, (_, t)) in fields.iter().enumerate() {
                     self.typed_input(*t, &format!("(fieldN{i}_{j} {v})"))?;
@@ -655,9 +655,9 @@ impl Machine<'_> {
                     .unwrap();
                 }
                 Applied::Set(_) => (),
-                _ => return Err(unknown("unsupported input collection")),
+                _ => return Err(unsupported("input collection")),
             },
-            _ => return Err(unknown("unsupported input scalar")),
+            _ => return Err(unsupported("input scalar")),
         }
         Ok(())
     }

@@ -55,12 +55,14 @@ impl Checker {
                 "E0230",
                 span,
                 "channel supports a token or Option<Token> as an owned payload",
-            )),
+            )
+            .ownership("invalid_channel_payload")),
             resource::Ownership::OtherOwner => Err(error(
                 "E0230",
                 span,
                 "channel payload can own a scope, receiver, or unsupported resource",
-            )),
+            )
+            .ownership("invalid_channel_payload")),
         }
     }
 
@@ -90,13 +92,15 @@ impl Checker {
                 || (!ep.copyable() && !owners.iter().any(|o| o.text == n.text))
                 || locals.failure_depth != 0
             {
-                return Err(error(
+                return Err(ep.unavailable(
                     "E0230",
-                    n.span,
+                    n,
                     "endpoint parameter requires a matching available owner",
                 ));
             }
-            ep.consumed = !ep.copyable();
+            if !ep.copyable() {
+                ep.consume(n.span);
+            }
             arg.ty = Some(*param);
             arg.kind = ExprKind::ChannelArg(n.clone());
         }
@@ -111,16 +115,16 @@ impl Checker {
                     item,
                     one: false,
                     consumed: false,
+                    consumed_at: None,
                 }),
                 _ => None,
             }
         });
         if endpoint.is_some() && locals.captured_places.contains(&name.text) {
-            return Err(error(
-                "E0230",
-                name.span,
-                "task cannot capture a mutable place",
-            ));
+            return Err(
+                error("E0230", name.span, "task cannot capture a mutable place")
+                    .owner(name, "capture", None),
+            );
         }
         Ok(endpoint)
     }
@@ -147,11 +151,7 @@ impl Checker {
             ));
         }
         if ep.consumed {
-            return Err(error(
-                "E0230",
-                name.span,
-                "channel endpoint already consumed",
-            ));
+            return Err(ep.unavailable("E0230", &name, "channel endpoint already consumed"));
         }
         if locals.failure_depth != 0 {
             return Err(error(
@@ -234,10 +234,11 @@ impl Checker {
     ) -> Result<()> {
         if let Some((n, op)) = endpoint_call(e) {
             let name = n.text.clone();
+            let at = n.span;
             if let Some(ep) = locals.endpoints.get(&name).copied() {
                 if op == Op::Finish || ep.one && matches!(op, Op::Dispose | Op::Send) {
                     self.lower_channel(e, locals, owners.iter().any(|o| o.text == name))?;
-                    locals.endpoints.get_mut(&name).unwrap().consumed = true;
+                    locals.endpoints.get_mut(&name).unwrap().consume(at);
                     return Ok(());
                 }
             }
@@ -308,7 +309,11 @@ impl Checker {
             if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) = &mut subject.kind {
                 let admission = self.submission(owner, body, arms, locals, owners, moved)?;
                 for name in moved {
-                    locals.endpoints.get_mut(&name.text).unwrap().consumed = true;
+                    locals
+                        .endpoints
+                        .get_mut(&name.text)
+                        .unwrap()
+                        .consume(name.span);
                 }
                 subject.ty = Some(admission);
                 return Ok(());
@@ -346,13 +351,17 @@ impl Checker {
                     || !matches!(ep.kind, Kind::Receiver | Kind::Sender)
                     || locals.failure_depth != 0
                 {
-                    return Err(error(
+                    return Err(ep.unavailable(
                         "E0230",
-                        old.span,
+                        old,
                         "move requires an available endpoint owner",
                     ));
                 }
-                locals.endpoints.get_mut(&old.text).unwrap().consumed = true;
+                locals
+                    .endpoints
+                    .get_mut(&old.text)
+                    .unwrap()
+                    .consume(old.span);
                 introduce(locals, owners, new, ep)?;
                 *s = Statement::MoveEndpoint(new.clone(), old.clone());
             }
@@ -371,6 +380,7 @@ impl Checker {
                     item: *item,
                     one: *one,
                     consumed: false,
+                    consumed_at: None,
                 };
                 introduce(locals, owners, tx, ep)?;
                 introduce(
@@ -404,7 +414,7 @@ impl Checker {
                 let ep = locals.endpoints[&r.text];
                 self.charge(&channels::mutation_contract(), locals, r.span)?;
                 if ep.consumed {
-                    return Err(error("E0230", r.span, "channel endpoint already consumed"));
+                    return Err(ep.unavailable("E0230", r, "channel endpoint already consumed"));
                 }
                 if !owners.iter().any(|o| o.text == r.text)
                     || !matches!(&e.kind,ExprKind::Method(_,_,args) if args.is_empty())
@@ -416,7 +426,7 @@ impl Checker {
                         "finish requires an open local receiver",
                     ));
                 }
-                locals.endpoints.get_mut(&r.text).unwrap().consumed = true;
+                locals.endpoints.get_mut(&r.text).unwrap().consume(r.span);
                 introduce(
                     locals,
                     owners,
@@ -471,7 +481,11 @@ impl Checker {
                     if let Some(kind) = self.token_kind(ep.item) {
                         self.charge(&kind.contract(), locals, queue.span)?;
                     }
-                    locals.endpoints.get_mut(&queue.text).unwrap().consumed = true;
+                    locals
+                        .endpoints
+                        .get_mut(&queue.text)
+                        .unwrap()
+                        .consume(queue.span);
                     let mut inner = locals.clone();
                     inner.receiver_outer = Some(
                         locals
@@ -500,7 +514,7 @@ impl Checker {
                         "iterate Drained in its declaring block",
                     ));
                 }
-                ep.consumed = true;
+                ep.consume(queue.span);
                 let ty = ep.item;
                 let mut inner = locals.clone();
                 inner.receiver_outer = None;

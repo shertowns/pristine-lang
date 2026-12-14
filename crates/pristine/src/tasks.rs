@@ -10,18 +10,20 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ScopeState {
     Open,
-    Closed,
+    Closed(Span),
     Captured,
 }
 
 pub(super) fn require_open(scopes: &HashMap<String, ScopeState>, owner: &Name) -> Result<()> {
-    let message = match scopes.get(&owner.text) {
+    let (message, issue, previous) = match scopes.get(&owner.text) {
         Some(ScopeState::Open) => return Ok(()),
-        Some(ScopeState::Closed) => "resource already consumed",
-        Some(ScopeState::Captured) => "task cannot capture a resource owner",
-        None => "expected an open resource owner",
+        Some(ScopeState::Closed(span)) => {
+            ("resource already consumed", "already_consumed", Some(*span))
+        }
+        Some(ScopeState::Captured) => ("task cannot capture a resource owner", "capture", None),
+        None => ("expected an open resource owner", "not_open", None),
     };
-    Err(error("E0230", owner.span, message))
+    Err(error("E0230", owner.span, message).owner(owner, issue, previous))
 }
 
 pub(super) fn scope_contract() -> EffectContract {

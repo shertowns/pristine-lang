@@ -1,0 +1,9 @@
+// The high rate is for local throughput tests, never a production policy.
+remote BuyItem {
+    request: { item: int, id: int }
+    limits: { depth: 1, elements: 2, bytes: 16, rate: 100000 per 1 s }
+}
+remote Receipt {
+    request: { id: int, accepted: bool, coins: int, count: int }
+    limits: { depth: 1, elements: 4, bytes: 25, rate: 100000 per 1 s }
+}

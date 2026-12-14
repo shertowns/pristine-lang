@@ -8,6 +8,42 @@ const MUTANT: &str = include_str!("fixtures/contracts/aggregate/mutant.pr");
 const CONTROL: &str = include_str!("fixtures/contracts/aggregate/control.pr");
 
 #[test]
+fn extracting_a_scalar_helper_from_an_aggregate_proof_exposes_the_composition_limit() {
+    let src = r#"
+        record Wallet { coins: int }
+        fn after_payment(coins: int, price: int) -> int
+            requires 0 <= price && price <= coins
+            ensures result == coins - price
+        { coins - price }
+        pub fn charge(w: Wallet, price: int) -> Wallet
+            requires 0 <= price && price <= w.coins
+            ensures result.coins == w.coins - price
+        { Wallet { coins: after_payment(w.coins, price) } }
+    "#;
+    for (program, expected) in [
+        (
+            src.replace("after_payment(w.coins, price)", "w.coins - price"),
+            ["proved", "proved"],
+        ),
+        (src.to_owned(), ["proved", "unknown"]),
+        (
+            src.replace("{ coins - price }", "{ coins + price }"),
+            ["refuted", "unknown"],
+        ),
+    ] {
+        let reports = pristine::compile(&program).unwrap().verify_contracts();
+        for (index, function) in ["after_payment", "charge"].iter().enumerate() {
+            let report = reports.iter().find(|r| r.function == *function).unwrap();
+            assert_eq!(
+                report.status, expected[index],
+                "{}",
+                report.diagnostic.message
+            );
+        }
+    }
+}
+
+#[test]
 fn counterexamples_keep_enum_and_option_tags() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("variants.pr");

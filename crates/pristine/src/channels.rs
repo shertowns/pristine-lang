@@ -23,8 +23,22 @@ pub(super) struct Endpoint {
     pub item: Type,
     pub one: bool,
     pub consumed: bool,
+    pub consumed_at: Option<Span>,
 }
 impl Endpoint {
+    pub fn consume(&mut self, at: Span) {
+        self.consumed = true;
+        self.consumed_at = Some(at);
+    }
+
+    pub fn unavailable(self, code: &'static str, n: &Name, message: &'static str) -> Diagnostic {
+        let issue = if self.consumed {
+            "already_consumed"
+        } else {
+            "unavailable"
+        };
+        error(code, n.span, message).owner(n, issue, self.consumed_at)
+    }
     pub fn copyable(self) -> bool {
         self.kind == Kind::Sender && !self.one
     }

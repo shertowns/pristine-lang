@@ -65,7 +65,23 @@ pub enum Target<'a> {
     Tests,
     SeededTests(u64),
     FilteredTests(u64, Option<&'a str>),
+    ReportedTests {
+        seed: u64,
+        filter: Option<&'a str>,
+        root_only: bool,
+    },
     Call(&'a str, &'a [Value]),
+}
+impl Target<'_> {
+    fn is_tests(&self) -> bool {
+        matches!(
+            self,
+            Self::Tests
+                | Self::SeededTests(_)
+                | Self::FilteredTests(..)
+                | Self::ReportedTests { .. }
+        )
+    }
 }
 pub use Target as EmitTarget;
 

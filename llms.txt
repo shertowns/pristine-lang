@@ -17,7 +17,7 @@
 7. **Unified built-in Roblox Client, UI & Analytics APIs.** Use `Engine.*` (including client lookup/camera/events and pure layout helpers `Engine.px`, `Engine.fill`, `Engine.radius`, `Engine.center`) and `UiCore` / `UiView` (including `.rim(...)`) directly — no `std/ui`, `std/client`, or `std/analytics` wrappers needed.
 8. **Uniform non-escaping inline closures & safe data parallelism.** Inline closures (`|x| expr`, `|a, b| { ... }`, `|| expr`) work at any expected `fn(...)` site (`arr.sort_by(|a, b| ...)`, generic HOFs, `Parallel.map`/`map_with`/`range`/`range_with`, `atom.update`, `Set.filter`, `UiView`, `Signal.connect`, `Engine` events), capturing immutable `let` bindings only. `Array<Option<T>>` is densely supported with zero Luau table holes.
 9. **Multi-file crates & grouped imports.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr` (duplicate private helpers in sibling submodules stay file-scoped); `use dep::item;` or `use dep::{a, b, c};` imports from `pristine.toml` dependencies.
-10. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json` (multi-error), and `pristine test FILE --filter SUBSTR --json`.
+10. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json=v1`, and `pristine test PROJECT --filter SUBSTR --root-only --fail-empty --json=v1`. Parse structured errors and replay arguments with the [v1 CLI guide](docs/cli-v1.md).
 
 ## Standard Library Sources
 
@@ -25,6 +25,8 @@
 - [std/replication/src/lib.pr](std/replication/src/lib.pr): Ordered client snapshot/patch stream cursor.
 
 ## Supporting Files
+
+- [Linked runner](docs/linked-runner.md) — test linked places in Lune with two isolated clients.
 
 - [README.md](README.md): Quickstart and CLI installation.
 - [crates/pristine/bindings/README.md](crates/pristine/bindings/README.md): Roblox API dump extraction and Luau host geometry conversion details.

@@ -1,3 +1,8 @@
+#[path = "cli/test_v1.rs"]
+mod test_v1;
+#[path = "cli/v1.rs"]
+mod v1;
+
 use pristine::project::{compile_input, InputError};
 use pristine::{Diagnostic, EmitTarget};
 use std::env;
@@ -12,16 +17,17 @@ pristine resolve PROJECT [--offline]
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 pristine bindings props [CLASS] [--json]
-pristine check FILE_OR_PROJECT [--json]
-pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
+pristine check FILE_OR_PROJECT [--json|--json=v1]
+pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--json=v1]
+pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--json=v1] [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine verify FILE_OR_PROJECT [--json]
+pristine verify FILE_OR_PROJECT [--json|--json=v1]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--release] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|lune] [--release] [--optimize 0|1|2]
 
+test --json=v1 also accepts --root-only, --fail-empty and --replay-fingerprint SHA256.
 run and test default to the reference interpreter. --release selects Lune.
 Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
@@ -253,8 +259,10 @@ fn lune(
     }
     Ok(())
 }
-fn execute() -> std::result::Result<(), String> {
-    let mut args = env::args().skip(1);
+fn execute(
+    mut args: impl Iterator<Item = String>,
+    v1: Option<&mut v1::Envelope>,
+) -> std::result::Result<(), String> {
     let command = args.next().ok_or(HELP)?;
     if command == "--version" || command == "-V" {
         println!("pristine {}", env!("CARGO_PKG_VERSION"));
@@ -308,6 +316,9 @@ fn execute() -> std::result::Result<(), String> {
     let mut json = false;
     let mut seed = None;
     let mut filter = None;
+    let mut root_only = false;
+    let mut fail_empty = false;
+    let mut replay_fingerprint = None;
     let mut backend = None;
     let mut optimize = None;
     let mut release = false;
@@ -329,6 +340,16 @@ fn execute() -> std::result::Result<(), String> {
                 ) && !json =>
             {
                 json = true
+            }
+            "--root-only" if v1.is_some() && command == "test" && !root_only => root_only = true,
+            "--fail-empty" if v1.is_some() && command == "test" && !fail_empty => fail_empty = true,
+            "--replay-fingerprint"
+                if v1.is_some() && command == "test" && replay_fingerprint.is_none() =>
+            {
+                replay_fingerprint = Some(
+                    args.next()
+                        .ok_or("--replay-fingerprint requires a fingerprint")?,
+                );
             }
             "--seed" if command == "test" && seed.is_none() => {
                 seed = Some(
@@ -457,6 +478,23 @@ fn execute() -> std::result::Result<(), String> {
             )),
             _ => LinkOutput::Check,
         };
+        if let Some(report) = v1 {
+            report.linked(
+                &path,
+                client_root.as_deref(),
+                &tree,
+                output.as_deref().map(Path::new),
+                pristine::placement::link_realms_report(
+                    &path,
+                    client_root.as_deref(),
+                    &tree,
+                    destination,
+                    dev_blocked_wait_ms,
+                    options,
+                ),
+            );
+            return Ok(());
+        }
         return pristine::placement::link_realms_with_profiles(
             &path,
             client_root.as_deref(),
@@ -467,7 +505,37 @@ fn execute() -> std::result::Result<(), String> {
         )
         .map_err(input_error);
     }
-    let m = compile_input(&path).map_err(input_error)?;
+    let compiled = compile_input(&path);
+    if let Some(report) = v1 {
+        match compiled {
+            Err(why) => report.input_error(&path, why),
+            Ok(m) => match command.as_str() {
+                "check" => report.result = serde_json::json!({"checked":true}),
+                "verify" => report.proofs(&path, &path, Some(&m), m.verify_contracts()),
+                "test" => {
+                    let tests = test_v1::run(
+                        &m,
+                        &path,
+                        test_v1::Options {
+                            seed: seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED),
+                            filter: filter.as_deref(),
+                            root_only,
+                            fail_empty,
+                            replay_fingerprint: replay_fingerprint.as_deref(),
+                            use_lune,
+                            emit: options(&m),
+                        },
+                    );
+                    report.outcome = tests.outcome;
+                    report.diagnostics = tests.diagnostics;
+                    report.result = tests.result;
+                }
+                _ => unreachable!("v1 command checked before dispatch"),
+            },
+        }
+        return Ok(());
+    }
+    let m = compiled.map_err(input_error)?;
     let emit_options = options(&m);
     match command.as_str() {
         "verify" => {
@@ -477,6 +545,7 @@ fn execute() -> std::result::Result<(), String> {
                     code: "V0004",
                     attached: Vec::new(),
                     peers: Vec::new(),
+                    facts: None,
                     source: None,
                     span: pristine::Span { start: 0, end: 0 },
                     message: "no declared contracts to verify".into(),
@@ -730,7 +799,11 @@ fn execute() -> std::result::Result<(), String> {
     Ok(())
 }
 fn main() -> ExitCode {
-    match execute() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--json=v1") {
+        return v1::invoke(args);
+    }
+    match execute(env::args().skip(1), None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

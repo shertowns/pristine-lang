@@ -1,0 +1,25 @@
+// The test appends the original purchase.pr fixture to this adapter.
+// The entry point buy declares no_yield so it can also run in a remote callback.
+use protocol::{BuyItem, Receipt};
+
+fn process(shop: atom<Shop>, player: Player, request: BuyItem.Request)
+    uses reads, writes, io(remotes) in no_yield {
+    let buyer = Engine.userId(player)
+    let key = (buyer, request.item)
+    let accepted = if (shop.get().inventory[key] ?? 0) < 9007199254740991 {
+        match buy(shop, buyer, request.item, request.id) {
+            Ok(_) => true, Err(_) => false
+        }
+    } else { false }
+    let state = shop.get()
+    Receipt.sendTo(player, Receipt.Request {
+        id: request.id, accepted,
+        coins: state.coins[buyer] ?? 0,
+        count: state.inventory[key] ?? 0
+    })
+}
+
+pub fn attach(app: AppScope, shop: atom<Shop>) uses reads, writes, io(remotes) in no_yield {
+    let listener = BuyItem.onServer(|player, request| { process(shop, player, request) })
+    app.own(listener)
+}

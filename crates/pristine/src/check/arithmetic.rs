@@ -74,7 +74,14 @@ impl Checker {
             Op::Eq | Op::Ne => Type::Bool,
             Op::Lt | Op::Le | Op::Gt | Op::Ge if left == Type::Bytes => Type::Bool,
             _ if !left.is_number() && !matches!(left, Type::Int | Type::I32 | Type::U32) => {
-                return Err(error("E0201", a.span, "expected numeric operand"))
+                return Err(
+                    error("E0201", a.span, "expected numeric operand").with_facts(
+                        DiagnosticFacts::TypeMismatch {
+                            expected: "numeric".into(),
+                            actual: self.source_type(left),
+                        },
+                    ),
+                )
             }
             Op::Div if left == Type::Int || left == Type::Number => Type::Number,
             Op::Div => return Err(error("E0201", a.span, "division requires int or number")),

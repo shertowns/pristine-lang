@@ -111,6 +111,17 @@ impl SourceMap {
         best
     }
 
+    /// Structured form of the same mappings used by annotate_stack.
+    pub fn frames<'a>(
+        &'a self,
+        output: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a SourceEntry)> + 'a {
+        output.lines().filter_map(|line| {
+            let line = extract_luau_line(line)?;
+            Some((line, self.lookup(line)?))
+        })
+    }
+
     /// Annotate Lune or Roblox Luau runtime error output with Pristine file:line:col locations.
     pub fn annotate_stack(&self, output: &str) -> String {
         if self.entries.is_empty() {

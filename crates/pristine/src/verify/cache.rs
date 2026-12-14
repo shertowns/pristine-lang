@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 pub(crate) struct Inputs(Sha256);
 
 impl Inputs {
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.0.clone().finalize().into()
+    }
+
     pub(crate) fn add(&mut self, field: &[u8]) {
         self.0.update((field.len() as u64).to_le_bytes());
         self.0.update(field);

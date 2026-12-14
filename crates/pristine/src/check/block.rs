@@ -380,6 +380,7 @@ impl Checker {
                                     item: *ty,
                                     one: false,
                                     consumed: false,
+                                    consumed_at: None,
                                 },
                             )?;
                         } else {
@@ -421,7 +422,7 @@ impl Checker {
                     }
                     locals
                         .scopes
-                        .insert(n.text.clone(), tasks::ScopeState::Closed);
+                        .insert(n.text.clone(), tasks::ScopeState::Closed(n.span));
                 }
                 Statement::Let(name, annot, e) | Statement::Var(name, annot, e) => {
                     let ty = if let ExprKind::Realm(RealmExpr::Submit(owner, body, _, moved)) =
@@ -624,9 +625,13 @@ impl Checker {
                 .filter(|c| c.declaration == owner.span.start)
             {
                 if ep.consumed {
-                    candidate.used.set(true);
+                    candidate.used.set(Some(
+                        ep.consumed_at
+                            .or(candidate.used.get())
+                            .unwrap_or(owner.span),
+                    ));
                 }
-                if !candidate.used.get() {
+                if candidate.used.get().is_none() {
                     continue;
                 }
                 if ep.kind == channels::Kind::Payload && self.owned_record(ep.item) {
@@ -648,7 +653,7 @@ impl Checker {
                     channels::Kind::Drained => "iterate the Drained to handle its owned payloads",
                     _ => "channel endpoint must be consumed",
                 };
-                return Err(error("E0230", owner.span, message));
+                return Err(error("E0230", owner.span, message).owner(owner, "unconsumed", None));
             }
         }
         for n in owned {
@@ -660,7 +665,7 @@ impl Checker {
                         "captured owner must be consumed by its arm",
                     ));
                 }
-                if locals.scopes[&n.text] == tasks::ScopeState::Closed {
+                if matches!(locals.scopes[&n.text], tasks::ScopeState::Closed(_)) {
                     used.set(true);
                     self.charge(&locals.owner_types[&n.text].contract(), &locals, n.span)?;
                 }
@@ -675,7 +680,8 @@ impl Checker {
                         error("E0230", n.span, "TaskScope must be closed or joined")
                     } else {
                         error("E0232", n.span, "resource must be consumed")
-                    },
+                    }
+                    .owner(&n, "unconsumed", None),
                 );
             }
         }

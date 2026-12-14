@@ -23,6 +23,7 @@ pub enum ModelPlayerEvent {
 mod analytics;
 mod channels;
 mod check;
+pub use check::diagnostics::DiagnosticFacts;
 mod emit;
 mod eval;
 mod failure;
@@ -50,9 +51,11 @@ pub mod verify;
 pub use sourcemap::{SourceEntry, SourceMap};
 
 mod property;
-pub use eval::{camera::ModelCamera, TestOutcome, Value};
+mod test_runner;
+pub use eval::{camera::ModelCamera, ReportedTest, TestOutcome, Value};
 pub use numeric::MAX_INT;
 pub use property::DEFAULT_PROPERTY_SEED;
+pub use test_runner::TestCase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Span {
@@ -67,12 +70,14 @@ pub struct Diagnostic {
     pub message: String,
     pub attached: Vec<Diagnostic>,
     pub peers: Vec<Diagnostic>,
+    pub facts: Option<Box<DiagnosticFacts>>,
 }
 fn error(code: &'static str, span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         source: None,
         attached: Vec::new(),
         peers: Vec::new(),
+        facts: None,
         code,
         span,
         message: message.into(),
@@ -882,6 +887,7 @@ pub struct Module {
     project: bool,
     functions: Vec<Function>,
     tests: Vec<Test>,
+    test_sources: Vec<test_runner::Source>,
     order: Vec<usize>,
 }
 

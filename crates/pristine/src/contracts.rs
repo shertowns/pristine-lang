@@ -69,7 +69,7 @@ struct Entry {
     id: String,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Assets(BTreeMap<String, (AssetKind, String)>);
 
 impl Assets {

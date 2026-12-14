@@ -143,7 +143,7 @@ fn dummy_components(m: &Module, enc: &Encoding, ty: Type) -> Check<FieldsMap> {
             }
             return Ok(out);
         }
-        return Err(unknown("unsupported aggregate dummy"));
+        return Err(unsupported("aggregate dummy"));
     }
     match Applied::of(ty, &m.applied) {
         Some(Applied::Tuple(items)) => {
@@ -162,7 +162,7 @@ fn dummy_components(m: &Module, enc: &Encoding, ty: Type) -> Check<FieldsMap> {
             }
             Ok(out)
         }
-        _ => Err(unknown("unsupported aggregate dummy")),
+        _ => Err(unsupported("aggregate dummy")),
     }
 }
 
@@ -204,7 +204,7 @@ fn components(
         }
         ExprKind::Variant(n, args) => {
             let Some(Applied::Option(inner_ty)) = Applied::of(e.ty.unwrap(), &m.applied) else {
-                return Err(unknown("unsupported variant expression"));
+                return Err(unsupported("variant expression"));
             };
             if n.text == "None" {
                 append("$val".into(), dummy_components(m, enc, inner_ty)?);
@@ -213,7 +213,7 @@ fn components(
                 append("$val".into(), components(m, enc, &args[0], env, path)?);
                 fields.push((".$some".into(), "true".into()));
             } else {
-                return Err(unknown("unsupported variant expression"));
+                return Err(unsupported("variant expression"));
             }
         }
         ExprKind::Construct(_, _, args, base) => {
@@ -235,8 +235,7 @@ fn components(
             }
         }
         ExprKind::Name(_) | ExprKind::Field(..) => {
-            let p =
-                Place::from_expr(e).ok_or_else(|| unknown("unsupported aggregate projection"))?;
+            let p = Place::from_expr(e).ok_or_else(|| unsupported("aggregate projection"))?;
             let key = p.key();
             let is_composite = matches!(
                 e.ty,
@@ -256,7 +255,7 @@ fn components(
                 );
             }
         }
-        _ => return Err(unknown("unsupported aggregate expression")),
+        _ => return Err(unsupported("aggregate expression")),
     }
     enc.nodes += fields.len();
     if enc.nodes > 4096 {
@@ -305,7 +304,7 @@ fn eval_scrutinee(
         let some = some.ok_or_else(|| unknown("missing option tag"))?;
         return Ok(Scrutinee::Option(some, payload));
     }
-    Err(unknown("unsupported match scrutinee"))
+    Err(unsupported("match scrutinee"))
 }
 
 fn arm_condition_and_env(
@@ -337,7 +336,7 @@ fn arm_condition_and_env(
                 Ok((Some(some.clone()), arm_env))
             }
             "None" => Ok((Some(format!("(not {some})")), arm_env)),
-            _ => Err(unknown("unsupported option arm")),
+            _ => Err(unsupported("option arm")),
         },
     }
 }
@@ -663,9 +662,9 @@ fn returns_slice(
                         },
                     );
                 }
-                _ => return Err(unknown("unsupported aggregate statement")),
+                _ => return Err(unsupported("aggregate statement")),
             },
-            _ => return Err(unknown("unsupported aggregate statement")),
+            _ => return Err(unsupported("aggregate statement")),
         }
     }
     let e = tail.ok_or_else(|| unknown("expected aggregate return value"))?;

@@ -124,3 +124,59 @@ assert(m.buy(shop, 2, 11, 5).tag == "Ok" and writes == 2)
     );
     support::run_lune(&driver);
 }
+
+#[test]
+fn publication_skips_only_frozen_integer_maps() {
+    let source = include_str!("fixtures/transactions/snapshots.pr");
+    let module = pristine::compile(source).unwrap();
+    module.run_tests().unwrap();
+    for release in [false, true] {
+        let options = if release {
+            pristine::EmitOptions::release()
+        } else {
+            pristine::EmitOptions::dev(None)
+        };
+        let emitted = module
+            .emit_with_options(pristine::EmitTarget::Module, options)
+            .unwrap();
+        luau_analyze::check("snapshot_maps", &emitted);
+        // Observe visits directly so a regression cannot hide behind equivalent output.
+        let visit = "local nextChild = immutable_snapshot(child)";
+        assert_eq!(emitted.matches(visit).count(), 1);
+        let observed = emitted.replace(visit, &format!("visit(value); {visit}"));
+        let script = format!(
+            r#"
+local luau = require("@lune/luau")
+local visited = {{}}
+local function load()
+    local chunk = luau.compile([==[{observed}]==], {{optimizationLevel = level}})
+    return luau.load(chunk, {{environment = {{visit = function(v) visited[v] = true end}}}})()
+end
+local m = load()
+local input = {{11, 12}}
+local a = m.make(input)
+input[1] = 100
+local old = m.read(a)
+assert(old.f_raw[1] == 11 and old.f_nested[1][1] == 11)
+assert(table.isfrozen(old.f_nested[1]) and table.isfrozen(old.f_pairs[1]))
+assert(visited[old.f_nested], "maps containing arrays still need traversal")
+assert((not visited[old.f_pairs]) == {release})
+assert((not visited[old.f_singles]) == {release})
+assert(not pcall(m.wrap, table.freeze({{1}})))
+assert(not pcall(load().wrap, old.f_singles))
+assert(m.count(m.wrap(old.f_singles)) == 1)
+m.update(a)
+local current = m.read(a)
+assert(old.f_pairs[1][1] == 5 and old.f_singles[1] == 4)
+assert(current.f_pairs[1][1] == 8 and current.f_pairs[1][2] == 6)
+assert(current.f_singles[1] == 7 and current.f_nested[1][1] == 11)
+assert(not pcall(function() current.f_pairs[1][2] = 900 end))
+print("snapshot checks complete")
+"#
+        );
+        for level in 0..=2 {
+            let out = support::run_lune(&format!("local level = {level}\n{script}"));
+            assert!(out.contains("snapshot checks complete"));
+        }
+    }
+}

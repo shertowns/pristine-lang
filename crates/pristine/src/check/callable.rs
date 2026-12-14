@@ -17,13 +17,17 @@ impl Checker {
         span: Span,
     ) -> Result<()> {
         if locals.failure_depth != 0 {
-            contract
-                .check_speculation()
-                .map_err(|why| error("E0222", span, why))?;
+            contract.check_speculation().map_err(|why| {
+                error("E0222", span, why).effects(
+                    &self.context,
+                    contract,
+                    locals.failure_depth != 0,
+                )
+            })?;
         }
-        self.context
-            .check_call(contract)
-            .map_err(|why| error("E0222", span, why))?;
+        self.context.check_call(contract).map_err(|why| {
+            error("E0222", span, why).effects(&self.context, contract, locals.failure_depth != 0)
+        })?;
         self.authority.extend(&contract.authority);
         Ok(())
     }

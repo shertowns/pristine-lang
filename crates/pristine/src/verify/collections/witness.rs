@@ -41,7 +41,7 @@ fn witness_constraint(
         Type::Int | Type::Bool => scalar(&mut machine.enc, types, ty)?,
         Type::Nominal(i) => {
             let Shape::Record(fs) = &machine.m.declarations[i].shape else {
-                return Err(unknown("unsupported replay record"));
+                return Err(unsupported("replay record"));
             };
             for (j, (_, t)) in fs.iter().enumerate() {
                 witness_constraint(machine, *t, &format!("(fieldN{i}_{j} {v})"), types)?;
@@ -74,9 +74,9 @@ fn witness_constraint(
                 let empty = format!("((as const {}) {default})", machine.sort(ty)?);
                 ite(&has, &format!("(store {empty} {key} {cell})"), &empty)
             }
-            _ => return Err(unknown("unsupported replay collection")),
+            _ => return Err(unsupported("replay collection")),
         },
-        _ => return Err(unknown("unsupported replay parameter")),
+        _ => return Err(unsupported("replay parameter")),
     };
     writeln!(machine.enc.script, "(assert (= {v} {term}))").unwrap();
     Ok(())

@@ -21,7 +21,7 @@ pub(super) fn timeout_ms() -> Check<u32> {
             .to_str()
             .and_then(|s| s.parse().ok())
             .filter(|n| *n > 0)
-            .ok_or_else(|| unknown("invalid PRISTINE_Z3_TIMEOUT_MS")),
+            .ok_or_else(|| Outcome::InvalidConfiguration("invalid PRISTINE_Z3_TIMEOUT_MS")),
     }
 }
 
@@ -34,21 +34,22 @@ fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| unknown(format!("starting Z3: {e}")))?;
+        .map_err(|e| Outcome::ToolError(format!("starting Z3: {e}")))?;
     let written = write!(
         child.stdin.take().unwrap(),
         "(set-option :timeout {timeout})\n{script}(assert {assertion})\n(check-sat)\n{commands}\n"
     );
     let output = child
         .wait_with_output()
-        .map_err(|e| unknown(format!("waiting for Z3: {e}")))?;
-    let stdout = String::from_utf8(output.stdout).map_err(|_| unknown("invalid Z3 output"))?;
+        .map_err(|e| Outcome::ToolError(format!("waiting for Z3: {e}")))?;
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|_| Outcome::ToolError("invalid Z3 output".into()))?;
     if stdout.lines().any(|line| line.trim() == "timeout") {
         return Err(Outcome::Timeout);
     }
-    written.map_err(|e| unknown(format!("writing to Z3: {e}")))?;
+    written.map_err(|e| Outcome::ToolError(format!("writing to Z3: {e}")))?;
     if !output.status.success() || !output.stderr.is_empty() {
-        return Err(unknown(format!(
+        return Err(Outcome::ToolError(format!(
             "Z3 failed: {} {}",
             stdout.trim(),
             String::from_utf8_lossy(&output.stderr).trim()

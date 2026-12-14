@@ -65,11 +65,13 @@ impl Checker {
         if resource.close_only() && !scope.close_only()
             || resource.contract().fits(&scope.contract()).is_err()
         {
-            return Err(error(
-                "E0232",
-                child.span,
-                "owner's cleanup exceeds scope bound",
-            ));
+            return Err(
+                error("E0232", child.span, "owner's cleanup exceeds scope bound").owner(
+                    child,
+                    "cleanup_bound",
+                    None,
+                ),
+            );
         }
         consume_owner(child, owned, locals)
     }
@@ -98,7 +100,8 @@ impl Checker {
                 "E0232",
                 op.span,
                 "expected a consuming helper with matching owner type",
-            ));
+            )
+            .owner(n, "mismatched_consumer", None));
         }
         self.acquires |= sig.acquires;
         self.charge(&sig.effects, locals, op.span)?;

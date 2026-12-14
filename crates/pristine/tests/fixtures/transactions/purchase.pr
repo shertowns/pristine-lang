@@ -55,7 +55,7 @@ fn transition(shop: inout Shop, req: Request) -> Result<bool, Deny>
     Ok(true)
 }
 
-pub fn buy(shop: atom<Shop>, buyer: int, item: int, id: int) -> Result<bool, Deny> uses writes {
+pub fn buy(shop: atom<Shop>, buyer: int, item: int, id: int) -> Result<bool, Deny> uses writes in no_yield {
     shop.transact(transition, Request { buyer: buyer, item: item, request_id: id })
 }
 

@@ -226,6 +226,31 @@ fn label(v: &Value) -> String {
     }
 }
 
+// This mirrors validate() above. Keep numeric widths, unit and record names
+// explicit, including in nested records. JSON numbers are exact for Pristine
+// integers, and serde_json round-trips the finite binary64 generator domain.
+fn typed(v: &Value) -> serde_json::Value {
+    use serde_json::json;
+    let (ty, value) = match v {
+        Value::Unit => ("unit", serde_json::Value::Null),
+        Value::Bool(v) => ("bool", json!(v)),
+        Value::Int(v) => ("int", json!(v)),
+        Value::I32(v) => ("i32", json!(v)),
+        Value::U32(v) => ("u32", json!(v)),
+        Value::Number(v) => ("number", json!(v)),
+        Value::String(v) => ("string", json!(v)),
+        Value::Aggregate(v) => (
+            v.name(),
+            v.fields()
+                .iter()
+                .map(|(name, value)| (name.clone(), typed(value)))
+                .collect(),
+        ),
+        _ => unreachable!("checked property parameter"),
+    };
+    json!({ "type": ty, "value": value })
+}
+
 pub(super) struct Cases {
     inputs: Vec<Input>,
     pools: Vec<Vec<Value>>,
@@ -260,11 +285,34 @@ impl Cases {
             rows,
         }
     }
+    pub fn inputs_json(
+        &self,
+        m: &Module,
+        params: &[(Name, Type)],
+        row: &[usize],
+    ) -> Option<serde_json::Value> {
+        if self.pools.len() != row.len()
+            || self.pools.iter().zip(row).any(|(pool, &i)| i >= pool.len())
+        {
+            return None;
+        }
+        Some(
+            params
+                .iter()
+                .zip(&self.inputs)
+                .map(|((name, _), input)| {
+                    (name.text.clone(), typed(&input.value(m, &self.pools, row)))
+                })
+                .collect(),
+        )
+    }
+
     pub fn check(
         &self,
         m: &Module,
         t: &Test,
         seed: u64,
+        witness: Option<&mut Option<serde_json::Value>>,
         mut run: impl FnMut(Vec<Value>) -> Result<()>,
     ) -> Result<()> {
         let values = |row: &[usize]| {
@@ -301,6 +349,10 @@ impl Cases {
                     break;
                 }
             }
+            if let Some(inputs) = witness {
+                *inputs = self.inputs_json(m, t.params.as_ref().unwrap(), &row);
+                return Err(failure);
+            }
             let args = t
                 .params
                 .as_ref()
@@ -320,14 +372,18 @@ impl Cases {
     pub fn emit(
         &self,
         t: &Test,
-        params: &[(Name, Type)],
         seed: u64,
         location: Option<String>,
         body: &str,
         out: &mut String,
-    ) {
+        structured: bool,
+    ) -> usize {
+        let params = t.params.as_ref().unwrap();
         out.push_str("do\n");
         for (name, ty, display) in [("values", "any", false), ("labels", "string", true)] {
+            if structured && display {
+                continue;
+            }
             writeln!(out, "local {name}: {{{{{ty}}}}} = {{").unwrap();
             for pool in &self.pools {
                 let cells = pool
@@ -348,6 +404,7 @@ impl Cases {
         for ((n, ty), v) in params.iter().zip(&self.inputs) {
             writeln!(out, "local v_{}: {} = {}", n.text, ty.luau(), v.luau(false)).unwrap();
         }
+        let body_start = out.len();
         out.push_str(body);
         out.push_str("return true\nend\nlocal rows: {{number}} = {\n");
         for row in &self.rows {
@@ -363,6 +420,12 @@ impl Cases {
         }
         out.push_str("}\n");
         out.push_str(include_str!("property.luau"));
+        if structured {
+            // Report the selected pool entries directly. The human-readable
+            // property heading can contain arbitrary strings and delimiters.
+            out.push_str("        __pr_row = table.concat(row, ',')\n        error(failure, 0)\n    end\nend\nend\n");
+            return body_start;
+        }
         let location = location.unwrap_or_else(|| {
             let file = t.source.as_ref().and_then(|s| s.path.file_name());
             file_location(file.map(std::path::Path::new), t.name.span.start)
@@ -380,6 +443,7 @@ impl Cases {
             "        error({msg} .. tostring(failure), 0)\n    end\nend\nend"
         )
         .unwrap();
+        body_start
     }
 }
 

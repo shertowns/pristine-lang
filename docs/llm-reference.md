@@ -323,19 +323,21 @@ In any Rojo `.project.json` script or mapped `.luau` file:
 ### CLI Commands
 ```sh
 pristine init DIR [--realm shared|server|client|dual]
-pristine check FILE_OR_PROJECT [--json]
-pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json
-pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine run FILE_OR_PROJECT FN [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json] [--backend reference|lune] [--release] [--optimize 0|1|2]
-pristine verify FILE_OR_PROJECT [--json]
+pristine check PATH [--json|--json=v1]
+pristine check PROJECT [--client CLIENT] --rojo FILE [--json=v1]
+pristine build PROJECT [--client CLIENT] --rojo FILE -o PLACE.rbxlx [--json=v1] [FLAGS]
+pristine emit-tree PROJECT [--client CLIENT] --rojo FILE [FLAGS]
+pristine emit PATH [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [FLAGS]
+pristine run PATH FN [ARG ...] [RUN]
+pristine test PATH [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--root-only] [--fail-empty] [RUN]
+pristine verify PATH [--json|--json=v1]
 pristine resolve PROJECT [--offline]
-pristine check-report FILE_OR_PROJECT [--json]
+pristine check-report PATH [--json]
 pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
-`pristine check` reports independent errors with snippets and hints (NDJSON with `--json`). `run` and `test` default to the reference interpreter. Use `--backend lune` for Luau or `--release` for release Luau on Lune. Incomplete runs fail.
+`PATH` accepts a file or project. `FLAGS` includes `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` includes `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
+
+For automation use [`--json=v1`](cli-v1.md). Require exit zero and `outcome: ok`. Use `--root-only --fail-empty` to require root tests, `result.replay.argv` to rerun them. Test places with the [linked runner](linked-runner.md).
 
 ### Diagnostic Code Quick-Map
 - `E0001`–`E0002`: Lexer / syntax error.

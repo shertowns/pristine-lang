@@ -90,7 +90,7 @@ fn expression(
         .functions
         .iter()
         .find(|f| f.name.text == n.text && f.checked_return && boundary(f))
-        .ok_or_else(|| unknown(format!("unsupported call '{}'", n.text)))?;
+        .ok_or_else(|| unsupported(format!("call '{}'", n.text)))?;
     let mut formal = Locals::new();
     let mut loans = Vec::new();
     for (((param, ty), inout), arg) in callee.params.iter().zip(&callee.inout).zip(args) {
@@ -105,9 +105,7 @@ fn expression(
             for (a, b) in actual.into_iter().zip(leaves(module, param, *ty, true)?) {
                 formal.insert(
                     b.key.clone(),
-                    env.get(&a.key)
-                        .ok_or_else(|| unknown("unsupported loan"))?
-                        .clone(),
+                    env.get(&a.key).ok_or_else(|| unsupported("loan"))?.clone(),
                 );
                 loans.push((b.key, a.key, b.ty));
             }
@@ -145,7 +143,7 @@ fn expression(
 
 pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
     if f.type_params > 0 || !f.effects.invocation.is_empty() {
-        return Err(unknown("unsupported inout function"));
+        return Err(unsupported("inout function"));
     }
     if f.params.len() > 64 || f.requires.len() + f.ensures.len() > 64 {
         return Err(unknown("scalar signature or clause budget exceeded"));
@@ -175,7 +173,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
         path = enc.guard(&path, &term)?;
     }
     if !f.checked_entry && body_calls(f).next().is_some() {
-        return Err(unknown("unsupported call without release evidence"));
+        return Err(unsupported("call without release evidence"));
     }
     for stmt in &f.body.statements {
         match stmt {
@@ -185,11 +183,11 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             }
             Statement::Assign(p, e) => {
                 if p.fields.len() > 1 {
-                    return Err(unknown("unsupported nested write"));
+                    return Err(unsupported("nested write"));
                 }
                 let key = p.key();
                 if !env.contains_key(&key) {
-                    return Err(unknown("unsupported assignment"));
+                    return Err(unsupported("assignment"));
                 }
                 let value = expression(module, &mut enc, e, &mut env, &mut path)?;
                 env.insert(key, value);
@@ -201,7 +199,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             Statement::Discard(e) => {
                 expression(module, &mut enc, e, &mut env, &mut path)?;
             }
-            _ => return Err(unknown("unsupported mutating statement")),
+            _ => return Err(unsupported("mutating statement")),
         }
     }
     let result = match f.body.value.as_deref() {

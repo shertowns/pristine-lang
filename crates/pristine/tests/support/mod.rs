@@ -67,6 +67,20 @@ pub fn run_lune_file(path: &Path, args: &[&str]) -> String {
     assert_ok(out)
 }
 
+pub fn run_linked_scenario(place: &Path, level: &str, scenario: &Path) -> serde_json::Value {
+    let stdout = run_lune_file(
+        &repo().join("tools/linked-runner.luau"),
+        &[place.to_str().unwrap(), level, scenario.to_str().unwrap()],
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["level"], level.parse::<u8>().unwrap());
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["completed"], true);
+    assert_eq!(report["shutdown"], true);
+    report
+}
+
 pub fn run_lune_in(dir: &Path, script: &str, args: &[&str]) -> String {
     let out = Command::new(lune_bin())
         .current_dir(dir)

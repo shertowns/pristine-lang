@@ -1,0 +1,37 @@
+record State {
+    singles: Map<int,int>,
+    pairs: Map<(int,int),int>,
+    nested: Map<int,Array<int>>,
+    raw: Array<int>
+}
+
+pub fn make(raw: Array<int>) -> atom<State> uses writes {
+    var s = State { singles: Map.new(), pairs: Map.new(), nested: Map.new(), raw }
+    s.singles.set(1, 4)
+    s.pairs.set((1,1), 5)
+    s.pairs.set((1,2), 6)
+    s.nested.set(1, raw)
+    atom(s)
+}
+pub fn read(a: atom<State>) -> State uses reads { a.get() }
+pub fn update(a: atom<State>) uses reads, writes {
+    var s = a.get()
+    s.singles.set(1, 7)
+    s.pairs.set((1,1), 8)
+    a.set(s)
+}
+pub fn wrap(m: Map<int,int>) -> atom<Map<int,int>> uses writes { atom(m) }
+pub fn count(a: atom<Map<int,int>>) -> int uses reads { a.get().len() }
+
+test "updating integer maps preserves the prior version and sibling keys" {
+    let a = make([11,12])
+    let old_state = read(a)
+    update(a)
+    let next = read(a)
+    assert (old_state.singles[1] ?? 0) == 4
+    assert (old_state.pairs[(1,1)] ?? 0) == 5
+    assert (next.singles[1] ?? 0) == 7
+    assert (next.pairs[(1,1)] ?? 0) == 8
+    assert (next.pairs[(1,2)] ?? 0) == 6
+    assert next.pairs.len() == 2 && count(wrap(next.singles)) == 1
+}

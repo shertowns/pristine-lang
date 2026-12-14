@@ -1,0 +1,16 @@
+use protocol::{BuyItem, Receipt};
+
+pub fn submit(item: int, id: int) uses io(remotes) in no_yield {
+    BuyItem.send(BuyItem.Request { item, id })
+}
+
+pub fn track(app: AppScope) -> atom<Option<Receipt.Request>> uses writes, io(remotes) {
+    let latest: atom<Option<Receipt.Request>> = atom(None)
+    let listener = Receipt.onClient(|receipt| { latest.set(Some(receipt)) })
+    app.own(listener)
+    latest
+}
+
+pub fn current(latest: atom<Option<Receipt.Request>>) -> Option<Receipt.Request> uses reads {
+    latest.get()
+}

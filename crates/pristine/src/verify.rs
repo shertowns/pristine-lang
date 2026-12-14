@@ -32,11 +32,18 @@ pub enum Outcome {
         also_false: Vec<Span>,
     },
     Unknown(String),
+    Unsupported(String),
+    ToolError(String),
+    InvalidConfiguration(&'static str),
     Timeout,
 }
 
 type Check<T> = std::result::Result<T, Outcome>;
 type Locals = HashMap<String, String>;
+
+fn unsupported(feature: impl std::fmt::Display) -> Outcome {
+    Outcome::Unsupported(format!("unsupported {feature}"))
+}
 
 fn unknown(message: impl Into<String>) -> Outcome {
     Outcome::Unknown(message.into())
@@ -89,7 +96,7 @@ fn sort(ty: Type) -> Check<&'static str> {
     match ty {
         Type::Int => Ok("Int"),
         Type::Bool => Ok("Bool"),
-        _ => Err(unknown(format!("unsupported scalar type {ty:?}"))),
+        _ => Err(unsupported(format!("scalar type {ty:?}"))),
     }
 }
 
@@ -207,7 +214,7 @@ impl Encoding<'_> {
         match ty {
             Type::Int => Ok("0".into()),
             Type::Bool => Ok("false".into()),
-            _ => Err(unknown(format!("unsupported scalar type {ty:?}"))),
+            _ => Err(unsupported(format!("scalar type {ty:?}"))),
         }
     }
 
@@ -278,7 +285,7 @@ impl Encoding<'_> {
             _ if allow_other => {
                 let _ = self.expr(val, env, cur)?;
             }
-            _ => return Err(unknown("unsupported statement")),
+            _ => return Err(unsupported("statement")),
         }
         Ok(())
     }
@@ -379,7 +386,7 @@ impl Encoding<'_> {
                     self.var_types = saved_types;
                 }
                 Statement::Discard(e) => self.discard_expr(e, &mut env, &cur, path, false)?,
-                _ => return Err(unknown("unsupported statement")),
+                _ => return Err(unsupported("statement")),
             }
         }
         Ok(env)
@@ -435,7 +442,7 @@ impl Encoding<'_> {
             let dummy_ty =
                 e.ty.filter(|t| self.sort(*t).is_ok())
                     .or_else(|| self.ret.as_ref().map(|r| r.ty))
-                    .ok_or_else(|| unknown("unsupported return type"))?;
+                    .ok_or_else(|| unsupported("return type"))?;
             return self.dummy_value(dummy_ty);
         }
         let ty = e.ty.ok_or_else(|| unknown("expected checked expression"))?;
@@ -455,12 +462,11 @@ impl Encoding<'_> {
                     .ok_or_else(|| unknown("missing checked binding"))
             }
             ExprKind::Field(base, field) => {
-                let place =
-                    Place::from_expr(base).ok_or_else(|| unknown("unsupported projection"))?;
+                let place = Place::from_expr(base).ok_or_else(|| unsupported("projection"))?;
                 return env
                     .get(&format!("{}.{}", place.key(), field.text))
                     .cloned()
-                    .ok_or_else(|| unknown("unsupported record field"));
+                    .ok_or_else(|| unsupported("record field"));
             }
             ExprKind::Block(b) => return self.block(b, env.clone(), path, Some(ty), false),
             ExprKind::Call(n, args) => return self.scalar_call(n, args, env, path),
@@ -483,7 +489,7 @@ impl Encoding<'_> {
                     _ => mid,
                 };
                 let y = self.expr(b, env, &rhs_path)?;
-                let smt = smt_binop(*op).ok_or_else(|| unknown("unsupported binary operator"))?;
+                let smt = smt_binop(*op).ok_or_else(|| unsupported("binary operator"))?;
                 format!("({smt} {x} {y})")
             }
             ExprKind::MathOp(op, args) if ty == Type::Int => match (op, args.as_slice()) {
@@ -512,9 +518,9 @@ impl Encoding<'_> {
                     let above = self.bind(Type::Int, format!("(ite (>= {x} {lo}) {x} {lo})"))?;
                     format!("(ite (<= {above} {hi}) {above} {hi})")
                 }
-                _ => return Err(unknown("unsupported math operation")),
+                _ => return Err(unsupported("math operation")),
             },
-            _ => return Err(unknown("unsupported expression")),
+            _ => return Err(unsupported("expression")),
         };
         let v = self.bind(ty, term)?;
         if matches!(e.kind, ExprKind::Bin(Op::Add | Op::Sub | Op::Mul, ..)) {
@@ -526,7 +532,7 @@ impl Encoding<'_> {
 
     fn scalar_call(&mut self, n: &Name, args: &[Expr], env: &Locals, path: &str) -> Check<String> {
         let Some(&callee) = self.helpers.get(n.text.as_str()) else {
-            return Err(unknown(format!("unsupported call '{}'", n.text)));
+            return Err(unsupported(format!("call '{}'", n.text)));
         };
         if self.call_depth >= 8 {
             return Err(unknown("recursive or deep scalar call"));
@@ -556,10 +562,10 @@ impl Encoding<'_> {
 
     fn function(&mut self, f: &Function, args: &[String], path: &str) -> Check<String> {
         if f.effects.invocation.contains(&Effect::Fails) {
-            return Err(unknown("unsupported failable function"));
+            return Err(unsupported("failable function"));
         }
         if !f.effects.invocation.is_empty() {
-            return Err(unknown("unsupported effectful function"));
+            return Err(unsupported("effectful function"));
         }
         let mut env = Locals::new();
         for ((n, ty), v) in f.params.iter().zip(args) {
@@ -631,7 +637,13 @@ pub(super) fn has_break_or_continue(block: &Block) -> bool {
 /// Requires clauses are evaluated left to right and must be defined whenever
 /// earlier clauses hold. An empty input domain yields Unknown.
 pub fn verify(module: &Module, target: &str, contract: Contract<'_>) -> Outcome {
-    check(module, target, contract).unwrap_or_else(|outcome| outcome)
+    // Keep the original programmatic verification API's unknown category.
+    // Source reports retain finer reasons for machine consumers.
+    match check(module, target, contract).unwrap_or_else(|outcome| outcome) {
+        Outcome::Unsupported(why) | Outcome::ToolError(why) => Outcome::Unknown(why),
+        Outcome::InvalidConfiguration(why) => Outcome::Unknown(why.into()),
+        other => other,
+    }
 }
 
 fn check(module: &Module, target: &str, contract: Contract<'_>) -> Check<Outcome> {

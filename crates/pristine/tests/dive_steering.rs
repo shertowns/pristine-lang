@@ -6,10 +6,16 @@ use std::process::{Command, Output};
 use support::{assert_ok, luau_analyze as analyzer};
 
 fn link(example: &Path, layout: &Path, place: Option<&Path>) -> Output {
-    link_profile(example, layout, place, false)
+    link_profile(example, layout, place, false, "1")
 }
 
-fn link_profile(example: &Path, layout: &Path, place: Option<&Path>, release: bool) -> Output {
+fn link_profile(
+    example: &Path,
+    layout: &Path,
+    place: Option<&Path>,
+    release: bool,
+    level: &str,
+) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
     cmd.arg(if place.is_some() { "build" } else { "check" })
         .arg(example.join("server"))
@@ -18,7 +24,7 @@ fn link_profile(example: &Path, layout: &Path, place: Option<&Path>, release: bo
         .arg("--rojo")
         .arg(layout);
     if let Some(place) = place {
-        cmd.arg("-o").arg(place);
+        cmd.arg("-o").arg(place).args(["--optimize", level]);
     }
     if release {
         cmd.arg("--release");
@@ -36,11 +42,28 @@ fn two_client_steering_and_atomic_place_validation() {
     assert_ok(link(&example, &layout, None));
     let place_driver = root.join("crates/pristine/tests/fixtures/steering/place.luau");
     for release in [false, true] {
-        assert_ok(link_profile(&example, &layout, Some(&output), release));
-        assert_eq!(analyzer::check_rbxlx("steering", &output), 6);
         for level in ["0", "1", "2"] {
-            let log = support::run_lune_file(&place_driver, &[output.to_str().unwrap(), level]);
-            assert!(log.lines().any(|line| line == "steering complete"));
+            assert_ok(link_profile(
+                &example,
+                &layout,
+                Some(&output),
+                release,
+                level,
+            ));
+            assert_eq!(analyzer::check_rbxlx("steering", &output), 6);
+            let report = support::run_linked_scenario(&output, level, &place_driver);
+            assert_eq!(report["result"]["casts"], 4);
+            assert_eq!(report["responses"], 2);
+            assert_eq!(report["events"][2]["player"], 17);
+            assert_eq!(report["events"][4]["player"], 23);
+            assert_eq!(report["events"][6]["after_shutdown"], true);
+            let loaded = report["loaded"].as_array().unwrap();
+            assert_eq!(loaded.len(), 9);
+            for [boot, steering, protocol] in loaded.as_chunks::<3>().0 {
+                assert!(boot["script"].as_str().unwrap().ends_with(".Boot"));
+                assert!(steering["script"].as_str().unwrap().ends_with(".Steering"));
+                assert!(protocol["script"].as_str().unwrap().ends_with(".Protocol"));
+            }
         }
     }
     let xml = fs::read_to_string(&output).unwrap();
