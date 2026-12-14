@@ -126,6 +126,52 @@ fn spatial_export_wrappers_preserve_callable_identity() {
 }
 
 #[test]
+fn host_arguments_keep_callable_identity_across_effect_widening() {
+    let m = compile(
+        r#"
+        fn pure_fn() -> int { 7 }
+        pub fn closure() -> fn() -> int { || 7 }
+        pub fn named() -> fn() -> int { pure_fn }
+        pub fn wide() -> fn() -> int uses writes { pure_fn }
+        pub fn widen(f: fn() -> int) -> fn() -> int uses writes { f }
+        pub fn same(a: fn() -> int uses writes, b: fn() -> int uses writes) -> bool { a == b }
+        "#,
+    )
+    .unwrap();
+    let closure = m.run("closure", &[]).unwrap();
+    let widened = m.run("widen", std::slice::from_ref(&closure)).unwrap();
+    for (a, b, same) in [
+        (closure.clone(), widened, true),
+        (
+            m.run("named", &[]).unwrap(),
+            m.run("wide", &[]).unwrap(),
+            true,
+        ),
+        (closure, m.run("closure", &[]).unwrap(), false),
+    ] {
+        assert_eq!(m.run("same", &[a, b]).unwrap(), pristine::Value::Bool(same));
+    }
+    for profile in modes() {
+        let code = m.emit_with_options(EmitTarget::Module, profile).unwrap();
+        luau_analyze::check("host-callable-identity", &code);
+        let script = format!(
+            r#"local api = (function()
+            {code}
+            end)()
+            local f = api.closure()
+            assert(api.same(f, api.widen(f)))
+            assert(api.same(api.named(), api.wide()))
+            assert(not api.same(f, api.closure()))
+            print("ok")"#
+        );
+        assert_eq!(
+            run_lune_opt(&script, profile.optimize.unwrap()).trim(),
+            "ok"
+        );
+    }
+}
+
+#[test]
 fn reordered_runtime_arguments_are_evaluated_once_in_the_selected_branch() {
     let project = support::temp_project(
         "[crate]\nname='ordered_ui'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]\n",

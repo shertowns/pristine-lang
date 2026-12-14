@@ -88,6 +88,30 @@ fn lune_rejects_suspended_calls_and_partial_test_results() {
 }
 
 #[test]
+#[cfg(unix)]
+fn failed_lune_runner_reports_stderr_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let runner = dir.path().join("runner");
+    std::fs::write(
+        &runner,
+        "#!/bin/sh\ncat >/dev/null\necho runner-failed >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .env("PRISTINE_LUNE", runner)
+        .arg("test")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debit.pr"))
+        .args(["--backend", "lune"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.matches("runner-failed").count(), 1, "{stderr}");
+}
+
+#[test]
 fn manifest_release_is_a_default_and_cli_overrides_are_respected() {
     let package = support::temp_project(
         "[crate]\nname = 'profiles'\nversion = '1.0.0'\nrelease = true\n",

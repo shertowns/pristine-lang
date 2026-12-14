@@ -51,6 +51,30 @@ fn scalar_helper_calls_use_real_bodies_and_check_the_callers_obligations() {
 }
 
 #[test]
+fn advisory_proof_replays_nested_preconditions_without_changing_normal_calls() {
+    let source = "
+        fn step(x:int) -> int requires x >= 0 ensures result >= 0 { x }
+        pub fn body(x:int) -> int ensures result == x { step(x) }
+        pub fn pre(x:int) -> int requires step(x) >= 0 ensures result == x { x }
+        pub fn post(x:int) -> int ensures step(x) == result { x }
+        pub fn guarded(x:int) -> int requires x >= 0 ensures result == x { step(x) }";
+    let dir = support::temp_project("[crate]\nname='helpers'\nversion='1.0.0'\n", source);
+    for path in [dir.path().to_owned(), dir.path().join("src/lib.pr")] {
+        let rows = json_result("verify", &path, false);
+        for i in 1..=3 {
+            assert_eq!(rows[i]["code"], "V0001", "{rows}");
+            assert!(rows[i]["message"].as_str().unwrap().contains("R0003"));
+            assert!(rows[i]["model"]["x"].as_i64().unwrap() < 0);
+        }
+        assert_eq!(rows[4]["status"], "proved");
+        assert_eq!(
+            support::assert_ok(cli("run", &path, &["body", "-1"])).trim(),
+            "-1"
+        );
+    }
+}
+
+#[test]
 fn debit_and_floating_cli_reports() {
     let path = fixture("debit.pr");
     assert_eq!(json_result("verify", &path, true)[0]["status"], "proved");

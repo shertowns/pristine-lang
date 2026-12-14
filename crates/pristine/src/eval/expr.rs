@@ -2,7 +2,8 @@ use super::*;
 
 impl Module {
     pub(crate) fn eval_clause(&self, e: &Expr, bindings: HashMap<String, Value>) -> Result<Value> {
-        let env: Env = bindings.into_iter().collect();
+        let mut env: Env = bindings.into_iter().collect();
+        env.replay = Replay::Target;
         env.task
             .run(self, self.eval(e, &env))
             .map_err(Exit::diagnostic)
@@ -942,7 +943,7 @@ impl Module {
                     frame.slots.insert(param.text.clone(), slot);
                 }
                 self.call_env(f, frame).await.map_err(|exit| {
-                    if !(env.replaying && env.checked_caller && f.checked_return) {
+                    if env.replay == Replay::Off || !env.checked_caller || !f.checked_return {
                         return exit;
                     }
                     // This proof uses only the callee's normal, release-checked return.

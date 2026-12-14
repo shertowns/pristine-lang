@@ -54,7 +54,8 @@ pub struct FunctionValue {
 }
 impl PartialEq for FunctionValue {
     fn eq(&self, rhs: &Self) -> bool {
-        Arc::ptr_eq(&self.module, &rhs.module) && self.symbol == rhs.symbol && self.ty == rhs.ty
+        // Widening a callable's effects changes its permitted uses, not its identity.
+        Arc::ptr_eq(&self.module, &rhs.module) && self.symbol == rhs.symbol
     }
 }
 static NEXT_CLOSURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -523,11 +524,21 @@ impl Value {
         })
     }
 }
+// The verifier evaluates the target's assumptions separately. Every nested
+// call must then satisfy its own preconditions, even in an advisory project.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Replay {
+    #[default]
+    Off,
+    Target,
+    Callee,
+}
+
 // Block scopes share existing places. New bindings remain local to the clone.
 #[derive(Clone, Default)]
 struct Env {
     checked_caller: bool,
-    replaying: bool,
+    replay: Replay,
     incoming: Vec<Scope>,
     channels: HashMap<String, channel::Channel>,
     drained: HashMap<String, Vec<Value>>,
@@ -593,7 +604,10 @@ impl Env {
     fn callee(&self) -> Self {
         Self {
             checked_caller: self.checked_caller,
-            replaying: self.replaying,
+            replay: match self.replay {
+                Replay::Off => Replay::Off,
+                Replay::Target | Replay::Callee => Replay::Callee,
+            },
             task: self.task.clone(),
             incoming: Vec::new(),
             scopes: HashMap::new(),
@@ -904,7 +918,7 @@ impl Module {
             .zip(args)
             .map(|((n, _), v)| (n.text.clone(), v.clone()))
             .collect();
-        env.replaying = true;
+        env.replay = Replay::Target;
         let mut post = env.capture_entries(f);
         let result = env
             .task

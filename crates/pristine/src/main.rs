@@ -632,10 +632,10 @@ fn execute() -> std::result::Result<(), String> {
                     .eq(expected.iter().copied());
                 if !output.status.success() || !complete || !accounted {
                     let stderr = map.annotate_stack(&String::from_utf8_lossy(&output.stderr));
-                    if !stderr.is_empty() && !json {
-                        let _ = std::io::stderr().write_all(stderr.as_bytes());
-                    }
                     let msg = if output.status.success() {
+                        if !stderr.is_empty() && !json {
+                            let _ = std::io::stderr().write_all(stderr.as_bytes());
+                        }
                         let missing = expected
                             .get(rows.len())
                             .map(|name| format!(", next expected test {name:?}"))

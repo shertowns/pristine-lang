@@ -124,7 +124,7 @@ impl Module {
                 env.channels.insert(name.text.clone(), moved);
             }
         }
-        if f.checked_entry {
+        if f.checked_entry || env.replay == Replay::Callee {
             for clause in &f.requires {
                 if self
                     .eval(clause, &env)

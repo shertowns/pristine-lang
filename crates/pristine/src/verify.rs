@@ -708,7 +708,7 @@ impl Predicate<'_> {
 
     fn evaluate(&self, module: &Module, f: &Function, args: &[Value]) -> Result<Value> {
         match self {
-            Self::Named(p) => module.invoke(p, args),
+            Self::Named(p) => module.replay_call(p, args).map(|(value, _)| value),
             Self::Clause(e) => module.eval_clause(e, bindings(f, args)),
         }
     }
