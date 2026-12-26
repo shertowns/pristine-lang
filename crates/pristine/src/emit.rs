@@ -162,7 +162,7 @@ struct Emitter<'a> {
     direct_inout_fns: HashMap<String, (bool, Vec<bool>)>,
     dual_inout_fns: HashSet<String>,
     sroa_enabled: bool,
-    vec3_local_budget: usize,
+    spare_locals: usize,
     scalar_vec3_fns: HashMap<String, ScalarVec3Sig>,
     vec3_locals: HashMap<String, [String; 3]>,
     non_sroa_vec3: HashSet<String>,

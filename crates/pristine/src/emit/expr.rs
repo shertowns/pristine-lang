@@ -631,7 +631,10 @@ impl Emitter<'_> {
         let ret_ann = callable.result.annotation(self.applied);
         let has_ret = super::iteration::block_has_return(body);
         let has_try = super::iteration::block_has_try(body);
-        let direct_ret = has_ret && !has_try && super::iteration::direct_return_block(body);
+        let direct_ret = has_ret
+            && !has_try
+            && self.spare_locals > 0
+            && super::iteration::direct_return_block(body);
         let names: Vec<&str> = params.iter().map(|p| p.text.as_str()).collect();
         let mut emitted = self.with_nested_fn(|this| {
             let saved_unfrozen = std::mem::take(&mut this.unfrozen_locals);

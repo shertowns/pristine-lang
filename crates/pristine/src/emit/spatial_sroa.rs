@@ -371,6 +371,11 @@ pub(super) fn is_const_literal(e: &Expr) -> bool {
 }
 
 impl Emitter<'_> {
+    // Decomposing a vector replaces one local with three.
+    pub(super) fn vec3_local_budget(&self) -> usize {
+        (self.spare_locals / 2).min(40)
+    }
+
     /// A sibling's spatial prelude may run before this operand is read.
     /// Even a pure read is unsafe to postpone if the sibling can assign
     /// to the same local, for example through an inout call.
@@ -410,39 +415,6 @@ impl Emitter<'_> {
             _ => false,
         }
     }
-}
-
-/// Each decomposed vector adds two locals to the authored binding count.
-/// Reserve space for generated temporaries. Counting sibling scopes together
-/// can only disable an optimization, never reject a program.
-pub(super) fn split_budget(body: &Block, parameters: usize) -> usize {
-    let mut bindings = parameters;
-    body.walk(|node| {
-        bindings += match node {
-            AstNode::Stmt(Statement::LetTuple(names, _)) => names.len() + 1,
-            AstNode::Stmt(Statement::Group { bindings, .. }) => bindings.len(),
-            AstNode::Stmt(Statement::UnpackRecord(_, fields, _)) => fields.len(),
-            AstNode::Stmt(Statement::ForMap(..) | Statement::Channel(..)) => 2,
-            AstNode::Stmt(
-                Statement::Let(..)
-                | Statement::Var(..)
-                | Statement::ForArray(..)
-                | Statement::ForSet(..)
-                | Statement::ForRange(..)
-                | Statement::If(Some(_), ..),
-            )
-            | AstNode::Expr(Expr {
-                kind: ExprKind::IfLet(..),
-                ..
-            }) => 1,
-            AstNode::Expr(Expr {
-                kind: ExprKind::Match(_, arms),
-                ..
-            }) => arms.iter().map(|arm| arm.bindings.len()).max().unwrap_or(0) + 1,
-            _ => 0,
-        };
-    });
-    (180usize.saturating_sub(bindings) / 2).min(40)
 }
 
 fn indent_lines(s: &str, extra: &str) -> String {
@@ -654,7 +626,7 @@ impl Emitter<'_> {
     fn large_vector_tree(&self, e: &Expr) -> bool {
         use std::ops::ControlFlow;
         let mut budget = self
-            .vec3_local_budget
+            .vec3_local_budget()
             .saturating_sub(self.vec3_locals.len())
             .min(12);
         e.try_walk(|node| {
@@ -1032,7 +1004,7 @@ impl Emitter<'_> {
         is_var: bool,
     ) -> bool {
         if !self.sroa_enabled
-            || self.vec3_locals.len() >= self.vec3_local_budget
+            || self.vec3_locals.len() >= self.vec3_local_budget()
             || !is_vec3_ty(e.ty)
             || self.non_sroa_vec3.contains(&n.text)
             || self.is_liftable_value(e, false)

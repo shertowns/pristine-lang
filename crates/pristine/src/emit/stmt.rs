@@ -1,5 +1,51 @@
 use super::*;
 
+/// Conservative room for optimizations in the caller's Luau frame.
+/// A lifted condition or fallback keeps its own scratch locals live
+/// while emitting the next arm. Count them along with source bindings.
+/// Counting disjoint scopes together can only disable an optimization.
+pub(super) fn spare_locals(body: &Block, parameters: usize) -> usize {
+    let mut bindings = parameters;
+    body.walk(|node| {
+        bindings += match node {
+            AstNode::Stmt(stmt) => match stmt {
+                Statement::LetTuple(names, _) => names.len() + 1,
+                Statement::Group { bindings, .. } => bindings.len(),
+                Statement::UnpackRecord(_, fields, _) => fields.len(),
+                Statement::ForMap(..) | Statement::ForOwnerMap(..) => 6,
+                Statement::ForArray(..)
+                | Statement::ForSet(..)
+                | Statement::ForRange(..)
+                | Statement::ForReceiver(..)
+                | Statement::ForDrained(..) => 5,
+                Statement::WhileBounded(..) | Statement::Channel(..) | Statement::ArraySet(..) => 2,
+                Statement::If(Some(_), ..) => 3,
+                Statement::If(None, ..)
+                | Statement::MapSet(..)
+                | Statement::MapRemove(..)
+                | Statement::Assert(_)
+                | Statement::Discard(_)
+                | Statement::Drain(..)
+                | Statement::Defer(..) => 0,
+                _ => 1,
+            },
+            AstNode::Expr(e) => match &e.kind {
+                ExprKind::IfLet(..) => 3,
+                ExprKind::Match(_, arms) => {
+                    arms.iter().map(|a| a.bindings.len()).max().unwrap_or(0) + 1
+                }
+                ExprKind::Closure(args, _) | ExprKind::EventHandler(args, _) => args.len(),
+                ExprKind::Default(..) => 2,
+                ExprKind::Inout(_) => 2,
+                ExprKind::Construct(_, _, edits, Some(_)) => edits.len().min(2) + 1,
+                _ => 0,
+            },
+        };
+    });
+    // Leave room for short-lived expression temporaries and wrappers.
+    180usize.saturating_sub(bindings)
+}
+
 fn statement_span(s: &Statement) -> Option<Span> {
     match s {
         Statement::Let(n, _, _)
@@ -1209,6 +1255,17 @@ impl Emitter<'_> {
     }
 
     pub(super) fn is_liftable_value(&self, e: &Expr, allow_owners: bool) -> bool {
+        // The checker already budgets for match and if-let bindings.
+        // Keep those as statements so deep decision trees do not turn
+        // into hundreds of nested anonymous functions.
+        if self.spare_locals == 0
+            && matches!(
+                e.kind,
+                ExprKind::Default(..) | ExprKind::Call(..) | ExprKind::Construct(..)
+            )
+        {
+            return false;
+        }
         match &e.kind {
             ExprKind::Return(_) => self.direct_return,
             ExprKind::If(_, yes, no) => {
@@ -2302,7 +2359,7 @@ impl Emitter<'_> {
         // Direct writeback may need one local per place plus the result.
         // Leave wide calls and argument spills in the expression's own
         // frame, even when the call occurs in a let, branch or discard.
-        if args.len().div_ceil(2) > expr::EXPR_CHUNK {
+        if self.spare_locals == 0 || args.len().div_ceil(2) > expr::EXPR_CHUNK {
             return None;
         }
         let (_, flags) = self.direct_inout_fns.get(&name.text)?;

@@ -756,7 +756,10 @@ impl Module {
                         Some(Applied::Endpoint(kind, _, one)) if kind != channels::Kind::Sender || one
                     )
             }) || matches!(f.params.first(), Some((_, Type::Owner(_))));
+            emitter.spare_locals =
+                stmt::spare_locals(&f.body, f.params.len() + 2 * inout_set.len());
             let direct_return = f.early_returns
+                && emitter.spare_locals > 0
                 && !f.propagates
                 && !f.effects.invocation.contains(&Effect::Fails)
                 && !f.checked_return
@@ -783,10 +786,8 @@ impl Module {
             if dual_inout {
                 emitter.dual_inout_fns.insert(f.name.text.clone());
             }
-            if emitter.sroa_enabled {
-                emitter.vec3_local_budget = spatial_sroa::split_budget(&f.body, f.params.len());
-            }
             let scalar_sig = if emitter.sroa_enabled
+                && emitter.spare_locals > 0
                 && emit_local
                 && (f.public || external_entry != Some(f.name.text.as_str()))
                 && f.type_params == 0
@@ -807,7 +808,7 @@ impl Module {
                     && !stmt::block_has_owners_deep(&f.body);
                 if (v3_count > 0 || return_vec3)
                     && f.params.len() + 2 * v3_count <= 100
-                    && v3_count <= emitter.vec3_local_budget
+                    && v3_count <= emitter.vec3_local_budget()
                 {
                     let sig = ScalarVec3Sig {
                         param_vec3,
@@ -1489,11 +1490,9 @@ impl Module {
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
                     }
                     emitter.reset_fn_state(None, false, false, None);
+                    emitter.spare_locals =
+                        stmt::spare_locals(&t.body, t.params.as_ref().map_or(0, Vec::len));
                     if emitter.sroa_enabled {
-                        emitter.vec3_local_budget = spatial_sroa::split_budget(
-                            &t.body,
-                            t.params.as_ref().map_or(0, Vec::len),
-                        );
                         emitter.non_sroa_vec3 = spatial_sroa::collect_non_sroa_vec3(
                             &t.body,
                             &emitter.scalar_vec3_fns,

@@ -677,3 +677,73 @@ fn aggregate_elements_cannot_reset_the_resolved_array_budget() {
         assert!(diagnostic.message.contains("64 levels"));
     }
 }
+
+#[test]
+fn nested_branches_and_indexed_assignments_share_luau_scratch_space() {
+    let locals = |count| {
+        let mut bindings = String::new();
+        let mut sum = String::new();
+        for i in 0..count {
+            writeln!(bindings, "let v{i} = {i}").unwrap();
+            write!(sum, "+v{i}").unwrap();
+        }
+        (bindings, sum)
+    };
+    let (near, total) = locals(195);
+    let (many, subtotal) = locals(165);
+    let source = format!(
+        r#"
+record R {{ a:int }}
+fn bump(n:inout int) -> bool {{ n = n+1; true }}
+pub fn branch(xs:Array<int>) -> int {{
+    {near}
+    var r = R {{ a:1 }}
+    if bump(inout r.a) {{ if bump(inout r.a) {{ r.a = 9 }} }}
+    r.a{total}
+}}
+pub fn write(xs:Array<int>) -> int {{
+    {near}
+    var ys = [1]
+    ys[0] = (xs[0]+xs[0]) ?? 4
+    (ys[0] ?? 9){total}
+}}
+pub fn choose(xs:Array<int>) -> int {{
+    {many}
+    let r = {}1{}
+    r{subtotal}
+}}
+pub fn early(x:Option<int>) -> int {{
+    {near}
+    let r = x[] ?? return 55
+    r{total}
+}}
+test "temporary lifetimes" {{
+    assert branch([])==18924
+    assert write([])==18919 && write([5])==18925
+    assert choose([])==13531 && choose([3])==13536
+    assert early(None)==55 && early(Some(5))==18920
+}}
+"#,
+        "(xs[0]+xs[0]) ?? if xs.len() > 0 { 0 } else { ".repeat(18),
+        " }".repeat(18),
+    );
+    run_all(
+        &source,
+        r#"
+        assert(api.branch({})==18924)
+        assert(api.write({})==18919 and api.write({5})==18925)
+        assert(api.choose({})==13531 and api.choose({3})==13536)
+        assert(api.early(nil)==55 and api.early(5)==18920)
+    "#,
+    );
+}
+
+#[test]
+fn nested_match_bindings_stay_in_the_checked_frame() {
+    let source = format!(
+        "pub fn select(x:int) -> int {{ {}x{} }}\ntest \"select\" {{ assert select(7)==7 }}",
+        "match Some(x) { None => 0, Some(_) => ".repeat(130),
+        " }".repeat(130)
+    );
+    run_all(&source, "assert(api.select(7)==7)");
+}
