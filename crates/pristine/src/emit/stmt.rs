@@ -180,6 +180,11 @@ impl Emitter<'_> {
     }
 
     pub(super) fn binding_hint(&self, ty: Type, arm: &Arm, index: usize) -> &'static str {
+        self.binding_type(ty, arm, index)
+            .map_or("", |t| self.singleton_hint(t))
+    }
+
+    pub(super) fn binding_type(&self, ty: Type, arm: &Arm, index: usize) -> Option<Type> {
         let variant = arm.variant.text.as_str();
         let payload = match ty {
             Type::Nominal(id) => {
@@ -194,11 +199,11 @@ impl Emitter<'_> {
                 | (Applied::Result(t, _), "Ok")
                 | (Applied::Result(_, t), "Err")
                 | (Applied::Outcome(t), "Done") => *t,
-                _ => return "",
+                _ => return None,
             },
             _ => unreachable!(),
         };
-        self.singleton_hint(payload)
+        Some(payload)
     }
 
     pub(super) fn fresh_tmp(&mut self) -> String {
@@ -301,7 +306,64 @@ impl Emitter<'_> {
         mode: BlockMode,
         target: Option<ValueTarget<'_>>,
     ) -> String {
-        with_stack(|| self.scoped_block_inner(b, indent, mode, target))
+        with_stack(|| {
+            let render = |this: &mut Self| this.scoped_block_inner(b, indent, mode, target);
+            if self.expr_depth == 0 {
+                return render(self);
+            }
+            if !self.can_share_outline(b) {
+                return self.with_expression_scope(render);
+            }
+            let start = self.outlined.bindings.len();
+            let body = render(self);
+            self.outlined.bindings.truncate(start);
+            body
+        })
+    }
+
+    // A tail that can still mutate a local must keep its helpers in the
+    // same lexical scope. Constants and read-only scalar locals can travel
+    // as parameters. Keep owners and additional control-flow bindings local.
+    fn can_share_outline(&self, b: &Block) -> bool {
+        let Some(tail) = b.value.as_deref() else {
+            return false;
+        };
+        if self.outlined.bindings.len() + b.statements.len() > MAX_OUTLINE_INPUTS
+            || self.is_liftable_value(tail, true)
+        {
+            return false;
+        }
+        let mut writes = None;
+        b.statements.iter().all(|s| match s {
+            Statement::Assert(_) | Statement::Assign(..) => true,
+            Statement::Let(_, _, e) | Statement::Var(_, _, e) => {
+                if let Statement::Var(n, ..) = s {
+                    let changed = writes.get_or_insert_with(|| {
+                        let mut names = HashSet::new();
+                        expr_mutates_places(tail, &mut names);
+                        names
+                    });
+                    if changed.contains(&n.text) {
+                        return false;
+                    }
+                }
+                matches!(
+                    e.ty,
+                    Some(
+                        Type::Unit
+                            | Type::Bool
+                            | Type::Int
+                            | Type::Number
+                            | Type::Refined(_)
+                            | Type::I32
+                            | Type::U32
+                            | Type::String
+                            | Type::Bytes
+                    )
+                )
+            }
+            _ => false,
+        })
     }
 
     fn scoped_block_inner(
@@ -327,6 +389,14 @@ impl Emitter<'_> {
             } else {
                 mode
             };
+        // Statements execute in order in this block. Only the tail can
+        // refer to every declaration, so do not lift their initializers.
+        let parent = (self.expr_depth != 0 && !b.statements.is_empty()).then(|| {
+            (
+                std::mem::take(&mut self.expr_depth),
+                std::mem::take(&mut self.outlined),
+            )
+        });
         for s in &b.statements {
             let stmt_start = out.len();
             match s {
@@ -1201,6 +1271,17 @@ impl Emitter<'_> {
                 }
             }
         }
+        if let Some((depth, mut outlines)) = parent {
+            for s in &b.statements {
+                if let Statement::Let(name, _, e) | Statement::Var(name, _, e) = s {
+                    outlines
+                        .bindings
+                        .push((format!("v_{}", name.text), e.ty.unwrap()));
+                }
+            }
+            self.expr_depth = depth;
+            self.outlined = outlines;
+        }
         if let Some(e) = &b.value {
             let tail_start = out.len();
             let tail = match (target, mode) {
@@ -1412,6 +1493,14 @@ impl Emitter<'_> {
         e: &Expr,
         target: ValueTarget<'_>,
     ) {
+        // A non-tail match shares its expression's outline budget. Keep
+        // operands inside that budget instead of creating a new prelude
+        // for every nested arm.
+        if self.expr_depth != 0 {
+            let val = self.expr_no_pre(e);
+            self.emit_leaf_to(out, indent, &val, target);
+            return;
+        }
         let inner = format!("{indent}  ");
         let (pre, val) = self.with_vec3_pre(&inner, |this| this.expr(e));
         emit_with_pre(out, indent, &pre, |out, ind| {

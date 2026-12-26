@@ -643,12 +643,13 @@ impl Emitter<'_> {
             let saved_inout = std::mem::take(&mut this.inout);
             let saved_finite = this.finite_loop.take();
             this.direct_return = direct_ret;
-            // sort_by and parallel workers emit the function directly,
-            // bypassing the normal ExprKind::Closure boundary. Outlined
-            // operands must stay in scope of its parameters and locals.
-            let mut out = this.with_expression_scope(|this| {
-                this.with_vec3_shadow(&names, |this| this.block(body, "    "))
-            });
+            let emit =
+                |this: &mut Self| this.with_vec3_shadow(&names, |this| this.block(body, "    "));
+            let mut out = if has_ret || has_try {
+                this.with_expression_scope(emit)
+            } else {
+                this.with_outline_inputs(params.iter().zip(callable.params.iter().copied()), emit)
+            };
             if callable.result == Type::Unit
                 && body.value.is_none()
                 && !crate::check::block_always_returns(body)
@@ -781,6 +782,35 @@ impl Emitter<'_> {
         value
     }
 
+    // Definitions can move outside the binding scope if each helper
+    // receives the values it needs from the original point of use.
+    fn with_outline_inputs<'b, R>(
+        &mut self,
+        inputs: impl IntoIterator<Item = (&'b Name, Type)>,
+        render: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if self.expr_depth == 0 {
+            return render(self);
+        }
+        let start = self.outlined.bindings.len();
+        for (binding, ty) in inputs {
+            if binding.text == "_" {
+                continue;
+            }
+            let name = format!("v_{}", binding.text);
+            if self.outlined.bindings.len() >= MAX_OUTLINE_INPUTS
+                || self.outlined.bindings.iter().any(|(n, _)| *n == name)
+            {
+                self.outlined.bindings.truncate(start);
+                return self.with_expression_scope(render);
+            }
+            self.outlined.bindings.push((name, ty));
+        }
+        let result = render(self);
+        self.outlined.bindings.truncate(start);
+        result
+    }
+
     // Scalarized Vector3 parameters consume three Luau arguments. Charge
     // the actual signature even when the call can bypass expression emission
     // via a direct return or writeback.
@@ -819,6 +849,11 @@ impl Emitter<'_> {
                 | ExprKind::Neg(..)
                 | ExprKind::BitNot(..)
                 | ExprKind::Not(..)
+                | ExprKind::Match(..)
+                | ExprKind::Block(..)
+                | ExprKind::If(..)
+                | ExprKind::IfLet(..)
+                | ExprKind::Closure(..)
                 | ExprKind::Default(..)
                 | ExprKind::StringOp(..)
                 | ExprKind::Array(..)
@@ -849,6 +884,13 @@ impl Emitter<'_> {
         // live locals. Table constructors flush their fields in batches.
         let weight = match &e.kind {
             ExprKind::Name(_) => 0,
+            // An expression-position match nests a function, condition
+            // and return inside its surrounding operand.
+            ExprKind::Match(..)
+            | ExprKind::Block(..)
+            | ExprKind::IfLet(..)
+            | ExprKind::Closure(..) => 4,
+            ExprKind::If(..) => 2,
             ExprKind::Call(name, args) => self.call_weight(name, args.len()),
             ExprKind::Bracket(_, args)
             | ExprKind::Invoke(_, args)
@@ -886,19 +928,20 @@ impl Emitter<'_> {
             let outer_nodes = std::mem::replace(&mut self.outlined.nodes, 1);
             let expression = self.with_nested_fn(render);
             self.outlined.nodes = outer_nodes;
+            let (params, args) = self.outline_parameters(&expression);
             if let Some(group) = &self.outlined.siblings {
                 emitln!(
                     self.outlined.definitions,
-                    "[{slot}] = function({group}: {{any}}): {ty} return {expression} end,"
+                    "[{slot}] = function({params}): {ty} return {expression} end,"
                 );
-                format!("({group}[{slot}]({group}) :: {ty})")
+                format!("({group}[{slot}]({args}) :: {ty})")
             } else {
                 let temp = self.fresh_tmp();
                 emitln!(
                     self.outlined.definitions,
-                    "local function {temp}(): {ty} return {expression} end"
+                    "local function {temp}({params}): {ty} return {expression} end"
                 );
-                format!("{temp}()")
+                format!("{temp}({args})")
             }
         } else {
             self.outlined.nodes += 1;
@@ -925,6 +968,30 @@ impl Emitter<'_> {
         } else {
             value
         }
+    }
+
+    fn outline_parameters(&self, expression: &str) -> (String, String) {
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        if let Some(group) = &self.outlined.siblings {
+            params.push(format!("{group}: {{any}}"));
+            args.push(group.as_str());
+        }
+        if !self.outlined.bindings.is_empty() {
+            let mut used = HashSet::new();
+            visit_identifiers(expression, |s| {
+                if !s.after_dot_or_colon {
+                    used.insert(&expression[s.start..s.end]);
+                }
+            });
+            for (name, ty) in &self.outlined.bindings {
+                if used.contains(name.as_str()) {
+                    params.push(format!("{name}: {}", ty.annotation(self.applied)));
+                    args.push(name);
+                }
+            }
+        }
+        (params.join(", "), args.join(", "))
     }
 
     pub(super) fn expr(&mut self, e: &Expr) -> String {
@@ -1545,7 +1612,11 @@ impl Emitter<'_> {
                 let (init_s, a_s, b_s) = self.with_nested_fn(|this| {
                     let init_s = this.with_retain_freeze(|this| this.expr(init));
                     let (a_s, b_s) = this.with_branch_freeze(
-                        |this| this.with_vec3_shadow(&[&n.text], |this| this.branch(a)),
+                        |this| {
+                            this.with_outline_inputs([(n, init.ty.unwrap())], |this| {
+                                this.with_vec3_shadow(&[&n.text], |this| this.branch(a))
+                            })
+                        },
                         |this| this.branch(b),
                     );
                     (init_s, a_s, b_s)
@@ -2064,9 +2135,9 @@ impl Emitter<'_> {
             "sort" => format!("array_ops.sort({base_s}, {})", item_ty == Type::Bool),
             "sort_by" => {
                 let cmp = self.without_vec3_pre(|this| match &args[0].kind {
-                    ExprKind::Closure(params, body) => {
+                    ExprKind::Closure(params, body) => this.with_expression_scope(|this| {
                         this.emit_closure_fn(params, body, args[0].ty.unwrap(), None)
-                    }
+                    }),
                     ExprKind::FunctionValue(n) => format!("functions.f_{}", n.text),
                     _ => this.checked_callable(&args[0]),
                 });
@@ -2135,10 +2206,12 @@ impl Emitter<'_> {
                         out,
                         "    return (engine.guardOwner(v_{owner_name}, function(): {ret_ty}"
                     );
-                    out.push_str(&this.block(&a.body, "        "));
+                    out.push_str(
+                        &this.with_expression_scope(|this| this.block(&a.body, "        ")),
+                    );
                     emitln!(out, "    end) :: {ret_ty})");
                 } else {
-                    out.push_str(&this.block(&a.body, "    "));
+                    this.emit_expression_arm(&mut out, a, value.ty.unwrap());
                 }
                 surviving.retain(|k| this.unfrozen_locals.contains(k));
                 surviving_frozen.retain(|k| this.frozen_locals.contains(k));
@@ -2153,6 +2226,22 @@ impl Emitter<'_> {
             out.push_str("end\nerror('invalid variant')\nend)()");
         }
         out
+    }
+
+    fn emit_expression_arm(&mut self, out: &mut String, arm: &Arm, subject: Type) {
+        let inputs = arm
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.text != "_")
+            .map(|(i, n)| Some((n, self.binding_type(subject, arm, i)?)))
+            .collect::<Option<Vec<_>>>();
+        let render = |this: &mut Self| this.block(&arm.body, "    ");
+        let body = match inputs {
+            Some(inputs) => self.with_outline_inputs(inputs, render),
+            None => self.with_expression_scope(render),
+        };
+        out.push_str(&body);
     }
 
     #[inline(never)]
@@ -2335,12 +2424,16 @@ impl Emitter<'_> {
                 (format!("\"{key}\""), format!("parallel_workers[\"{key}\"]"))
             }
             ExprKind::Closure(params, body) => {
-                let func = self.emit_closure_fn(
-                    params,
-                    body,
-                    worker.ty.unwrap(),
-                    (!op.has_shared()).then_some("_: any"),
-                );
+                // A worker can be placed in a different module. No helper
+                // from the caller may become a free name in that module.
+                let func = self.with_expression_scope(|this| {
+                    this.emit_closure_fn(
+                        params,
+                        body,
+                        worker.ty.unwrap(),
+                        (!op.has_shared()).then_some("_: any"),
+                    )
+                });
                 let bound: HashSet<String> = params.iter().map(|p| p.text.clone()).collect();
                 if !block_has_free_names(body, &bound) {
                     let key = format!(

@@ -990,6 +990,84 @@ fn wide_balanced_subtrees_keep_separate_captures_after_many_siblings() {
 }
 
 #[test]
+fn nested_match_operands_keep_payloads_and_evaluation_order() {
+    let mut wildcard = "x".to_owned();
+    for _ in 0..72 {
+        wildcard = format!("(1 + match Some(x) {{ None => 0, Some(_) => {wildcard} }})");
+    }
+    // The innermost arm needs bindings from both sides of a helper
+    // boundary. A failed match must skip every later increment.
+    let mut chain = "a0+a17+a47+count".to_owned();
+    for i in (0..48).rev() {
+        let value = if i == 0 {
+            "x".into()
+        } else {
+            format!("a{}+1", i - 1)
+        };
+        chain = format!(
+            "(1 + match maybe({value}) {{ None => 0, Some(a{i}) => {{
+                let step{i} = 1; count=count+step{i}; {chain}
+            }} }})"
+        );
+    }
+    let source = format!(
+        r#"
+fn maybe(x:int) -> Option<int> {{ if x==0 {{ None }} else {{ Some(x) }} }}
+pub fn wildcard(x:int) -> int {{ {wildcard} }}
+pub fn stages(x:int) -> int {{
+    var count=0
+    let result={chain}
+    result+count
+}}
+test "non-tail decisions" {{
+    assert wildcard(5)==77
+    assert stages(2)==214 && stages(0)==1 && stages(-3)==7
+}}"#
+    );
+    run_all(
+        &source,
+        "assert(api.wildcard(5)==77 and api.stages(2)==214 and api.stages(0)==1 and api.stages(-3)==7)",
+    );
+}
+
+#[test]
+fn embedded_callbacks_and_blocks_respect_local_lifetimes() {
+    let mut calls = "x".to_owned();
+    let mut option = "(x[] ?? 0)".to_owned();
+    let mut blocks = "x".to_owned();
+    for i in 0..33 {
+        calls = format!(
+            "(1 + match Some(x) {{ None => 0, Some(a{i}) => apply(a{i}, |y{i}| y{i}+{calls}) }})"
+        );
+        option = format!("(1 + if let a{i} = x[] {{ a{i}+{option} }} else {{ 0 }})");
+        blocks = format!("(1 + {{ var b{i}=x; b{i}=b{i}+1; b{i}+{blocks} }})");
+    }
+    let reads = "+v".repeat(60);
+    let source = format!(
+        r#"
+fn apply(n:int, callback:fn(int)->int) -> int {{ callback(n) }}
+fn advance(n:inout int) -> int {{ n=n+1; n }}
+pub fn calls(x:int) -> int {{ {calls} }}
+pub fn optionals(x:Option<int>) -> int {{ {option} }}
+pub fn blocks(x:int) -> int {{ {blocks} }}
+pub fn changed(x:int) -> int {{
+    1 + {{ var v=x; 0{reads}+advance(inout v){reads} }}
+}}
+test "nested scopes" {{
+    assert calls(2)==101 && blocks(2)==134 && changed(2)==304
+    assert optionals(Some(2))==101 && optionals(None)==1
+}}"#
+    );
+    run_all(
+        &source,
+        r#"
+        assert(api.calls(2)==101 and api.blocks(2)==134 and api.changed(2)==304)
+        assert(api.optionals(2)==101 and api.optionals(nil)==1)
+        "#,
+    );
+}
+
+#[test]
 fn nested_match_bindings_stay_in_the_checked_frame() {
     let arms = |empty: &str, leaf: &str| {
         format!(

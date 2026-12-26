@@ -101,6 +101,8 @@ struct IfBranch<'a> {
     no: &'a Block,
 }
 
+const MAX_OUTLINE_INPUTS: usize = 32;
+
 #[derive(Default)]
 struct Outlines {
     // Reserve a slot before rendering the body, which may outline more
@@ -109,6 +111,9 @@ struct Outlines {
     // Work in this helper only. A balanced tree can capture hundreds of
     // distinct inputs without reaching the register-depth limit.
     nodes: usize,
+    // Read-only locals at an outlined call site. Their declarations
+    // stay in the block or callback that binds them.
+    bindings: Vec<(String, Type)>,
     definitions: String,
     // At high capture counts, sibling closures are arguments to the
     // wrapper. They share this table of callable dependencies.
