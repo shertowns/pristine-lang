@@ -339,6 +339,7 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "Engine.messagingPublish",
         "Engine.messagingSubscribe",
         "Engine.datastoreGet",
+        "Engine.datastoreGetFresh",
         "Engine.datastoreSet",
         "Engine.datastoreRemove",
         "Engine.datastoreUpdate",

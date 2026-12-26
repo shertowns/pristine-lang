@@ -333,6 +333,15 @@ return table.freeze({
         end)
         return wrapResult(ok, value, resId, sealValue)
     end,
+    datastoreGetFresh = function(storeName: string, key: string, resId: number, sealValue: any): any
+        local ok, value = pcall(function(): string?
+            local options = engineInstanceNew("DataStoreGetOptions")
+            options.UseCache = false
+            local got = dataStore(storeName):GetAsync(text(key), options)
+            return if got == nil then nil else text(got)
+        end)
+        return wrapResult(ok, value, resId, sealValue)
+    end,
     datastoreSet = function(storeName: string, key: string, value: string, resId: number, sealValue: any): any
         local ok, err = pcall(function() dataStore(storeName):SetAsync(text(key), text(value)); return true end)
         return wrapResult(ok, err, resId, sealValue)
@@ -342,13 +351,27 @@ return table.freeze({
         return wrapResult(ok, err, resId, sealValue)
     end,
     datastoreUpdate = function(storeName: string, key: string, transform: (string?) -> string?, resId: number, sealValue: any): any
+        local transformFailed = false
+        local transformError: any = nil
         local ok, value = pcall(function(): string?
-            local got = dataStore(storeName):UpdateAsync(text(key), function(old: any): string?
-                local nextVal = transform(if old == nil then nil else text(old))
-                return if nextVal == nil then nil else text(nextVal)
+            local got = dataStore(storeName):UpdateAsync(text(key), function(old: any, info: any): (string?, ...any)
+                if transformFailed then return nil end
+                -- A bad host value is a service error. A failing user transform
+                -- must cancel the write and propagate its original panic.
+                local completed, nextVal = pcall(transform, if old == nil then nil else text(old))
+                if not completed then
+                    transformFailed, transformError = true, nextVal
+                    return nil
+                end
+                if nextVal == nil then return nil end
+                -- Roblox can retry with a different value and key info. Preserve
+                -- the associations from this exact attempt, including tombstones.
+                if info ~= nil then return text(nextVal), info:GetUserIds(), info:GetMetadata() end
+                return text(nextVal)
             end)
             return if got == nil then nil else text(got)
         end)
+        if transformFailed then error(transformError, 0) end
         return wrapResult(ok, value, resId, sealValue)
     end,
     playSound = function(h: EngineHandle): true

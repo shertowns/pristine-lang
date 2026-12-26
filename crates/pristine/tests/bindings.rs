@@ -39,6 +39,13 @@ fn inheritance_security_and_effects_are_checked_separately() {
         .is_err());
     assert!(lookup("Folder", "Parent", "read").is_err());
 
+    let get = lookup("DataStore", "GetAsync", "call").unwrap();
+    assert_eq!(get.overloads[0].arguments, ["string", "nil"]);
+    assert_eq!(
+        get.overloads[1].arguments,
+        ["string", "DataStoreGetOptions"]
+    );
+    assert_eq!(get.overloads[0].returns, get.overloads[1].returns);
     let update = lookup("DataStore", "UpdateAsync", "call").unwrap();
     assert_eq!(update.declared_on, "GlobalDataStore");
     assert_eq!(update.realm, "server");

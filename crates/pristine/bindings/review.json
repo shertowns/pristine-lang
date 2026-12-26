@@ -154,7 +154,7 @@
       "callback": null, "result_handling": "owned_clone_with_protected_filter",
       "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#Clone"
     },
-    "GlobalDataStore.GetAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["string", "nil"], "returns": ["Result<Option<string>, string>"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#GetAsync"},
+    "GlobalDataStore.GetAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["string", "nil"], "returns": ["Result<Option<string>, string>"]}, {"arguments": ["string", "DataStoreGetOptions"], "returns": ["Result<Option<string>, string>"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#GetAsync"},
     "GlobalDataStore.SetAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["string", "string", "nil", "nil"], "returns": ["Result<(), string>"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#SetAsync"},
     "GlobalDataStore.RemoveAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["string"], "returns": ["Result<(), string>"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#RemoveAsync"},
     "GlobalDataStore.UpdateAsync": {

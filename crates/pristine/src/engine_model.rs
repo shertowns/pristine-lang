@@ -502,7 +502,7 @@ impl Module {
                 }
                 return Ok(Value::Array(found));
             }
-            DatastoreGet => {
+            DatastoreGet | DatastoreGetFresh => {
                 let [Value::String(store), Value::String(key)] = args else {
                     return Err(error("E0301", span, "datastoreGet requires store and key"));
                 };

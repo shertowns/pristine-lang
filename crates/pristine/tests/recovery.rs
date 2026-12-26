@@ -1,0 +1,125 @@
+mod support;
+
+use serde_json::Value;
+use std::{fs, process::Command};
+use support::{assert_ok, luau_analyze, lune_bin, repo};
+
+#[test]
+fn retry_and_confirmation_on_the_linked_datastore_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = repo().join("tools/studio/recovery");
+    let cli = env!("CARGO_BIN_EXE_pristine");
+    for flags in [vec![], vec!["--release"]] {
+        let report = assert_ok(
+            Command::new(cli)
+                .arg("test")
+                .arg(&fixture)
+                .args(&flags)
+                .args(["--root-only", "--fail-empty", "--json=v1"])
+                .env("PRISTINE_LUNE", lune_bin())
+                .output()
+                .unwrap(),
+        );
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["result"]["passed"], 2);
+        for level in ["0", "1", "2"] {
+            let place = dir.path().join("probe.rbxlx");
+            assert_ok(
+                Command::new(cli)
+                    .arg("build")
+                    .arg(&fixture)
+                    .args(&flags)
+                    .arg("--rojo")
+                    .arg(fixture.join("recovery.project.json"))
+                    .args(["--optimize", level, "-o"])
+                    .arg(&place)
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(luau_analyze::check_rbxlx("recovery", &place), 2);
+            let source = luau_analyze::rbxlx_sources(&place)
+                .into_iter()
+                .find(|s| s.contains("datastoreGetFresh"))
+                .unwrap();
+            let module = dir.path().join("recovery.luau");
+            fs::write(&module, source).unwrap();
+            let out = assert_ok(
+                Command::new(lune_bin())
+                    .arg("run")
+                    .arg(repo().join("crates/pristine/tests/fixtures/recovery.luau"))
+                    .arg(module)
+                    .arg(level)
+                    .output()
+                    .unwrap(),
+            );
+            assert_eq!(out.trim(), "recovered");
+        }
+    }
+}
+
+#[test]
+fn fresh_get_requires_server_store_authority_and_a_yielding_context() {
+    let dir = tempfile::tempdir().unwrap();
+    for (realm, capabilities, context) in [
+        ("client", r#""yields""#, ""),
+        ("server", r#""yields""#, ""),
+        ("server", r#""datastore", "yields""#, "in no_yield"),
+        ("server", r#""datastore", "yields""#, ""),
+    ] {
+        let source = format!(
+            r#"pub fn check(key: string) -> Result<Option<string>, string> uses yields, io(datastore) {context} {{
+            Engine.datastoreGetFresh("test", key)
+        }}"#
+        );
+        support::write_package(dir.path(), &format!(
+            "[crate]\nname = \"reads\"\nversion = \"1.0.0\"\nrealm = \"{realm}\"\ncapabilities = [{capabilities}]\n"
+        ), &source);
+        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("check")
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            realm == "server" && capabilities.contains("datastore") && context.is_empty(),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn update_transform_panics_are_never_downgraded_to_service_errors() {
+    let dir = support::temp_project(
+        include_str!("../../../tools/studio/recovery/pristine.toml"),
+        r#"
+fn broken(old: Option<string>) -> Option<string> {
+    assert false
+    old
+}
+test "transform assertion" {
+    let _ = Engine.datastoreUpdate("A", "k", broken)
+}
+test "transform overflow" {
+    let n = 9007199254740991
+    let _ = Engine.datastoreUpdate("A", "k", |_old| Some(int_text(n + 1)))
+}
+"#,
+    );
+    for flags in [vec![], vec!["--backend", "lune"], vec!["--release"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("test")
+            .arg(dir.path())
+            .args(flags)
+            .arg("--json=v1")
+            .env("PRISTINE_LUNE", lune_bin())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["outcome"], "failed", "{report}");
+        assert_eq!(report["result"]["completed"], 2);
+        assert_eq!(report["result"]["failed"], 2);
+        assert_eq!(report["diagnostics"][0]["code"], "R0002", "{report}");
+        assert_eq!(report["diagnostics"][1]["code"], "R0001", "{report}");
+    }
+}

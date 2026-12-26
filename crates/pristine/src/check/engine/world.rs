@@ -65,6 +65,7 @@ impl Checker {
             | HttpPost
             | MessagingPublish
             | DatastoreGet
+            | DatastoreGetFresh
             | DatastoreSet
             | DatastoreRemove
             | UserOwnsGamePass
@@ -105,7 +106,7 @@ impl Checker {
                         &[Type::String, Type::String],
                         result_of(&mut self.applied, Type::Unit),
                     ),
-                    DatastoreGet => {
+                    DatastoreGet | DatastoreGetFresh => {
                         let ok = opt(&mut self.applied, Type::String);
                         (
                             Some("DataStore operations require a server crate"),

@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "3c1daaa3bbb250400e8be0a53c1ba63b616d42a1fdb89a93f88f2b693c349069";
+const REVIEW_SHA256: &str = "2e4cc108b06b06e3f1c4d89eb3c9aae2c87bd0c0c95e0d7f9e8294cd59594514";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -344,6 +344,7 @@ impl Binding {
                     | "Option<OwnedInstance>"
                     | "Option<StoreValue>"
                     | "Option<DataStoreKeyInfo>"
+                    | "DataStoreGetOptions"
                     | "nil"
                     | "StoreValue"
                     | "Option<Array<UserId>>"

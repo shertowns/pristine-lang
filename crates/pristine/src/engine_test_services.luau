@@ -12,7 +12,8 @@ local testServiceHost = (function()
                     stores[name] = bucket
                 end
                 return {
-                    GetAsync = function(_s: any, key: string): string?
+                    GetAsync = function(_s: any, key: string, options: any?): string?
+                        assert(options == nil or options.UseCache == false)
                         return bucket[key]
                     end,
                     SetAsync = function(_s: any, key: string, val: string)
@@ -122,6 +123,7 @@ local testServiceHost = (function()
 end)()
 local function engineService(name: string): any return testServiceHost(name) end
 local function engineInstanceNew(className: string): any
+    if className == "DataStoreGetOptions" then return {UseCache = true} end
     local rbx = luneRobloxHost()
     if rbx ~= nil then return rbx.Instance.new(className) end
     error('requires linked Roblox runtime', 0)

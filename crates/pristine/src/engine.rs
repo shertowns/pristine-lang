@@ -262,6 +262,7 @@ define_operations! {
     MessagingPublish => "messagingPublish" [result],
     MessagingSubscribe => "messagingSubscribe" [sub, result],
     DatastoreGet => "datastoreGet" [result],
+    DatastoreGetFresh => "datastoreGetFresh" [result],
     DatastoreSet => "datastoreSet" [result],
     DatastoreRemove => "datastoreRemove" [result],
     DatastoreUpdate => "datastoreUpdate" [result],
