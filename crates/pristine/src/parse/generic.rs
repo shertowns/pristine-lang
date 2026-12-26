@@ -54,7 +54,6 @@ impl Parser<'_> {
         let name = self.name()?;
         let params = self.alias_parameters()?;
         self.expect("=")?;
-        self.dense = 0;
         self.in_alias = !params.is_empty();
         let body = self.ty();
         self.in_alias = false;
@@ -71,7 +70,6 @@ impl Parser<'_> {
             params: params.len() as u8,
             public,
             body,
-            dense: self.dense,
         };
         if self.types.contains_key(&name.text)
             || self.aliases.insert(name.text.clone(), alias).is_some()

@@ -1,0 +1,20 @@
+fn step(n: inout int, d: int) -> int { n = n + d; n }
+fn f_div(x: int) -> int uses fails {
+    var n = x
+    div_floor[n, clamp(step(inout n, 100), 2, 2)]
+}
+fn f_mod(x: int) -> int uses fails {
+    var n = clamp(x, 0, 10)
+    mod[n, clamp(step(inout n, 100), 7, 7)]
+}
+pub fn repro_div(x: int) -> int { f_div[x] ?? -999 }
+pub fn repro_mod(x: int) -> int { f_mod[x] ?? -999 }
+test "div before loan" { assert repro_div(5) == 2 }
+test "mod before loan" { assert repro_mod(5) == 5 }
+fn span(x: int) -> int uses fails {
+    var n = clamp(x, 0, 1000)
+    let d = div_floor[n, { n = n + 100; 3 }]
+    let m = mod[n, { n = n + 100; 9 }]
+    d * 10000 + m * 1000 + n
+}
+test "write block in divisor" { assert (span[35] ?? -1) == 110235 }

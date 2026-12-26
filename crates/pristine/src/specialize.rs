@@ -100,6 +100,9 @@ pub(super) fn lower(module: &mut Module) -> Result<()> {
             let mut f = template.clone();
             f.name.text = symbol;
             f.public = false;
+            // Concrete instances are internal typed calls. They cannot be
+            // exported or taken as function values under the current rules.
+            f.guard_arguments = false;
             f.emit_on_use = true;
             f.specialize = false;
             f.type_params = 0;

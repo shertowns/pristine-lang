@@ -6,13 +6,8 @@ pub(super) const MAX_TYPE_PARAMS: usize = 8;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Alias {
     pub params: u8,
-    pub dense: u8,
     pub body: Type,
     pub public: bool,
-}
-
-pub(super) fn element(_ty: Type, _types: &[Applied], _span: Span) -> Result<()> {
-    Ok(())
 }
 
 pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
@@ -50,7 +45,10 @@ pub(super) fn substitute(
     span: Span,
 ) -> Result<Type> {
     if let Type::Param(i) = ty {
-        return Ok(args[i as usize]);
+        return args
+            .get(i as usize)
+            .copied()
+            .ok_or_else(|| error("E0201", span, "unbound type parameter"));
     }
     let Some(shape) = Applied::of(ty, types) else {
         return Ok(ty);
@@ -71,11 +69,7 @@ pub(super) fn substitute(
             callable.result = substitute(callable.result, args, types, span)?;
             Applied::Callable(callable)
         }
-        Applied::Array(t) => {
-            let item = substitute(t, args, types, span)?;
-            element(item, types, span)?;
-            Applied::Array(item)
-        }
+        Applied::Array(t) => Applied::Array(substitute(t, args, types, span)?),
         Applied::Option(t) => Applied::Option(substitute(t, args, types, span)?),
         Applied::Map(a, b) => Applied::Map(
             substitute(a, args, types, span)?,
@@ -293,10 +287,6 @@ pub(super) fn supported(ty: Type, types: &[Applied]) -> bool {
         Some(_) => !open(ty, types),
         None => true,
     }
-}
-
-pub(super) fn dense_mask(_ty: Type, _types: &[Applied]) -> u8 {
-    0
 }
 
 /// Split one CLI array argument, leaving nested values to their type parsers.

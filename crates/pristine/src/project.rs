@@ -417,6 +417,7 @@ struct Build<'a> {
     graph: &'a packages::Resolution,
     exports: BTreeMap<PathBuf, Exports>,
     function_symbols: std::collections::HashSet<String>,
+    address_taken: std::collections::HashSet<String>,
     output: Module,
     declaration_ranges: BTreeMap<PathBuf, std::ops::Range<usize>>,
 }
@@ -547,7 +548,7 @@ impl Build<'_> {
             .iter()
             .map(|f| f.name.text.clone())
             .collect();
-        check::module(
+        let address_taken = check::module(
             &mut module,
             imports,
             constants,
@@ -559,6 +560,7 @@ impl Build<'_> {
             &mut self.function_symbols,
         )
         .map_err(located)?;
+        self.address_taken.extend(address_taken);
         let mut exports = HashMap::new();
         for (f, name) in module.functions.iter_mut().zip(names) {
             if name == "init" {
@@ -707,6 +709,7 @@ pub(crate) fn compile_graph(
         aliases: Default::default(),
         exports: BTreeMap::new(),
         function_symbols: Default::default(),
+        address_taken: Default::default(),
         output: Module {
             project: true,
             ..Default::default()
@@ -725,6 +728,7 @@ pub(crate) fn compile_graph(
         &mut build.output.source_routes,
     );
     build.package(&graph.root, &root.logical_id())?;
+    build.output.set_argument_guards(&build.address_taken);
     specialize::lower(&mut build.output).map_err(InputError::Source)?;
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root))
         .map_err(InputError::Source)?;

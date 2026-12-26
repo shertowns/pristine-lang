@@ -75,7 +75,6 @@ impl Parser<'_> {
                 body: id,
                 public: true,
                 params: 0,
-                dense: 0,
             },
         );
         Ok((

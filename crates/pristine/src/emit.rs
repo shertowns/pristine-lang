@@ -1312,8 +1312,6 @@ impl Emitter<'_> {
             } else if let Type::Param(i) = *ty {
                 if let Some(bound) = f.bounds.get(i as usize).copied().flatten() {
                     self.guard(bound, &v)
-                } else if (f.dense & (1u8 << i)) != 0 {
-                    format!("{v} ~= nil")
                 } else {
                     "true".into()
                 }

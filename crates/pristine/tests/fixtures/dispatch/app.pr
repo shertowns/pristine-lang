@@ -1,0 +1,29 @@
+use opt::value_or;
+pub fn head_or<T>(xs: Array<T>, fallback: T) -> T { xs[0] ?? fallback }
+pub fn none_ok() -> bool {
+    let none: Option<int> = None
+    let empty: Array<Option<int>> = []
+    head_or(empty, none) == none && head_or([none],Some(3)) == none
+}
+test "none" { assert none_ok() }
+
+pub fn result() -> atom<int> uses writes { atom(0) }
+pub fn read(status: atom<int>) -> int uses reads { status.get() }
+pub fn register(app: AppScope, status: atom<int>) uses writes {
+    match spawn(app) { 17 } {
+        Ok(done) => {
+            let bound = game.bind_to_close(|| {
+                let out = done.await()
+                let selected = value_or(Some(out), out)
+                match selected { Done(n) => status.set(n), Cancelled => status.set(-1), Panicked(_) => status.set(-2) }
+            })
+            assert match bound { Ok(_) => true, Err(_) => false }
+        },
+        Err(work) => dispose(work),
+    };
+}
+pub fn vec_ok() -> bool {
+    let v = Engine.vector(1.0,2.0,3.0)
+    value_or(Some(v),v) == v
+}
+pub fn boundary(n:int) -> int { n }

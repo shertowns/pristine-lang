@@ -359,7 +359,6 @@ pub(super) struct Signature {
     bounds: Vec<Option<Type>>,
     type_params: u8,
     specialize: bool,
-    dense: u8,
     symbol: String,
     effects: EffectContract,
     local_index: Option<usize>,
@@ -379,7 +378,6 @@ struct Checker {
     bounds: Vec<Option<Type>>,
     pending: Option<usize>,
     prefix: String,
-    dense: u8,
     applied: Vec<Applied>,
     enclosing_result: Option<Type>,
     propagates: bool,
@@ -509,7 +507,6 @@ impl Checker {
                     "unsupported open generic representation",
                 ));
             }
-            f.dense |= generic::dense_mask(t, &self.applied);
         }
         let mut locals = Locals::default();
         for ((p, ty), inout) in f.params.iter().zip(&f.inout) {
@@ -635,7 +632,6 @@ impl Checker {
         f.propagates = std::mem::take(&mut self.propagates);
         f.early_returns = std::mem::take(&mut self.early_returns);
         self.enclosing_result = None;
-        f.dense |= std::mem::take(&mut self.dense);
         Ok(())
     }
     fn has_function(&self, name: &str) -> bool {
@@ -924,7 +920,6 @@ impl Signature {
             bounds: f.bounds.clone(),
             type_params: f.type_params,
             specialize: f.specialize,
-            dense: f.dense,
             inout: f.inout.clone(),
             effects: f.effects.clone(),
             symbol: f.name.text.clone(),
@@ -946,7 +941,7 @@ pub(super) fn module(
     realm: packages::Realm,
     source: Option<&project::SourceFile>,
     function_symbols: &mut HashSet<String>,
-) -> Result<()> {
+) -> Result<HashSet<String>> {
     if m.has_ui && realm != packages::Realm::Client {
         return Err(error(
             "E0231",
@@ -970,7 +965,6 @@ pub(super) fn module(
         bounds: Vec::new(),
         prefix: prefix.to_owned(),
         pending: None,
-        dense: 0,
         applied: std::mem::take(&mut m.applied),
         enclosing_result: None,
         propagates: false,
@@ -1112,7 +1106,6 @@ pub(super) fn module(
             c.authority.clear();
             c.acquires = false;
             c.propagates = false;
-            c.dense = 0;
             c.enclosing_result = None;
             if let Err(diagnostic) = c.check_function(&mut function) {
                 let mut is_cycle = false;
@@ -1260,12 +1253,11 @@ pub(super) fn module(
                 "duplicate internal function symbol",
             ));
         }
-        f.guard_arguments = f.public || c.address_taken.contains(&f.name.text);
     }
     m.has_engine |= c.uses_roblox_enum;
     m.has_spatial |= c.uses_roblox_enum;
     m.applied = c.applied;
-    Ok(())
+    Ok(c.address_taken)
 }
 
 fn check_capabilities(

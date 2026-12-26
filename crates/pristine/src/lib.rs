@@ -794,7 +794,6 @@ struct Function {
     bounds: Vec<Option<Type>>,
     type_params: u8,
     specialize: bool,
-    dense: u8,
     source: Option<Arc<SourceFile>>,
     public: bool,
     name: Name,
@@ -823,7 +822,6 @@ impl Function {
             bounds: Vec::new(),
             type_params: 0,
             specialize: false,
-            dense: 0,
             source: None,
             public: false,
             name,
@@ -902,6 +900,14 @@ pub struct Module {
 }
 
 impl Module {
+    // A package export becomes a host entry only in the root. Resolve this
+    // after collecting function-value uses in all importing packages.
+    fn set_argument_guards(&mut self, address_taken: &std::collections::HashSet<String>) {
+        for f in &mut self.functions {
+            f.guard_arguments = f.public || address_taken.contains(&f.name.text);
+        }
+    }
+
     fn source_functions(&self) -> impl Iterator<Item = &Function> {
         let mut templates = self.templates.iter().peekable();
         let mut next = 0;
@@ -952,7 +958,7 @@ fn compile_source(source: &str, file: Option<&SourceFile>) -> Result<Module> {
         ));
     }
     module.assets = contracts::Assets::resolve(&mut module, None)?;
-    check::module(
+    let address_taken = check::module(
         &mut module,
         Default::default(),
         Default::default(),
@@ -963,6 +969,7 @@ fn compile_source(source: &str, file: Option<&SourceFile>) -> Result<Module> {
         file,
         &mut Default::default(),
     )?;
+    module.set_argument_guards(&address_taken);
     specialize::lower(&mut module)?;
     module.proof_inputs.add(b"standalone");
     module.proof_inputs.add(source.as_bytes());

@@ -1206,7 +1206,6 @@ impl Checker {
                 };
                 for item in items {
                     let actual = self.expr(item, locals, element)?;
-                    generic::element(actual, &self.applied, item.span)?;
                     if let Some(t) = element {
                         matches_type(actual, t, item.span)?;
                     }
@@ -1214,9 +1213,6 @@ impl Checker {
                 }
                 let t = element
                     .ok_or_else(|| error("E0201", e.span, "empty array needs an element type"))?;
-                if let Type::Param(i) = t {
-                    self.dense |= 1u8 << i;
-                }
                 Applied::intern(&mut self.applied, Applied::Array(t))
             }
             ExprKind::ArrayRepeat(value, count) => {
@@ -1225,7 +1221,6 @@ impl Checker {
                     _ => None,
                 };
                 let actual = self.expr(value, locals, element)?;
-                generic::element(actual, &self.applied, value.span)?;
                 if let Some(t) = element {
                     matches_type(actual, t, value.span)?;
                 }
@@ -1234,9 +1229,6 @@ impl Checker {
                     Type::Int,
                     count.span,
                 )?;
-                if let Type::Param(i) = actual {
-                    self.dense |= 1u8 << i;
-                }
                 Applied::intern(&mut self.applied, Applied::Array(actual))
             }
             ExprKind::ExtractOption(base) => {

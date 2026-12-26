@@ -1,0 +1,11 @@
+{
+  "name": "Dispatch",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap"}},
+      "App": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module loans"}},
+      "Options": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module options"}}
+    }
+  }
+}

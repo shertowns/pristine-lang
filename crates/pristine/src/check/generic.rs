@@ -135,12 +135,6 @@ impl Checker {
                 })?;
                 actual.fits(&Callable::of(bound, &self.applied).unwrap(), spans[i])?;
             }
-            if (sig.dense & (1u8 << i)) != 0 {
-                generic::element(resolved[i], &self.applied, spans[i])?;
-                if let Type::Param(j) = resolved[i] {
-                    self.dense |= 1u8 << j;
-                }
-            }
         }
         for t in &mut sig.params {
             *t = generic::substitute(*t, &resolved, &mut self.applied, span)?;

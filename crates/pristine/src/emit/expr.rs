@@ -493,23 +493,28 @@ impl Emitter<'_> {
         if matches!(op, failure::Primitive::Sqrt) && self.float_proofs.is_non_negative(&args[0]) {
             return Some(format!("math.sqrt({})", self.expr(&args[0])));
         }
-        if matches!(op, failure::Primitive::DivFloor) && self.proofs.is_div_floor_safe(e) {
-            let vals = self.emit_exprs_ordered(args);
-            return Some(format!(
-                "math.floor({} / {})",
-                wrap_term(&vals[0]),
-                wrap_term(&vals[1])
-            ));
+        let divide = match op {
+            failure::Primitive::DivFloor if self.proofs.is_div_floor_safe(e) => true,
+            failure::Primitive::Mod if self.proofs.is_mod_safe(e) => false,
+            _ => return None,
+        };
+        // The range proof eliminates a check, never the left-to-right read
+        // before a possible write-back in the divisor.
+        if expr_has_inout(&args[1]) {
+            let body = if divide {
+                "math.floor(_lhs / _rhs)"
+            } else {
+                "(_lhs % _rhs)"
+            };
+            return Some(self.emit_bound_args(&[("_lhs", &args[0]), ("_rhs", &args[1])], body));
         }
-        if matches!(op, failure::Primitive::Mod) && self.proofs.is_mod_safe(e) {
-            let vals = self.emit_exprs_ordered(args);
-            return Some(format!(
-                "({} % {})",
-                wrap_term(&vals[0]),
-                wrap_term(&vals[1])
-            ));
-        }
-        None
+        let vals = self.emit_exprs_ordered(args);
+        let (a, b) = (wrap_term(&vals[0]), wrap_term(&vals[1]));
+        Some(if divide {
+            format!("math.floor({a} / {b})")
+        } else {
+            format!("({a} % {b})")
+        })
     }
 
     pub(super) fn emit_primitive_call(&mut self, op: &failure::Primitive, args: &[Expr]) -> String {

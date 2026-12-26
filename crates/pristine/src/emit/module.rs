@@ -239,7 +239,7 @@ impl Module {
                 out.push_str(include_str!("../ui.luau"));
                 out.push_str("state.ui = ui_runtime\n");
             }
-            if self.remotes.is_empty() || !part.root {
+            if !part.root {
                 part.write_requires(&mut out);
             }
         }
@@ -272,14 +272,18 @@ impl Module {
             }
         }
         if self.has_engine {
-            engine::emit_runtime(
-                &mut out,
-                part.is_some(),
-                self.has_analytics,
-                self.has_spatial,
-                self.has_client_engine,
-                &target,
-            );
+            if part.is_some_and(|p| !p.root) {
+                out.push_str("type EngineHandle = typeof(newproxy(false))\nlocal engine: any = state.engine\n");
+            } else {
+                engine::emit_runtime(
+                    &mut out,
+                    part.is_some(),
+                    self.has_analytics,
+                    self.has_spatial,
+                    self.has_client_engine,
+                    &target,
+                );
+            }
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() {
@@ -452,10 +456,6 @@ impl Module {
                 part.is_some(),
                 !matches!(target, Target::Module),
             );
-            // Dependency initializers may call a client sender.
-            if let Some(part) = part {
-                part.write_requires(&mut out);
-            }
         } else if !self.remotes.is_empty() {
             out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\nlocal wire_transport: {[string]: any} = state.wireTransport\n");
         }
@@ -545,11 +545,13 @@ impl Module {
             let f = &self.functions[idx];
             let mut body_callees = HashSet::new();
             collect_block_info(&f.body, &mut body_callees, &mut table_only);
-            for pre in &f.requires {
-                collect_expr_info(pre, &mut body_callees, &mut table_only);
-            }
-            for post in &f.ensures {
-                collect_expr_info(post, &mut body_callees, &mut table_only);
+            let runtime_clauses = f
+                .requires
+                .iter()
+                .filter(|_| f.checked_entry)
+                .chain(f.ensures.iter().filter(|_| f.checked_return));
+            for clause in runtime_clauses.clone() {
+                collect_expr_info(clause, &mut body_callees, &mut table_only);
             }
             let direct_extern = f.acquires
                 || f.deinit
@@ -563,9 +565,8 @@ impl Module {
                     .iter()
                     .any(|(_, ty)| matches!(ty, Type::Owner(_)) || self.is_owned_record(*ty))
                 || block_has_extern(&f.body, &empty_extern, &self.applied, &self.declarations)
-                || f.requires
-                    .iter()
-                    .chain(&f.ensures)
+                || runtime_clauses
+                    .clone()
                     .any(|e| expr_has_extern(e, &empty_extern, &self.applied, &self.declarations));
             if direct_extern {
                 extern_fns.insert(f.name.text.clone());
@@ -1291,6 +1292,11 @@ impl Module {
             }
         }
         let workers_offset = out.len();
+        // Dependency initializers can call into the engine, send messages,
+        // or use bundled helpers. Install all three before loading packages.
+        if let Some(root) = part.filter(|p| p.root) {
+            root.write_requires(&mut out);
+        }
         if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
             emitln!(
                 out,

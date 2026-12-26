@@ -177,7 +177,6 @@ struct Parser<'a> {
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     in_alias: bool,
-    dense: u8,
     tokens: Vec<Token<'a>>,
     at: usize,
     applied: Vec<Applied>,
@@ -309,16 +308,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("Array") {
             self.expect("<")?;
-            let start = self.peek().span.start;
             let item = self.ty()?;
-            let span = Span {
-                start,
-                end: self.tokens[self.at - 1].span.end,
-            };
-            generic::element(item, &self.applied, span)?;
-            if let Type::Param(i) = item {
-                self.dense |= 1u8 << i;
-            }
             self.close_angle()?;
             return Ok(Applied::intern(&mut self.applied, Applied::Array(item)));
         }
@@ -441,14 +431,6 @@ impl<'a> Parser<'a> {
                             type_args.len()
                         ),
                     ));
-                }
-                for (i, &(arg, arg_span)) in type_args.iter().enumerate() {
-                    if (alias.dense & (1u8 << i)) != 0 {
-                        generic::element(arg, &self.applied, arg_span)?;
-                        if let Type::Param(j) = arg {
-                            self.dense |= 1u8 << j;
-                        }
-                    }
                 }
                 let args: Vec<Type> = type_args.into_iter().map(|(ty, _)| ty).collect();
                 let first = self.applied.len();
@@ -769,7 +751,6 @@ pub(super) fn module_at(
             p.expect("fn")?;
             let name = p.name()?;
             let (type_params, bounds) = p.function_parameters()?;
-            p.dense = 0;
             p.expect("(")?;
             let mut params = Vec::new();
             let mut inout = Vec::new();
@@ -810,7 +791,6 @@ pub(super) fn module_at(
                 explicit_authority,
                 bounds,
                 type_params: type_params.len() as u8,
-                dense: p.dense,
                 requires,
                 ensures,
                 effects,
