@@ -10,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "crates/pristine/tests/fixtures/delivery"
 SCHEDULE = FIXTURE / "schedules.json"
+RECOVERY = FIXTURE / "recovery.json"
 DRIVER = ROOT / "tools/linked.py"
 RUNNER = ROOT / "tools/linked-runner.luau"
 SCENARIO = FIXTURE / "scripted.luau"
@@ -29,6 +30,9 @@ FAULTS = {
     "leak": ("runner", "function connection:Disconnect()",
              "function connection:Disconnect() if self.callback then return end"),
     "ignore_epoch": ("server", " && epoch == job.epoch", ""),
+    "ignore_worker": ("server", "worker == job.worker && ", ""),
+    "overwrite_done": ("server", " && !job.done", ""),
+    "forget_saved": ("server", "next.confirmed = true", "next.orders = Map.new(); next.confirmed = true"),
 }
 
 
@@ -94,9 +98,9 @@ def check_pure(cli, where, label, flags):
                 tests["backend"] == ("lune" if flags else "reference"), row)
 
 
-def exercise(place, runner, out, case, level, expected):
+def exercise(place, runner, out, schedule, case, level, expected):
     status = 1 if expected else 0
-    row = command([sys.executable, DRIVER, place, str(level), SCENARIO, SCHEDULE, case, "--runner", runner],
+    row = command([sys.executable, DRIVER, place, str(level), SCENARIO, schedule, case, "--runner", runner],
                   out.with_suffix(".json"), status)
     require(row["outcome"] == ("failed" if expected else "passed"), (out, row.get("error")))
     if expected:
@@ -128,14 +132,26 @@ def main():
     os.environ["PRISTINE_API_DUMP_OFFLINE"] = "1"
     require(sha(SCHEDULE) == "a2f6ca1c73f735aa1bcb1c5bda9e6234d2a0ebfa66f0c7210097b7524b8c7439",
             "schedule changed")
+    require(sha(RECOVERY) == "ed0ca406155990455e0fc515e90f8790d414db60e2e6dc03a71976ce2954edb8",
+            "recovery schedule changed")
     require(sha(FIXTURE / "lease.pr") == "e5787768b7144c2c0cccacc79b85995c7044a6a0ba1f623c675199003d8b6ccd",
             "lease changed")
-    cases = json.loads(SCHEDULE.read_text())
-    faults = {k: (case, expected) for case, spec in cases.items() for k, expected in spec["mutants"].items()}
-    require(faults.keys() == FAULTS.keys() and len(cases) == 7, "unexpected case set")
+    cases, faults = {}, {}
+    for path in (SCHEDULE, RECOVERY):
+        for case, spec in json.loads(path.read_text()).items():
+            require(case not in cases, f"duplicate case {case}")
+            cases[case] = path
+            for name, label in spec["mutants"].items():
+                faults.setdefault(name, []).append((case, label))
+    # Keep the original schedules byte-for-byte, including the duplicate
+    # after a successful completion. Mutate its guard in a private build.
+    faults["overwrite_done"] = [("lease_current_first", "complete")]
+    total = sum(map(len, faults.values()))
+    require(faults.keys() == FAULTS.keys() and len(cases) == 9 and total == 12, "unexpected case set")
     summary = {"compiler": sha(cli), "driver": sha(DRIVER), "runner": sha(RUNNER),
                "lune": sha(Path(os.environ["PRISTINE_LUNE"])), "scenario": sha(SCENARIO),
-               "schedule": sha(SCHEDULE), "configurations": [], "controls": 0, "mutants": 0, "replays": 0}
+               "schedule": sha(SCHEDULE), "recovery": sha(RECOVERY),
+               "configurations": [], "controls": 0, "mutants": 0, "replays": 0}
     runners = {}
     for fault in [None, *faults]:
         where = out / (fault or "control")
@@ -154,14 +170,16 @@ def main():
             for fault, runner in runners.items():
                 where = out / (fault or "control")
                 place = link(cli, where, label, level, release)
-                runs = [faults[fault]] if fault else [(case, None) for case in cases]
+                runs = faults[fault] if fault else [(case, None) for case in cases]
                 for case, expected in runs:
-                    report = exercise(place, runner, where / (label + "-" + case), case, level, expected)
+                    report = exercise(place, runner, where / (label + "-" + case),
+                                      cases[case], case, level, expected)
                     require(baseline.setdefault((case, fault), report) == report,
                             f"unexpected cross-profile divergence in {label} {case} {fault}")
                     summary["mutants" if fault else "controls"] += 1
                     summary["replays"] += 1
-            print(f"{label} passed 7 schedules, 8 faults and 15 fresh replays", flush=True)
+            print(f"{label} passed {len(cases)} schedules, {total} fault checks "
+                  f"and {len(cases) + total} fresh replays", flush=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 

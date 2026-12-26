@@ -83,7 +83,9 @@ python3 tools/linked.py target/delivery/control/release-2.rbxlx 2 \
   "$f/scripted.luau" "$f/schedules.json" save
 ```
 
-Omit `--quick` to build all six configurations and compare normalized transcripts. The [fixture](../crates/pristine/tests/fixtures/delivery/scripted.luau) exposes pure state projections after each action. Its seven [schedules](../crates/pristine/tests/fixtures/delivery/schedules.json) cover late replies, a readiness burst and reconnect, save failure and confirmation, a dropped receipt, teardown and both lease completion orders. Each fault must fail at the designated instruction. The missed disconnect and incorrect session routing faults use private copies of the simulated transport. Six others change one Pristine decision each.
+Omit `--quick` to compare all six configurations. The [fixture](../crates/pristine/tests/fixtures/delivery/scripted.luau) exposes pure state projections after each action. The original seven [schedules](../crates/pristine/tests/fixtures/delivery/schedules.json) cover late replies, a readiness burst and reconnect, failed and confirmed saves, a dropped receipt, teardown and both lease completion orders.
+
+Two [recovery schedules](../crates/pristine/tests/fixtures/delivery/recovery.json) add a persisted write whose caller observes failure and a worker that reacquires its own expired job. The first requires silence until storage is read again, then one credit and one reply after redelivery. The second rejects the old attempt and a different worker presenting the current epoch. The harness checks 12 expected failures from 11 distinct faults per configuration. Each must fail at its designated instruction. Two change private copies of the simulated transport. The others change one Pristine decision each.
 
 To replay the deliberately misrouted receipt, use the argument vector from the trusted local report. This particular example should exit with status 1 both times and identify `recipient` in `error.instruction.label`.
 
@@ -99,7 +101,7 @@ print(again["error"]["instruction"])
 PY
 ```
 
-The fingerprint covers the place, scenario, entire schedule file, checked driver, Luau runner, Lune binary, case name, level and deadline. Edited inputs fail with `stale_replay` before launch. A different observation on identical inputs yields `outcome: "diverged"` and the one-based `replay.first_divergence.index`. A successful run requires a zero exit, `completed`, `shutdown`, no pending or omitted events and at least one passing expectation. A matching replay of an intended failure remains a failure.
+The fingerprint covers the place, scenario, entire schedule file, checked driver, Luau runner, Lune binary, case name, level and deadline. Edited inputs fail with `stale_replay` before launch. A different observation on identical inputs yields `outcome: "diverged"` and the one-based `replay.first_divergence.index`. A summary mismatch identifies `operation: "summary"` even when the run ended early. A successful run requires a zero exit, `completed`, `shutdown`, no pending or omitted events and at least one passing expectation. A matching replay of an intended failure remains a failure.
 
 ### Define a script
 

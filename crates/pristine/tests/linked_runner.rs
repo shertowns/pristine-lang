@@ -312,9 +312,16 @@ fn scripted_delivery_checks_frozen_schedules_first_faults_and_replay_fingerprint
     let read =
         |file: &str| serde_json::from_slice::<Value>(&fs::read(dest.join(file)).unwrap()).unwrap();
     let summary = read("summary.json");
-    assert_eq!(summary["controls"], 7);
-    assert_eq!(summary["mutants"], 8);
-    assert_eq!(summary["replays"], 15);
+    assert_eq!(summary["controls"], 9);
+    assert_eq!(summary["mutants"], 12);
+    assert_eq!(summary["replays"], 21);
+    let restored = read("control/release-2-save_ambiguous.json");
+    assert_eq!(restored["responses"], 1);
+    assert_eq!(restored["result"]["final"]["totals"], json!([5, 0]));
+    let reused = read("control/release-2-lease_reacquire.json");
+    assert_eq!(reused["result"]["final"]["worker"], 1);
+    assert_eq!(reused["result"]["final"]["epoch"], 3);
+    assert_eq!(reused["result"]["final"]["output"], 42);
     let place = dest.join("control/release-2.rbxlx");
     assert_eq!(luau_analyze::check_rbxlx("delivery", &place), 6);
     let saved = read("control/release-2-save.json");
