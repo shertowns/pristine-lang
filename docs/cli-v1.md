@@ -64,3 +64,11 @@ This example deliberately fails. Expect code `R0002` and input `n` equal to `{"t
 Inspect every required function in `result.proofs`. Only `proved` satisfies a proof requirement. `refuted` includes a model. `unknown` and `timeout` are inconclusive. Use `reason.kind` to distinguish a counterexample, unsupported theory, timeout, invalid configuration, solver error or other unknown result. An early package verification failure can stop enumeration.
 
 Read `normal_return_assumptions` and `runtime_checks` alongside the status. Advisory preconditions can limit a proof's domain while executable code still accepts other inputs. A `rerun.argv` invokes the verifier again. For a refutation, `replay.argv` invokes `run` on the model inputs only when the CLI can represent them. A successful execution can still return a value violating the postcondition. Unsupported witness execution has `supported: false` and null arguments.
+
+### Guarded updates and collection witnesses
+
+The source verifier can merge flat scalar record writes across an `if`. On integer-valued maps and sets it supports keys of type `int`, `string`, `(int, int)` and `(int, string)`, including tuple parameters. A final collection conditional can assign fields and return a value. Conditions use the state before either arm executes, assignments within an arm run in source order, and `old` always refers to function entry. Arithmetic and assertion obligations apply only to reachable arms. Nested writes, early exits and calls that borrow mutable arguments in the new arms remain inconclusive.
+
+Text equality and membership preserve literal identity. Unconstrained text in a model is one representative of an equality class. A missing map cell differs from a cell containing zero. The proof query has no finite-entry limit. After a violating result, the verifier tries to construct an input with up to 1, 2 and then 4 entries per collection and executes the original function with that input. A violation needing more support is `unknown`. Aggregate witnesses appear in `model` even when the CLI cannot accept them as `run` arguments.
+
+Use [the frozen cases](../tools/benchmarks/README.md#frozen-transition-corpus) to compare both runtimes and every expected proof status. The `take` helpers prove their record transitions. Both `withdraw` wrappers over maps of records remain unsupported.

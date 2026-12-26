@@ -1,0 +1,6 @@
+fn probe(m:inout Set<string>) -> bool
+    requires m.contains("") && m.contains("a") && m.contains("b") && m.contains("c") && m.contains("d")
+    ensures result
+{
+    false
+}

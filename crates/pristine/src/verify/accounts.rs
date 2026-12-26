@@ -1,4 +1,4 @@
-//! Straight-line mutation of flat scalar records. Current fields and immutable
+//! Mutation of flat scalar records. Current fields and immutable
 //! entry bindings are separate SMT terms. Calls havoc every exclusively lent
 //! field and constrain the normal-return path by release-enforced clauses.
 use super::*;
@@ -56,11 +56,16 @@ pub(super) fn boundary(f: &Function) -> bool {
 }
 
 pub(super) fn body_calls(f: &Function) -> impl Iterator<Item = String> + '_ {
+    // Keep this aligned with direct calls handled by expression(). Guarded
+    // blocks deliberately reject loans, so introduce no return assumptions.
     f.body
         .statements
         .iter()
         .filter_map(|s| match s {
-            Statement::Discard(e) | Statement::Let(_, _, e) | Statement::Assign(_, e) => Some(e),
+            Statement::Discard(e)
+            | Statement::Let(_, _, e)
+            | Statement::Var(_, _, e)
+            | Statement::Assign(_, e) => Some(e),
             _ => None,
         })
         .chain(f.body.value.as_deref())
@@ -141,6 +146,68 @@ fn expression(
     Ok(result)
 }
 
+// Neither arm can introduce a loan, assume a return contract or exit early.
+// Only bindings already present at the join can escape the arm.
+fn arm(
+    enc: &mut Encoding,
+    block: &Block,
+    mut env: Locals,
+    path: &str,
+    result: Type,
+) -> Check<(Locals, String)> {
+    for stmt in &block.statements {
+        match stmt {
+            Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
+                let value = enc.expr(e, &env, path)?;
+                env.insert(n.text.clone(), value);
+            }
+            Statement::Assign(p, e) if p.fields.len() <= 1 => {
+                let key = p.key();
+                if !env.contains_key(&key) {
+                    return Err(unsupported("guarded assignment"));
+                }
+                let value = enc.expr(e, &env, path)?;
+                env.insert(key, value);
+            }
+            Statement::Assert(e) => {
+                let check = enc.expr(e, &env, path)?;
+                enc.require(path, &check);
+            }
+            Statement::Discard(e) if matches!(e.kind, ExprKind::Unit) => {}
+            _ => return Err(unsupported("statement in guarded record update")),
+        }
+    }
+    let value = match block.value.as_deref() {
+        None if result == Type::Unit => "true".into(),
+        Some(e) if matches!(e.kind, ExprKind::Unit) => "true".into(),
+        Some(e) => enc.expr(e, &env, path)?,
+        None => return Err(unknown("missing guarded result")),
+    };
+    Ok((env, value))
+}
+
+fn guarded(
+    enc: &mut Encoding,
+    env: &mut Locals,
+    path: &str,
+    cond: &Expr,
+    yes: &Block,
+    no: &Block,
+    result: Type,
+) -> Check<String> {
+    let c = enc.expr(cond, env, path)?;
+    let p = enc.guard(path, &c)?;
+    let q = enc.guard(path, &format!("(not {c})"))?;
+    let (a, x) = arm(enc, yes, env.clone(), &p, result)?;
+    let (b, y) = arm(enc, no, env.clone(), &q, result)?;
+    enc.merge_env(env, &c, &a, &b)?;
+    if result == Type::Unit {
+        Ok("true".into())
+    } else {
+        enc.bind(result, format!("(ite {c} {x} {y})"))
+    }
+}
+
 pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
     if f.type_params > 0 || !f.effects.invocation.is_empty() {
         return Err(unsupported("inout function"));
@@ -159,6 +226,7 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             if types.len() >= 64 {
                 return Err(unknown("scalar signature budget exceeded"));
             }
+            enc.var_types.insert(leaf.key.clone(), leaf.ty);
             env.insert(
                 leaf.key,
                 enc.declare_scalar(&format!("p{}", types.len()), leaf.ty)?,
@@ -177,8 +245,9 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
     }
     for stmt in &f.body.statements {
         match stmt {
-            Statement::Let(n, _, e) => {
+            Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
                 let value = expression(module, &mut enc, e, &mut env, &mut path)?;
+                enc.var_types.insert(n.text.clone(), e.ty.unwrap());
                 env.insert(n.text.clone(), value);
             }
             Statement::Assign(p, e) => {
@@ -199,10 +268,17 @@ pub(super) fn prove(module: &Module, f: &Function) -> Check<Outcome> {
             Statement::Discard(e) => {
                 expression(module, &mut enc, e, &mut env, &mut path)?;
             }
+            Statement::If(None, cond, yes, no) => {
+                guarded(&mut enc, &mut env, &path, cond, yes, no, Type::Unit)?;
+            }
             _ => return Err(unsupported("mutating statement")),
         }
     }
     let result = match f.body.value.as_deref() {
+        Some(Expr {
+            kind: ExprKind::If(cond, yes, no),
+            ..
+        }) => guarded(&mut enc, &mut env, &path, cond, yes, no, f.result)?,
         Some(e) => expression(module, &mut enc, e, &mut env, &mut path)?,
         None if f.result == Type::Unit => "true".into(),
         None => return Err(unknown("missing scalar result")),

@@ -1,0 +1,7 @@
+fn probe(m:inout Map<string,int>, k:string) -> bool
+    requires k != "" && k != "水"
+    requires m.get("水") == Some(0) && m.get("") == Some(-1) && m.contains(k)
+    ensures result == m.contains("水")
+{
+    false
+}

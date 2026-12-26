@@ -1,0 +1,12 @@
+fn probe(m:inout Map<(int,int),int>, k:(int,int)) -> bool
+    requires k == (1, 3) && m.get(k) == Some(0) && m.get((1,2)) == Some(3)
+    ensures result == m.contains(k)
+{
+    false
+}
+test "present zero and clashing prefix" {
+    var m: Map<(int, int), int> = Map.new()
+    m.set((1, 2), 3)
+    m.set((1, 3), 0)
+    assert probe(inout m, (1, 3)) == m.contains((1, 3))
+}

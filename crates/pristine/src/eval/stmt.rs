@@ -180,7 +180,7 @@ impl Module {
         Ok(Self::key_components(&key, paths))
     }
 
-    pub(super) fn key_components(key: &Value, paths: &maps::KeyPaths) -> Vec<maps::Component> {
+    pub(crate) fn key_components(key: &Value, paths: &maps::KeyPaths) -> Vec<maps::Component> {
         let mut components = Vec::new();
         for (fields, tag) in paths.leaves() {
             let mut value = key;

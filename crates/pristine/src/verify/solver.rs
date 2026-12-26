@@ -25,11 +25,16 @@ pub(super) fn timeout_ms() -> Check<u32> {
     }
 }
 
+fn process_deadline(timeout_ms: u32) -> String {
+    // Allow time for SMT parsing and model output outside check-sat.
+    format!("-T:{}", timeout_ms.div_ceil(1000) + 2)
+}
+
 fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
     let timeout = timeout_ms()?;
     // Z3's process-wide deadline also bounds parsing and model generation.
     let mut child = Command::new(executable())
-        .args(["-in", "-smt2", "-T:5"])
+        .args(["-in", "-smt2", &process_deadline(timeout)])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -157,6 +162,13 @@ fn parse_model(out: &str, types: &[Type]) -> Check<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn process_deadline_tracks_the_solver_timeout() {
+        assert_eq!(process_deadline(3000), "-T:5");
+        assert_eq!(process_deadline(5001), "-T:8");
+        assert_eq!(process_deadline(u32::MAX), "-T:4294970");
+    }
+
     #[test]
     fn unknown_timeout_and_malformed_status_never_prove() {
         assert_eq!(

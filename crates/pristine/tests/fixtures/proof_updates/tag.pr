@@ -1,0 +1,27 @@
+record State { balance:int, seen:Set<string>, scores:Map<string,int> }
+fn update(s:inout State, k:string) -> bool
+    requires !s.seen.contains(k) || s.balance < 9007199254740991
+    ensures result == old(s.seen).contains(k)
+    ensures s.balance == (if result { old(s.balance) + 1 } else { old(s.balance) })
+    ensures s.seen == old(s.seen).remove(k)
+    ensures !result || s.scores.get(k) == Some(s.balance)
+{
+    if s.seen.contains(k) {
+        let x = s.balance
+        s.balance = x + 1
+        assert s.balance > x
+        s.scores.set(k,s.balance)
+        s.seen = s.seen.remove(k)
+        true
+    } else { false }
+}
+test "empty, same and distinct text labels" {
+    var s = State { balance: -1, seen: Set.new(), scores: Map.new() }
+    s.seen = s.seen.insert("").insert("水").insert("0").insert("00")
+    assert update(inout s, "")
+    assert !update(inout s, "")
+    assert s.scores.get("") == Some(0) && !s.scores.contains("水")
+    assert update(inout s, "水") && s.scores.get("水") == Some(1)
+    assert update(inout s, "0") && update(inout s, "00")
+    assert s.seen.len() == 0 && s.scores.len() == 4 && s.balance == 3
+}

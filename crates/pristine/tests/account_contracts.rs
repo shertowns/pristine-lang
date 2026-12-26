@@ -269,5 +269,9 @@ fn entry_capture_scope_and_unsupported_paths() {
         assert_eq!(d.code, "E0241");
     }
     let m = pristine::compile("record A {coins:int} fn f(a:inout A,b:bool)->int ensures a.coins==old(a.coins) { if b { a.coins=0; } else {} a.coins }").unwrap();
-    assert_eq!(m.verify_contracts()[0].status, "unknown");
+    let reports = m.verify_contracts();
+    assert_eq!(reports[0].status, "refuted");
+    assert_eq!(reports[0].model[1].1, pristine::Value::Bool(true));
+    let nested = pristine::compile("record A {coins:int} fn f(a:inout A,b:bool)->int ensures a.coins==old(a.coins) { if b { if b { a.coins=0 } } a.coins }").unwrap();
+    assert_eq!(nested.verify_contracts()[0].status, "unknown");
 }

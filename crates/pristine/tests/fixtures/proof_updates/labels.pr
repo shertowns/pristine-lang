@@ -1,0 +1,12 @@
+fn probe(m:inout Set<(int, string)>, key:(int,string)) -> bool
+    requires key == (7,"abc") && m.contains((7,"雪")) && m.contains((7,"")) && !m.contains(key)
+    ensures result == m.contains(key)
+{
+    m.contains((7,"雪"))
+}
+
+test "text pairs with the same prefix remain distinct" {
+    var s: Set<(int, string)> = Set.new()
+    s = s.insert((7,"雪")).insert((7,""))
+    assert !probe(inout s, (7,"abc"))
+}

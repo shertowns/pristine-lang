@@ -1,0 +1,16 @@
+fn take(items:inout Map<string,int>, key:string) -> bool
+    requires items.get(key) == Some(0)
+    ensures result
+    ensures items.get(key) == Some(1)
+{
+    if items.contains(key) {
+        items.set(key, 1)
+        true
+    } else { false }
+}
+test "a zero cell exists even when a missing cell defaults to zero" {
+    var m: Map<string,int> = Map.new()
+    m.set("", 0)
+    assert take(inout m, "")
+    assert m.get("") == Some(1) && m.get("水") == None
+}

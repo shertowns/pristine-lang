@@ -23,6 +23,9 @@ struct Machine<'a> {
     declared: HashSet<String>,
     stack: Vec<String>,
     returns: String,
+    // Consecutive labels represent explicit source literals. Replay chooses
+    // fresh, collision-free strings for every other equivalence class.
+    literals: Vec<String>,
 }
 
 fn app(head: &str, terms: &[String]) -> String {
@@ -36,7 +39,7 @@ fn ite(c: &str, a: &str, b: &str) -> String {
     format!("(ite {c} {a} {b})")
 }
 fn supported_key(m: &Module, t: Type) -> bool {
-    t == Type::Int
+    matches!(t, Type::Int | Type::String)
         || matches!(Applied::of(t,&m.applied),Some(Applied::Tuple(ts)) if ts == [Type::Int,Type::Int] || ts == [Type::Int,Type::String])
 }
 impl Machine<'_> {
@@ -83,6 +86,7 @@ impl Machine<'_> {
                 Applied::Set(k) if supported_key(self.m, *k) => {
                     return Ok(format!("(Array {} Bool)", self.sort(*k)?))
                 }
+                Applied::Option(Type::Int) => return Ok("Cell".into()),
                 Applied::Tuple(ts) if ts == &[Type::Int, Type::Int] => return Ok("Pair".into()),
                 Applied::Tuple(ts) if ts == &[Type::Int, Type::String] => {
                     return Ok("TextPair".into())
@@ -176,11 +180,20 @@ impl Machine<'_> {
         Ok(())
     }
     fn lookup(&mut self, e: &Expr, env: &Frame, path: &str) -> Check<String> {
-        let ExprKind::MapGet(base, key, _) = &e.kind else {
-            return Err(unknown(
-                "only direct map lookup failure contexts are supported",
-            ));
-        };
+        match &e.kind {
+            ExprKind::MapGet(base, key, _) => self.select(base, key, env, path),
+            ExprKind::ExtractOption(value)
+                if matches!(
+                    value.ty.and_then(|t| Applied::of(t, &self.m.applied)),
+                    Some(Applied::Option(Type::Int))
+                ) =>
+            {
+                self.expr(value, env, path)
+            }
+            _ => Err(unsupported("collection lookup failure context")),
+        }
+    }
+    fn select(&mut self, base: &Expr, key: &Expr, env: &Frame, path: &str) -> Check<String> {
         let m = self.expr(base, env, path)?;
         let k = self.expr(key, env, path)?;
         Ok(format!("(select {m} {k})"))
@@ -195,6 +208,17 @@ impl Machine<'_> {
         self.sort(ty)?;
         let term = match &e.kind {
             ExprKind::Int(n) if ty == Type::Int => smt_int(*n),
+            ExprKind::String(s) => {
+                let id = self
+                    .literals
+                    .iter()
+                    .position(|v| v == s)
+                    .unwrap_or_else(|| {
+                        self.literals.push(s.clone());
+                        self.literals.len() - 1
+                    });
+                format!("(text {id})")
+            }
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Unit => "unit".into(),
             ExprKind::Name(n) => {
@@ -240,12 +264,21 @@ impl Machine<'_> {
                 let ctor = match n.text.as_str() {
                     "Ok" => "ok",
                     "Err" => "err",
+                    "None" => return Ok("absent".into()),
+                    "Some" => {
+                        let term = self.expr(&args[0], env, path)?;
+                        return self.bind(ty, format!("(present {term})"));
+                    }
                     _ => return Err(unsupported("variant")),
                 };
                 app(&format!("{ctor}{i}"), &self.args(args, env, path)?)
             }
             ExprKind::EmptySet => format!("((as const {}) false)", self.sort(ty)?),
             ExprKind::EmptyMap => format!("((as const {}) absent)", self.sort(ty)?),
+            ExprKind::MapOptionGet(base, key, _) => self.select(base, key, env, path)?,
+            ExprKind::MapContains(base, key, _) => {
+                format!("((_ is present) {})", self.select(base, key, env, path)?)
+            }
             ExprKind::Default(a, b) => {
                 let cell = self.lookup(a, env, path)?;
                 let absent = self.enc.guard(path, &format!("((_ is absent) {cell})"))?;
@@ -361,10 +394,12 @@ impl Machine<'_> {
                 match n.text.as_str() {
                     "contains" => format!("(select {s} {k})"),
                     "insert" => format!("(store {s} {k} true)"),
+                    "remove" => format!("(store {s} {k} false)"),
                     _ => return Err(unsupported("set operation")),
                 }
             }
             ExprKind::Not(x) => format!("(not {})", self.expr(x, env, path)?),
+            ExprKind::Neg(x) if ty == Type::Int => format!("(- {})", self.expr(x, env, path)?),
             ExprKind::Bin(op, a, b) => {
                 let x = self.expr(a, env, path)?;
                 let rhs = match op {
@@ -456,6 +491,65 @@ impl Machine<'_> {
             "expected branch value",
         )?;
         Ok(ite(c, &v_yes, &v_no))
+    }
+
+    // At a statement or return boundary the whole frame is available to
+    // the caller. Expression subtrees continue to reject outer writes.
+    fn update_arm(&mut self, b: &Block, frame: &mut Frame, path: &str) -> Check<String> {
+        for stmt in &b.statements {
+            match stmt {
+                Statement::Let(n, _, e) | Statement::Var(n, _, e) => {
+                    let value = self.expr(e, frame, path)?;
+                    frame.insert(n.text.clone(), (e.ty.unwrap(), value));
+                }
+                Statement::Assert(e) => {
+                    let check = self.expr(e, frame, path)?;
+                    self.require(path, &check);
+                }
+                Statement::Assign(place, value) => {
+                    let term = self.expr(value, frame, path)?;
+                    self.write(place, term, frame)?;
+                }
+                Statement::MapSet(place, key, value, _) => {
+                    self.map_set(place, key, value, frame, path)?;
+                }
+                Statement::Discard(e) if matches!(e.kind, ExprKind::Unit) => {}
+                _ => return Err(unsupported("statement in guarded collection update")),
+            }
+        }
+        match b.value.as_deref() {
+            Some(e) => self.expr(e, frame, path),
+            None => Ok("unit".into()),
+        }
+    }
+
+    fn guarded(
+        &mut self,
+        cond: &Expr,
+        yes: &Block,
+        no: &Block,
+        env: &mut Frame,
+        path: &str,
+    ) -> Check<String> {
+        let c = self.expr(cond, env, path)?;
+        let p = self.enc.guard(path, &c)?;
+        let q = self.enc.guard(path, &format!("(not {c})"))?;
+        let mut a = env.clone();
+        let mut b = env.clone();
+        let x = self.update_arm(yes, &mut a, &p)?;
+        let y = self.update_arm(no, &mut b, &q)?;
+        let mut names = env.keys().collect::<Vec<_>>();
+        names.sort_unstable();
+        let mut changes = Vec::new();
+        for name in names {
+            let (ty, v) = &a[name];
+            let (_, w) = &b[name];
+            if v != &env[name].1 || w != &env[name].1 {
+                changes.push((name.clone(), (*ty, self.bind(*ty, ite(&c, v, w))?)));
+            }
+        }
+        env.extend(changes);
+        Ok(ite(&c, &x, &y))
     }
     fn call(&mut self, n: &Name, args: &[Expr], env: &mut Frame, path: &str) -> Check<String> {
         let f = self
@@ -571,6 +665,9 @@ impl Machine<'_> {
                     self.write(p, v, env)?;
                 }
                 Statement::MapSet(p, k, v, _) => self.map_set(p, k, v, env, &path)?,
+                Statement::If(None, cond, yes, no) => {
+                    self.guarded(cond, yes, no, env, &path)?;
+                }
                 Statement::Discard(e) => {
                     self.statement_value(e, env, &path)?;
                 }
@@ -581,7 +678,14 @@ impl Machine<'_> {
                 _ => return Err(unsupported("collection body statement")),
             }
         }
-        let mut result = match &f.body.value {
+        let mut result = match f.body.value.as_deref() {
+            Some(Expr {
+                kind: ExprKind::If(cond, yes, no),
+                ..
+            }) => {
+                let term = self.guarded(cond, yes, no, env, &path)?;
+                self.bind(f.result, term)?
+            }
             Some(e) => self.statement_value(e, env, &path)?,
             None if f.result == Type::Unit => "unit".into(),
             None => return Err(unknown("missing return")),
@@ -644,6 +748,13 @@ impl Machine<'_> {
                 }
             }
             Type::Applied(i) => match self.m.applied[i] {
+                Applied::Tuple(ref ts) if ts == &[Type::Int, Type::Int] => {
+                    self.typed_input(Type::Int, &format!("(first {v})"))?;
+                    self.typed_input(Type::Int, &format!("(second {v})"))?;
+                }
+                Applied::Tuple(ref ts) if ts == &[Type::Int, Type::String] => {
+                    self.typed_input(Type::Int, &format!("(user {v})"))?;
+                }
                 Applied::Map(k, Type::Int) => {
                     let sort = self.sort(k)?;
                     let cell = format!("(select {v} key)");
@@ -670,6 +781,7 @@ pub(super) fn prove(m: &Module, f: &Function) -> Check<Outcome> {
         declared: HashSet::new(),
         stack: vec![f.name.text.clone()],
         returns: "true".into(),
+        literals: Vec::new(),
     };
     // Text is opaque here: equality and membership are its only supported operations.
     // Distinct integer labels give replayable representatives for text equivalence classes.

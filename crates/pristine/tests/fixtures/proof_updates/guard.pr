@@ -1,0 +1,26 @@
+record State { balance:int, previous:int, active:bool }
+fn update(s:inout State, add:bool) -> int
+    requires !add || s.balance < 9007199254740991
+    ensures s.previous == (if add { old(s.balance) } else { old(s.previous) })
+    ensures s.balance == (if add { old(s.balance) + 1 } else { old(s.balance) })
+    ensures s.active == old(s.active)
+    ensures result == s.balance
+{
+    var total = s.balance
+    if add {
+        let before = total
+        s.previous = before
+        s.balance = s.previous + 1
+        total = s.balance
+        assert total > before
+    }
+    total
+}
+test "one arm writes two fields, the other skips an overflowing expression" {
+    var s = State { balance: 9007199254740991, previous: 2, active: true }
+    assert update(inout s, false) == 9007199254740991
+    assert s.previous == 2 && s.active
+    s.balance = 12
+    assert update(inout s, true) == 13
+    assert s.previous == 12 && s.active
+}

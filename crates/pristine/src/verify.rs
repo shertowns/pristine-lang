@@ -221,7 +221,8 @@ impl Encoding<'_> {
     }
 
     fn merge_env(&mut self, base: &mut Locals, cond: &str, yes: &Locals, no: &Locals) -> Check<()> {
-        let keys: Vec<String> = base.keys().cloned().collect();
+        let mut keys: Vec<String> = base.keys().cloned().collect();
+        keys.sort_unstable();
         for name in keys {
             let orig = &base[&name];
             let sy = &yes[&name];
