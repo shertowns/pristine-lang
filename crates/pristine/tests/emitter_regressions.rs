@@ -108,6 +108,10 @@ fn string_literals_do_not_select_runtime_helpers() {
     for (prefix, literal) in [
         ("", "callable_body("),
         (
+            "type Numbers = Map<int, int>",
+            "seal( nominal_types( snapshot( shallow_snapshot( chk_i( chk_f( map_sizes( present_none( callable_bounds(",
+        ),
+        (
             "pub fn empty() -> Array<Option<int>> { [None] }",
             "map_new(",
         ),
@@ -132,6 +136,59 @@ fn string_literals_do_not_select_runtime_helpers() {
                 .unwrap();
             assert_eq!(actual, expected.replace(&control, literal));
             luau_analyze::check("literal-helpers", &actual);
+        }
+    }
+}
+
+#[test]
+fn only_live_direct_calls_keep_private_inout_variants() {
+    let source = r#"
+        fn bump(x: inout int) { x = x + 1 }
+        fn twice(x: inout int) { bump(inout x) bump(inout x) }
+        pub fn forward(x: inout int) { twice(inout x) }
+        fn only_in_tests() -> int { var x = 10 twice(inout x) x }
+        test "internal" { assert only_in_tests() == 12 }
+    "#;
+    for direct in [false, true] {
+        let direct_caller = if direct {
+            "pub fn run() -> int { var y = 6 twice(inout y) y }"
+        } else {
+            ""
+        };
+        let project = support::temp_project(
+            "[crate]\nname='forwarder'\nversion='1.0.0'\nrealm='shared'\n",
+            &format!("{source}{direct_caller}"),
+        );
+        let dir = project.path();
+        support::assert_ok(support::cli("test", dir, &["--release"]));
+        for flags in [&[][..], &["--release", "--no-mangle"][..]] {
+            let code = support::assert_ok(support::cli("emit", dir, flags));
+            let (ok, diagnostics) = luau_analyze::analyze("inout-chain", &code);
+            assert!(ok && diagnostics.is_empty(), "{diagnostics}");
+            assert!(!code.contains("only_in_tests"));
+            for name in ["bump", "twice"] {
+                assert_eq!(
+                    code.contains(&format!("local function f_{name}(")),
+                    direct,
+                    "{code}"
+                );
+            }
+            let host = format!(
+                r#"
+                local m = (function()
+                {code}
+                end)()
+                local seen = {{5}}
+                m.forward({{get = function() return seen[#seen] end,
+                    set = function(n) table.insert(seen, n) end}})
+                assert(#seen == 3 and seen[2] == 6 and seen[3] == 7)
+                if {direct} then assert(m.run() == 8) end
+                print("ok")
+                "#
+            );
+            for level in 0..=2 {
+                assert_eq!(run_lune_opt(&host, level).trim(), "ok");
+            }
         }
     }
 }

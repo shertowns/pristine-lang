@@ -83,6 +83,22 @@ fn discovery_lists_all_packages_and_ships_their_exact_sources() {
 }
 
 #[test]
+fn standalone_standard_modules_have_no_strict_diagnostics() {
+    for package in STANDARD_LIBRARY {
+        let root = repo().join("std").join(package.name);
+        for flags in [&[][..], &["--release"][..]] {
+            let source = assert_ok(cli("emit", &root, flags));
+            let (ok, diagnostics) = luau_analyze::analyze(package.name, &source);
+            assert!(
+                ok && diagnostics.is_empty(),
+                "{} {flags:?}\n{diagnostics}",
+                package.name
+            );
+        }
+    }
+}
+
+#[test]
 fn bundled_graph_is_relocatable_and_detects_stale_code_offline() {
     let manifest = all_packages();
     let original = temp_project(&manifest, CONSUMER);

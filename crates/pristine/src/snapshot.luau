@@ -6,6 +6,7 @@ local function snapshot(value: any): any
     return value
 end
 
+-- Shallow
 local function shallow_snapshot<T>(value: T): T
     if not table.isfrozen(value :: any) then table.freeze(value :: any) end
     return value

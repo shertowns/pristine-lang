@@ -181,7 +181,6 @@ struct Emitter<'a> {
     inout: HashSet<String>,
     mutable: HashSet<String>,
     mutation_runtime: bool,
-    snapshots: bool,
     copies: Vec<String>,
     proofs: release_checks::Proofs,
     float_proofs: release_checks::FloatProofs,
@@ -782,6 +781,90 @@ impl Emitter<'_> {
             }
             _ => {}
         }
+    }
+
+    // Choose state and leaf helpers after optional local functions have
+    // been eliminated. Types and test-only instantiations alone shouldn't
+    // allocate tables or install functions in a production module.
+    fn runtime_bindings(
+        &mut self,
+        body: &str,
+        part: Option<&placement::Part<'_>>,
+        callable_bounds: &str,
+    ) -> String {
+        let mut used = HashSet::new();
+        visit_identifiers(body, |span| {
+            let token = &body[span.start..span.end];
+            if !span.after_dot_or_colon
+                && matches!(
+                    token,
+                    "functions"
+                        | "callable_bounds"
+                        | "seal"
+                        | "nominal_types"
+                        | "map_sizes"
+                        | "present_none"
+                        | "snapshot"
+                        | "shallow_snapshot"
+                        | "chk_i"
+                        | "chk_f"
+                )
+            {
+                used.insert(token);
+            }
+        });
+        for check in ["chk_i", "chk_f"] {
+            if !used.contains(check) {
+                self.helpers.remove(check);
+            }
+        }
+        let mut out = String::new();
+        // The linked root already defined its copy of each state table
+        // before passing them to the shared realm.
+        if part.is_none_or(|p| !p.root) {
+            let (sentinel, sizes) = include_str!("maps_state.luau")
+                .split_once("-- MapSizes\n")
+                .unwrap();
+            for (name, standalone) in [
+                ("nominal_types", include_str!("nominal_state.luau")),
+                ("present_none", sentinel),
+                ("map_sizes", sizes),
+            ] {
+                if used.contains(name) || (name == "nominal_types" && used.contains("seal")) {
+                    if part.is_some() {
+                        emitln!(out, "local {name} = state.{name}");
+                    } else {
+                        out.push_str(standalone);
+                    }
+                }
+            }
+        }
+        if used.contains("seal") {
+            let (seal, _) = include_str!("nominal.luau")
+                .split_once("\nlocal function same_value")
+                .unwrap();
+            out.push_str(seal);
+        }
+        if used.contains("callable_bounds") {
+            out.push_str(callable_bounds);
+        }
+        if used.contains("functions") {
+            out.push_str(if part.is_some() {
+                "local functions = state.functions\n"
+            } else {
+                "local functions = {}\n"
+            });
+        }
+        let (deep, shallow) = include_str!("snapshot.luau")
+            .split_once("-- Shallow\n")
+            .unwrap();
+        if used.contains("snapshot") {
+            out.push_str(deep);
+        }
+        if used.contains("shallow_snapshot") {
+            out.push_str(shallow);
+        }
+        out
     }
 
     fn runtime(&mut self) -> String {
@@ -1394,13 +1477,11 @@ impl Emitter<'_> {
                 // mutate it. Collection entries are already value snapshots.
                 match ty {
                     Type::Nominal(_) => {
-                        self.snapshots = true;
                         freeze_stmt.push_str("snapshot(value); ");
                     }
                     Type::Applied(id)
                         if matches!(self.applied[id], Applied::Map(..) | Applied::Array(_)) =>
                     {
-                        self.snapshots = true;
                         freeze_stmt.push_str("shallow_snapshot(value); ");
                     }
                     _ => {}
@@ -1525,17 +1606,10 @@ fn next_short_name(counter: &mut usize, forbidden: &HashSet<&str>) -> String {
     }
 }
 
-/// Token-aware per-function Luau identifier mangler.
-/// Renames compiler-prefixed local variables (`v_*`, `io_*`, `guard_*`, `set_*`, `_tup_*`)
-/// and module-local functions (`f_*` in `local_fn_map`) while preserving strings,
-/// comments, property/field accesses, record keys, and exported symbols.
-pub(super) fn mangle_luau_chunk(
-    src: &str,
-    local_fn_map: &HashMap<String, String>,
-    need_offset_map: bool,
-) -> (String, Vec<usize>) {
+// The emitter and mangler must agree about which tokens are code. In
+// particular, a literal or debug comment cannot require a runtime helper.
+fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
     let bytes = src.as_bytes();
-    let mut spans = Vec::new();
     let mut prev = PrevToken::Other;
     let mut i = 0;
     while i < bytes.len() {
@@ -1592,7 +1666,7 @@ pub(super) fn mangle_luau_chunk(
                 k += 1;
             }
             let before_lparen = bytes.get(k) == Some(&b'(');
-            spans.push(IdentSpan {
+            visit(IdentSpan {
                 start,
                 end: i,
                 after_dot_or_colon: prev == PrevToken::DotOrColon,
@@ -1633,7 +1707,19 @@ pub(super) fn mangle_luau_chunk(
         i += 1;
         prev = PrevToken::Other;
     }
+}
 
+/// Token-aware per-function Luau identifier mangler.
+/// Renames compiler-prefixed local variables (`v_*`, `io_*`, `guard_*`, `set_*`, `_tup_*`)
+/// and module-local functions (`f_*` in `local_fn_map`) while preserving strings,
+/// comments, property/field accesses, record keys, and exported symbols.
+pub(super) fn mangle_luau_chunk(
+    src: &str,
+    local_fn_map: &HashMap<String, String>,
+    need_offset_map: bool,
+) -> (String, Vec<usize>) {
+    let mut spans = Vec::new();
+    visit_identifiers(src, |span| spans.push(span));
     let mut forbidden: HashSet<&str> = [
         "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
         "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",

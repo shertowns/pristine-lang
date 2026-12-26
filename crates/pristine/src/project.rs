@@ -573,9 +573,11 @@ impl Build<'_> {
                 f.public
                     .then(|| Export::Function(check::Signature::imported(f))),
             );
+            // A private package helper may exist solely to support tests.
+            // Keep exported dependency functions as roots for linked builds.
+            f.emit_on_use = package.embedded_source.is_some() || !f.public;
             f.public &= root;
             f.checked_entry = package.verify;
-            f.emit_on_use = package.embedded_source.is_some();
             f.source = Some(source.clone());
         }
         for constant in module.constants.drain(..) {

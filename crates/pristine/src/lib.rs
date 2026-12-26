@@ -796,7 +796,8 @@ impl Block {
 #[derive(Debug, Clone)]
 struct Function {
     references: Vec<(Span, String)>,
-    // Bundled helpers and generated instances are emitted only for callers.
+    // Private package helpers, bundled functions and generated instances
+    // are emitted only for callers.
     emit_on_use: bool,
     deinit: bool,
     acquires: bool,

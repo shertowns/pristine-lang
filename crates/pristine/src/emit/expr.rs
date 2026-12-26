@@ -887,7 +887,6 @@ impl Emitter<'_> {
                             );
                         }
                     }
-                    self.snapshots = true;
                     return format!(
                         "(shallow_snapshot({raw}) :: {})",
                         e.ty.unwrap().annotation(self.applied)
@@ -899,7 +898,6 @@ impl Emitter<'_> {
                 {
                     return raw;
                 }
-                self.snapshots = true;
                 if place.fields.is_empty() && !self.inout.contains(&place.root.text) {
                     self.frozen_locals.insert(place.root.text.clone());
                 }

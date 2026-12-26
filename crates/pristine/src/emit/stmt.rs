@@ -1548,12 +1548,14 @@ impl Emitter<'_> {
                 self.need_attempt = true;
                 emitln!(out, "{indent}do");
                 let a_s = self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(a)));
+                let ok = self.fresh_tmp();
+                let value = self.fresh_tmp();
                 emitln!(
                     out,
-                    "{inner}local ok, value = attempt(function() return {a_s} end)"
+                    "{inner}local {ok}, {value} = attempt(function() return {a_s} end)"
                 );
-                emitln!(out, "{inner}if ok then");
-                self.emit_leaf_to(out, &branch_indent, &format!("(value :: {ann})"), target);
+                emitln!(out, "{inner}if {ok} then");
+                self.emit_leaf_to(out, &branch_indent, &format!("({value} :: {ann})"), target);
                 emitln!(out, "{inner}else");
                 emit_fb(self, out);
                 emitln!(out, "{inner}end\n{indent}end");
@@ -1846,10 +1848,12 @@ impl Emitter<'_> {
             let inner = format!("{indent}  ");
             let branch_indent = format!("{inner}  ");
             let init_s = self.with_nested_fn(|this| this.with_retain_freeze(|this| this.expr(c)));
+            let ok = self.fresh_tmp();
+            let value = self.fresh_tmp();
             emitln!(out, "{indent}do");
             emitln!(
                 out,
-                "{inner}local ok, value = attempt(function() return {init_s} end)"
+                "{inner}local {ok}, {value} = attempt(function() return {init_s} end)"
             );
             let (yes_body, no_body) = self.with_branch_freeze(
                 |this| {
@@ -1865,11 +1869,11 @@ impl Emitter<'_> {
                     }
                 },
             );
-            emitln!(out, "{inner}if ok then");
+            emitln!(out, "{inner}if {ok} then");
             let hint = self.singleton_hint(c.ty.unwrap());
             emitln!(
                 out,
-                "{branch_indent}local v_{}{hint} = value :: {}",
+                "{branch_indent}local v_{}{hint} = {value} :: {}",
                 n.text,
                 c.ty.unwrap().annotation(self.applied)
             );

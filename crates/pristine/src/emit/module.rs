@@ -330,24 +330,16 @@ impl Module {
             || !self.declarations.is_empty()
             || !self.applied.is_empty()
             || self.functions.iter().any(|f| f.type_params > 0);
+        let mut callable_bounds = String::new();
         if has_seal {
-            out.push_str(if part.is_some() {
-                "local nominal_types = state.nominal_types\n"
-            } else {
-                include_str!("../nominal_state.luau")
-            });
-            let (seal_luau, _) = include_str!("../nominal.luau")
-                .split_once("\nlocal function same_value")
-                .unwrap();
-            out.push_str(seal_luau);
-            out.push('\n');
             if has_callables {
                 if part.is_some_and(|p| p.root) {
                     out.push_str(
                         "state.callable_impl = setmetatable({} :: {[any]: any}, {__mode = 'k'})\n",
                     );
                 }
-                out.push_str("local callable_bounds: {[number]: {[number]: boolean}} = {}\n");
+                callable_bounds
+                    .push_str("local callable_bounds: {[number]: {[number]: boolean}} = {}\n");
                 for (id, shape) in self.applied.iter().enumerate() {
                     let Applied::Callable(target) = shape else {
                         continue;
@@ -365,7 +357,11 @@ impl Module {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    emitln!(out, "callable_bounds[-{}] = {{{allowed}}}", id + 1);
+                    emitln!(
+                        callable_bounds,
+                        "callable_bounds[-{}] = {{{allowed}}}",
+                        id + 1
+                    );
                 }
             }
             for (id, shape) in self.applied.iter().enumerate() {
@@ -460,24 +456,7 @@ impl Module {
             matches!(t, Applied::Array(item) if super::array_uses_sentinel(*item, &self.applied))
         });
         let has_present_none = has_maps || has_opt_array;
-        let mut maps_offset = None;
-        if has_maps {
-            out.push_str(if part.is_some() {
-                "local present_none = state.present_none\nlocal map_sizes = state.map_sizes\n"
-            } else {
-                include_str!("../maps_state.luau")
-            });
-            if options.release {
-                strip_tail_comments(&mut out, header_len);
-            }
-            maps_offset = Some(out.len());
-        } else if has_present_none {
-            out.push_str(if part.is_some() {
-                "local present_none = state.present_none\n"
-            } else {
-                "local function present_none() end\n"
-            });
-        }
+        let maps_offset = has_maps.then_some(out.len());
         let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
         if emit_remotes {
             remote::emit(
@@ -548,11 +527,6 @@ impl Module {
             strip_tail_comments(&mut out, maps_offset.unwrap_or(header_len));
         }
         let mutation_offset = out.len();
-        out.push_str(if part.is_some() {
-            "local functions = state.functions\n"
-        } else {
-            "local functions = {}\n"
-        });
         let mut called_internally = HashSet::new();
         let mut forward_called = HashSet::new();
         let mut table_only = HashSet::new();
@@ -626,7 +600,7 @@ impl Module {
             _ => None,
         };
         let include_tests = target.is_tests();
-        // A bundled helper or generic instance may only be used by a test.
+        // A private helper or generic instance may only be used by a test.
         // Ship only those reachable from the application.
         // Use the entire graph even when emitting a single linked module.
         let mut required = HashSet::new();
@@ -706,7 +680,7 @@ impl Module {
         let mut local_fn_map: HashMap<String, String> = HashMap::new();
         let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
-        let mut inlinable_local_ranges: Vec<(String, usize, usize)> = Vec::new();
+        let mut optional_locals = Vec::new();
         let mut host_entries = HashSet::new();
         let mut register_named_callables = false;
         emitter.checked_returns = self
@@ -947,6 +921,18 @@ impl Module {
             } else {
                 None
             };
+            // Track the local variant separately from any mandatory public
+            // wrapper. A direct inout variant may itself be the sole caller
+            // of another otherwise unused direct variant.
+            let optional = emit_local
+                && !collect_map
+                && !include_tests
+                && external_entry != Some(f.name.text.as_str())
+                && (dual_inout
+                    || (emitter.inline_fns.contains_key(&f.name.text)
+                        && !f.public
+                        && !table_only.contains(&f.name.text)));
+            let previous_uses = optional.then(|| std::mem::take(&mut emitter.used_local_fns));
             let mut body_prefix_len = 0usize;
             let mut body = if direct_inout {
                 emitter.inout.clear();
@@ -1041,6 +1027,8 @@ impl Module {
                 result = format!("(boolean, {result}?)");
             }
             let fn_start = out.len();
+            let local_uses =
+                previous_uses.map(|uses| std::mem::replace(&mut emitter.used_local_fns, uses));
             let type_params = if f.type_params > 0 {
                 format!(
                     "<{}>",
@@ -1189,13 +1177,9 @@ impl Module {
             if emitter.inline_fns.contains_key(&f.name.text) {
                 let p = std::mem::take(&mut emitter.proofs);
                 emitter.inline_proofs.insert(f.name.text.clone(), p);
-                if emit_local
-                    && !f.public
-                    && !table_only.contains(&f.name.text)
-                    && external_entry != Some(f.name.text.as_str())
-                {
-                    inlinable_local_ranges.push((f.name.text.clone(), fn_start, fn_end));
-                }
+            }
+            if let Some(uses) = local_uses {
+                optional_locals.push((f.name.text.clone(), fn_start..fn_end, uses));
             }
             if let Some(wrapper) = public_wrapper {
                 out.push_str(&maybe_mangle(wrapper));
@@ -1293,7 +1277,6 @@ impl Module {
                         Some(
                             Type::Spatial(_) | Type::Param(_) | Type::Nominal(_) | Type::Applied(_),
                         ) => {
-                            emitter.snapshots = true;
                             format!("snapshot({raw_old})")
                         }
                         _ => raw_old,
@@ -1356,11 +1339,12 @@ impl Module {
         emitter.checked_caller = false;
         emitter.bounds = &[];
         emitter.inout.clear();
-        if !collect_map && !include_tests {
-            for (name, start, end) in inlinable_local_ranges.into_iter().rev() {
-                if !emitter.used_local_fns.contains(&name) {
-                    out.replace_range(start..end, "");
-                }
+        // Locals can only call earlier locals, so a reverse pass suffices.
+        for (name, range, uses) in optional_locals.into_iter().rev() {
+            if emitter.used_local_fns.contains(&name) {
+                emitter.used_local_fns.extend(uses);
+            } else {
+                out.replace_range(range, "");
             }
         }
         let workers_offset = out.len();
@@ -1674,9 +1658,6 @@ impl Module {
                 out.insert_str(at, chunk);
             }
         };
-        if emitter.snapshots {
-            insert_rt(&mut out, mutation_offset, include_str!("../snapshot.luau"));
-        }
         if emitter.mutation_runtime {
             insert_rt(&mut out, mutation_offset, include_str!("../mutation.luau"));
         }
@@ -1919,6 +1900,8 @@ impl Module {
             || emitter.need_try_result
             || emitter.need_early_return;
         let task_host = self.has_scopes || self.has_engine;
+        let bindings = emitter.runtime_bindings(&out[header_len..], part, &callable_bounds);
+        insert_rt(&mut out, header_len, &bindings);
         out.insert_str(header_len, &emitter.runtime());
         insert_rt(
             &mut out,
