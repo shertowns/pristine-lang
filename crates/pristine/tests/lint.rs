@@ -255,3 +255,43 @@ fn quality_commands_explain_their_modes_and_format_aliases() {
         assert_eq!(invoke("--json"), invoke("--json=v1"));
     }
 }
+
+#[test]
+fn else_if_counts_each_decision_at_the_same_level_in_statement_and_expression_forms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.pr");
+    fs::write(
+        &path,
+        r#"
+fn choose(n:int) -> int {
+    if n == 1 { 1 } else if n == 2 { 2 } else if n == 3 { 3 }
+    else if n == 4 { 4 } else if n == 5 { 5 } else { 6 }
+}
+fn update(n:int, v:Option<int>) -> int {
+    var x = 0
+    if n == 1 { x = 1 } else // chain with comments
+    if let y = v[] { x = y } else if n == 3 { x = 3 } else { x = 4 }
+    x
+}
+fn explicit(n:int) -> int {
+    if n == 1 { 1 } else { if n == 2 { 2 } else { 3 } }
+}
+fn branch(n:int) -> int {
+    var x = 3
+    if n == 1 { x = 1 } else { if n == 2 { x = 2 } }
+    x
+}
+"#,
+    )
+    .unwrap();
+    let report = lint(&path, &["--max-nesting", "1"], "failed");
+    let routines = report["result"]["files"][0]["functions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(routines.len(), 4);
+    for (routine, (cc, nesting)) in routines.iter().zip([(6, 1), (4, 1), (3, 2), (3, 2)]) {
+        assert_eq!(routine["cc"], cc, "{routine}");
+        assert_eq!(routine["nesting"], nesting, "{routine}");
+    }
+    assert_eq!(report["result"]["summary"]["issues"], 2);
+}

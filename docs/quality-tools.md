@@ -28,7 +28,7 @@ Limits are inclusive. Exceeding any limit returns a nonzero exit. `--metrics-onl
 
 - **LOC** counts physical lines with code, including braces and signatures. Blank and comment-only lines are reported separately. A trailing comment does not hide code. File totals always include the source of tests. Use `--include-tests` to apply routine checks to tests and properties too.
 - **CC** starts at one. Each `if`, `if let`, loop, short-circuit `&&`, `||`, `??` and propagating `try` adds one. A `match` with N arms adds N−1. Decisions in inline closures count in their enclosing routine. Contracts and assertions add no implicit decisions. Boolean operators in an assertion still count.
-- **Nesting** starts at zero. Each enclosing conditional, match arm or loop body adds one. Boolean operators and ordinary block expressions do not add nesting.
+- **Nesting** starts at zero. Each enclosing conditional, match arm or loop body adds one. An `else if` chain counts each decision at the same depth. An explicit `else { if … }` adds a level. Boolean operators and ordinary block expressions do not add nesting.
 
 In a [v1 report](cli-v1.md), read `result.summary` and `result.files[].functions[]`. Each routine has its name, kind, name span, start and end lines, LOC, CC, nesting and parameter count. Diagnostics contain `facts.metric`, `facts.actual` and `facts.limit`. Whole-file findings have a null span.
 

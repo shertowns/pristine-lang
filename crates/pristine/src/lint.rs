@@ -78,12 +78,13 @@ impl Lines {
 }
 
 #[derive(Default)]
-struct Complexity {
+struct Complexity<'a> {
+    source: &'a str,
     decisions: usize,
     nesting: usize,
 }
 
-impl Complexity {
+impl Complexity<'_> {
     fn block(&mut self, block: &Block, depth: usize) {
         self.nesting = self.nesting.max(depth);
         for statement in &block.statements {
@@ -123,7 +124,15 @@ impl Complexity {
     fn child(&mut self, child: AstChild<'_>, depth: usize, branch: bool) {
         match child {
             AstChild::Expr(e) => self.expr(e, depth),
-            AstChild::Block(b) => self.block(b, depth + usize::from(branch)),
+            AstChild::Block(b) => {
+                // parse_if represents an else-if as a block spanning the
+                // nested if. A braced else, even with one if, is deeper.
+                let chain = self
+                    .source
+                    .get(b.span.start..b.span.end)
+                    .is_some_and(|s| s.starts_with("if"));
+                self.block(b, depth + usize::from(branch && !chain));
+            }
         }
     }
 }
@@ -158,7 +167,9 @@ pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File
         // Find the declaration keyword and optional visibility token. The
         // lexer already skips comments between tokens in multiline signatures.
         let index = tokens.partition_point(|t| t.span.start < name.span.start);
-        let mut first = index - 1;
+        let Some(mut first) = index.checked_sub(1) else {
+            return;
+        };
         let kind = match tokens[first].s {
             "fn" => "fn",
             "test" => "test",
@@ -187,7 +198,10 @@ pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File
             .chars()
             .count()
             + 1;
-        let mut complexity = Complexity::default();
+        let mut complexity = Complexity {
+            source: &root.text,
+            ..Default::default()
+        };
         complexity.block(body, 0);
         files[id].functions.push(Routine {
             kind,
