@@ -221,8 +221,11 @@ def run(args):
         if not replay["matches"]:
             first = next((i for i, (a, b) in enumerate(zip(hashes, expected), 1) if a != b),
                          min(len(hashes), len(expected)) + 1)
+            # Each transcript ends in a summary, even if a timeout or
+            # assertion left the rest of the schedule unexecuted.
+            step = first < min(len(hashes), len(expected)) and first <= len(steps)
             replay["first_divergence"] = {
-                "index": first, "operation": steps[first-1][0] if first <= len(steps) else "summary",
+                "index": first, "operation": steps[first-1][0] if step else "summary",
                 "expected": expected[first-1] if first <= len(expected) else None,
                 "actual": hashes[first-1] if first <= len(hashes) else None,
             }

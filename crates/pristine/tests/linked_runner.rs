@@ -283,6 +283,18 @@ fn checked_delivery(argv: &[String], success: bool) -> Value {
     row
 }
 
+fn check_summary_divergence(saved: &Value, expected: usize) {
+    let mut argv: Vec<String> = serde_json::from_value(saved["replay"]["argv"].clone()).unwrap();
+    let trace = argv.last_mut().unwrap();
+    assert_eq!(trace.split('.').count(), expected);
+    trace.replace_range(trace.len() - 64.., &"0".repeat(64));
+    let row = checked_delivery(&argv, false);
+    assert_eq!(row["outcome"], "diverged", "{row}");
+    let first = &row["replay"]["first_divergence"];
+    assert_eq!(first["index"], expected);
+    assert_eq!(first["operation"], "summary");
+}
+
 #[test]
 fn scripted_delivery_checks_frozen_schedules_first_faults_and_replay_fingerprints() {
     let temp = tempfile::tempdir().unwrap();
@@ -331,6 +343,9 @@ fn scripted_delivery_checks_frozen_schedules_first_faults_and_replay_fingerprint
         divergence["replay"]["first_divergence"]["operation"],
         "duplicate"
     );
+    // The failed delivery is instruction 9 of 12. The next hash belongs
+    // to the summary and must not be attributed to an unexecuted check.
+    check_summary_divergence(&read("last_caller/release-2-drop.json"), 10);
 }
 
 #[test]
@@ -425,6 +440,7 @@ end}"#;
     let timeout = run(json!([["stall"], ["coins", "x", 10], ["shutdown"]]));
     assert_eq!(timeout["outcome"], "incomplete");
     assert_eq!(timeout["error"]["issue"], "timeout");
+    check_summary_divergence(&timeout, 1);
 }
 
 #[test]
