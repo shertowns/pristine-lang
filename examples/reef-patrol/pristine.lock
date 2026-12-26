@@ -26,7 +26,7 @@ version = "0.1.0"
 [packages."std:ecs".dependencies]
 
 [packages."std:grid"]
-source_sha256 = "bb3d8bc28b3ee83563a0712c8cab791d8861fb321070334bd2a4288d5c88cbf0"
+source_sha256 = "6d49395c6a6697ce8d9fa85b03ab7271283faefd91306f99c21e91340363bbaf"
 name = "grid"
 version = "0.1.0"
 

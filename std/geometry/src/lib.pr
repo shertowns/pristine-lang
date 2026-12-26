@@ -1,5 +1,5 @@
 // Planar math on tuple values for UI, top-down and side-view gameplay.
-// Rectangles include their edges. Construct bounds with rect to order corners.
+// Rectangles include their edges. Accept any two opposite corners.
 use math::{progress, mix};
 pub type Vec2 = (number, number)
 pub type Rect = (Vec2, Vec2)
@@ -42,15 +42,19 @@ pub fn rect(a: Vec2, b: Vec2) -> Rect {
     ((min(a.0,b.0), min(a.1,b.1)), (max(a.0,b.0), max(a.1,b.1)))
 }
 
-pub fn contains_point(box: Rect, p: Vec2) -> bool {
+pub fn contains_point(corners: Rect, p: Vec2) -> bool {
+    let box = rect(corners.0, corners.1)
     p.0 >= box.0.0 && p.0 <= box.1.0 && p.1 >= box.0.1 && p.1 <= box.1.1
 }
 
-pub fn overlaps(a: Rect, b: Rect) -> bool {
+pub fn overlaps(first: Rect, second: Rect) -> bool {
+    let a = rect(first.0, first.1)
+    let b = rect(second.0, second.1)
     a.0.0 <= b.1.0 && b.0.0 <= a.1.0 && a.0.1 <= b.1.1 && b.0.1 <= a.1.1
 }
 
-pub fn closest_point(box: Rect, p: Vec2) -> Vec2 {
+pub fn closest_point(corners: Rect, p: Vec2) -> Vec2 {
+    let box = rect(corners.0, corners.1)
     (clamp(p.0, box.0.0, box.1.0), clamp(p.1, box.0.1, box.1.1))
 }
 
@@ -69,7 +73,8 @@ fn interval(a: number, b: number, low: number, high: number) -> Option<(number, 
 
 // Clip an entire movement segment against a box. The two fractions are the
 // first and last contact. This also handles a point or an axis-parallel ray.
-pub fn segment_rect(a: Vec2, b: Vec2, box: Rect) -> Option<(number, number)> {
+pub fn segment_rect(a: Vec2, b: Vec2, corners: Rect) -> Option<(number, number)> {
+    let box = rect(corners.0, corners.1)
     if let x = interval(a.0,b.0,box.0.0,box.1.0)[] {
         if let y = interval(a.1,b.1,box.0.1,box.1.1)[] {
             let enter = max(x.0,y.0)
@@ -124,11 +129,23 @@ test "touching faces, grazing corners and swept contact" {
     assert segment_rect((0.0,1.0),(1.0,0.0),box) == None
 }
 
+test "all rectangle queries accept either order on either axis" {
+    let midpoint = (1.5,1.5)
+    let point = (midpoint,midpoint)
+    for corners in [((2.0,2.0),(1.0,1.0)), ((2.0,1.0),(1.0,2.0)), ((1.0,2.0),(2.0,1.0))] {
+        assert contains_point(corners,midpoint) && closest_point(corners,midpoint) == midpoint
+        assert overlaps(corners,point) && overlaps(point,corners)
+        assert circle_overlaps(midpoint,0.0,corners)
+        assert segment_rect((0.0,0.0),(4.0,4.0),corners) == Some((0.25,0.5))
+    }
+}
+
 property "intersection and distance are symmetric" (x: number, y: number) {
     let a = (x,y)
     let b = (y,x)
     assert distance(a,b) == distance(b,a)
     let box = rect(a,b)
     assert contains_point(box,a) && contains_point(box,b)
+    assert closest_point((b,a),a) == a && overlaps((a,b),(b,a))
     assert segment_rect(a,b,box) == Some((0.0,1.0))
 }

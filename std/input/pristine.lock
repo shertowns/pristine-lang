@@ -10,7 +10,7 @@ version = "0.1.0"
 geometry = "std:geometry"
 
 [packages."std:geometry"]
-source_sha256 = "08ed87d480671294faffe90a6d2a35f94d6e82f9f0c63ef7c99334fedcb69bc3"
+source_sha256 = "d22df6049d15fab0c1fafcfac741f13ef6a520a75e9a5e9c2f4d70b8a740d3d9"
 name = "geometry"
 version = "0.1.0"
 

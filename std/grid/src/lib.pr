@@ -97,7 +97,9 @@ fn explore(g: Grid, seeds: Array<int>, stop: int, budget: int) -> Result<Array<i
 }
 
 // Each reachable cell points one step toward the nearest goal. A goal
-// points to itself. Blocked and unreachable cells hold -1.
+// points to itself. Blocked and unreachable cells hold -1. Equal distances
+// favor earlier goals. Expansion runs out from the goals, so reversing a
+// shortest route need not reproduce the forward path's tie break.
 pub fn flow_field(g: Grid, goals: Array<int>, budget: int) -> Result<Array<int>, string> {
     if goals.len() == 0 || goals.len() > g.walls.len() { return Err("invalid goals") }
     if budget < 0 { return Err("budget") }
@@ -145,6 +147,14 @@ test "shortest paths, tie order, endpoints and budgets" {
         assert path(g, 0, 2, 12) == Err("unreachable")
         assert !set_blocked(inout g, -1, false)
         assert walkable(start, 1) && !walkable(g, 1)
+    } else { assert false }
+}
+
+test "direction order applies from the expansion source" {
+    if let g = grid(2,2)[] {
+        assert path(g,0,3,4) == Ok([0,1,3])
+        assert flow_field(g,[3],4) == Ok([2,3,3,3])
+        assert path(g,3,0,4) == Ok([3,2,0])
     } else { assert false }
 }
 
