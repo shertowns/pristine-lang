@@ -212,8 +212,8 @@ impl Module {
         &'a self,
         b: &'a Block,
         env: Env,
-    ) -> Evaluation<'a, Option<Value>> {
-        Box::pin(scheduler::block(self, b, env))
+    ) -> impl std::future::Future<Output = Eval<Option<Value>>> + 'a {
+        poll_with_stack(Box::pin(scheduler::block(self, b, env)))
     }
 
     pub(super) async fn eval_statements<'a>(

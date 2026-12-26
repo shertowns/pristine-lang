@@ -140,6 +140,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 type Result<T> = std::result::Result<T, Diagnostic>;
+
+// Recursive passes also run on the caller's thread through the library
+// API. A debug checker frame can be large even for an ordinary UI chain.
+// Grow only near the end of the current stack, without moving thread-local
+// state or requiring an embedding application to configure its threads.
+#[inline]
+fn with_stack<T>(operation: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(1024 * 1024, 16 * 1024 * 1024, operation)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Ui(UiType),

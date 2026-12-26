@@ -444,6 +444,15 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
             format!("duplicate binding '{}'", name.text),
         ));
     }
+    // Count simultaneously visible values, not the total number of
+    // declarations in sibling blocks. Luau counts parameters as locals.
+    if locals.types.len() > 200 {
+        return Err(error(
+            "E0302",
+            name.span,
+            "more than 200 visible value bindings exceed the Luau local limit; split the function or group related values in a record",
+        ));
+    }
     Ok(())
 }
 impl Checker {

@@ -409,9 +409,38 @@ pub(super) fn is_pure_for_hoist(e: &Expr) -> bool {
     }
 }
 
-/// Cap scalarized `Vector3` locals per function (40 × 3 = 120 locals) so live
-/// Luau locals stay well below Luau's 200-local limit.
-const MAX_SROA_VEC3_LOCALS: usize = 40;
+/// Each decomposed vector adds two locals to the authored binding count.
+/// Reserve space for generated temporaries. Counting sibling scopes together
+/// can only disable an optimization, never reject a program.
+pub(super) fn split_budget(body: &Block, parameters: usize) -> usize {
+    let mut bindings = parameters;
+    body.walk(|node| {
+        bindings += match node {
+            AstNode::Stmt(Statement::LetTuple(names, _)) => names.len() + 1,
+            AstNode::Stmt(Statement::Group { bindings, .. }) => bindings.len(),
+            AstNode::Stmt(Statement::UnpackRecord(_, fields, _)) => fields.len(),
+            AstNode::Stmt(Statement::ForMap(..) | Statement::Channel(..)) => 2,
+            AstNode::Stmt(
+                Statement::Let(..)
+                | Statement::Var(..)
+                | Statement::ForArray(..)
+                | Statement::ForSet(..)
+                | Statement::ForRange(..)
+                | Statement::If(Some(_), ..),
+            )
+            | AstNode::Expr(Expr {
+                kind: ExprKind::IfLet(..),
+                ..
+            }) => 1,
+            AstNode::Expr(Expr {
+                kind: ExprKind::Match(_, arms),
+                ..
+            }) => arms.iter().map(|arm| arm.bindings.len()).max().unwrap_or(0) + 1,
+            _ => 0,
+        };
+    });
+    (180usize.saturating_sub(bindings) / 2).min(40)
+}
 
 fn indent_lines(s: &str, extra: &str) -> String {
     let mut out = String::with_capacity(s.len() + 32);
@@ -526,6 +555,13 @@ impl Emitter<'_> {
     /// Zero-statement pure decomposition of a `Vector3` expression into 3 Luau scalar
     /// expressions. Safe to evaluate once per component without duplicating side effects.
     pub(super) fn emit_vec3_inline(&mut self, e: &Expr) -> Option<[String; 3]> {
+        if let Some(value) = self.bound_value(e) {
+            return Some([
+                format!("{value}[1]"),
+                format!("{value}[2]"),
+                format!("{value}[3]"),
+            ]);
+        }
         use spatial::Op as S;
         match &e.kind {
             ExprKind::Name(n) => {
@@ -972,7 +1008,7 @@ impl Emitter<'_> {
         is_var: bool,
     ) -> bool {
         if !self.sroa_enabled
-            || self.vec3_locals.len() >= MAX_SROA_VEC3_LOCALS
+            || self.vec3_locals.len() >= self.vec3_local_budget
             || !is_vec3_ty(e.ty)
             || self.non_sroa_vec3.contains(&n.text)
             || self.is_liftable_value(e, false)

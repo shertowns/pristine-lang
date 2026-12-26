@@ -73,3 +73,11 @@ Omit the path to generate well-typed programs and compare their results or runti
 `--case` selects one zero-based program index for each seed. A mismatch (`F0002`) includes the generated source, arguments, expected and actual results, profile and optimization level in the diagnostic facts. A generated program that fails to compile, emit or produce a supported reference outcome reports `F0001`. A missing runner, truncated batch or inconsistent comparison count fails the run. The replay command selects a single program when the failing case is known.
 
 Both modes and `lint` accept `--json` as shorthand for `--json=v1`. Require exit zero, `outcome == "ok"` and `result.completed == result.runs` in automation. All seeds are decimal strings in the report to preserve 64-bit precision.
+
+## Source size and generated Luau
+
+The compiler tracks both recursive syntax and left-associated chains. Exceeding its 256-level nesting budget reports `E0002`. A block, expression, branch or type can consume a level. Independent statements and sibling array elements share the same budget. Name intermediate results or extract helpers when the diagnostic points into a large expression.
+
+More than 200 simultaneously visible value bindings, including parameters, reports `E0302`. Prefer records, arrays or a helper function for generated data. The [Luau implementation limits](https://luau.org/compatibility/#implementation-limits) also cover captured variables and temporary registers. A source binding count alone cannot guarantee a particular bytecode layout. Compile and run the emitted artifact at the intended optimization level.
+
+Pristine splits long operand chains into typed intermediate results at the evaluation site. [Compiler limit tests](../crates/pristine/tests/compiler_limits.rs) check large call trees, array builders, tuple unpacking, conditional side effects and intermediate overflow against the reference interpreter and all six Luau profiles. Recursive compiler passes and reference evaluation use [stacker](https://docs.rs/stacker/latest/stacker/fn.maybe_grow.html) to grow the current native stack as needed. Source builds require a C toolchain for that dependency.

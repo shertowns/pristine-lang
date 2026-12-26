@@ -57,6 +57,17 @@ impl Checker {
     pub(super) fn block_moves(
         &mut self,
         b: &mut Block,
+        locals: Locals,
+        hint: Option<Type>,
+        inherited: &[Name],
+        moved: &mut HashSet<String>,
+    ) -> Result<Option<Type>> {
+        with_stack(|| self.block_inner(b, locals, hint, inherited, moved))
+    }
+
+    fn block_inner(
+        &mut self,
+        b: &mut Block,
         mut locals: Locals,
         hint: Option<Type>,
         inherited: &[Name],

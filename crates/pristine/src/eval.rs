@@ -670,6 +670,15 @@ impl Exit {
 type Eval<T> = std::result::Result<T, Exit>;
 type Evaluation<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Eval<T>> + 'a>>;
 
+// Evaluation recurses when a future is polled, including when a suspended
+// task resumes. Keep the existing pinned future and check the current stack
+// at that point, rather than only when constructing the future.
+fn poll_with_stack<'a, T: 'a>(
+    mut future: Evaluation<'a, T>,
+) -> impl std::future::Future<Output = Eval<T>> + 'a {
+    std::future::poll_fn(move |cx| with_stack(|| future.as_mut().poll(cx)))
+}
+
 impl Module {
     /// Calls to this label since the last trace drain, including calls that panicked.
     pub fn profile_calls(&self, label: &str) -> usize {

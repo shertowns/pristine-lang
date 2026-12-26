@@ -2,6 +2,10 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(super) fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.nested(|p| p.expr_inner(min))
+    }
+
+    fn expr_inner(&mut self, min: u8) -> Result<Expr> {
         let t = self.peek();
         let kind = if matches!(t.s, "sync" | "race") {
             let group = self.group(vec![], None)?;
@@ -311,6 +315,7 @@ impl<'a> Parser<'a> {
         while self.peek().s == "."
             || (matches!(self.peek().s, "[" | "(") && !self.peek().newline_before)
         {
+            self.extend_expression()?;
             let start = left.span.start;
             let kind = if self.take("(") {
                 ExprKind::Invoke(Box::new(left), self.list(")", |p| p.expr(0))?)
@@ -438,6 +443,7 @@ impl<'a> Parser<'a> {
             if prec < min {
                 break;
             }
+            self.extend_expression()?;
             if right_shift {
                 self.at += 1;
             }
@@ -454,6 +460,7 @@ impl<'a> Parser<'a> {
             };
         }
         if min == 0 && self.take("??") {
+            self.extend_expression()?;
             let right = self.expr(0)?;
             let span = Span {
                 start: left.span.start,

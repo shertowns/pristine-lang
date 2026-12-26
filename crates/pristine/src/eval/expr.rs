@@ -45,10 +45,18 @@ impl Module {
         Ok(values)
     }
 
+    pub(super) fn eval<'a>(
+        &'a self,
+        e: &'a Expr,
+        env: &'a Env,
+    ) -> impl std::future::Future<Output = Eval<Value>> + 'a {
+        poll_with_stack(self.eval_inner(e, env))
+    }
+
     // Dispatch before boxing. One async function spanning all the match arms
     // reserves stack space for every operation on each recursive poll in debug
     // builds. Separate futures keep each poll local to its operation.
-    pub(super) fn eval<'a>(&'a self, e: &'a Expr, env: &'a Env) -> Evaluation<'a, Value> {
+    fn eval_inner<'a>(&'a self, e: &'a Expr, env: &'a Env) -> Evaluation<'a, Value> {
         use Value::{Bool, Int};
         match &e.kind {
             ExprKind::ReleaseRecord(n) | ExprKind::ClosePayload(n) => Box::pin(async move {

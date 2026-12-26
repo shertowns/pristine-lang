@@ -257,10 +257,10 @@ impl Checker {
         // A left-associated sum has one AST level per operand. Keep the much
         // larger call and constructor checking frame off that recursive path.
         if let ExprKind::Bin(op, a, b) = &mut e.kind {
-            let ty = self.binary(*op, a, b, locals, hint, e.span)?;
+            let ty = with_stack(|| self.binary(*op, a, b, locals, hint, e.span))?;
             return self.finish_expr(e, locals, hint, accept_connection, ty);
         }
-        self.nonbinary_expr(e, locals, hint, accept_connection, false)
+        with_stack(|| self.nonbinary_expr(e, locals, hint, accept_connection, false))
     }
 
     // Generic calls and Parallel workers can know the parameter types before
@@ -272,7 +272,7 @@ impl Checker {
         hint: Option<Type>,
     ) -> Result<Type> {
         debug_assert!(matches!(e.kind, ExprKind::Closure(..)));
-        self.nonbinary_expr(e, locals, hint, false, true)
+        with_stack(|| self.nonbinary_expr(e, locals, hint, false, true))
     }
 
     fn nonbinary_expr(

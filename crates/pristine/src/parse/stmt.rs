@@ -40,6 +40,10 @@ impl<'a> Parser<'a> {
         }
     }
     pub(super) fn parse_if(&mut self, allow_omitted_else: bool) -> Result<(Expr, bool)> {
+        self.nested(|p| p.if_inner(allow_omitted_else))
+    }
+
+    fn if_inner(&mut self, allow_omitted_else: bool) -> Result<(Expr, bool)> {
         let start = self.peek().span.start;
         self.expect("if")?;
         let binding = if self.take("let") {
@@ -119,12 +123,18 @@ impl<'a> Parser<'a> {
         Statement::If(binding, cond, yes, no)
     }
     pub(super) fn block(&mut self) -> Result<Block> {
+        self.nested(Self::block_inner)
+    }
+
+    fn block_inner(&mut self) -> Result<Block> {
         let start = self.peek().span.start;
         self.expect("{")?;
         let inherited_scopes = self.scope_names.len();
         let mut statements = Vec::new();
         let mut value = None;
+        let mut tallest = 0;
         while self.peek().s != "}" {
+            tallest = tallest.max(std::mem::take(&mut self.height));
             if matches!(self.peek().s, "let" | "var") {
                 let mutable = self.peek().s == "var";
                 self.at += 1;
@@ -444,6 +454,7 @@ impl<'a> Parser<'a> {
         }
         let end = self.peek().span.end;
         self.expect("}")?;
+        self.height = tallest.max(self.height);
         self.scope_names.truncate(inherited_scopes);
         Ok(Block {
             statements,

@@ -157,6 +157,8 @@ const PREFIX_PRECEDENCE: u8 = 11;
 
 #[derive(Default)]
 struct Parser<'a> {
+    nesting: usize,
+    height: usize,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
     has_ui: bool,
@@ -251,7 +253,52 @@ impl<'a> Parser<'a> {
             span: t.span,
         })
     }
+    // Track both recursive descent and the trees built iteratively by
+    // postfix calls and left-associative operators. Siblings use the same
+    // budget, so wide arrays and long lists of statements stay cheap.
+    const MAX_DEPTH: usize = 256;
+
+    fn too_deep(&self, span: Span) -> Diagnostic {
+        error(
+            "E0002",
+            span,
+            format!(
+                "syntax nesting exceeds {} levels; split the expression or type into smaller parts",
+                Self::MAX_DEPTH
+            ),
+        )
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let start = self.peek().span;
+        if self.nesting >= Self::MAX_DEPTH {
+            return Err(self.too_deep(start));
+        }
+        let siblings = std::mem::take(&mut self.height);
+        self.nesting += 1;
+        let result = with_stack(|| parse(self));
+        self.nesting -= 1;
+        let height = self.height + 1;
+        self.height = siblings.max(height);
+        if result.is_ok() && height > Self::MAX_DEPTH {
+            return Err(self.too_deep(start));
+        }
+        result
+    }
+
+    fn extend_expression(&mut self) -> Result<()> {
+        self.height += 1;
+        if self.height >= Self::MAX_DEPTH {
+            return Err(self.too_deep(self.peek().span));
+        }
+        Ok(())
+    }
+
     fn ty(&mut self) -> Result<Type> {
+        self.nested(Self::type_inner)
+    }
+
+    fn type_inner(&mut self) -> Result<Type> {
         // Aliases expand in declaration order. A later alias with the name
         // of a Roblox class must not silently change the meaning of a type
         // half way through a module. Records and active parameters are known.

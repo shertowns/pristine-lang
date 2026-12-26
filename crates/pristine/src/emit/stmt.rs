@@ -149,7 +149,7 @@ impl Emitter<'_> {
         self.singleton_hint(payload)
     }
 
-    fn fresh_tmp(&mut self) -> String {
+    pub(super) fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_counter;
         self.tmp_counter += 1;
         format!("_t{id}")
@@ -243,6 +243,16 @@ impl Emitter<'_> {
     }
 
     fn scoped_block_to(
+        &mut self,
+        b: &Block,
+        indent: &str,
+        mode: BlockMode,
+        target: Option<ValueTarget<'_>>,
+    ) -> String {
+        with_stack(|| self.scoped_block_inner(b, indent, mode, target))
+    }
+
+    fn scoped_block_inner(
         &mut self,
         b: &Block,
         indent: &str,
@@ -751,42 +761,53 @@ impl Emitter<'_> {
                     let Applied::Tuple(items) = &self.applied[id] else {
                         unreachable!()
                     };
-                    let tmp = self.fresh_tmp();
-                    let ann = e.ty.unwrap().annotation(self.applied);
-                    if self.is_liftable_value(e, false) {
-                        emitln!(out, "{indent}local {tmp}: {ann}");
-                        self.emit_value_to(
-                            &mut out,
-                            indent,
-                            e,
-                            stmt_mode,
-                            ValueTarget::Assign(&tmp),
-                        );
-                    } else {
-                        let inner = format!("{indent}  ");
-                        let (pre, val) = self.with_vec3_pre(&inner, |this| this.expr(e));
-                        if pre.is_empty() {
-                            emitln!(out, "{indent}local {tmp} = {val}");
-                        } else {
-                            emitln!(out, "{indent}local {tmp}: {ann}");
-                            emit_with_pre(&mut out, indent, &pre, |out, ind| {
-                                emitln!(out, "{ind}{tmp} = {val}");
-                            });
-                        }
-                    }
-                    for (i, (n, item_ty)) in names.iter().zip(items).enumerate() {
+                    // Keep the unpacking temporary live only until the
+                    // components are copied. The value bindings themselves
+                    // remain in the enclosing lexical scope.
+                    for (n, item_ty) in names.iter().zip(items) {
                         if n.text != "_" {
-                            block_declared.insert(n.text.clone());
-                            self.mutable.remove(&n.text);
-                            self.finish_local_decl(&n.text, false, false);
                             emitln!(
                                 out,
-                                "{indent}local v_{}: {} = {tmp}.f_{i}",
+                                "{indent}local v_{}: {}",
                                 n.text,
                                 item_ty.annotation(self.applied)
                             );
                         }
                     }
+                    emitln!(out, "{indent}do");
+                    let body_indent = &format!("{indent}  ");
+                    let tmp = self.fresh_tmp();
+                    let ann = e.ty.unwrap().annotation(self.applied);
+                    if self.is_liftable_value(e, false) {
+                        emitln!(out, "{body_indent}local {tmp}: {ann}");
+                        self.emit_value_to(
+                            &mut out,
+                            body_indent,
+                            e,
+                            stmt_mode,
+                            ValueTarget::Assign(&tmp),
+                        );
+                    } else {
+                        let inner = format!("{body_indent}  ");
+                        let (pre, val) = self.with_vec3_pre(&inner, |this| this.expr(e));
+                        if pre.is_empty() {
+                            emitln!(out, "{body_indent}local {tmp} = {val}");
+                        } else {
+                            emitln!(out, "{body_indent}local {tmp}: {ann}");
+                            emit_with_pre(&mut out, body_indent, &pre, |out, ind| {
+                                emitln!(out, "{ind}{tmp} = {val}");
+                            });
+                        }
+                    }
+                    for (i, n) in names.iter().enumerate() {
+                        if n.text != "_" {
+                            block_declared.insert(n.text.clone());
+                            self.mutable.remove(&n.text);
+                            self.finish_local_decl(&n.text, false, false);
+                            emitln!(out, "{body_indent}v_{} = {tmp}.f_{i}", n.text);
+                        }
+                    }
+                    emitln!(out, "{indent}end");
                 }
                 Statement::MapSet(place, key, value, paths) => {
                     let root = self.raw(place);
