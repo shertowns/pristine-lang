@@ -180,3 +180,24 @@ print("snapshot checks complete")
         }
     }
 }
+
+#[test]
+fn public_writeback_preserves_each_version_and_freezes_owned_builders_before_the_host_setter() {
+    let source = include_str!("fixtures/transactions/writeback.pr");
+    let host = include_str!("fixtures/transactions/writeback.luau");
+    let module = pristine::compile(source).unwrap();
+    module.run_tests().unwrap();
+    for options in [
+        pristine::EmitOptions::dev(None),
+        pristine::EmitOptions::release(),
+    ] {
+        let emitted = module
+            .emit_with_options(pristine::EmitTarget::Module, options)
+            .unwrap();
+        luau_analyze::check("host-writeback", &emitted);
+        let script = format!("local api = (function()\n{emitted}\nend)()\n{host}");
+        for level in 0..=2 {
+            assert_eq!(support::run_lune_opt(&script, level).trim(), "stable");
+        }
+    }
+}

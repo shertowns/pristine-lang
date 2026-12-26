@@ -1377,7 +1377,7 @@ impl Emitter<'_> {
             if inout {
                 let n = &p.text;
                 let annotation = ty.annotation(self.applied);
-                let freeze_stmt = if self.has_spatial {
+                let mut freeze_stmt = if self.has_spatial {
                     match module::spatial_wrap_kind(ty, self.applied, self.declarations) {
                         Some(kind) => {
                             format!("value = {}; ", module::wrap_spatial_value("value", kind))
@@ -1387,6 +1387,22 @@ impl Emitter<'_> {
                 } else {
                     String::new()
                 };
+                // Every public write is observable, even if a later statement
+                // panics. Seal the current builder before the host can retain or
+                // mutate it. Collection entries are already value snapshots.
+                match ty {
+                    Type::Nominal(_) => {
+                        self.snapshots = true;
+                        freeze_stmt.push_str("snapshot(value); ");
+                    }
+                    Type::Applied(id)
+                        if matches!(self.applied[id], Applied::Map(..) | Applied::Array(_)) =>
+                    {
+                        self.snapshots = true;
+                        freeze_stmt.push_str("shallow_snapshot(value); ");
+                    }
+                    _ => {}
+                }
                 // The exclusive loan keeps the validated entry value current until a source write.
                 emitln!(out, "    local set_{n} = v_{n}.set");
                 emitln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}}");

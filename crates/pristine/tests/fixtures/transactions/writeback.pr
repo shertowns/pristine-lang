@@ -1,0 +1,36 @@
+record Item { total: int }
+record Profile { item: Item, bag: Array<int> }
+pub fn initial() -> Profile { Profile { item: Item { total: 0 }, bag: [0] } }
+pub fn empty() -> Map<string,Item> { Map.new() }
+pub fn write_profile(p: inout Profile) {
+    p = Profile { item: Item { total: 1 }, bag: [1] }
+    p.item.total = 2
+    p.bag[0] = 3
+}
+pub fn write_items(items: inout Map<string,Item>) {
+    var value = Item { total: 1 }
+    items.set("first", value)
+    value.total = 2
+    items.set("second", value)
+}
+pub fn write_list(xs: inout Array<int>) {
+    xs = [1]
+    xs[0] = 2
+}
+pub fn forward(p: inout Profile) { write_profile(inout p) }
+pub fn partial(p: inout Profile) {
+    p.item.total = 11
+    assert false
+}
+pub fn save(items: Map<string,Item>) -> atom<Map<string,Item>> uses writes { atom(items) }
+pub fn read(a: atom<Map<string,Item>>) -> Map<string,Item> uses reads { a.get() }
+
+test "each write keeps earlier values stable" {
+    var p = initial()
+    let old = p
+    forward(inout p)
+    assert old == initial() && p.item.total == 2 && p.bag.get(0) == Some(3)
+    var m = empty()
+    write_items(inout m)
+    assert m.get("first") == Some(Item {total: 1}) && m.len() == 2
+}
