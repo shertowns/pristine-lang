@@ -8,6 +8,42 @@ fn modes() -> [EmitOptions; 2] {
 }
 
 #[test]
+fn result_with_a_unit_arm_widens_literal_and_optional_payloads() {
+    let m = compile(
+        r#"
+        pub fn fail() -> Result<(), string> { Err("closed") }
+        pub fn word() -> Result<string, ()> { Ok("ready") }
+        pub fn no() -> Result<(), bool> { Err(false) }
+        pub fn yes() -> Result<bool, ()> { Ok(true) }
+        pub fn value() -> Result<(), Option<string>> { Err(Some("full")) }
+        pub fn absent() -> Result<(), Option<bool>> { Err(None) }
+        pub fn nil_ok() -> Result<(), ()> { Ok(()) }
+        pub fn detail() -> Result<(), (string,int)> { Err(("site",42)) }
+    "#,
+    )
+    .unwrap();
+    for mode in modes() {
+        let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("unit-result-payload", &output);
+        let host = format!(
+            r#"
+            local api = (function()
+            {output}
+            end)()
+            assert(api.fail().p_0 == "closed" and api.word().p_0 == "ready")
+            assert(api.no().p_0 == false and api.yes().p_0 == true)
+            assert(api.value().p_0 == "full" and api.absent().p_0 == nil)
+            assert(api.nil_ok().p_0 == true and api.detail().p_0.f_1 == 42)
+            print("ok")
+        "#
+        );
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&host, level).trim(), "ok");
+        }
+    }
+}
+
+#[test]
 fn matching_and_closing_a_displaced_resource_emits_strict_unit() {
     let m = compile(include_str!(
         "fixtures/diagnostics/record-map-unhandled/control.pr"

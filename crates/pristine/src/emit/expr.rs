@@ -1259,6 +1259,19 @@ impl Emitter<'_> {
                 if n.text == "Some" {
                     self.some(ty, payload)
                 } else {
+                    // A unit arm contributes the singleton type 'true' to
+                    // the payload union. In that context Luau also infers
+                    // boolean and string literals as singletons, which are
+                    // too narrow for the other arm's invariant table field.
+                    let payload = match self.applied[id] {
+                        Applied::Result(Type::Unit, other) if n.text == "Err" => {
+                            format!("(({payload}) :: {})", other.annotation(self.applied))
+                        }
+                        Applied::Result(other, Type::Unit) if n.text == "Ok" => {
+                            format!("(({payload}) :: {})", other.annotation(self.applied))
+                        }
+                        _ => payload,
+                    };
                     format!(
                         "seal(-{}, {{tag = '{tag}', p_0 = {payload}}} :: G_{id})",
                         id + 1,
