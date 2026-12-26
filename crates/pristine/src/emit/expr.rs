@@ -660,6 +660,40 @@ impl Emitter<'_> {
         format!("function({sig}): {ret_ann}\n{emitted}end")
     }
 
+    fn closure_value(&mut self, params: &[Name], body: &Block, ty: Type) -> String {
+        let Type::Applied(id) = ty else {
+            unreachable!()
+        };
+        let callable = Callable::of(ty, self.applied).unwrap();
+        let func = self.emit_closure_fn(params, body, ty, None);
+        let spatial = self
+            .has_spatial
+            .then(|| module::spatial_wrap_kind(callable.result, self.applied, self.declarations))
+            .flatten();
+        // Even when Luau reuses the function object, each evaluation has its
+        // own Pristine identity. A no-argument scalar needs no host adapter.
+        if params.is_empty() && spatial.is_none() {
+            return format!(
+                "seal(-{}, {{invoke = {func}, identity = newproxy(false)}})",
+                id + 1
+            );
+        }
+        self.need_seal_closure = true;
+        let guards = self.entry_guards(params.iter().zip(callable.params.iter().copied()), true);
+        let mut signature = String::from("_body: any");
+        let mut args = Vec::new();
+        for (i, ty) in callable.params.iter().enumerate() {
+            signature.push_str(&format!(", arg_{i}: {}", ty.annotation(self.applied)));
+            args.push(format!("arg_{i}"));
+        }
+        let call = format!("_body({})", args.join(", "));
+        let result = match spatial {
+            Some(kind) => module::wrap_spatial_value(&call, kind),
+            None => call,
+        };
+        format!("seal_closure(-{}, {func}, function({signature}): any\n{guards}    return {result}\nend)", id + 1)
+    }
+
     #[inline(never)]
     fn emit_expr_after(&mut self, prefix_pure: &mut bool, e: &Expr) -> String {
         if *prefix_pure {
@@ -913,12 +947,24 @@ impl Emitter<'_> {
                 let Type::Applied(id) = e.ty.unwrap() else {
                     unreachable!()
                 };
-                format!(
+                let value = format!(
                     "seal(-{}, {{invoke = functions.f_{}, identity = {:?}}})",
                     id + 1,
                     n.text,
                     n.text
-                )
+                );
+                // A function can reach the host inside an array or a sealed
+                // record, bypassing the outer export's return adapter.
+                if self.has_spatial {
+                    if let Some(kind) = module::spatial_wrap_kind(
+                        Type::Applied(id),
+                        self.applied,
+                        self.declarations,
+                    ) {
+                        return module::wrap_spatial_value(&value, kind);
+                    }
+                }
+                value
             }
             ExprKind::Rebind(base) => {
                 let Type::Applied(from) = base.ty.unwrap() else {
@@ -1516,17 +1562,7 @@ impl Emitter<'_> {
                     .join(", ");
                 format!("function({sig})\n{emitted}end")
             }
-            ExprKind::Closure(params, body) => {
-                let Type::Applied(id) = e.ty.unwrap() else {
-                    unreachable!()
-                };
-                let func = self.emit_closure_fn(params, body, e.ty.unwrap(), None);
-                // Luau can reuse a function object across closure evaluations.
-                format!(
-                    "seal(-{}, {{invoke = {func}, identity = newproxy(false)}})",
-                    id + 1
-                )
-            }
+            ExprKind::Closure(params, body) => self.closure_value(params, body, e.ty.unwrap()),
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
                 let mut values = self.emit_exprs_ordered(params);

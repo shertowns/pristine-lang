@@ -1,4 +1,4 @@
-use opt::value_or;
+use opt::{value_or,map_option};
 pub fn head_or<T>(xs: Array<T>, fallback: T) -> T { xs[0] ?? fallback }
 pub fn none_ok() -> bool {
     let none: Option<int> = None
@@ -14,7 +14,8 @@ pub fn register(app: AppScope, status: atom<int>) uses writes {
         Ok(done) => {
             let bound = game.bind_to_close(|| {
                 let out = done.await()
-                let selected = value_or(Some(out), out)
+                let copied = map_option(Some(out), |current| current)
+                let selected = value_or(copied, out)
                 match selected { Done(n) => status.set(n), Cancelled => status.set(-1), Panicked(_) => status.set(-2) }
             })
             assert match bound { Ok(_) => true, Err(_) => false }

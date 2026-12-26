@@ -317,6 +317,11 @@ impl Module {
             out.push_str(seal_luau);
             out.push('\n');
             if has_callables {
+                if part.is_some_and(|p| p.root) {
+                    out.push_str(
+                        "state.callable_impl = setmetatable({} :: {[any]: any}, {__mode = 'k'})\n",
+                    );
+                }
                 out.push_str("local callable_bounds: {[number]: {[number]: boolean}} = {}\n");
                 for (id, shape) in self.applied.iter().enumerate() {
                     let Applied::Callable(target) = shape else {
@@ -737,6 +742,7 @@ impl Module {
                 .as_ref()
                 .and_then(|s| self.generated_sources.get(&s.path));
             emitter.checked_caller = f.checked_entry;
+            emitter.bounds = &f.bounds;
             let inout_set: HashSet<String> = f
                 .params
                 .iter()
@@ -870,7 +876,7 @@ impl Module {
                 );
             }
             let mut guards = if f.guard_arguments {
-                emitter.entry_guards(f)
+                emitter.entry_guards(f.params.iter().map(|(n, ty)| (n, *ty)), false)
             } else {
                 String::new()
             };
@@ -1287,6 +1293,7 @@ impl Module {
         }
         emitter.proofs = Default::default();
         emitter.checked_caller = false;
+        emitter.bounds = &[];
         emitter.inout.clear();
         if !collect_map && !include_tests {
             for (name, start, end) in inlinable_local_ranges.into_iter().rev() {
@@ -1696,6 +1703,19 @@ impl Module {
                     .replace("\"E0301: invalid callable\"", "\"E0301\"");
             }
             out.insert_str(mutation_offset, &callable);
+        }
+        if emitter.need_seal_closure {
+            insert_rt(&mut out, mutation_offset, include_str!("../closure.luau"));
+        }
+        if emitter.need_seal_closure || emitter.need_callable_body {
+            out.insert_str(
+                mutation_offset,
+                if part.is_some() {
+                    "local callable_impl = state.callable_impl\n"
+                } else {
+                    "local callable_impl = setmetatable({} :: {[any]: any}, {__mode = 'k'})\n"
+                },
+            );
         }
         if !emitter.need_spatial_helpers.is_empty() {
             let sp_code = emit_spatial_helpers(&emitter.need_spatial_helpers, options.release);

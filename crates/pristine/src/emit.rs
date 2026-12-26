@@ -105,9 +105,11 @@ struct IfBranch<'a> {
 struct Emitter<'a> {
     applied: &'a [Applied],
     declarations: &'a [Declaration],
+    bounds: &'a [Option<Type>],
     helpers: HashSet<String>,
     map_helpers: HashSet<String>,
     need_callable_body: bool,
+    need_seal_closure: bool,
     has_callables: bool,
     need_failure_token: bool,
     need_succeed: bool,
@@ -1209,7 +1211,10 @@ impl Emitter<'_> {
             Type::Spatial(k) => format!("engine.spatial.valid({v}, '{}')", k.name()),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
-            Type::Param(_) => "true".into(),
+            Type::Param(i) => match self.bounds.get(i as usize).copied().flatten() {
+                Some(bound) => self.guard(bound, v),
+                None => "true".into(),
+            },
             Type::Applied(id) => match self.applied[id] {
                 Applied::Completion(item) => {
                     let native = if item == Type::Unit {
@@ -1225,9 +1230,9 @@ impl Emitter<'_> {
                 Applied::Callable(_) => format!("{} ~= nil", self.callable_body(v, id)),
                 Applied::Array(t) => {
                     self.need_valid_array = true;
-                    // A shared generic body has no concrete element guard.
-                    // Validate the array shape without decoding unused values.
-                    if matches!(t, Type::Param(_)) {
+                    // Only an unbounded shared parameter lacks an element guard.
+                    if matches!(t, Type::Param(i) if self.bounds.get(i as usize).is_none_or(Option::is_none))
+                    {
                         format!("valid_array({v}, function(_: any): boolean return true end)")
                     } else if array_uses_sentinel(t, self.applied) {
                         format!(
@@ -1285,15 +1290,28 @@ impl Emitter<'_> {
         let mut levels = 0;
         while let Some(Applied::Array(item)) = Applied::of(ty, self.applied) {
             levels += 1;
-            ty = item;
+            // Some(array) is the raw array itself. A boxed nested option
+            // instead has a nominal seal and is already owned.
+            ty = match Applied::of(item, self.applied) {
+                Some(Applied::Option(inner)) => inner,
+                _ => item,
+            };
         }
         levels
     }
 
-    fn entry_guards(&mut self, f: &Function) -> String {
+    fn entry_guards<'p>(
+        &mut self,
+        params: impl Iterator<Item = (&'p Name, Type)>,
+        closure: bool,
+    ) -> String {
         let mut out = String::new();
-        for (p, ty) in &f.params {
-            let v = if self.inout.contains(&p.text) {
+        for (i, (p, ty)) in params.enumerate() {
+            let inout = !closure && self.inout.contains(&p.text);
+            let v = if closure {
+                // Discarded parameters may repeat and still require validation.
+                format!("arg_{i}")
+            } else if inout {
                 let msg = err_msg(
                     self.release,
                     "E0301",
@@ -1309,14 +1327,8 @@ impl Emitter<'_> {
                 // The operand is a local, including the saved value of an inout
                 // argument. These comparisons reject both infinities and NaN.
                 format!("type({v}) == 'number' and {v} > -math.huge and {v} < math.huge")
-            } else if let Type::Param(i) = *ty {
-                if let Some(bound) = f.bounds.get(i as usize).copied().flatten() {
-                    self.guard(bound, &v)
-                } else {
-                    "true".into()
-                }
             } else {
-                self.guard(*ty, &v)
+                self.guard(ty, &v)
             };
             let msg = err_msg(
                 self.release,
@@ -1330,7 +1342,7 @@ impl Emitter<'_> {
             }
             if matches!(ty, Type::Int | Type::I32 | Type::U32)
                 || matches!(
-                    Applied::of(*ty, self.applied),
+                    Applied::of(ty, self.applied),
                     Some(Applied::Option(Type::Int | Type::I32 | Type::U32))
                 )
             {
@@ -1338,9 +1350,9 @@ impl Emitter<'_> {
             }
             // Own external array values before calling game code, even when
             // this entry only packs the array in a nominal record for later.
-            let (item, optional) = match Applied::of(*ty, self.applied) {
+            let (item, optional) = match Applied::of(ty, self.applied) {
                 Some(Applied::Option(inner)) => (inner, true),
-                _ => (*ty, false),
+                _ => (ty, false),
             };
             let levels = self.array_levels(item);
             if levels != 0 {
@@ -1362,11 +1374,11 @@ impl Emitter<'_> {
                     emitln!(out, "    {v} = {snap}");
                 }
             }
-            if self.inout.contains(&p.text) {
+            if inout {
                 let n = &p.text;
                 let annotation = ty.annotation(self.applied);
                 let freeze_stmt = if self.has_spatial {
-                    match module::spatial_wrap_kind(*ty, self.applied, self.declarations) {
+                    match module::spatial_wrap_kind(ty, self.applied, self.declarations) {
                         Some(kind) => {
                             format!("value = {}; ", module::wrap_spatial_value("value", kind))
                         }

@@ -23,6 +23,9 @@ local function array_snapshot<T>(items: {T}, levels: number): {T}
     if (stable_array_depth[items] or 0) >= levels then return items end
     local copy: {T}? = if table.isfrozen(items) then nil else table.clone(items)
     for i, item in items do
+        -- At intermediate levels only absent Option<Array<...>> elements
+        -- have a non-table representation (the private None sentinel).
+        if type(item) ~= "table" then continue end
         local inner = array_snapshot(item :: any, levels - 1)
         if inner ~= (item :: any) then
             if not copy then copy = table.clone(items) end

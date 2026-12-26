@@ -1,0 +1,22 @@
+type Unit = number where 0.0 <= self && self <= 1.0
+record Holder { items: Array<int> }
+record Nested { items: Array<Option<Array<int>>> }
+pub fn make_adder(k: int) -> fn(int) -> int { |x| x + k }
+pub fn make_unit_id() -> fn(Unit) -> Unit { |u| u }
+pub fn make_pack() -> fn(Array<int>) -> Holder { |xs| Holder { items: xs } }
+pub fn first_item(h: Holder) -> int { h.items[0] ?? -1 }
+pub fn pack_nested(xs: Array<Option<Array<int>>>) -> Nested { Nested {items: xs} }
+pub fn nested_values(n: Nested) -> Array<Option<Array<int>>> { n.items }
+pub fn absent() -> Array<Option<Array<int>>> { [None] }
+pub fn ignore() -> fn(int, string) -> bool { |_, _| true }
+pub fn int_id() -> fn(int) -> int { |x| x }
+pub fn wrap() -> Array<fn() -> Vector3> { [|| Engine.vector(1.0,2.0,3.0)] }
+pub fn count_cb<T: fn(int) -> int>(xs: Array<T>) -> int { xs.len() }
+pub fn count_nested<T: fn(int) -> int>(xs: Array<Array<T>>) -> int { xs.len() }
+pub fn first_cb<T: fn(int) -> int>(xs: Array<T>, fallback: T) -> T { xs[0] ?? fallback }
+pub fn real_cb(x: int) -> int { x + 1 }
+pub fn get_cb() -> fn(int) -> int { real_cb }
+pub fn make_count<T: fn(int) -> int>(fallback: T) -> fn(Array<T>) -> int { |xs| xs.len() }
+pub fn make_word() -> fn(string) -> string { |x| x }
+fn vec() -> Vector3 { Engine.vector(1.0,2.0,3.0) }
+pub fn wrap_named() -> Array<fn() -> Vector3> { [vec] }

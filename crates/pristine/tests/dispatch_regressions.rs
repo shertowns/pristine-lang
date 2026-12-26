@@ -110,7 +110,12 @@ fn linked_instances_share_one_engine_and_accept_internal_task_results() {
                 .iter()
                 .find(|s| s.contains("_value_or(") && !s.contains("newEngine"))
                 .unwrap();
-            assert!(!helpers.contains("E0301") && !helpers.contains("engine.spatial.valid"));
+            assert_eq!(
+                helpers.matches("E0301").count(),
+                1,
+                "only the callable signature check"
+            );
+            assert!(!helpers.contains("engine.spatial.valid"));
             let out = assert_ok(
                 Command::new(lune_bin())
                     .arg("run")
@@ -159,5 +164,19 @@ end
 print("ok")"#
         );
         assert_eq!(run_lune_opt(&script, 2).trim(), "ok");
+    }
+}
+
+#[test]
+fn inline_closures_and_nested_bounded_generics_validate_the_host_boundary() {
+    let path = repo().join("crates/pristine/tests/fixtures/dispatch/callbacks.pr");
+    let host = include_str!("fixtures/dispatch/callbacks.luau");
+    for flags in [vec![], vec!["--release"]] {
+        let code = assert_ok(cli("emit", &path, &flags));
+        luau_analyze::check("host-callbacks", &code);
+        let script = format!("local api = (function()\n{code}\nend)()\n{host}");
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&script, level).trim(), "ok");
+        }
     }
 }
