@@ -1,0 +1,10 @@
+[crate]
+name = "reef_patrol"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+actors = { std = "ecs" }
+nav = { std = "grid" }
+sim = { std = "simulation" }

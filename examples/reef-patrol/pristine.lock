@@ -1,0 +1,41 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "reef_patrol"
+version = "0.1.0"
+
+[packages.".".dependencies]
+actors = "std:ecs"
+nav = "std:grid"
+sim = "std:simulation"
+
+[packages."std:arrays"]
+source_sha256 = "460714a32dec8bc0fd657c24ed6e99db949cc14a82d4a5042901f39882d21f99"
+name = "arrays"
+version = "0.1.0"
+
+[packages."std:arrays".dependencies]
+
+[packages."std:ecs"]
+source_sha256 = "776f367365eb996fe2ba9eff7a58141bcdccf212b276d97a128f54688fce6797"
+name = "ecs"
+version = "0.1.0"
+
+[packages."std:ecs".dependencies]
+
+[packages."std:grid"]
+source_sha256 = "bb3d8bc28b3ee83563a0712c8cab791d8861fb321070334bd2a4288d5c88cbf0"
+name = "grid"
+version = "0.1.0"
+
+[packages."std:grid".dependencies]
+arrays = "std:arrays"
+
+[packages."std:simulation"]
+source_sha256 = "3e607d364daf8348b3d7d2414bff646a402bbf93184a3d3cc83fa288bf6ca8aa"
+name = "simulation"
+version = "0.1.0"
+
+[packages."std:simulation".dependencies]

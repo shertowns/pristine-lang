@@ -1,0 +1,8 @@
+[crate]
+name = "grid"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+arrays = { std = "arrays" }

@@ -178,6 +178,7 @@ fn combined_library_fits_luau_and_runs_every_package_on_both_backends() {
 fn examples_have_replayable_tests_and_the_documented_output() {
     for (name, output) in [
         ("expense-report", "Lunch 8.25\nTrain 9.99"),
+        ("reef-patrol", "Diver cells 9 and 2, carry 50 ms"),
         (
             "daily-rewards",
             "Day 2 balance 1,150 coins, next claim in 00:01:30",

@@ -1,0 +1,159 @@
+// Bounded entity registry with reusable slots. Use one registry and one
+// Store per component type per world. An entity is (slot, generation).
+pub type Entity = (int, int)
+pub type Store<T> = Map<int, (int, T)>
+record Registry { limit: int, slots: Array<int>, free: int, serial: int, live: int }
+pub type World = Registry
+
+pub fn world(limit: int) -> Option<World> {
+    if limit <= 0 { None }
+    else { Some(Registry { limit, slots: [], free: -1, serial: 0, live: 0 }) }
+}
+
+pub fn count(w: World) -> int { w.live }
+
+pub fn alive(w: World, entity: Entity) -> bool {
+    entity.1 > 0 && w.slots.get(entity.0) == Some(entity.1)
+}
+
+// Positive slot words are live generations. A free slot stores -1 minus
+// the previous free head, so releasing a slot needs no second collection.
+pub fn create(w: inout World) -> Option<Entity> {
+    if w.live >= w.limit || w.serial == 9007199254740991 { return None }
+    let generation = w.serial + 1
+    var slot = w.free
+    if slot < 0 {
+        slot = w.slots.len()
+        w.slots = w.slots.push(generation)
+    } else {
+        let link = w.slots[slot] ?? 0
+        w.free = -1 - link
+        w.slots[slot] = generation
+    }
+    w.live = w.live + 1
+    w.serial = generation
+    Some((slot, generation))
+}
+
+pub fn destroy(w: inout World, entity: Entity) -> bool {
+    if !alive(w, entity) { return false }
+    w.slots[entity.0] = -1 - w.free
+    w.free = entity.0
+    w.live = w.live - 1
+    true
+}
+
+// Queries are stable in slot order, independent of map traversal order.
+pub fn entities(w: World) -> Array<Entity> {
+    var out: Array<Entity> = []
+    var i = 0
+    for generation in w.slots {
+        if generation > 0 { out = out.push((i, generation)) }
+        i = i + 1
+    }
+    out
+}
+
+pub fn store<T>() -> Store<T> { Map.new() }
+
+pub fn put<T>(w: World, entries: inout Store<T>, id: Entity, value: T) -> bool {
+    if !alive(w, id) { return false }
+    entries.set(id.0, (id.1, value))
+    true
+}
+
+pub fn component<T>(w: World, entries: Store<T>, id: Entity) -> Option<T> {
+    if !alive(w, id) { return None }
+    if let row = entries[id.0] {
+        if row.0 == id.1 { return Some(row.1) }
+    }
+    None
+}
+
+pub fn remove_component<T>(w: World, entries: inout Store<T>, id: Entity) -> bool {
+    if let value = component(w, entries, id)[] {
+        entries.remove(id.0)
+        true
+    } else { false }
+}
+
+// Destroying an entity invalidates all its components immediately. Reclaim
+// payloads in batches or let the next put into each slot overwrite them.
+pub fn compact<T>(w: World, entries: Store<T>) -> Store<T> {
+    var kept: Store<T> = Map.new()
+    for (slot, row) in entries {
+        if alive(w, (slot, row.0)) { kept.set(slot, row) }
+    }
+    kept
+}
+
+pub fn query<T>(w: World, entries: Store<T>) -> Array<(Entity, T)> {
+    var out: Array<(Entity, T)> = []
+    for id in entities(w) {
+        if let item = component(w, entries, id)[] { out = out.push((id, item)) }
+    }
+    out
+}
+
+pub fn query_pair<A, B>(w: World, a: Store<A>, b: Store<B>) -> Array<(Entity, A, B)> {
+    var out: Array<(Entity, A, B)> = []
+    for id in entities(w) {
+        if let first = component(w, a, id)[] {
+            if let second = component(w, b, id)[] { out = out.push((id, first, second)) }
+        }
+    }
+    out
+}
+
+test "recycled slots reject stale handles and stale store values" {
+    assert world(0) == None
+    if let start = world(2)[] {
+        var w = start
+        let a = create(inout w)
+        let b = create(inout w)
+        assert a == Some((0,1)) && b == Some((1,2))
+        assert create(inout w) == None && count(w) == 2
+        var health = store<int>()
+        var names = store<string>()
+        assert put(w, inout health, (0,1), 10)
+        assert put(w, inout health, (1,2), 20)
+        assert put(w, inout names, (0,1), "alpha")
+        let prior = w
+        assert query_pair(w, health, names) == [((0,1),10,"alpha")]
+        assert destroy(inout w, (0,1)) && !destroy(inout w, (0,1))
+        assert compact(w, names).len() == 0 && query(w, health) == [((1,2),20)]
+        assert create(inout w) == Some((0,3))
+        assert component(w, health, (0,3)) == None
+        assert component(prior, health, (0,1)) == Some(10)
+        assert put(w, inout health, (0,3), 30)
+        assert !remove_component(w, inout health, (0,1)) && !put(w, inout health, (0,1), 0)
+        assert query(w, health) == [((0,3),30), ((1,2),20)]
+        assert remove_component(w, inout health, (0,3)) && health.len() == 1
+        assert !alive(w, (-1,1)) && !alive(w, (0,0))
+        assert count(start) == 0 && count(w) == 2
+    } else { assert false }
+}
+
+test "present missing payloads survive joins and removal" {
+    var w = Registry { limit: 3, slots: [], free: -1, serial: 0, live: 0 }
+    var optional = store<Option<int>>()
+    let missing: Option<int> = None
+    assert create(inout w) == Some((0,1))
+    assert put(w, inout optional, (0,1), missing)
+    assert component(w, optional, (0,1)) == Some(missing)
+    assert query_pair(w, optional, optional) == [((0,1),missing,missing)]
+    assert remove_component(w, inout optional, (0,1)) && optional.len() == 0
+}
+
+property "every reuse gets a fresh generation" (seed: int) {
+    var w = Registry { limit: 8, slots: [], free: -1, serial: 0, live: 0 }
+    for i in range(0, 8) { assert create(inout w) == Some((i, i + 1)) }
+    let slot = mod[seed, 4] ?? 0
+    assert destroy(inout w, (slot, slot + 1))
+    assert destroy(inout w, (slot + 4, slot + 5))
+    assert !alive(w, (slot, 0)) && !alive(w, (slot + 4, -1 - slot))
+    assert create(inout w) == Some((slot + 4, 9))
+    assert create(inout w) == Some((slot, 10))
+    assert !alive(w, (slot, slot + 1)) && !alive(w, (slot + 4, slot + 5))
+    assert entities(w).len() == 8
+}

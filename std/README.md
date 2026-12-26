@@ -77,6 +77,13 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [cooldown](cooldown/src/lib.pr) holds one or more ability charges. Time is monotonic milliseconds. `spend` consumes at most one charge. A full pool banks no time. `available` and `wait_ms` are read-only queries.
 - [timers](timers/src/lib.pr) is a capacity-limited calendar for small gameplay queues. Schedule a deadline with `schedule` or a relative delay with `after`. Cancel by ticket. `drain_due` advances the clock and returns up to its budget of `(ticket, deadline_ms, tag)` tuples in deadline and insertion order. Each queue edit copies at most one queue's worth of entries per slice. Handlers run in your code after draining.
 
+### Entities and navigation
+
+- [ecs](ecs/src/lib.pr) stores a bounded registry of entities and typed component maps. Handles are local to their world. Recycling a slot changes its generation, so even a delayed write using the old handle fails. `query` and `query_pair` visit live entities in slot order. Use `compact` to release stale component payloads in batches. Each store retains at most one value per slot when managed through the API. Registry and component updates preserve snapshots and can copy the updated collection.
+- [grid](grid/src/lib.pr) provides four-way shortest paths and multi-goal flow fields on up to 65,536 equal-cost cells. Equal distances favor the first supplied goal, then right, down, left and up. An expansion budget caps visited work. Setup still allocates a parent slot per cell. Prefer a reusable flow field for crowds. Recompute it after changing obstacles. `paint` applies a list of changes together and leaves the board untouched if an ID is invalid.
+
 ## Runnable projects
+
+[Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.
 
 The [expense report](../examples/expense-report/README.md) combines parsing, grouping, exact arithmetic and error handling. The [daily rewards](../examples/daily-rewards/README.md) combines a UTC calendar, weighted sampling, request budgets, retries and replica recovery. Both run locally from this checkout.

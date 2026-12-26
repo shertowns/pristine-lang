@@ -1,0 +1,69 @@
+// Divers follow a single field back to the boat. Keep the world, field,
+// component store and clock for the next update in an actual heartbeat.
+use actors::{World, Store, world, store, create, put, query, component};
+use nav::{grid, paint, flow_field};
+use sim::{fixed_clock, advance, steps, skipped, remainder_ms};
+
+fn route() -> Option<Array<int>> {
+    if let board = grid(4, 3)[] {
+        var g = board
+        if !paint(inout g, [1,5], true) { return None }
+        match flow_field(g, [2], 12) { Ok(next) => Some(next), Err(_) => None }
+    } else { None }
+}
+
+fn tick(w: World, positions: inout Store<int>, next: Array<int>) {
+    // Read one stable set of components, then write the new positions.
+    for row in query(w, positions) {
+        let dest = next[row.1] ?? -1
+        if dest >= 0 { assert put(w, inout positions, row.0, dest) }
+    }
+}
+
+// Return both cells, the number of skipped ticks and the remaining time.
+pub fn patrol(delta_ms: int) -> Option<(int, int, int, int)> {
+    if delta_ms < 0 { return None }
+    if let initial = world(2)[] {
+        var w = initial
+        let a = create(inout w)
+        let b = create(inout w)
+        let next = route()
+        let clock = fixed_clock(100, 8)
+        option {
+            var positions = store<int>()
+            let field = next[]
+            var fixed = clock[]
+            let batch = advance(inout fixed, delta_ms)
+            let first = a[]
+            let second = b[]
+            assert put(w, inout positions, first, 0)
+            assert put(w, inout positions, second, 11)
+            for i in range(0, steps(batch[])) { tick(w, inout positions, field) }
+            (component(w, positions, first)[], component(w, positions, second)[],
+                skipped(batch[]), remainder_ms(fixed))
+        }
+    } else { None }
+}
+
+pub fn demo() -> string {
+    if let p = patrol(350)[] {
+        str_join(["Diver cells ", int_text(p.0), " and ", int_text(p.1), ", carry ", int_text(p.3), " ms"], "")
+    } else { "invalid setup" }
+}
+
+test "both divers reach the boat without crossing the reef" {
+    assert patrol(-1) == None && patrol(0) == Some((0,11,0,0))
+    assert patrol(100) == Some((4,7,0,0))
+    assert patrol(350) == Some((9,2,0,50))
+    assert patrol(600) == Some((2,2,0,0))
+    assert patrol(1234) == Some((2,2,4,34))
+}
+
+property "long frames never run more than eight ticks" (ms: int) {
+    let elapsed = abs(ms)
+    if let p = patrol(elapsed)[] {
+        assert p.2 == max(0, (div_floor[elapsed, 100] ?? 0) - 8)
+        assert p.3 == (mod[elapsed, 100] ?? 0)
+        if elapsed >= 600 { assert p.0 == 2 && p.1 == 2 }
+    } else { assert false }
+}

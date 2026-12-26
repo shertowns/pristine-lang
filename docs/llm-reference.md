@@ -247,7 +247,9 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `collections` — `sorted_keys sorted_entries map_values merge_with frequencies index_by group_by distinct_by`
 - `cooldown` — `Charges charges available wait_ms spend refill`
 - `csv` — `parse_delimited parse_csv write_delimited write_csv`
+- `ecs` — `Entity Store<T> World world count alive create destroy entities store put component remove_component compact query query_pair`
 - `format` — `group_digits grouped_int fixed_units compact_int`
+- `grid` — `MAX_CELLS Grid grid cell coords walkable set_blocked paint neighbors flow_field path`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`

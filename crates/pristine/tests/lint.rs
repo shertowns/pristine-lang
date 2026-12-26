@@ -225,7 +225,7 @@ fn standard_library_and_usage_examples_meet_the_default_limits() {
     for package in pristine::packages::STANDARD_LIBRARY {
         lint(&root.join("std").join(package.name), &[], "ok");
     }
-    for example in ["expense-report", "daily-rewards"] {
+    for example in ["expense-report", "daily-rewards", "reef-patrol"] {
         lint(&root.join("examples").join(example), &[], "ok");
     }
 }

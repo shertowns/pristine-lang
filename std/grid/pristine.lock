@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "grid"
+version = "0.1.0"
+
+[packages.".".dependencies]
+arrays = "std:arrays"
+
+[packages."std:arrays"]
+source_sha256 = "460714a32dec8bc0fd657c24ed6e99db949cc14a82d4a5042901f39882d21f99"
+name = "arrays"
+version = "0.1.0"
+
+[packages."std:arrays".dependencies]
