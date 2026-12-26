@@ -1519,7 +1519,11 @@ impl Checker {
                     value.ty = Some(t);
                     t
                 } else {
-                    self.expr(value, locals, None)?
+                    // A lifted subject is assigned into an already live
+                    // local. Nested subjects need one such slot per level.
+                    let mut subject = locals.clone();
+                    subject.reserve_slots(1, value.span)?;
+                    self.expr(value, &subject, None)?
                 };
                 let vs = self
                     .variants(t, value.span)

@@ -950,10 +950,38 @@ pub fn lookup(k:int) -> int {
 
 #[test]
 fn nested_match_bindings_stay_in_the_checked_frame() {
+    let arms = |empty: &str, leaf: &str| {
+        format!(
+            "{}{leaf}{}",
+            format!("match Some(x) {{ None => {empty}, Some(_) => ").repeat(195),
+            " }".repeat(195)
+        )
+    };
+    let subjects = |n| {
+        format!(
+            "{}Some(x){}",
+            "match ".repeat(n),
+            " { None => Some(0), Some(_) => Some(x) }".repeat(n)
+        )
+    };
     let source = format!(
-        "pub fn select(x:int) -> int {{ {}x{} }}\ntest \"select\" {{ assert select(7)==7 }}",
-        "match Some(x) { None => 0, Some(_) => ".repeat(130),
-        " }".repeat(130)
+        r#"
+pub fn select(x:int) -> int {{ {} }}
+pub fn assign(x:int) -> int {{ let y = {}; y }}
+pub fn discard(x:int) -> int {{ {}; x }}
+pub fn subject(x:int) -> int {{ let y = {}; y[] ?? 0 }}
+test "select" {{
+    assert select(7)==7 && assign(6)==6 && discard(5)==5 && subject(4)==4
+}}"#,
+        arms("0", "x"),
+        arms("0", "x"),
+        arms("()", "()"),
+        subjects(195)
     );
-    run_all(&source, "assert(api.select(7)==7)");
+    run_all(
+        &source,
+        "assert(api.select(7)==7 and api.assign(6)==6 and api.discard(5)==5 and api.subject(4)==4)",
+    );
+    let excessive = format!("pub fn f(x:int) -> Option<int> {{ {} }}", subjects(200));
+    assert_eq!(compile(&excessive).err().unwrap().code, "E0302");
 }

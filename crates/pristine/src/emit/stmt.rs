@@ -97,6 +97,12 @@ pub(super) struct PreparedDirectInout<'b> {
     pub io_places: Vec<&'b Place>,
 }
 
+fn can_discard_match(value: &Expr, arms: &[Arm], mode: BlockMode) -> bool {
+    !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
+        && (mode != BlockMode::NativeLoop
+            || arms.iter().all(|a| iteration::plain_block(&a.body, true)))
+}
+
 pub(super) fn match_arm_condition(option: bool, subj: &str, variant: &str) -> String {
     match (option, variant) {
         (true, "Some") => format!("{subj} ~= nil"),
@@ -1189,32 +1195,35 @@ impl Emitter<'_> {
         }
         if let Some(e) = &b.value {
             let tail_start = out.len();
-            if let Some(t) = target {
-                self.emit_value_to(&mut out, indent, e, mode, t);
-            } else {
-                match mode {
-                    BlockMode::NativeLoop | BlockMode::Discard => {
-                        self.discard(&mut out, indent, e, mode);
-                    }
-                    BlockMode::CaptureRet => {
-                        let ann = e.ty.unwrap().annotation(self.applied);
-                        if self.is_liftable_value(e, false) {
-                            emitln!(out, "{indent}local __ret: {ann}");
-                            self.emit_value_to(
-                                &mut out,
-                                indent,
-                                e,
-                                mode,
-                                ValueTarget::Assign("__ret"),
-                            );
-                        } else {
-                            emitln!(out, "{indent}local __ret: {ann} = {}", self.expr(e));
-                        }
-                    }
-                    BlockMode::Ordinary | BlockMode::Task => {
-                        self.emit_value_to(&mut out, indent, e, mode, ValueTarget::Return);
+            let tail = match (target, mode) {
+                (None, BlockMode::Ordinary | BlockMode::Task) => Some(ValueTarget::Return),
+                _ => target,
+            };
+            match (&e.kind, tail) {
+                // At the end of a block the subject already has exactly
+                // the right lifetime. A redundant do/end for every arm
+                // doubles nesting and can exhaust the strict analyzer.
+                (ExprKind::Match(value, arms), Some(t))
+                    if self.is_liftable_value(e, matches!(t, ValueTarget::Return)) =>
+                {
+                    self.write_match_in_scope(&mut out, indent, value, arms, mode, Some(t));
+                }
+                (ExprKind::Match(value, arms), None)
+                    if mode != BlockMode::CaptureRet && can_discard_match(value, arms, mode) =>
+                {
+                    self.write_match_in_scope(&mut out, indent, value, arms, mode, None);
+                }
+                (_, Some(t)) => self.emit_value_to(&mut out, indent, e, mode, t),
+                (_, None) if mode == BlockMode::CaptureRet => {
+                    let ann = e.ty.unwrap().annotation(self.applied);
+                    if self.is_liftable_value(e, false) {
+                        emitln!(out, "{indent}local __ret: {ann}");
+                        self.emit_value_to(&mut out, indent, e, mode, ValueTarget::Assign("__ret"));
+                    } else {
+                        emitln!(out, "{indent}local __ret: {ann} = {}", self.expr(e));
                     }
                 }
+                _ => self.discard(&mut out, indent, e, mode),
             }
             if let Some(m) = &mut marks {
                 if out.len() > tail_start {
@@ -1403,6 +1412,18 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_value_to(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        e: &Expr,
+        mode: BlockMode,
+        target: ValueTarget<'_>,
+    ) {
+        // A chain of match subjects recurses without entering a block.
+        with_stack(|| self.emit_value_inner(out, indent, e, mode, target))
+    }
+
+    fn emit_value_inner(
         &mut self,
         out: &mut String,
         indent: &str,
@@ -1754,11 +1775,8 @@ impl Emitter<'_> {
             return;
         }
         if let ExprKind::Match(value, arms) = &e.kind {
-            if !matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
-                && (mode != BlockMode::NativeLoop
-                    || arms.iter().all(|a| iteration::plain_block(&a.body, true)))
-            {
-                self.write_match(out, indent, value, arms, mode);
+            if can_discard_match(value, arms, mode) {
+                self.write_match_to(out, indent, value, arms, mode, None);
                 return;
             }
         }
@@ -1774,21 +1792,24 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn write_match(
+    fn write_match_to(
         &mut self,
         out: &mut String,
         indent: &str,
         value: &Expr,
         arms: &[Arm],
         mode: BlockMode,
+        target: Option<ValueTarget<'_>>,
     ) {
-        self.write_match_to(out, indent, value, arms, mode, None);
+        emitln!(out, "{indent}do");
+        self.write_match_in_scope(out, &format!("{indent}  "), value, arms, mode, target);
+        emitln!(out, "{indent}end");
     }
 
-    fn write_match_to(
+    fn write_match_in_scope(
         &mut self,
         out: &mut String,
-        indent: &str,
+        inner: &str,
         value: &Expr,
         arms: &[Arm],
         mode: BlockMode,
@@ -1806,17 +1827,15 @@ impl Emitter<'_> {
         };
         let shape = Applied::of(value.ty.unwrap(), self.applied);
         let option = matches!(shape, Some(Applied::Option(_)));
-        let inner = format!("{indent}  ");
         let branch_indent = format!("{inner}  ");
         let subj = self.fresh_tmp();
-        emitln!(out, "{indent}do");
         if self.is_liftable_value(value, false) {
             emitln!(
                 out,
                 "{inner}local {subj}: {}",
                 value.ty.unwrap().annotation(self.applied)
             );
-            self.emit_value_to(out, &inner, value, scrut_mode, ValueTarget::Assign(&subj));
+            self.emit_value_to(out, inner, value, scrut_mode, ValueTarget::Assign(&subj));
         } else {
             let val_s = self.expr(value);
             let hint = self.singleton_hint(value.ty.unwrap());
@@ -1874,7 +1893,7 @@ impl Emitter<'_> {
         if target.is_some() && !arms.last().is_some_and(|a| a.variant.text == "_") {
             emitln!(out, "{inner}else\n{branch_indent}error('invalid variant')");
         }
-        emitln!(out, "{inner}end\n{indent}end");
+        emitln!(out, "{inner}end");
     }
 
     pub(super) fn write_if(
