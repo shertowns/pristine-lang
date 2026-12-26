@@ -21,6 +21,20 @@ impl Checker {
         .then_some((family, item))
     }
 
+    // Use the same evidence before and after a builtin Call is rewritten.
+    // In particular, max(abs(x), abs(y)) needs the inner operands' types.
+    fn math_anchor(&self, op: numeric::MathOp, args: &[Expr], locals: &Locals) -> Option<Type> {
+        match op {
+            numeric::MathOp::Atan2 | numeric::MathOp::Pi | numeric::MathOp::Noise => {
+                Some(Type::Number)
+            }
+            _ => args
+                .iter()
+                .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
+                .filter(|t| matches!(t, Type::Int | Type::Number)),
+        }
+    }
+
     pub(super) fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         if let Some((family, _)) = self.roblox_enum_path(e, locals) {
             return spatial::Kind::enum_family(&family.text).map(Type::Spatial);
@@ -90,15 +104,7 @@ impl Checker {
             ExprKind::Int(_) => None,
             ExprKind::Number(_) => Some(Type::Number),
             ExprKind::NumericUnary(op, _) => Some(op.types().1),
-            ExprKind::MathOp(op, args) => match op {
-                numeric::MathOp::Atan2 | numeric::MathOp::Pi | numeric::MathOp::Noise => {
-                    Some(Type::Number)
-                }
-                _ => args
-                    .iter()
-                    .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
-                    .filter(|t| matches!(t, Type::Int | Type::Number)),
-            },
+            ExprKind::MathOp(op, args) => self.math_anchor(*op, args, locals),
             ExprKind::StringOp(op, args) => op.fixed_result().or_else(|| {
                 matches!(op, strings::Op::AsciiLower)
                     .then(|| args.first().and_then(|a| self.anchor(a, locals)))
@@ -125,7 +131,7 @@ impl Checker {
             ExprKind::Block(b) => b.value.as_ref().and_then(|v| self.anchor(v, locals)),
             ExprKind::OptionBlock(_) => None,
             ExprKind::Default(a, b) => self.anchor(a, locals).or_else(|| self.anchor(b, locals)),
-            ExprKind::Call(n, _) => self
+            ExprKind::Call(n, args) => self
                 .signature(&n.text)
                 .filter(|s| s.type_params == 0)
                 .map(|s| s.result)
@@ -136,12 +142,8 @@ impl Checker {
                     numeric::Unary::named(&n.text)
                         .map(|op| op.types().1)
                         .or_else(|| {
-                            numeric::MathOp::named(&n.text).and_then(|op| match op {
-                                numeric::MathOp::Atan2
-                                | numeric::MathOp::Pi
-                                | numeric::MathOp::Noise => Some(Type::Number),
-                                _ => None,
-                            })
+                            numeric::MathOp::named(&n.text)
+                                .and_then(|op| self.math_anchor(op, args, locals))
                         })
                         .or_else(|| strings::Op::named(&n.text).and_then(|op| op.fixed_result()))
                 }),
@@ -1650,11 +1652,7 @@ impl Checker {
                         let target = hint
                             .map(Type::unrefined)
                             .filter(|t| matches!(t, Type::Int | Type::Number))
-                            .or_else(|| {
-                                args.iter()
-                                    .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
-                                    .filter(|t| matches!(t, Type::Int | Type::Number))
-                            })
+                            .or_else(|| self.math_anchor(*op, args, locals))
                             .unwrap_or(Type::Int);
                         for arg in args.iter_mut() {
                             let actual = self.expr(arg, locals, Some(target))?;

@@ -102,3 +102,28 @@ test "string builtins and utf8 safety" {
     luau_analyze::check("math-strings-tests", &luau_tests);
     run_lune(&luau_tests);
 }
+
+#[test]
+fn nested_numeric_builtins_infer_from_arguments_before_rewriting() {
+    support::run_both_backends(
+        "nested_math",
+        r#"
+pub fn scale(v:(number, number)) -> number {
+    let magnitude = max(abs(v.0), abs(v.1))
+    let signum = sign(min(v.1, 0))
+    let boundary = clamp(max(abs(v.0), 0), 0, 2)
+    magnitude + signum + boundary
+}
+pub fn whole(x:int) -> int {
+    let a = max(abs(x), 2)
+    a
+}
+test "types from inner calls" {
+    assert scale((1.5,-2.5)) == 3.0
+    assert whole(-5) == 5
+}
+"#,
+    );
+    let issue = compile("fn f(n:number, i:int) -> number { max(abs(n), abs(i)) }");
+    assert_eq!(issue.err().unwrap().code, "E0201");
+}
