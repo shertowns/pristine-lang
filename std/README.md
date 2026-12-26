@@ -71,6 +71,12 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [retry](retry/src/lib.pr) models one operation per `Retry`. The host supplies nonnegative monotonic milliseconds and performs the work. `start_attempt` returns a local ticket. `finish_attempt` accepts that ticket once before the deadline. Failure backs off exponentially up to the cap. `next_action_ms` gives the next start or deadline. `cancel` is terminal. Use `succeeded` and `exhausted` to distinguish outcomes. A timeout alone cannot tell you whether an external write took effect.
 - [replication](replication/src/lib.pr) tracks one `Cursor` per owner stream. `restart` advances its generation. `snapshot` and `patch` classify updates with `should_apply`, `is_ignored` and `needs_snapshot`. A revision gap requires a fresh snapshot.
 
+### Prediction and playback
+
+[netcode](netcode/src/lib.pr) uses one command window and server inbox per player session. Assign a fresh positive generation at every restart. Use `enqueue` before local prediction, then transmit the returned ID. A full window rejects new input. On the server, `receive_command` admits only the next contiguous command. Apply game-specific validation in the reducer. Return the unchanged state for a denied action that should consume its ID. Send a full authoritative snapshot with `(generation,tick,acknowledged(inbox))`.
+
+`reconcile` rejects old ticks, other sessions, and regressing or impossible acknowledgements. It restores the state and replays just the unconfirmed suffix through the supplied pure reducer. Use `resend` to recover from gaps. Discard both windows on restart. For other players, keep a separate bounded `History<T>` per session. `insert_sample` accepts late frames within the window. `sample_at` interpolates at your delayed render time and clamps beyond both ends.
+
 ### Simulation and gameplay clocks
 
 - [simulation](simulation/src/lib.pr) turns an integer millisecond delta into a bounded batch of fixed steps. Run `steps(batch)` updates, record `skipped(batch)` as dropped work and interpolate with `alpha(batch)`. The fractional remainder carries across frames.
@@ -99,6 +105,7 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [inventory](inventory/src/lib.pr) counts distinct stacks and limits their quantities. `exchange` pays costs before adding rewards. `trade` prepares both changes before replacing either bag. The caller still owns persistence across player profiles.
 - [loot](loot/src/lib.pr) validates unique IDs and integer weights totaling 1 through 2,147,483,646. A zero weight disables a row. `draw` uses the caller’s random stream. `draw_pity` guarantees an enabled ID by the Nth draw without consuming a random word for a forced result. Persist the miss count with the stream.
 - [progression](progression/src/lib.pr) uses strictly increasing cumulative XP thresholds starting at zero. `earn` caps the grant and returns the applied amount and number of levels gained. Levels start at one.
+- [leaderboard](leaderboard/src/lib.pr) keeps each player's best integer score in a bounded top K. Use `lowest_first` for timed trials. Ties use ID byte order, including at the cutoff. `page` returns one-based competition ranks across zero-based offsets. A tie for first leaves the next player in third. Rebuild with `best_scores` for bulk imports.
 
 ### Persistence decisions
 

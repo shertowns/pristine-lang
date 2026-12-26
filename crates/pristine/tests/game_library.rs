@@ -287,3 +287,83 @@ test "contacts in a moving frame" {
     source.push_str("}\n");
     exercise("swept_contacts", "shot={std='projectiles'}", &source);
 }
+
+#[test]
+fn reordered_inputs_reconcile_with_server_denial_and_a_fresh_snapshot() {
+    let mut source = String::from(
+        r#"
+use net::{Inbox, inbox, acknowledged, prediction, enqueue, resend, receive_command, reconcile, unconfirmed};
+use net::{insert_sample, history, sample_at};
+use geo::{Vec2, point_at};
+
+fn predict(x:int, command:int) -> int { x*10+command }
+fn accepted(x:int, command:int) -> int { if command == 2 { x } else { predict(x,command) } }
+
+fn transmit(q: inout Inbox, id:int, old:int, command:int) -> int {
+    let prior = acknowledged(q)
+    let reply = receive_command(inout q,7,id,old,command,accepted)
+    match reply {
+        Ok(next) => { assert id == prior+1 && acknowledged(q) == id; next },
+        Err(code) => {
+            assert acknowledged(q) == prior
+            assert code == (if id <= prior { "stale" } else { "gap" })
+            old
+        },
+    }
+}
+pub fn round_trip(order:Array<int>) -> bool {
+    if let start = prediction<int>(7,4)[] {
+        var p = start
+        for i in range(1,5) { assert enqueue(inout p,i) == Some(i) }
+        if let empty = inbox(7)[] {
+            var q = empty
+            var state = 0
+            var tick = 0
+            for id in order {
+                state = transmit(inout q,id,state,id)
+                tick = tick+1
+                let ack = acknowledged(q)
+                let reply = reconcile(inout p,(7,tick,ack),state,predict)
+                assert reply == (if ack < 2 { Some(1234) } else { Some(134) })
+            }
+            for item in resend(p,4) {
+                state = transmit(inout q,item.0,state,item.1)
+            }
+            let response = reconcile(inout p,(7,tick+2,acknowledged(q)),state,predict)
+            let final = p
+            assert reconcile(inout p,(7,tick+1,4),999,predict) == None && final == p
+            return state == 134 && response == Some(state) && unconfirmed(p) == 0
+        }
+    }
+    false
+}
+pub fn interpolate() -> Option<Vec2> {
+    var track = history<Vec2>()
+    assert insert_sample(inout track,50,(10.0,5.0),2)
+    assert insert_sample(inout track,10,(2.0,1.0),2)
+    sample_at(track,20,point_at)
+}
+test "every delivery order followed by one retry" {
+    assert interpolate() == Some((4.0,2.0))
+"#,
+    );
+    let mut permutations = 0;
+    for a in 1..=4 {
+        for b in 1..=4 {
+            for c in 1..=4 {
+                if a != b && b != c && a != c {
+                    let d = 10 - (a + b + c);
+                    writeln!(source, "  assert round_trip([{a},{b},{c},{d},{a},{d}])").unwrap();
+                    permutations += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(permutations, 24);
+    source.push_str("}\n");
+    exercise(
+        "command_permutations",
+        "net={std='netcode'}\ngeo={std='geometry'}",
+        &source,
+    );
+}

@@ -1,0 +1,140 @@
+// One best score per nonempty ID. Set lowest_first for time trials.
+// Rows are ordered by score, then ID bytes. Competition ranks skip places
+// after ties, so [90,90,80] ranks [1,1,3] even across page boundaries.
+pub type Entry = (string,int)
+pub type Place = (int,string,int)
+record Ranking { capacity: int, low: bool, rows: Array<Entry> }
+pub type Board = Ranking
+
+pub fn leaderboard(capacity: int, lowest_first: bool) -> Option<Board> {
+    if capacity <= 0 { None }
+    else { Some(Ranking { capacity, low: lowest_first, rows: [] }) }
+}
+
+pub fn board_size(b: Board) -> int { b.rows.len() }
+
+fn improves(a: int, b: int, low: bool) -> bool {
+    if low { a < b } else { a > b }
+}
+
+fn compare(a: Entry, b: Entry, low: bool) -> int {
+    if a.1 != b.1 { return if improves(a.1,b.1,low) { -1 } else { 1 } }
+    if a.0 == b.0 { 0 } else if as_bytes(a.0) < as_bytes(b.0) { -1 } else { 1 }
+}
+
+// Collapse duplicates and sort once. Capacity bounds the retained board.
+// Temporary space is proportional to the number of unique incoming IDs.
+pub fn best_scores(entries: Array<Entry>, capacity: int, lowest_first: bool) -> Option<Board> {
+    if capacity <= 0 { return None }
+    var best: Map<string,int> = Map.new()
+    for entry in entries {
+        if entry.0 == "" { return None }
+        if let old = best[entry.0] {
+            if !improves(entry.1,old,lowest_first) { continue }
+        }
+        best.set(entry.0,entry.1)
+    }
+    var rows: Array<Entry> = []
+    for (id,score) in best { rows = rows.push((id,score)) }
+    let ordered = rows.sort_by(|a,b| compare(a,b,lowest_first))
+    Some(Ranking { capacity, low: lowest_first, rows: ordered.slice(0,min(capacity,ordered.len())) })
+}
+
+pub fn score_of(b: Board, id: string) -> Option<int> {
+    for row in b.rows { if row.0 == id { return Some(row.1) } }
+    None
+}
+
+// Stream into a top-K board in one pass. A discarded score or a repeated
+// submission leaves the previous version intact.
+pub fn submit_score(b: inout Board, id: string, score: int) -> bool {
+    if id == "" { return false }
+    let entry = (id,score)
+    var next: Array<Entry> = []
+    var added = false
+    for row in b.rows {
+        if row.0 == id {
+            if !improves(score,row.1,b.low) { return false }
+            continue
+        }
+        if !added && compare(entry,row,b.low) < 0 {
+            next = next.push(entry)
+            added = true
+        }
+        if next.len() < b.capacity { next = next.push(row) }
+    }
+    if !added {
+        if next.len() == b.capacity { return false }
+        next = next.push(entry)
+    }
+    b.rows = next
+    true
+}
+
+pub fn rank_of(b: Board, id: string) -> Option<int> {
+    var previous: Option<int> = None
+    var rank = 0
+    var index = 0
+    for row in b.rows {
+        index = index + 1
+        if previous != Some(row.1) { rank = index }
+        if row.0 == id { return Some(rank) }
+        previous = Some(row.1)
+    }
+    None
+}
+
+// Offset counts rows from zero. Ranks are one-based. A valid page past
+// the end is empty. Limit the count before adding to avoid offset overflow.
+pub fn page(b: Board, offset: int, count: int) -> Option<Array<Place>> {
+    if offset < 0 || count < 0 { return None }
+    if count == 0 || offset >= b.rows.len() { return Some([]) }
+    let end = offset + min(count,b.rows.len() - offset)
+    var result: Array<Place> = []
+    var rank = 0
+    var previous: Option<int> = None
+    for i in range(0,end) {
+        if let row = b.rows[i] {
+            if previous != Some(row.1) { rank = i + 1 }
+            if i >= offset { result = result.push((rank,row.0,row.1)) }
+            previous = Some(row.1)
+        }
+    }
+    Some(result)
+}
+
+test "duplicates, cutoff ties, extreme scores and pagination" {
+    let high = 9007199254740991
+    let entries = [("b",89),("c",80),("b",90),("z",80),("a",90),("c",-high)]
+    assert leaderboard(0,true) == None && best_scores([("",1)],2,false) == None
+    if let saved = best_scores(entries,3,false)[] {
+        var b = saved
+        assert page(b,0,1) == Some([(1,"a",90)])
+        assert page(b,1,high) == Some([(1,"b",90),(3,"c",80)])
+        assert page(b,high,high) == Some([]) && page(b,-1,2) == None && page(b,0,-1) == None
+        assert !submit_score(inout b,"c",80) && !submit_score(inout b,"x",79)
+        assert !submit_score(inout b,"",high) && b == saved
+        assert submit_score(inout b,"c",high) && board_size(b) == 3
+        assert rank_of(b,"b") == Some(2) && rank_of(b,"a") == Some(2)
+        assert submit_score(inout b,"0",90) && rank_of(b,"b") == None
+        assert page(b,0,3) == Some([(1,"c",high),(2,"0",90),(2,"a",90)])
+        assert score_of(saved,"c") == Some(80) && score_of(b,"c") == Some(high)
+    } else { assert false }
+}
+
+test "ascending trials compare without subtracting extreme values" {
+    let high = 9007199254740991
+    if let b = best_scores([("α",high),("b",1),("b",0),("a",-high)],3,true)[] {
+        assert page(b,0,3) == Some([(1,"a",-high),(2,"b",0),(3,"α",high)])
+    } else { assert false }
+}
+
+property "streaming top K equals a bulk sort in any order" (a: int, b: int, c: int, low: bool) {
+    let entries = [("c",c),("a",a),("b",b),("a",b),("Ω",a),("0",c)]
+    if let start = leaderboard(3,low)[] {
+        var current = start
+        for row in entries { let _ = submit_score(inout current,row.0,row.1) }
+        assert best_scores(entries,3,low) == Some(current)
+        assert best_scores([("0",c),("Ω",a),("a",b),("b",b),("a",a),("c",c)],3,low) == Some(current)
+    } else { assert false }
+}

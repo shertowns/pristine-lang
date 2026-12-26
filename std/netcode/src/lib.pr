@@ -1,0 +1,212 @@
+// One command stream per player session, on a fixed simulation tick.
+// The server supplies a fresh positive generation at each restart.
+record Window { generation:int, limit:int, tick:int, sent:int, ack:int }
+record Sequence { generation:int, ack:int }
+pub type Prediction<C> = (Window,Array<C>)
+pub type Inbox = Sequence
+// (session generation, authoritative tick, highest contiguous command ID)
+pub type Correction = (int,int,int)
+
+pub fn prediction<C>(generation: int, capacity: int) -> Option<Prediction<C>> {
+    if generation <= 0 || capacity < 1 { return None }
+    let empty: Array<C> = []
+    Some((Window { generation, limit:capacity, tick:-1, sent:0, ack:0 },empty))
+}
+
+fn consistent<C>(p: Prediction<C>) -> bool {
+    let w = p.0
+    w.generation > 0 && w.limit > 0 && w.ack >= 0 && w.sent >= w.ack &&
+        w.sent - w.ack == p.1.len() && p.1.len() <= w.limit
+}
+
+// A full window applies backpressure. Never silently discard an
+// unacknowledged input. Do not apply a command locally until it has an ID.
+pub fn enqueue<C>(p: inout Prediction<C>, command: C) -> Option<int> {
+    let w = p.0
+    if !consistent(p) || p.1.len() >= w.limit || w.sent == 9007199254740991 { return None }
+    let id = w.sent + 1
+    p = (Window { ..w, sent:id },p.1.push(command))
+    Some(id)
+}
+
+pub fn unconfirmed<C>(p: Prediction<C>) -> int { p.1.len() }
+
+// Resend a prefix of unacknowledged commands in original sequence order.
+pub fn resend<C>(p: Prediction<C>, budget: int) -> Array<(int,C)> {
+    var items: Array<(int,C)> = []
+    if !consistent(p) || budget <= 0 { return items }
+    for i in range(0,min(budget,p.1.len())) {
+        if let command = p.1[i] { items = items.push((p.0.ack + i + 1,command)) }
+    }
+    items
+}
+
+// Same ACK and newer tick is valid, e.g. a world collision without new input.
+// Stage the trimmed window separately from the caller's simulation.
+fn corrected<C>(p: Prediction<C>, correction: Correction) -> Option<Prediction<C>> {
+    let w = p.0
+    let through = correction.2
+    if !consistent(p) || correction.0 != w.generation || correction.1 <= w.tick { return None }
+    if through < w.ack || through > w.sent { return None }
+    let remaining = p.1.slice(through - w.ack,p.1.len())
+    Some((Window { ..w, ack:through, tick:correction.1 },remaining))
+}
+
+// Each correction carries the complete authoritative state. The reducer
+// must be deterministic and side-effect free because it may run many times.
+pub fn reconcile<S,C>(p: inout Prediction<C>, correction: Correction, state: S,
+    step: fn(S,C) -> S) -> Option<S> {
+    if let next = corrected(p,correction)[] {
+        var current = state
+        for command in next.1 { current = step(current,command) }
+        p = next
+        Some(current)
+    } else { None }
+}
+
+pub fn inbox(generation: int) -> Option<Inbox> {
+    if generation <= 0 { None } else { Some(Sequence { generation, ack:0 }) }
+}
+
+pub fn acknowledged(q: Inbox) -> int { q.ack }
+
+// Process only the next command in this session. A gap requires retransmission.
+// Rejecting a gameplay action can still consume its ID by returning the old state.
+pub fn receive_command<S,C>(q: inout Inbox, generation: int, id: int, state: S, command: C,
+    step: fn(S,C) -> S) -> Result<S,string> {
+    if generation != q.generation { return Err("session") }
+    if id <= q.ack { return Err("stale") }
+    if id - q.ack != 1 { return Err("gap") }
+    let next = step(state,command)
+    q.ack = id
+    Ok(next)
+}
+
+// Bounded playback history for remote actors. Keep one per session. Timestamps
+// are authoritative nonnegative integer milliseconds, independent of arrivals.
+pub type History<T> = Array<(int,T)>
+
+pub fn history<T>() -> History<T> { [] }
+
+// A history is transparent so a saved or user-built value can be supplied.
+fn ordered<T>(items: History<T>) -> bool {
+    var last = -1
+    for item in items {
+        if item.0 <= last { return false }
+        last = item.0
+    }
+    true
+}
+
+// Accept delayed samples inside the window. Keep the first sample at an
+// exact timestamp, and reject data too old to retain.
+pub fn insert_sample<T>(items: inout History<T>, time_ms: int, value: T, capacity: int) -> bool {
+    if capacity < 2 || time_ms < 0 || items.len() > capacity || !ordered(items) { return false }
+    var index = 0
+    for row in items {
+        if row.0 == time_ms { return false }
+        if row.0 > time_ms { break }
+        index = index + 1
+    }
+    let skip = if items.len() == capacity { 1 } else { 0 }
+    if index < skip { return false }
+    let head = items.slice(skip,index).push((time_ms,value))
+    items = head.concat(items.slice(index,items.len()))
+    true
+}
+
+// Interpolate at the caller's delayed render time. Clamp at the endpoints.
+// The blend is never called for an exact match or outside the known range.
+pub fn sample_at<T>(items: History<T>, time_ms: int, blend: fn(T,T,number) -> T) -> Option<T> {
+    if !ordered(items) { return None }
+    if let first = items[0] {
+        if time_ms <= first.0 { return Some(first.1) }
+        var previous = first
+        for item in items {
+            if time_ms == item.0 { return Some(item.1) }
+            if time_ms < item.0 {
+                let fraction = (time_ms - previous.0) / max(1,item.0 - previous.0)
+                return Some(blend(previous.1,item.1,fraction))
+            }
+            previous = item
+        }
+        Some(previous.1)
+    } else { None }
+}
+
+fn digit(total: int, input: int) -> int { total * 10 + input }
+
+test "prediction, stale tick, partial ACK, retransmission and restart" {
+    assert prediction<int>(0,3) == None && prediction<int>(1,0) == None
+    if let initial = prediction<int>(7,3)[] {
+        var p = initial
+        assert enqueue(inout p,1) == Some(1) && enqueue(inout p,2) == Some(2)
+        assert enqueue(inout p,3) == Some(3) && enqueue(inout p,4) == None
+        let sent = p
+        assert reconcile(inout p,(7,1,1),9,digit) == Some(923)
+        assert resend(p,1) == [(2,2)] && resend(p,4) == [(2,2),(3,3)]
+        let waiting = p
+        assert reconcile(inout p,(7,1,2),9,digit) == None
+        assert reconcile(inout p,(6,3,2),9,digit) == None
+        assert reconcile(inout p,(7,3,4),9,digit) == None
+        assert reconcile(inout p,(7,3,0),9,digit) == None && p == waiting
+        assert reconcile(inout p,(7,3,1),8,digit) == Some(823)
+        assert enqueue(inout p,4) == Some(4)
+        assert reconcile(inout p,(7,4,4),8124,digit) == Some(8124)
+        assert unconfirmed(p) == 0 && unconfirmed(sent) == 3 && unconfirmed(initial) == 0
+    } else { assert false }
+}
+
+test "server accepts a contiguous prefix once" {
+    if let start = inbox(2)[] {
+        var q = start
+        assert receive_command(inout q,1,1,0,1,digit) == Err("session")
+        assert receive_command(inout q,2,2,0,2,digit) == Err("gap") && q == start
+        assert receive_command(inout q,2,1,0,1,digit) == Ok(1)
+        assert receive_command(inout q,2,1,1,1,digit) == Err("stale")
+        assert receive_command(inout q,2,2,1,2,digit) == Ok(12) && acknowledged(q) == 2
+    } else { assert false }
+}
+
+fn blend(a: number, b: number, t: number) -> number { a + (b - a) * t }
+
+test "interpolation tolerates reordering, loss, gaps and old deliveries" {
+    var samples = history<number>()
+    assert sample_at(samples,1,blend) == None
+    assert insert_sample(inout samples,20,2.0,3) && insert_sample(inout samples,10,1.0,3)
+    assert insert_sample(inout samples,40,4.0,3)
+    assert sample_at(samples,25,blend) == Some(2.5)
+    assert !insert_sample(inout samples,20,20.0,3) && !insert_sample(inout samples,5,0.5,3)
+    assert insert_sample(inout samples,30,3.0,3)
+    assert samples == [(20,2.0),(30,3.0),(40,4.0)]
+    assert sample_at(samples,-10,blend) == Some(2.0) && sample_at(samples,100,blend) == Some(4.0)
+    assert sample_at([(9,1.0),(2,2.0)],4,blend) == None
+}
+
+test "absent command payload and serial exhaustion" {
+    let w = Window { generation:1,limit:4,tick:0,sent:9007199254740990,ack:9007199254740990 }
+    let empty: Array<Option<int>> = []
+    var p = (w,empty)
+    let missing: Option<int> = None
+    assert enqueue(inout p,missing) == Some(9007199254740991)
+    assert enqueue(inout p,Some(3)) == None && resend(p,2) == [(9007199254740991,missing)]
+    assert reconcile(inout p,(1,1,9007199254740990),3,|s,c| if c == None { s + 1 } else { s }) == Some(4)
+}
+
+property "acknowledging a prefix only replays its suffix" (n: int, through: int) {
+    if let start = prediction<int>(1,8)[] {
+        var p = start
+        let count = mod[n,9] ?? 0
+        let ack = mod[through,count+1] ?? 0
+        for i in range(0,count) { assert enqueue(inout p,i+1) == Some(i+1) }
+        if let next = corrected(p,(1,0,ack))[] {
+            assert unconfirmed(next) == count-ack
+            var id = ack+1
+            for entry in resend(next,8) {
+                assert entry == (id,id)
+                id = id+1
+            }
+            assert id == count+1
+        } else { assert false }
+    } else { assert false }
+}
