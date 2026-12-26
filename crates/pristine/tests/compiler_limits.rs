@@ -832,6 +832,56 @@ test "temporary lifetimes" {{
 }
 
 #[test]
+fn outlined_siblings_do_not_capture_each_others_inputs() {
+    let mut source = String::from(
+        r#"
+record Key { a:int, b:int }
+fn advance(x:inout int) -> int { x=x+1; x }
+pub fn lookup(k:int) -> int {
+    var m:Map<Key,int> = Map.new()
+"#,
+    );
+    let mut sum = String::new();
+    for i in 0..194 {
+        writeln!(source, "var v{i} = k+{i}").unwrap();
+        write!(sum, "+v{i}").unwrap();
+    }
+    // v0 changes after the lookup and before its final two reads. The
+    // intervening helper calls must observe that same live binding.
+    writeln!(
+        source,
+        "m.set(Key {{ a:k,b:v0 }},4); (m[Key {{ a:k,b:v0 }}] ?? 0)+advance(inout v0){sum}+v0 }}"
+    )
+    .unwrap();
+    let mut calls = String::new();
+    for i in 0..18 {
+        writeln!(
+            source,
+            "fn h{i}(k:int) -> int {{ var a=k; for j in range(0,2) {{ a=a+j }}; a }}"
+        )
+        .unwrap();
+        write!(calls, "h{i}(k)+").unwrap();
+    }
+    source.push_str("pub fn helpers(k:int) -> int {\n");
+    let mut total = String::new();
+    for i in 0..185 {
+        writeln!(source, "let v{i} = k+{i}").unwrap();
+        write!(total, "+v{i}").unwrap();
+    }
+    writeln!(source, "{calls}0{total} }}").unwrap();
+    source.push_str(
+        r#"test "large captures" {
+    assert lookup(2)==19120
+    assert helpers(2)==17444
+}"#,
+    );
+    run_all(
+        &source,
+        "assert(api.lookup(2)==19120 and api.helpers(2)==17444)",
+    );
+}
+
+#[test]
 fn nested_match_bindings_stay_in_the_checked_frame() {
     let source = format!(
         "pub fn select(x:int) -> int {{ {}x{} }}\ntest \"select\" {{ assert select(7)==7 }}",

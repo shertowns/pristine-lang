@@ -864,15 +864,33 @@ impl Emitter<'_> {
         }
         self.expr_depth = if split { weight } else { depth + weight };
         let value = if split {
+            // A wrapper which defines its helpers also captures the union
+            // of their upvalues. Near Luau's 200-upvalue limit, build each
+            // closure in the caller instead. Only calls cross this boundary,
+            // so mutable reads, errors and short circuiting stay in order.
+            if self.outlined.locals == 0
+                && self.spare_locals <= self.local_fns.len() + 2 * self.vec3_locals.len() + 16
+            {
+                self.outlined.siblings = Some(self.fresh_tmp());
+            }
             self.outlined.locals += 1;
+            let slot = self.outlined.locals;
             let ty = e.ty.unwrap().annotation(self.applied);
             let expression = self.with_nested_fn(render);
-            let temp = self.fresh_tmp();
-            emitln!(
-                self.outlined.definitions,
-                "local function {temp}(): {ty} return {expression} end"
-            );
-            format!("{temp}()")
+            if let Some(group) = &self.outlined.siblings {
+                emitln!(
+                    self.outlined.definitions,
+                    "[{slot}] = function({group}: {{any}}): {ty} return {expression} end,"
+                );
+                format!("({group}[{slot}]({group}) :: {ty})")
+            } else {
+                let temp = self.fresh_tmp();
+                emitln!(
+                    self.outlined.definitions,
+                    "local function {temp}(): {ty} return {expression} end"
+                );
+                format!("{temp}()")
+            }
         } else if wide {
             self.with_nested_fn(render)
         } else {
@@ -880,8 +898,14 @@ impl Emitter<'_> {
         };
         self.expr_depth = depth;
         if depth == 0 && (wide || self.outlined.locals != 0) {
-            let definitions = std::mem::take(&mut self.outlined).definitions;
+            let outlines = std::mem::take(&mut self.outlined);
+            let definitions = outlines.definitions;
             let ty = e.ty.unwrap().annotation(self.applied);
+            if let Some(group) = outlines.siblings {
+                return format!(
+                    "(function({group}: {{any}}): {ty} return {value} end)({{\n{definitions}}})"
+                );
+            }
             format!("(function(): {ty}\n{definitions}return {value} end)()")
         } else {
             value

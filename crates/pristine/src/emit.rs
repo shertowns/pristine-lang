@@ -107,6 +107,9 @@ struct Outlines {
     // functions. Definitions are then appended in dependency order.
     locals: usize,
     definitions: String,
+    // At high capture counts, sibling closures are arguments to the
+    // wrapper. They share this table of callable dependencies.
+    siblings: Option<String>,
 }
 
 #[derive(Default)]
