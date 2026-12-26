@@ -10,12 +10,10 @@
 - Consume each affine value once. Drain task scopes before exit. A final `_ =>` covers remaining match arms only if they have no affine payloads.
 - Records and collections are snapshots. Use `atom<T>` for shared state. See §2 for declaration terminators.
 
----
-
 ## 2. Syntax & Grammar
 
 ### Lexical Rules & Keywords
-- Line comments: `// ...` (no block comments).
+- Only `//` line comments are supported.
 - Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
 - Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
 - Reserved keywords: `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
@@ -72,8 +70,6 @@ Operators, low to high, group left to right.
 6. Prefix `!`, `-`, `~` (word complement), `try` (propagate `Err`).
 7. Postfix `.field`, `.method(args)`, `(args)`, `[args]`, `opt[]`.
 
----
-
 ## 3. Types, Numerics & Refinements
 
 - `bool`, `()`, `int` (±9007199254740991), `u32` (0..2³²−1), `i32` (−2³¹..2³¹−1), `number` (finite binary64). Integer overflow or nonfinite arithmetic raises `R0001` except wrapping word operations.
@@ -90,16 +86,12 @@ Operators, low to high, group left to right.
   - Client handles (built-in, `realm = "client"`): `Camera`, `CameraSubject`, `GuiObject`, `GuiButton`, `Frame`, `ScreenGui`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`, plus native UI types `UiBuilder`, `UiView`, `UiSurface`.
 - **Realm & task types**: `AppScope`, `Scope`, `TaskScope`, `TaskScope<io(...)>`, `Connection`, `Spawner<...>`, `Sender<T>`, `Receiver<T>`, `OneshotSender<T>`, `OneshotReceiver<T>`, `Completion<T>`, `Outcome<T>`, `Admission<T>`, `Panic`.
 
----
-
 ## 4. Effects, Call Contexts, Authority & Realms
 
 - Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups are `analytics`, `datastore`, `http`, `messaging`, `marketplace`, `remotes` and `entropy`. Manifest `capabilities` lists the bare names, defaults to `["fails"]` and covers tests too.
 - Contexts from strictest to loosest are `in frame` (frame-safe, default for pure or fails-only), `in no_yield` (no `yields` or `awaits`), `in serial` (may suspend, default for other effects).
 - `authority(...)` bounds transitive and registered callback effects. Otherwise the compiler infers it.
 - Realms are `shared` (default), `server`, `client` and `plugin`. Server and client may depend on shared code, never on each other.
-
----
 
 ## 5. Built-in Operations, Containers & Concurrency
 
@@ -148,8 +140,6 @@ Operators, low to high, group left to right.
 - `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` return `Array<R>` and need `yields in serial`. Direct, pure `in frame` workers use nonrecursive snapshots including captures. Exclude handles, `SpatialHit`, owners, atoms, sets, channels and closures as data. Configure Roblox Actors via `mod["$parallel"].configure(...)` and `pristine::parallel::ACTOR_WORKER_LUAU`. Reference and Lune run sequentially by default.
 - `let c = Tick.connect(handler)` also accepts `|n| { ... }` and optional second argument `scope`. Call `Tick.emit(42)`.
 
----
-
 ## 6. Roblox Engine, client, enums, properties and UI
 
 ### Datatypes, UI layout and geometry (`Engine.*`, `in frame`)
@@ -194,10 +184,10 @@ Operators, low to high, group left to right.
   - `Engine.datastoreGet(store, key)` or uncached `Engine.datastoreGetFresh(store, key) -> Result<Option<string>, string>`, `Engine.datastoreSet(store, key, val) -> Result<(), string>`, `Engine.datastoreRemove(store, key) -> Result<(), string>`, `Engine.datastoreUpdate(store, key, |cur| next) -> Result<Option<string>, string>` (atomic `UpdateAsync` with pure `fn(Option<string>) -> Option<string>` transform; returning `None` cancels write) (`server`, `io(datastore), yields`).
   - `Engine.userOwnsGamePass(userId: int, passId: int) -> Result<bool, string>` (`server`, `io(marketplace), yields`), `Engine.promptProductPurchase(p: Player, productId: int)`, `Engine.promptGamePassPurchase(p: Player, productId: int)` (`server`, `io(marketplace)`).
 
-### Supported `Enum.<Family>.<Item>` Families (18 families, validated from Roblox API dump)
+### `Enum.<Family>.<Item>` (18 families from the API dump)
 `EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`, `Material`, `HighlightDepthMode`, `TextXAlignment`, `TextYAlignment`, `HorizontalAlignment`, `VerticalAlignment`, `FillDirection`, `ScaleType`, `AutomaticSize`, `PartType`, `HumanoidStateType`, `ApplyStrokeMode`, `BorderStrokePosition`.
 
-### Unified Dump-Driven Roblox Properties (`h.<Prop>` / `h.set<Prop>(v)`)
+### Roblox properties (`h.<Prop>` / `h.set<Prop>(v)`)
 Available on ALL typed Engine handles (`Instance`, `Folder`, `AudioPlayer`, `Model`, `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`, `Camera`, `GuiObject`, `GuiButton`, `Frame`, `ScreenGui`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`).
 - Read `h.<Prop>` (`reads`), write `h.set<Prop>(value)` (`writes`). Validated against 54 classes / 400+ properties (query via `pristine bindings props [CLASS] [--json]`); emulated in-memory in `pristine test` alongside in-memory DataStore/Messaging/Marketplace mocks.
 
@@ -212,8 +202,6 @@ Available on ALL typed Engine handles (`Instance`, `Folder`, `AudioPlayer`, `Mod
   - Events (`no_yield`, `reads, writes`): `.on_click(|| { ... })`, `.on_input(|| { ... })`, `.on_hover(|over: bool| { ... })`, `.on_press(|down: bool| { ... })`, `.on_text_change(|text: string| { ... })`, `.on_submit(|enter: bool| { ... })` (also accept named functions).
 - **`UiSurface`**:
   - `.display_order(int) -> UiSurface` (`writes`), `.reset_on_spawn(bool) -> UiSurface` (`writes`), `.is_mounted() -> bool` (`reads`), `.mount() -> Connection` (`writes`), `.update(UiView) -> bool` (`writes`), `.mount_state(state: atom<T>, |snap| view) -> Connection` (`reads, writes`; synchronous reactive reconciliation + automatic cleanup on `dispose`).
-
----
 
 ## 7. Bundled standard library
 
@@ -260,8 +248,6 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `timers` — `Alarm Timers timers pending next_due_ms schedule after cancel_timer drain_due`
 - `worldgen` — `Cell Terrain MAX_CHUNK_CELLS cell_value chunk_address terrain height_at heightmap scatter`
 
----
-
 ## 8. Remotes & Content Contracts
 
 ### Typed Remotes
@@ -288,16 +274,12 @@ Linked clients wait during root module loading for the used events in `Replicate
 - `asset icon: ImageAsset = "logo";` → `icon() -> ImageAsset` (resolved via `assets.json`; `ImageAsset | SoundAsset | MeshAsset`).
 - Standalone emitted Luau modules expose test/host shims (`$engineHandle(inst)`, `$engineCounts()`, `$fromVector3`, `$toVector3`, `$fromCFrame`, `$toCFrame`, `$toColor3`, `$setTaskHost(host)`, `$profileCalls(label)`, `$profileEvents`, `$uiHost`) with zero `getfenv()` in linked Roblox builds.
 
----
-
 ## 9. Contracts & Verification
 
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn`.
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
 - `pristine verify` sends arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, assignments, branches, constant ranges (≤32 iterations), records, enums, maps and binary64 contracts to Z3. It can follow pure, non-generic, same-package helpers with `ensures` and by-value int/bool signatures up to eight calls deep.
 - `verify = true` requires proof on build. Proved rows in `verify --json` include `runtime_checks`. See `pristine check-report` for elided checks. Release output defaults to `--!native`, `--!optimize 2`, mangling, inline guards and compact errors.
-
----
 
 ## 10. Manifest, Rojo, CLI and diagnostics
 
@@ -343,9 +325,9 @@ pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|instal
 ```
 `PATH` accepts a file or project. `FLAGS` includes `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` includes `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 
-For [v1 reports](cli-v1.md), require exit zero and outcome `ok`. Replay via `result.replay.argv` when supported. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. Use `--metrics-only` for a lint inventory or set explicit thresholds to enforce them. See the [linked runner](linked-runner.md).
+Require exit zero and [v1](cli-v1.md) outcome `ok`. Replay with `result.replay.argv` when supported. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. Lint with `--metrics-only` to skip thresholds. See the [linked runner](linked-runner.md).
 
-### Diagnostic Code Quick-Map
+### Diagnostics
 - `E0001`–`E0002` cover lexer and syntax errors, including the nesting limit.
 - `E0101`: Numeric literal out of range / non-finite.
 - `E0201`–`E0214`: Type mismatch, duplicate name, missing return, unknown field/type/method, arity, non-exhaustive/duplicate match, invalid assignment/inout/refinement.
@@ -357,9 +339,7 @@ For [v1 reports](cli-v1.md), require exit zero and outcome `ok`. Replay via `res
 - `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.
 - `R0001` numeric error or array write bounds, `R0002` assertion/refinement failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
 - `V0000` proved, `V0001` refuted, `V0002` unknown, `V0003` timeout, `V0004` no declared contracts.
-- `L0001`–`L0005` report file LOC, function LOC, cyclomatic complexity, nesting and parameter counts, respectively.
-
----
+- `L0001`–`L0005` cover file LOC, function LOC, cyclomatic complexity, nesting and parameters in order.
 
 ## 11. Verified Canonical Examples
 
