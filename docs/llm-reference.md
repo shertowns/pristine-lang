@@ -62,30 +62,27 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 - Records and spread use `Point { x: 1, y }`, `Point { ..base, x: 2 }`, `Point { x: 2, ..base }`.
 - Other values include `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`, tuples of 2+ values `(a, b)` with projection `t.0`, arrays `[a, b, c]`.
 - Loop with `for x in arr` or a set, `for i in range(start, end)`, `while cond max(bound)`, `for (k, v) in map`, `for item in rx` (`yields`) or `for (k, item) in owner_map.drain()`. Use `break`, `continue`, `return`.
-- **Operator precedence** (lowest → highest, left-associative):
-  1. `??` (fallback for `fails` expression, min prec only)
-  2. `||`
-  3. `&&`
-  4. `==`, `!=`
-  5. `<`, `<=`, `>`, `>=`
-  6. `|` (bitwise OR on `u32`/`i32`)
-  7. `^` (bitwise XOR on `u32`/`i32`)
-  8. `&` (bitwise AND on `u32`/`i32`)
-  9. `<<`, `>>` (shifts on `u32`/`i32`; RHS is `int` in `0..31`; arithmetic `>>` on `i32`, logical on `u32`)
-  10. `+`, `-`
-  11. `*`, `/` (note: `int / int -> number`, finite checked; `u32`/`i32` wrap on `+`, `-`, `*`; `/` accepts any dominating nonzero proof such as `x != 0`, `x > 1e-6`, `abs(x) >= 1e-8`, `max(1.0, x)`, `clamp(x, 1.0, 10.0)`, or immutable `let` bindings of nonzero expressions)
-  12. Prefix: `!`, `-`, `~` (bitwise NOT on `u32`/`i32`), `try` (propagates `Result::Err`)
-  13. Postfix: `.field`, `.method(args)`, `(args)`, `[args]` (bracket call / map lookup / `opt[]` extract)
+Operators, low to high, group left to right.
+
+1. `??` recovers from `fails` at lowest precedence.
+2. `||` then `&&`
+3. `==`, `!=` then `<`, `<=`, `>`, `>=`
+4. Word `|` then `^` then `&` then `<<`, `>>`. Shift by `int` 0..31. Right shift is arithmetic on `i32`, logical on `u32`.
+5. `+`, `-` then `*`, `/`. Word arithmetic wraps. `int / int` yields `number`. Prove a nonzero divisor by literal, dominating guard (`x != 0` or `abs(x) >= 1e-8`), a bound (`max(1.0,x)`, `clamp(x,1.0,10.0)`) or an immutable binding to one.
+6. Prefix `!`, `-`, `~` (word complement), `try` (propagate `Err`).
+7. Postfix `.field`, `.method(args)`, `(args)`, `[args]`, `opt[]`.
 
 ---
 
 ## 3. Types, Numerics & Refinements
 
-- **Scalars**: `bool`, `int` (exact integer in `[-9007199254740991, 9007199254740991]`, overflow raises `R0001`), `u32` (wrapping 0..2³²−1), `i32` (wrapping −2³¹..2³¹−1), `number` (finite binary64, NaN/±Inf raises `R0001`), `string` (UTF-8), `bytes` (raw opaque binary, hex `0x...` in CLI; supports `==`, `!=`, `<`, `<=`, `>`, `>=`), `()` (unit).
-- **Refinements**: `type Health = number where 0 <= self && self <= 1000;` (also inline on record fields and params). Construct/check via bracket call `Health[x] ?? 0` (`uses fails`). Reading a refined value into `number` widens automatically; `inout` stays invariant.
-- **Containers**: `Array<T>` (dense 0-based arrays including `Array<Option<T>>` with compiler-managed sentinel so `None` never creates Luau table holes), `Map<K, V>` (`K` = `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free `enum`, or tuples/records of key components; `Map` stores `Option<T>` and distinguishes absent key vs present `None`), `Set<T>` (immutable value set over scalar, handle, or composite map-key types), `atom<T>` (shared mutable cell), `OwnerMap<K, V>` (affine map of owned resources).
-- **Callables**: `fn(A, B) -> R uses ... in ... authority(...)`. Cannot declare `uses fails` directly as a first-class callable.
-- **Generics**: Up to 8 parameters on functions (`fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B>`, `fn apply<A, B, F: fn(A) -> B>(x: A, f: F) -> B`) and type aliases (`type Pair<A, B> = (A, B);`, `type Lookup<K, V> = Map<K, Option<V>>;`). Type arguments are inferred from arguments, inline closures, callable bounds, and expected return type, or supplied explicitly (`map<int, string>(xs, f)`). Generic options, results, tuples and map values specialize at Pristine call sites. Export a concrete wrapper to Luau.
+- `bool`, `()`, `int` (±9007199254740991), `u32` (0..2³²−1), `i32` (−2³¹..2³¹−1), `number` (finite binary64). Integer overflow or nonfinite arithmetic raises `R0001` except wrapping word operations.
+- `string` is UTF-8. Use `as_bytes(s)` for ordering. Raw `bytes` support equality and ordering, with CLI form `0x...`.
+- Refine `number` in aliases, fields or parameters. `Health[x] ?? 0` catches out-of-range values. A refined value widens to `number` except through `inout`.
+- Dense `Array<T>` uses zero-based indices. `Array<Option<T>>` keeps absent slots via a sentinel. `Map<K,V>` distinguishes missing keys from stored `None`. Keys can be `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free enums or tuples/records of keys. `Set<T>` uses these key types. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
+- `fn(A,B) -> R uses ... in ... authority(...)` excludes `uses fails` as a function value.
+- Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. Options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
+
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).
 - **Roblox handle types**:
@@ -97,15 +94,10 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 
 ## 4. Effects, Call Contexts, Authority & Realms
 
-- **All 12 effects / manifest capabilities**:
-  - Core: `reads`, `writes`, `yields`, `fails`, `awaits`
-  - I/O groups (written `io(group)` in source, `"group"` in `pristine.toml` `capabilities`): `analytics`, `datastore`, `http`, `messaging`, `marketplace`, `remotes`, `entropy`
-- **Call contexts** (`in <ctx>`, ordered strictest → loosest):
-  - `frame`: non-yielding, frame-safe (default for pure functions and `uses fails`-only functions).
-  - `no_yield`: cannot suspend (`yields`/`awaits` forbidden).
-  - `serial`: may suspend (default for effectful functions).
-- **Authority**: `authority(...)` publishes the upper bound on transitive + latent (callback/registered) effects. Without `authority(...)`, the compiler computes it from the body. Every crate checks its functions and tests against `capabilities = [...]` in `pristine.toml` (omitted `capabilities` defaults to `["fails"]`).
-- **Realms**: `shared` (default), `server`, `client`, `plugin`. `server` and `client` may depend on `shared`; cross-realm dependencies are rejected.
+- Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups are `analytics`, `datastore`, `http`, `messaging`, `marketplace`, `remotes` and `entropy`. Manifest `capabilities` lists the bare names, defaults to `["fails"]` and covers tests too.
+- Contexts from strictest to loosest are `in frame` (frame-safe, default for pure or fails-only), `in no_yield` (no `yields` or `awaits`), `in serial` (may suspend, default for other effects).
+- `authority(...)` bounds transitive and registered callback effects. Otherwise the compiler infers it.
+- Realms are `shared` (default), `server`, `client` and `plugin`. Server and client may depend on shared code, never on each other.
 
 ---
 
@@ -146,27 +138,15 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 - **`OwnerMap<K, V>`**: `let om: OwnerMap<K, V> = OwnerMap.new()` (`writes`), `om.contains(k) -> bool`, `om.insert(k, v)` / `om.remove(k)` / `for (k, v) in om.drain() { ... }` (affine resource map).
 
 ### Concurrency, Scopes, Channels & Profiling
-- **Scopes & resources**:
-  - `let s = Scope.new()` (sync owners, disposed LIFO via `dispose(s)` or lexical exit).
-  - `let t = TaskScope.new()` or `TaskScope<io(datastore)>.new()` (async owners & tasks; drain with `join(t)` or cancel+drain with `close(t)`).
-  - Transfer: `s.own(handle)`, `let next = move handle`, `dispose(handle)` (sync), `close(handle)` (async).
-  - Scoped cleanup: `defer { ... }` (runs LIFO on block exit or unwind).
-- **Structured concurrency**:
-  - `let (a, b) = sync { expr1 } { expr2 }` (or wrapped `sync { { expr1 } { expr2 } }` — NO commas between arms; runs arms concurrently, returns results in source order).
-  - `let winner = race { expr1 } { expr2 }` (first finished wins; tie-breaks by source order; cancels & drains losers).
-  - `branch { ... }` (structured child branch inside a task scope).
-  - `sleep(seconds)` (`uses yields`, rejects negative/non-finite).
-  - `profile.scope("label", || expr)` or `profile.scope("label", || { ... })` (MicroProfiler marker).
-- **Channels & oneshots**:
-  - `let (tx, rx) = channel<T>()` (`tx: Sender<T>` is copyable, `rx: Receiver<T>` is affine) / `let (tx, rx) = oneshot<T>()` (both `OneshotSender<T>` and `OneshotReceiver<T>` are affine).
-  - Endpoint ops work in statements, assignments, and unconditional expressions including `match tx.send(v) { Ok(_) => ..., Err(v) => ... }`, `match rx.receive() { Some(v) => ..., None => ... }`, and (for oneshots) `match rx.finish() { Some(v) => ..., None => ... }` — for both copyable and affine token payloads (returning any non-affine value).
-  - `rx.receive() -> Option<T>` (`writes, yields`) reads without closing; ALWAYS consume `rx` with `rx.finish()` (or `for item in rx { ... }` / consuming helper). `rx.finish()` returns a `Drained` queue (`Receiver<T>`) or `Option<T>` (`OneshotReceiver<T>`). `dispose(tx)` abandons an `OneshotSender<T>`.
-- **AppScope & Spawners** (in linked realm `fn init(app: AppScope)`):
-  - `let sp = scope.spawner()`, `match spawn(owner) { ... } { Ok(completion) => ..., Err(work) => dispose(work) }`, `match detach(owner) { ... } { Ok(_) => ..., Err(work) => dispose(work) }`.
-  - `completion.await() -> Outcome<T>` (`uses awaits`; variants `Done(v)`, `Cancelled`, `Panicked(p)`).
-  - `game.bind_to_close(|| { ... }) -> Result<(), ()>` (registers shutdown hook).
-- **Safe Parallel Workers (`Parallel.*`, `uses yields in serial`)**: `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` -> `Array<R>`. Workers must be direct pure functions/closures (`in frame`, zero effects); `T`, `S`, `R`, and captures must be non-recursive snapshots (no handles, `SpatialHit`, owners, atoms, sets, channels, or closures). Dispatches via pull-queue Roblox `Actor` pool (`mod["$parallel"].configure(...)`, `pristine::parallel::ACTOR_WORKER_LUAU`) and runs sequentially in Lune/reference.
-- **Signals**: `signal Tick: fn(int) -> () uses reads, writes in no_yield;`, `let c = Tick.connect(handler)` (or `Tick.connect(|n| { ... })`, optional second arg `scope`), `Tick.emit(42)`.
+- `let s = Scope.new()` disposes synchronous owners LIFO on `dispose(s)` or lexical exit. `defer { ... }` runs LIFO on exit or unwind. Use `s.own(handle)`, `let next = move handle`, `dispose(handle)` or async `close(handle)`.
+- `let t = TaskScope.new()` or `TaskScope<io(datastore)>.new()` owns tasks and async resources. `join(t)` drains. `close(t)` cancels and drains.
+- `let (a,b) = sync { expr1 } { expr2 }` runs concurrently in source result order. Optional outer braces, no commas. `race { expr1 } { expr2 }` takes the first result, breaks ties in source order and cancels and drains losers. `branch { ... }` starts a scoped child. `sleep(seconds)` requires `yields` and nonnegative finite time.
+- `profile.scope("label", || expr)` sets a MicroProfiler marker.
+- `let (tx,rx) = channel<T>()` gives a copyable sender and affine receiver. Both `oneshot<T>()` ends are affine. `match tx.send(v) { Ok(_) => ..., Err(v) => ... }` returns rejected payloads. Endpoints also work in unconditional subexpressions and assignments, including owned payloads.
+- `rx.receive() -> Option<T>` needs `writes, yields` and leaves the receiver open. Consume it via `rx.finish()` (`Drained` queue or oneshot `Option<T>`), `for item in rx { ... }` or a consuming helper. `dispose(tx)` abandons a oneshot.
+- In `fn init(app: AppScope)` use `match spawn(app) { ... } { Ok(done) => ..., Err(work) => dispose(work) }`. `detach(app)` and `scope.spawner()` also support admission. `done.await()` needs `awaits` and yields `Done(v)`, `Cancelled` or `Panicked(p)`. `game.bind_to_close(|| { ... }) -> Result<(), ()>` registers shutdown.
+- `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` return `Array<R>` and need `yields in serial`. Direct, pure `in frame` workers use nonrecursive snapshots including captures. Exclude handles, `SpatialHit`, owners, atoms, sets, channels and closures as data. Configure Roblox Actors via `mod["$parallel"].configure(...)` and `pristine::parallel::ACTOR_WORKER_LUAU`. Reference and Lune run sequentially by default.
+- `let c = Tick.connect(handler)` also accepts `|n| { ... }` and optional second argument `scope`. Call `Tick.emit(42)`.
 
 ---
 
@@ -362,7 +342,7 @@ Require exit zero and [`--json=v1`](cli-v1.md) outcome `ok`. Replay via `result.
 - `E0260`–`E0262`: Placement, `scene`, or `asset` error.
 - `E0301`–`E0302`: Runtime/CLI entry argument or host error.
 - `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.
-- `R0001` numeric error, `R0002` assertion/refinement/bounds failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
+- `R0001` numeric error or array write bounds, `R0002` assertion/refinement failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
 - `V0000` proved, `V0001` refuted, `V0002` unknown, `V0003` timeout, `V0004` no declared contracts.
 
 ---
