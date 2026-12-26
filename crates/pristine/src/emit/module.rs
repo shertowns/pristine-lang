@@ -699,7 +699,11 @@ impl Module {
             if f.emit_on_use && !include_tests && !required.contains(f.name.text.as_str()) {
                 continue;
             }
-            if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
+            if part.is_some_and(|p| {
+                f.source
+                    .as_ref()
+                    .is_none_or(|s| !p.includes_source(&s.path))
+            }) {
                 continue;
             }
             // Luau limits a chunk to 200 locals. Leave room for the runtime,

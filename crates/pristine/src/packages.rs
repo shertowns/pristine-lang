@@ -45,6 +45,9 @@ pub struct Package {
 impl Package {
     /// Checkout-independent root identifier in generated Luau and host ABI reports.
     pub fn logical_id(&self) -> String {
+        if self.embedded_source.is_some() {
+            return format!("std/{}", self.name);
+        }
         let realm = match self.realm {
             Realm::Server => "server",
             Realm::Client => "client",
@@ -302,7 +305,14 @@ impl Resolver<'_> {
         check_name(&metadata.name)?;
         semver::Version::parse(&metadata.version)
             .map_err(|e| format!("{}: invalid crate version: {e}", manifest.display()))?;
-        if let Some(other) = self.names.insert(metadata.name.clone(), dir.to_owned()) {
+        // A bundled name is never a path or Git crate's identity. The
+        // manifest's aliases still have to be unique within each importer.
+        let identity = if embedded_source.is_some() {
+            format!("std/{}", metadata.name)
+        } else {
+            metadata.name.clone()
+        };
+        if let Some(other) = self.names.insert(identity, dir.to_owned()) {
             return Err(format!(
                 "conflicting locations for crate {}: {} and {}",
                 metadata.name,

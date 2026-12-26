@@ -42,7 +42,7 @@ Emitted application modules include only reachable bundled functions and generic
 
 Commit `pristine.lock`. Bundled packages resolve locally, even on first use. The lock records each package’s version, source digest and dependencies. For example, `stats` imports `math`. Run `pristine resolve report --offline` to check an existing lock. After a compiler upgrade changes a digest, inspect the packaged source, resolve again and review the lock diff. A dependency selects one of `std`, `path` or `git`.
 
-For Rojo builds, choose a server or client root and give each package in the graph a module marker by **package name**, including transitive dependencies. The example uses `-- pristine:module arrays`, `-- pristine:module stats` and `-- pristine:module math` in addition to the project’s own module and bootstrap. In a two-realm build, qualify each marker with `server/` or `client/`.
+For Rojo builds, give the server or client root and each path or Git package a module marker by **package name**. The linker includes reachable bundled functions in the realm root before running dependency initializers. The example needs only its own module and bootstrap. To place a bundled package separately, use `-- pristine:module std/math`. Legacy markers such as `-- pristine:module math` still work when no authored package owns that name. Prefix markers with `server/` or `client/` in two-realm builds, as in `-- pristine:module server/std/math`.
 
 ## Choose a package
 

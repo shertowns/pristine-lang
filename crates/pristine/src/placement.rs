@@ -20,6 +20,7 @@ type Element<'a> = Node<'a, 'a>;
 
 pub(crate) struct Part<'a> {
     pub source: PathBuf,
+    embedded: &'a BTreeSet<PathBuf>,
     pub root: bool,
     realm: Realm,
     dev_blocked_wait_ms: Option<std::num::NonZeroU32>,
@@ -29,6 +30,10 @@ pub(crate) struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
+    pub fn includes_source(&self, path: &Path) -> bool {
+        path == self.source || (self.root && self.embedded.contains(path))
+    }
+
     pub fn has_declaration(&self, id: Type) -> bool {
         matches!(id, Type::Nominal(n) if self.declarations.iter().any(|r| r.contains(&n)))
     }
@@ -409,6 +414,30 @@ fn reachable<'a>(graph: &'a packages::Resolution, dir: &'a Path, visited: &mut B
     }
 }
 
+// A bundled package can be placed explicitly even when its parent is
+// embedded. Follow unplaced edges up to the next physical module, deduplicating
+// diamonds. Each initializer then sees all its own dependencies installed.
+fn required_modules<'a>(
+    graph: &'a packages::Resolution,
+    package: &'a packages::Package,
+    placed: &BTreeMap<&Path, &str>,
+) -> BTreeSet<&'a Path> {
+    let mut pending = package.dependencies.values().collect::<Vec<_>>();
+    let mut visited = BTreeSet::new();
+    let mut required = BTreeSet::new();
+    while let Some(dir) = pending.pop() {
+        if !visited.insert(dir) {
+            continue;
+        }
+        if placed.contains_key(dir.as_path()) {
+            required.insert(dir.as_path());
+        } else {
+            pending.extend(graph.packages[dir].dependencies.values());
+        }
+    }
+    required
+}
+
 fn replace_source(xml: &mut String, range: Range<usize>, code: &str) {
     // All emitted literal contents are Luau-escaped. XML character data must
     // also escape '>' (including the CDATA terminator in authored strings).
@@ -525,11 +554,51 @@ fn link_realm(
     for endpoint in endpoints {
         served_event_slot(document, endpoint).map_err(err)?;
     }
-    let mut replacements = Vec::new();
+    // Reserve all authored package names first. Legacy bare standard-library
+    // markers remain valid unless an authored package owns that name.
+    let authored: BTreeSet<_> = graph
+        .packages
+        .values()
+        .filter(|p| p.embedded_source.is_none())
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut placed = BTreeMap::new();
+    let mut embedded = BTreeSet::new();
     for package in graph.packages.values() {
-        let slot = slots
-            .get(&package.name)
-            .ok_or_else(|| err(format!("missing module slot for {}", package.name)))?;
+        let key = if package.embedded_source.is_some() {
+            let qualified = package.logical_id();
+            if let Some((key, _)) = slots.get_key_value(&qualified) {
+                key.as_str()
+            } else if !authored.contains(package.name.as_str()) && slots.contains_key(&package.name)
+            {
+                package.name.as_str()
+            } else {
+                let source = package.directory.join("src/lib.pr");
+                if module.initializers.contains_key(&source) {
+                    return Err(err(format!(
+                        "missing module slot for {qualified} with initializer"
+                    )));
+                }
+                embedded.insert(source);
+                continue;
+            }
+        } else {
+            if !slots.contains_key(&package.name) {
+                return Err(err(format!("missing module slot for {}", package.name)));
+            }
+            package.name.as_str()
+        };
+        placed.insert(package.directory.as_path(), key);
+    }
+    if slots.len() != placed.len() {
+        return Err(err(
+            "module slot for a package outside this graph or duplicate standard module".into(),
+        ));
+    }
+    let mut replacements = Vec::new();
+    for (&directory, &name) in &placed {
+        let package = &graph.packages[directory];
+        let slot = &slots[name];
         if package.realm == Realm::Server && !slot.server_only() {
             return Err(err(format!(
                 "server module {} exposed at {}",
@@ -537,18 +606,16 @@ fn link_realm(
             )));
         }
         let mut requires = Vec::new();
-        for dep in package.dependencies.values().collect::<BTreeSet<_>>() {
-            let name = &graph.packages[dep].name;
-            let dependency = slots
-                .get(name)
-                .ok_or_else(|| err(format!("missing module slot for {name}")))?;
+        for dep in required_modules(graph, package, &placed) {
+            let dependency = &slots[placed[dep]];
             requires.push(dependency.require_from(root.realm).map_err(err)?);
         }
         let mut deps = BTreeSet::new();
         reachable(graph, &package.directory, &mut deps);
         let part = Part {
             source: package.directory.join("src/lib.pr"),
-            name: &package.name,
+            name,
+            embedded: &embedded,
             root: package.directory == graph.root,
             realm: root.realm,
             dev_blocked_wait_ms,
@@ -559,9 +626,6 @@ fn link_realm(
             .emit_linked_options(EmitTarget::Module, options, Some(&part))
             .map_err(InputError::Source)?;
         replacements.push(slot.linked(source));
-    }
-    if slots.len() != graph.packages.len() {
-        return Err(err("module slot for a package outside this graph".into()));
     }
     let target = slots[&root.name].require_from(root.realm).map_err(err)?;
     replacements.push(bootstrap.linked(format!("--!strict\nrequire({target})\n")));

@@ -274,40 +274,17 @@ pub fn probe() -> bool {{
         luau_analyze::check_rbxlx("std_linked", &dir.join("out.rbxlx")),
         5
     );
+    execute_server(dir, "report", "2");
+}
+
+fn execute_server(dir: &Path, root: &str, level: &str) {
     fs::write(
         dir.join("runner.luau"),
-        r#"
-local fs = require("@lune/fs")
-local rbx = require("@lune/roblox")
-local luau = require("@lune/luau")
-local tree = rbx.deserializePlace(fs.readFile("out.rbxlx"))
-local function wrap(inst)
-    return {
-        instance = inst,
-        GetService = function(_, name) return wrap(inst:GetService(name)) end,
-        WaitForChild = function(_, name) return wrap(assert(inst:FindFirstChild(name), name)) end,
-        BindToClose = function() end,
-    }
-end
-local cache = {}
-local env = {game = wrap(tree), task = require("@lune/task")}
-local function execute(inst)
-    return luau.load(luau.compile(inst.Source, {optimizationLevel = 2}),
-        {environment = env, injectGlobals = true})()
-end
-env.require = function(target)
-    local inst = target.instance
-    if not cache[inst] then cache[inst] = execute(inst) end
-    return cache[inst]
-end
-local server = tree.ServerScriptService
-execute(server.Bootstrap)
-assert(cache[server.report].probe())
-assert(cache[server.arrays] and cache[server.stats] and cache[server.math])
-"#,
+        include_str!("fixtures/dispatch/load.luau"),
     )
     .unwrap();
-    support::run_lune_in(dir, "runner.luau", &[]);
+    let result = support::run_lune_in(dir, "runner.luau", &[root, level]);
+    assert_eq!(result.trim(), "complete");
 }
 
 #[test]
@@ -408,4 +385,97 @@ fn local_colon_path_and_std_have_distinct_lock_and_test_locations() {
     assert_eq!(tests["tests"][0]["file"], "./std:arrays/src/lib.pr");
     assert_eq!(tests["tests"][1]["file"], "std:arrays/src/lib.pr");
     assert_ok(cli("resolve", root, &["--offline"]));
+}
+
+#[test]
+fn standard_modules_embed_or_split_without_stealing_authored_slots() {
+    // Both the root and a dependency share names with transitive std
+    // packages. The dependency's initializer runs before the public probe.
+    let project = temp_project(
+        "[crate]\nname='text'\nversion='1.0.0'\nrealm='server'\n[dependencies]\nlocal_math={path='logic'}\nclock={std='time'}\n",
+        r#"
+use local_math::average;
+use clock::parse_date;
+pub fn probe() -> bool {
+    parse_date("1970-01-02") == Some(86400) && average() == Some(3.0)
+}
+"#,
+    );
+    let dir = project.path();
+    support::write_package(
+        &dir.join("logic"),
+        "[crate]\nname='math'\nversion='1.0.0'\nrealm='server'\n[dependencies]\nstats={std='stats'}\nclock={std='time'}\n",
+        r#"
+use stats::median;
+use clock::parse_date;
+pub fn average() -> Option<number> { median([2.0,4.0]) }
+fn init(app: AppScope) {
+    assert parse_date("1970-01-01") == Some(0)
+    assert average() == Some(3.0)
+}
+"#,
+    );
+    let place = |names: &[&str]| {
+        let mut service = serde_json::json!({
+            "Bootstrap": {"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}
+        });
+        for name in names {
+            service[name.replace('/', "_")] = serde_json::json!({"$className":"ModuleScript",
+                "$properties":{"Source":format!("-- pristine:module {name}")}});
+        }
+        let rojo = serde_json::json!({"name":"Example","tree":{"$className":"DataModel","ServerScriptService":service}});
+        fs::write(dir.join("app.project.json"), rojo.to_string()).unwrap();
+    };
+    assert_ok(cli_in(dir, &["resolve", "."]));
+    assert_ok(cli_in(dir, &["resolve", ".", "--offline"]));
+    assert_eq!(report(dir, &[])["failed"], 0);
+    for names in [
+        &["text", "math"][..],
+        &["text", "math", "std/text", "std/math"],
+        &["text", "math", "std/time", "stats"],
+    ] {
+        place(names);
+        for (level, is_release) in [("0", false), ("2", true)] {
+            let mut args = vec![
+                "build",
+                ".",
+                "--rojo",
+                "app.project.json",
+                "-o",
+                "out.rbxlx",
+                "--optimize",
+                level,
+            ];
+            if is_release {
+                args.push("--release");
+            }
+            assert_ok(cli_in(dir, &args));
+            let out = dir.join("out.rbxlx");
+            assert_eq!(luau_analyze::check_rbxlx("std_auto", &out), names.len() + 1);
+            let code = luau_analyze::rbxlx_sources(&out).join("\n");
+            assert_eq!(
+                code.matches("_parse_date(").count(),
+                3,
+                "one body, two callers"
+            );
+            execute_server(dir, "text", level);
+        }
+    }
+    for (names, expected) in [
+        (&["text", "std/math"][..], "missing module slot for math"),
+        (&["math", "std/text"], "missing module slot for text"),
+        (
+            &["math", "text", "stats", "std/stats"],
+            "duplicate standard module",
+        ),
+        (&["math", "text", "std/missing"], "outside this graph"),
+    ] {
+        place(names);
+        let result = cli_in(dir, &["check", ".", "--rojo", "app.project.json"]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(expected),
+            "{error}"
+        );
+    }
 }
