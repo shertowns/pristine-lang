@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "loot"
+version = "0.1.0"
+
+[packages.".".dependencies]
+random = "std:random"
+
+[packages."std:random"]
+source_sha256 = "ca7302d2a8a7929f047d6c0122aff28b242ba08a2cbb5de99cfac6bbc698fa95"
+name = "random"
+version = "1.1.0"
+
+[packages."std:random".dependencies]

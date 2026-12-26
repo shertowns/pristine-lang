@@ -1,0 +1,109 @@
+// Fixed number of distinct item IDs, one stack per ID. Quantities are
+// positive integers. A missing key represents zero and takes no slot.
+pub type Bundle = Map<string, int>
+record Container { slots: int, stack_limit: int, items: Bundle }
+pub type Bag = Container
+
+pub fn restore_bag(slots: int, stack_limit: int, items: Bundle) -> Option<Bag> {
+    if slots <= 0 || stack_limit <= 0 || items.len() > slots { return None }
+    for (id, amount) in items {
+        if id == "" || amount <= 0 || amount > stack_limit { return None }
+    }
+    Some(Container { slots, stack_limit, items })
+}
+
+pub fn bag(slots: int, stack_limit: int) -> Option<Bag> {
+    restore_bag(slots, stack_limit, Map.new())
+}
+
+pub fn contents(b: Bag) -> Bundle { b.items }
+pub fn quantity(b: Bag, id: string) -> int { b.items[id] ?? 0 }
+pub fn free_slots(b: Bag) -> int { b.slots - b.items.len() }
+
+pub fn add(b: inout Bag, id: string, amount: int) -> bool {
+    if id == "" || amount <= 0 { return false }
+    let count = quantity(b,id)
+    if count == 0 && free_slots(b) == 0 { return false }
+    if amount > b.stack_limit - count { return false }
+    b.items.set(id, count + amount)
+    true
+}
+
+pub fn take(b: inout Bag, id: string, amount: int) -> bool {
+    let count = quantity(b,id)
+    if amount <= 0 || amount > count { return false }
+    if amount == count { b.items.remove(id) } else { b.items.set(id, count - amount) }
+    true
+}
+
+// Apply a recipe, sale or shop offer as a single decision. Check all costs
+// before adding rewards, even when both bundles contain the same key.
+pub fn exchange(b: inout Bag, costs: Bundle, rewards: Bundle) -> bool {
+    var next = b
+    for (id, amount) in costs {
+        if !take(inout next, id, amount) { return false }
+    }
+    for (id, amount) in rewards {
+        if !add(inout next, id, amount) { return false }
+    }
+    b = next
+    true
+}
+
+// Both offers must be payable. Either both inventories change or neither
+// does. Publishing two persistent player profiles still needs a host protocol.
+pub fn trade(a: inout Bag, b: inout Bag, from_a: Bundle, from_b: Bundle) -> bool {
+    var left = a
+    var right = b
+    if !exchange(inout left, from_a, from_b) { return false }
+    if !exchange(inout right, from_b, from_a) { return false }
+    a = left
+    b = right
+    true
+}
+
+test "recipes free slots before adding outputs, with atomic rollback" {
+    if let empty = bag(2, 5)[] {
+        var b = empty
+        assert add(inout b,"ore",4) && add(inout b,"coal",2)
+        assert !add(inout b,"ore",2) && !add(inout b,"pearl",1)
+        let saved = contents(b)
+        var costs: Bundle = Map.new()
+        costs.set("ore",3)
+        costs.set("coal",2)
+        var rewards: Bundle = Map.new()
+        rewards.set("bar",6)
+        assert !exchange(inout b,costs,rewards) && contents(b) == saved
+        rewards.set("bar",1)
+        assert exchange(inout b,costs,rewards) && free_slots(b) == 0
+        assert quantity(b,"coal") == 0 && quantity(b,"ore") == 1 && quantity(b,"bar") == 1
+        assert restore_bag(2,5,contents(b)) == Some(b) && restore_bag(1,5,contents(b)) == None
+        assert saved.get("coal") == Some(2) && free_slots(empty) == 2
+    } else { assert false }
+}
+
+test "two-sided swap needs sufficient stock and capacity" {
+    var a = Container { slots: 1, stack_limit: 10, items: Map.new() }
+    var b = Container { slots: 1, stack_limit: 2, items: Map.new() }
+    assert add(inout a,"fish",3) && add(inout b,"coin",2)
+    let old_a = a
+    let old_b = b
+    assert !trade(inout a,inout b,contents(old_a),contents(old_b))
+    assert a == old_a && b == old_b
+    assert take(inout a,"fish",1)
+    let offered = contents(a)
+    assert trade(inout a,inout b,offered,contents(old_b))
+    assert contents(a) == contents(old_b) && contents(b) == offered
+    assert !exchange(inout a,offered,offered)
+}
+
+property "stack boundaries preserve exact amounts and old snapshots" (qty: int, added: int) {
+    var b = Container { slots: 1, stack_limit: 9007199254740991, items: Map.new() }
+    let amount = max(1,abs(qty))
+    assert add(inout b,"gem",amount)
+    let before = b
+    let success = add(inout b,"gem",added)
+    assert success == (added > 0 && added <= 9007199254740991 - amount)
+    if success { assert take(inout b,"gem",added) }
+    assert b == before && quantity(before,"gem") == amount
+}

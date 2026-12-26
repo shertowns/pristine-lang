@@ -1,0 +1,78 @@
+// One-based levels. The first entry is zero. Each later entry is the
+// cumulative XP needed for that level. The last entry caps total XP.
+record Progress { floors: Array<int>, xp: int, level: int, cap: int }
+pub type Track = Progress
+
+fn unlocked(floors: Array<int>, xp: int) -> int {
+    var low = 0
+    var high = floors.len()
+    while low < high max(54) {
+        let middle = low + (div_floor[high - low, 2] ?? 0)
+        if (floors[middle] ?? 0) <= xp { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+pub fn track(floors: Array<int>, xp: int) -> Option<Track> {
+    if floors.get(0) != Some(0) || xp < 0 { return None }
+    var cap = -1
+    for value in floors {
+        if value <= cap { return None }
+        cap = value
+    }
+    if xp > cap { return None }
+    Some(Progress { floors, xp, cap, level: unlocked(floors,xp) })
+}
+
+pub fn level(t: Track) -> int { t.level }
+pub fn total_xp(t: Track) -> int { t.xp }
+pub fn capped(t: Track) -> bool { t.xp == t.cap }
+
+pub fn remaining_xp(t: Track) -> int {
+    if let next = t.floors[t.level] { next - t.xp } else { 0 }
+}
+
+pub fn level_fraction(t: Track) -> number {
+    if capped(t) { return 1.0 }
+    let base = t.floors[t.level - 1] ?? 0
+    let next = t.floors[t.level] ?? t.cap;
+    (t.xp - base) / max(1, next - base)
+}
+
+// Return (XP applied, levels gained). The caller can grant every crossed
+// milestone using the previous level and the level count.
+pub fn earn(t: inout Track, amount: int) -> Option<(int,int)> {
+    if amount < 0 { return None }
+    let applied = min(t.cap - t.xp, amount)
+    let before = t.level
+    let xp = t.xp + applied
+    let next = unlocked(t.floors,xp)
+    t = Progress { ..t, xp, level: next }
+    Some((applied, next - before))
+}
+
+test "restore, multi-level grants, cap and invalid data" {
+    assert track([],0) == None && track([1,2],1) == None && track([0,2,2],1) == None
+    assert track([0,100],101) == None && track([0,20],-1) == None
+    if let start = track([0,10,30,70,100],5)[] {
+        var t = start
+        assert level(t) == 1 && level_fraction(t) == 0.5
+        assert earn(inout t,25) == Some((25,2)) && level(t) == 3
+        assert remaining_xp(t) == 40 && level_fraction(t) == 0.0
+        assert earn(inout t,-1) == None && total_xp(t) == 30
+        assert earn(inout t,9007199254740991) == Some((70,2))
+        assert capped(t) && remaining_xp(t) == 0 && level_fraction(t) == 1.0
+        assert earn(inout t,1) == Some((0,0)) && total_xp(start) == 5
+    } else { assert false }
+}
+
+property "splitting a grant preserves capped total and level" (a: int, b: int) {
+    if let start = track([0,1,7,92,3500,100000],0)[] {
+        var t = start
+        let first = min(abs(a),100000)
+        let second = min(abs(b),100000)
+        assert earn(inout t,first) != None && earn(inout t,second) != None
+        var once = start
+        assert earn(inout once,first + second) != None && once == t
+    } else { assert false }
+}

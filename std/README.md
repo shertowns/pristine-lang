@@ -88,6 +88,12 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [motion](motion/src/lib.pr) uses seconds for `damp` and `spring_step`, radians for turns and milliseconds for keyframes. A spring carries position and velocity. Its target stays fixed during a step. Invalid durations, nonpositive frequencies and inputs above 10⁶⁰ in magnitude return `None`. `sample_track` validates strictly increasing times and clamps outside the track.
 - [input](input/src/lib.pr) normalizes digital directions and applies a radial dead zone. Map physical keys, touch and gamepad controls to an `Action`. Supply a stable source ID and monotonic milliseconds. Forward processed releases to avoid sticking. `consume_press` consumes a buffered tap at most once. Clear actions on focus loss or disconnection.
 
+### Inventory, loot and progression
+
+- [inventory](inventory/src/lib.pr) counts distinct stacks and limits their quantities. `exchange` pays costs before adding rewards. `trade` prepares both changes before replacing either bag. The caller still owns persistence across player profiles.
+- [loot](loot/src/lib.pr) validates unique IDs and integer weights totaling 1 through 2,147,483,646. A zero weight disables a row. `draw` uses the caller’s random stream. `draw_pity` guarantees an enabled ID by the Nth draw without consuming a random word for a forced result. Persist the miss count with the stream.
+- [progression](progression/src/lib.pr) uses strictly increasing cumulative XP thresholds starting at zero. `earn` caps the grant and returns the applied amount and number of levels gained. Levels start at one.
+
 ## Runnable projects
 
 [Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.

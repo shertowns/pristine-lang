@@ -1,0 +1,97 @@
+// Compile a weighted table once. IDs are unique, integer weights of zero
+// disable a row, and every valid table has a positive total.
+use random::{Random, seed, index};
+record Distribution { ids: Array<string>, ends: Array<int>, enabled: Map<string, bool>, total: int }
+pub type LootTable = Distribution
+
+pub fn loot_table(rows: Array<(string,int)>) -> Option<LootTable> {
+    var ids: Array<string> = []
+    var ends: Array<int> = []
+    var enabled: Map<string,bool> = Map.new()
+    var total = 0
+    for row in rows {
+        let (id, weight) = row
+        if id == "" || enabled.contains(id) || weight < 0 || weight > 2147483646 - total { return None }
+        enabled.set(id, weight > 0)
+        if weight > 0 {
+            total = total + weight
+            ids = ids.push(id)
+            ends = ends.push(total)
+        }
+    }
+    if total == 0 { None } else { Some(Distribution { ids, ends, enabled, total }) }
+}
+
+pub fn total_weight(t: LootTable) -> int { t.total }
+
+// Zero-based tickets expose exact table boundaries for balance tests.
+pub fn select_ticket(t: LootTable, ticket: int) -> Option<string> {
+    if ticket < 0 || ticket >= t.total { return None }
+    var low = 0
+    var high = t.ends.len()
+    while low < high max(32) {
+        let mid = low + (div_floor[high - low, 2] ?? 0)
+        if (t.ends[mid] ?? 0) <= ticket { low = mid + 1 } else { high = mid }
+    }
+    t.ids.get(low)
+}
+
+pub fn draw(t: LootTable, stream: inout Random) -> string {
+    let ticket = index(inout stream, t.total)
+    if let id = select_ticket(t,ticket)[] { id } else { assert false; "" }
+}
+
+// Guarantee the chosen ID by the Nth draw. Save the stream state and
+// consecutive miss count together. A forced draw consumes no random word.
+pub fn draw_pity(t: LootTable, stream: inout Random, rare: string, every: int, misses: inout int)
+    -> Option<string>
+{
+    if every <= 0 || misses < 0 || misses >= every || !(t.enabled[rare] ?? false) { return None }
+    if misses == every - 1 {
+        misses = 0
+        return Some(rare)
+    }
+    let id = draw(t,inout stream)
+    if id == rare { misses = 0 } else { misses = misses + 1 }
+    Some(id)
+}
+
+test "all tickets cover positive weights exactly once" {
+    assert loot_table([]) == None && loot_table([("none",0)]) == None
+    assert loot_table([("a",1),("a",2)]) == None && loot_table([("a",-1)]) == None
+    assert loot_table([("a",2147483646),("b",1)]) == None
+    if let t = loot_table([("rock",2),("old",0),("gold",1),("gem",2)])[] {
+        assert total_weight(t) == 5 && select_ticket(t,-1) == None && select_ticket(t,5) == None
+        var rows: Array<string> = []
+        for i in range(0,5) { rows = rows.push(select_ticket(t,i)[] ?? "") }
+        assert rows == ["rock","rock","gold","gem","gem"]
+    } else { assert false }
+}
+
+test "a forced draw preserves the stream, and invalid settings change nothing" {
+    if let t = loot_table([("fish",99),("pearl",1),("disabled",0)])[] {
+        var stream = seed(1)
+        var misses = 2
+        assert draw_pity(t,inout stream,"disabled",3,inout misses) == None
+        assert draw_pity(t,inout stream,"pearl",2,inout misses) == None
+        assert misses == 2 && stream == seed(1)
+        assert draw_pity(t,inout stream,"pearl",3,inout misses) == Some("pearl")
+        assert stream == seed(1) && misses == 0
+        assert draw_pity(t,inout stream,"pearl",3,inout misses) == Some("fish")
+        assert stream != seed(1) && misses == 1
+    } else { assert false }
+}
+
+property "every run of five contains the guaranteed drop" (word: int) {
+    if let t = loot_table([("common",900),("rare",1)])[] {
+        var stream = seed(word)
+        var misses = 0
+        var seen = false
+        for i in range(0,5) {
+            let item = draw_pity(t,inout stream,"rare",5,inout misses)
+            assert item != None && misses < 5
+            if item == Some("rare") { seen = true }
+        }
+        assert seen
+    } else { assert false }
+}
