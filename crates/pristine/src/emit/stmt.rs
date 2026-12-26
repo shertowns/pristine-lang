@@ -1238,7 +1238,11 @@ impl Emitter<'_> {
                             .as_deref()
                             .is_some_and(|v| self.is_liftable_value(v, allow_owners)))
             }
-            ExprKind::Construct(Type::Nominal(_), None, _, Some(_)) => true,
+            // Each lifted edit uses a local in addition to the cloned
+            // record. Wider spreads use a single table of pending edits.
+            ExprKind::Construct(Type::Nominal(_), None, edits, Some(_)) => {
+                (1..=2).contains(&edits.len())
+            }
             ExprKind::Default(a, b) => {
                 // Lifting keeps a temporary live in every fallback arm.
                 // Leave long chains to the bounded expression emitter.

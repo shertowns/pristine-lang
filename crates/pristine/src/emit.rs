@@ -102,6 +102,14 @@ struct IfBranch<'a> {
 }
 
 #[derive(Default)]
+struct Outlines {
+    // Reserve a slot before rendering the body, which may outline more
+    // functions. Definitions are then appended in dependency order.
+    locals: usize,
+    definitions: String,
+}
+
+#[derive(Default)]
 struct Emitter<'a> {
     applied: &'a [Applied],
     declarations: &'a [Declaration],
@@ -142,7 +150,7 @@ struct Emitter<'a> {
     param_subst: HashMap<String, String>,
     inline_depth: usize,
     expr_depth: usize,
-    outlined: String,
+    outlined: Outlines,
     used_local_fns: HashSet<String>,
     sealed_nominals: HashSet<usize>,
     sealed_applied: HashSet<usize>,

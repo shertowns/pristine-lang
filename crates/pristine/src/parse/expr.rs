@@ -493,7 +493,7 @@ impl<'a> Parser<'a> {
 
     fn event_handler(&mut self) -> Result<Expr> {
         let params = self.closure_params()?;
-        let body = self.block()?;
+        let body = self.callback_body(true)?;
         Ok(Expr {
             span: body.span,
             kind: ExprKind::EventHandler(params, body),
@@ -503,16 +503,32 @@ impl<'a> Parser<'a> {
 
     fn inline_closure(&mut self) -> Result<ExprKind> {
         let params = self.closure_params()?;
-        let body = if self.peek().s == "{" {
-            self.block()?
+        let body = self.callback_body(false)?;
+        Ok(ExprKind::Closure(params, body))
+    }
+
+    fn callback_body(&mut self, require_block: bool) -> Result<Block> {
+        // Closure bodies capture lexical bindings. Unlike a long chain
+        // of operands they cannot be outlined as sibling functions.
+        // Deeply nested ones can exhaust the Luau analyzer's stack.
+        if self.callback_depth >= 64 {
+            return Err(error(
+                "E0302",
+                self.peek().span,
+                "closure nesting exceeds 64 levels; extract a named function",
+            ));
+        }
+        self.callback_depth += 1;
+        let body = if require_block || self.peek().s == "{" {
+            self.block()
         } else {
-            let e = self.expr(0)?;
-            Block {
+            self.expr(0).map(|e| Block {
                 span: e.span,
                 statements: Vec::new(),
                 value: Some(Box::new(e)),
-            }
+            })
         };
-        Ok(ExprKind::Closure(params, body))
+        self.callback_depth -= 1;
+        body
     }
 }

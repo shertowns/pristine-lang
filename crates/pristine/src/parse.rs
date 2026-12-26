@@ -159,6 +159,7 @@ const PREFIX_PRECEDENCE: u8 = 11;
 struct Parser<'a> {
     nesting: usize,
     height: usize,
+    callback_depth: usize,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
     has_ui: bool,

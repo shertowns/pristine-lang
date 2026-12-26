@@ -374,3 +374,180 @@ fn generated_temporaries_scopes_and_endpoints_share_the_budget() {
         assert_eq!(err.code, "E0302", "{tail}: {err:?}");
     }
 }
+
+#[test]
+fn outlined_helpers_and_wide_argument_lists_stay_in_separate_frames() {
+    // All the array elements need outlining at the same depth. A single
+    // set of sibling helpers for this expression would exceed 200 locals.
+    let item = format!("{}x{}", "abs(".repeat(25), ")".repeat(25));
+    let items = vec![item; 210].join(",");
+    let mut source =
+        format!("pub fn many(x:int) -> int {{ let xs = [{items}]; (xs[209] ?? 0)+xs.len() }}\n");
+    let params = (0..145)
+        .map(|i| format!("p{i}:int"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = (0..145)
+        .map(|i| format!("v{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    writeln!(
+        source,
+        "fn take({params}) -> int {{ let result = p0+p144; result }}"
+    )
+    .unwrap();
+    source.push_str("pub fn wide(x:int) -> int {\n");
+    for i in 0..145 {
+        writeln!(source, "let v{i} = x+{i}").unwrap();
+    }
+    writeln!(source, "take({args}) }}").unwrap();
+    // Weighted chunking must also work when a call's last argument
+    // contains another large call. Include more than one batch of helpers.
+    let wide = format!("take({}", "x,".repeat(144));
+    writeln!(
+        source,
+        "pub fn deep(x:int) -> int {{ {}x{} }}",
+        wide.repeat(38),
+        ")".repeat(38)
+    )
+    .unwrap();
+    source.push_str(
+        r#"
+test "every register frame fits" {
+    assert many(-4) == 214 && wide(1) == 146 && deep(2) == 78
+}
+"#,
+    );
+    run_all(
+        &source,
+        "assert(api.many(-4) == 214 and api.wide(1) == 146 and api.deep(2) == 78)",
+    );
+}
+
+#[test]
+fn spreads_are_snapshot_reads_even_with_no_edits_inside_an_expression() {
+    let mut source = String::from(
+        r#"
+record R { n:int, terms:Array<int> }
+fn peek(r:R) -> int { r.n }
+fn first(r:R) -> int { r.terms[0] ?? 0 }
+pub fn demo(x:int) -> (int,int,int,int,int,int) {
+    let a = R { n:x, terms:[x] }
+    var b = R { ..a }
+    b.n = 2*x
+    b.terms[0] = 2*x
+    let c = R { ..b }
+    b.n = 3*x
+    b.terms[0] = 3*x
+    (a.n,first(a),c.n,first(c),peek(R { ..b }),first(R { ..b }))
+}
+record Single { x:int }
+"#,
+    );
+    for (name, left, right) in [("fields", "Single { x:", " }.x"), ("tuples", "(0,", ").1")] {
+        writeln!(
+            source,
+            "pub fn {name}(x:int) -> int {{ {}x{} }}",
+            left.repeat(85),
+            right.repeat(85)
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "pub fn spreads(x:int) -> int {{ ({}Single {{ x }}{}).x }}",
+        "Single { ..".repeat(120),
+        " }".repeat(120)
+    )
+    .unwrap();
+    source.push_str(
+        r#"
+test "old values" {
+    assert demo(1) == (1,1,2,2,3,3)
+    assert fields(2) == 2 && tuples(3) == 3 && spreads(7) == 7
+}
+"#,
+    );
+    run_all(
+        &source,
+        r#"
+        local r = api.demo(1)
+        assert(r.f_0 == 1 and r.f_1 == 1 and r.f_2 == 2 and r.f_3 == 2 and r.f_4 == 3 and r.f_5 == 3)
+        assert(api.fields(2) == 2 and api.tuples(3) == 3 and api.spreads(7) == 7)
+    "#,
+    );
+}
+
+#[test]
+fn lexical_callback_nesting_is_bounded_even_for_unbraced_lambdas() {
+    let callbacks = |depth| {
+        format!(
+        "fn apply(g:fn()->int) -> int {{ g() }} pub fn f(x:int) -> int {{ {}x{} }}\n test \"captures\" {{ assert f(7) == 7 }}",
+        "apply(|| ".repeat(depth), ")".repeat(depth)
+    )
+    };
+    run_all(&callbacks(64), "assert(api.f(7) == 7)");
+    for depth in [65, 110] {
+        let diagnostic = compile(&callbacks(depth)).err().unwrap();
+        assert_eq!(diagnostic.code, "E0302");
+        assert!(diagnostic.message.contains("closure nesting"));
+    }
+}
+
+#[test]
+fn outlined_comparators_keep_parameters_locals_and_outer_captures() {
+    let source = format!(
+        r#"
+fn id(x:int) -> int {{ x }}
+pub fn ascending(xs:Array<int>) -> Array<int> {{
+    xs.sort_by(|a,b| {}a-b{})
+}}
+pub fn order(xs:Array<int>, direction:int) -> Array<int> {{
+    xs.sort_by(|a,b| {{
+        let diff = a-b
+        {}diff*direction{}
+    }})
+}}
+test "closures" {{
+    assert ascending([3,1,2]) == [1,2,3]
+    assert order([1,4,2,4],-1) == [4,4,2,1]
+}}
+"#,
+        "id(".repeat(25),
+        ")".repeat(25),
+        "id(".repeat(76),
+        ")".repeat(76)
+    );
+    run_all(
+        &source,
+        r#"
+        assert(table.concat(api.ascending({3,1,2}), ",") == "1,2,3")
+        assert(table.concat(api.order({1,4,2,4}, -1), ",") == "4,4,2,1")
+    "#,
+    );
+}
+
+#[test]
+fn deep_updates_and_tuple_returning_calls_keep_field_access_in_the_budget() {
+    let mut updated = "Box { n:x }".to_owned();
+    for i in 1..=220 {
+        updated = format!("Box {{ ..{updated}, n:{i} }}");
+    }
+    let source = format!(
+        r#"
+record Box {{ n:int }}
+fn wrap(x:int) -> (int,int) {{ (x+1,0) }}
+pub fn probe(x:int) -> (int,int) {{
+    let result = {updated}
+    (result.n,{}x{})
+}}
+test "updates" {{ assert probe(1) == (220,111) }}
+"#,
+        "wrap(".repeat(110),
+        ").0".repeat(110)
+    );
+    run_all(
+        &source,
+        "local v = api.probe(1); assert(v.f_0 == 220 and v.f_1 == 111)",
+    );
+}

@@ -639,7 +639,12 @@ impl Emitter<'_> {
             let saved_inout = std::mem::take(&mut this.inout);
             let saved_finite = this.finite_loop.take();
             this.direct_return = direct_ret;
-            let mut out = this.with_vec3_shadow(&names, |this| this.block(body, "    "));
+            // sort_by and parallel workers emit the function directly,
+            // bypassing the normal ExprKind::Closure boundary. Outlined
+            // operands must stay in scope of its parameters and locals.
+            let mut out = this.with_expression_scope(|this| {
+                this.with_vec3_shadow(&names, |this| this.block(body, "    "))
+            });
             if callable.result == Type::Unit
                 && body.value.is_none()
                 && !crate::check::block_always_returns(body)
@@ -779,6 +784,7 @@ impl Emitter<'_> {
     // move. Calls still execute after earlier arguments and in lazy arms.
     fn bounded_expr(&mut self, e: &Expr, render: impl FnOnce(&mut Self) -> String) -> String {
         const CHUNK: usize = 24;
+        const MAX_HELPERS: usize = 32;
         let depth = self.expr_depth;
         if !matches!(
             e.kind,
@@ -799,7 +805,14 @@ impl Emitter<'_> {
                 | ExprKind::ArrayRepeat(..)
                 | ExprKind::Variant(..)
                 | ExprKind::Tuple(..)
-                | ExprKind::Construct(_, _, _, None)
+                | ExprKind::Construct(..)
+                | ExprKind::Field(..)
+                | ExprKind::Try(..)
+                | ExprKind::CheckedPayload(..)
+                | ExprKind::Rebind(..)
+                | ExprKind::ConstructionBound(..)
+                | ExprKind::JsonEncode(..)
+                | ExprKind::JsonDecode(..)
                 | ExprKind::ArrayGet(..)
                 | ExprKind::MapGet(..)
                 | ExprKind::Primitive(..)
@@ -810,22 +823,47 @@ impl Emitter<'_> {
             // Never lift a reference across a binding or closure boundary.
             return self.with_expression_scope(render);
         }
-        self.expr_depth += 1;
-        let value = if depth > 0 && depth.is_multiple_of(CHUNK) {
+        // A wide call keeps its entire argument range live. Charge one
+        // level per pair, so nesting even a few wide calls forces a split.
+        // A wide root also needs its own frame when the caller has many
+        // live locals. Table constructors flush their fields in batches.
+        let weight = match &e.kind {
+            ExprKind::Call(_, args)
+            | ExprKind::Bracket(_, args)
+            | ExprKind::Invoke(_, args)
+            | ExprKind::Method(_, _, args) => args.len().div_ceil(2).max(1),
+            _ => 1,
+        };
+        let split = depth > 0 && depth + weight > CHUNK;
+        let wide = depth == 0 && weight > CHUNK;
+        if split && self.outlined.locals >= MAX_HELPERS {
+            // Many deep siblings can otherwise overflow Luau's local
+            // limit even though no individual path needs many registers.
+            let ty = e.ty.unwrap().annotation(self.applied);
+            let body = self.with_expression_scope(|this| {
+                this.with_nested_fn(|nested| nested.bounded_expr(e, render))
+            });
+            return format!("(function(): {ty} return {body} end)()");
+        }
+        self.expr_depth = if split { weight } else { depth + weight };
+        let value = if split {
+            self.outlined.locals += 1;
             let ty = e.ty.unwrap().annotation(self.applied);
             let expression = self.with_nested_fn(render);
             let temp = self.fresh_tmp();
             emitln!(
-                self.outlined,
+                self.outlined.definitions,
                 "local function {temp}(): {ty} return {expression} end"
             );
             format!("{temp}()")
+        } else if wide {
+            self.with_nested_fn(render)
         } else {
             render(self)
         };
         self.expr_depth = depth;
-        if depth == 0 && !self.outlined.is_empty() {
-            let definitions = std::mem::take(&mut self.outlined);
+        if depth == 0 && (wide || self.outlined.locals != 0) {
+            let definitions = std::mem::take(&mut self.outlined).definitions;
             let ty = e.ty.unwrap().annotation(self.applied);
             format!("(function(): {ty}\n{definitions}return {value} end)()")
         } else {
@@ -1407,6 +1445,11 @@ impl Emitter<'_> {
                 }
                 let need_seal = self.needs_seal(Type::Nominal(*id));
                 if let Some(base) = base {
+                    if args.is_empty() {
+                        // An identity update is a value read. This also
+                        // takes a snapshot of a mutable builder.
+                        return self.expr(base);
+                    }
                     self.copies.push(format!(
                         "{}: record update clones base",
                         self.location(e.span.start)
@@ -1424,7 +1467,8 @@ impl Emitter<'_> {
                     } else {
                         "value".into()
                     };
-                    format!("(function() local edits = {{{}}}; local value = table.clone({}); {assignments}; return {finish} end)()", fields.join(", "),self.expr(base))
+                    let prior = self.emit_expr_after(&mut prefix_pure, base);
+                    format!("(function() local edits = {{{}}}; local value = table.clone({prior}); {assignments}; return {finish} end)()", fields.join(", "))
                 } else if need_seal {
                     format!("seal({id}, {{{}}})", fields.join(", "))
                 } else {
