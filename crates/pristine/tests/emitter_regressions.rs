@@ -14,7 +14,11 @@ fn unit_fields_keep_their_singleton_type_across_construction_and_spread() {
     let value = m.run("token", &[]).unwrap();
     for mode in modes() {
         let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
-        luau_analyze::check("unit-fields", &output);
+        let (ok, diagnostics) = luau_analyze::analyze("unit-fields", &output);
+        assert!(
+            ok && !diagnostics.contains("PlaceholderRead"),
+            "{diagnostics}"
+        );
         let call = m
             .emit_with_options(
                 EmitTarget::Call("replace", std::slice::from_ref(&value)),
@@ -32,6 +36,16 @@ fn unit_fields_keep_their_singleton_type_across_construction_and_spread() {
             assert(api.from_fn().p_1 and api.late(true).p_0)
             assert(api.batch()[2] and api.present() and api.nothing() == nil)
             assert(not pcall(api.from_arg, false))
+            assert(api.by_enum(api.from_fn()).p_1 and api.by_option(true).p_0)
+            assert(api.by_if_let(nil).tag == "B" and api.by_if_let(true).tag == "U")
+            assert(api.by_loop({{true, true}})[2].p_0)
+            assert(not pcall(api.by_loop, {{true, false}}))
+            assert(api.by_index({{}}) and api.by_default(nil) and api.by_cheap({{}}, nil).f_0)
+            assert(api.by_nested({{true}}, true).f_3 and api.by_nested({{}}, nil).f_2)
+            assert(api.sum_option(3, 2) == 50 and api.sum_option(nil, 2) == nil)
+            assert(api.by_generic({{}}, true).f_1 and api.by_block(nil) == nil and api.by_block(true))
+            assert(api.repeated(1)[2] and api.repeated_literal(2)[2])
+            assert(api.ignores().invoke(7) and not pcall(api.ignores().invoke, "7"))
             print("ok")
             "#
         );

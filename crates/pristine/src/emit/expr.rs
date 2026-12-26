@@ -584,6 +584,13 @@ impl Emitter<'_> {
             let val_enc = self.encode_array_item(item_ty, val_s);
             format!("table.create(math.max(0, {count_s}), {val_enc})")
         };
+        // table.create widens its generic element to boolean. Reassert
+        // the checked element type through a table with erased elements.
+        let body = if item_ty == Type::Unit {
+            format!("({body} :: {{any}})")
+        } else {
+            body
+        };
         if freeze {
             format!("table.freeze({body} :: {ann})")
         } else {
@@ -1156,11 +1163,15 @@ impl Emitter<'_> {
                     unreachable!()
                 };
                 let value = self.expr(base);
-                if self.applied[id].boxed(self.applied) {
-                    format!("succeed({value}).p_0")
+                // In a nested attempt Luau may infer the generic result of
+                // succeed as unknown, even when the input is a number?.
+                let field = if self.applied[id].boxed(self.applied) {
+                    ".p_0"
                 } else {
-                    format!("succeed({value})")
-                }
+                    ""
+                };
+                let ann = e.ty.unwrap().annotation(self.applied);
+                format!("(succeed({value}){field} :: {ann})")
             }
             ExprKind::EmptyMap => format!("{}(-{})", self.map_helper("map_new"), applied_id(e)),
             ExprKind::MapGet(base, key, paths) => {
@@ -1361,8 +1372,9 @@ impl Emitter<'_> {
                     );
                     (init_s, a_s, b_s)
                 });
+                let hint = self.singleton_hint(init.ty.unwrap());
                 format!(
-                    "(function(): {} local ok, value = attempt(function() return {init_s} end); if ok then local v_{} = value :: {}; return {a_s} else return {b_s} end end)()",
+                    "(function(): {} local ok, value = attempt(function() return {init_s} end); if ok then local v_{}{hint} = value :: {}; return {a_s} else return {b_s} end end)()",
                     e.ty.unwrap().annotation(self.applied),
                     n.text,
                     init.ty.unwrap().annotation(self.applied)
@@ -1376,7 +1388,8 @@ impl Emitter<'_> {
                     e.ty.unwrap(),
                     format!("(value :: {})", body.ty.unwrap().annotation(self.applied)),
                 );
-                format!("(function() local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
+                let hint = self.singleton_hint(e.ty.unwrap());
+                format!("(function(){hint} local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
             }
             ExprKind::Default(a, b) => self.emit_expr_default(a, b),
             ExprKind::Bracket(n, args) => {
@@ -1638,7 +1651,15 @@ impl Emitter<'_> {
                 } else {
                     format!("functions.f_{}", n.text)
                 };
-                format!("{callee}({})", self.emit_exprs_ordered(args).join(", "))
+                let call = format!("{callee}({})", self.emit_exprs_ordered(args).join(", "));
+                // A polymorphic result instantiated with unit is inferred
+                // as boolean by Luau, even with a true-typed argument.
+                let ty = e.ty.unwrap();
+                if self.singleton_hint(ty).is_empty() {
+                    call
+                } else {
+                    format!("({call} :: {})", ty.annotation(self.applied))
+                }
             }
             ExprKind::Neg(a) => {
                 let a = self.expr(a);
@@ -1886,7 +1907,8 @@ impl Emitter<'_> {
         let ret_ty = e.ty.unwrap().annotation(self.applied);
         let shape = Applied::of(value.ty.unwrap(), self.applied);
         let option = matches!(shape, Some(Applied::Option(_)));
-        let mut out = format!("(function(): {ret_ty}\nlocal subject = {val_s}\n");
+        let hint = self.singleton_hint(value.ty.unwrap());
+        let mut out = format!("(function(): {ret_ty}\nlocal subject{hint} = {val_s}\n");
         self.with_nested_fn(|this| {
             let before = this.unfrozen_locals.clone();
             let mut surviving = before.clone();
@@ -1919,7 +1941,8 @@ impl Emitter<'_> {
                         &a.variant.text,
                         bi,
                     );
-                    emitln!(out, "local v_{} = {payload}", n.text);
+                    let hint = this.binding_hint(value.ty.unwrap(), a, bi);
+                    emitln!(out, "local v_{}{hint} = {payload}", n.text);
                 }
                 let guard_clone =
                     matches!(value.kind, ExprKind::Engine(engine::Operation::Clone, _))
@@ -1955,6 +1978,7 @@ impl Emitter<'_> {
     fn emit_expr_default(&mut self, a: &Expr, b: &Expr) -> String {
         let ty = a.ty.unwrap();
         let ann = ty.annotation(self.applied);
+        let optional_hint = if ty == Type::Unit { ": true?" } else { "" };
         let cheap_b = self.is_cheap_pure(b);
         let eval_fb = |this: &mut Self| this.with_retain_freeze(|this| this.expr_no_pre(b));
         let bool_short = |expr_s: &str| -> Option<String> {
@@ -1992,7 +2016,7 @@ impl Emitter<'_> {
                     return format!("(arr_at_or({base_s}, {idx_s}, {fb}) :: {ann})");
                 }
                 return format!(
-                    "(function(): {ann} local _v = {access}; if _v ~= nil then return _v end; return {fb} end)()"
+                    "(function(): {ann} local _v{optional_hint} = {access}; if _v ~= nil then return _v end; return {fb} end)()"
                 );
             }
             ExprKind::MapGet(base, key, _)
@@ -2047,7 +2071,7 @@ impl Emitter<'_> {
                 }
                 let unwrap = if boxed { "_v.p_0" } else { "_v" };
                 return format!(
-                    "(function(): {ann} local _v = {base_s}; if _v ~= nil then return {unwrap} end; return {fb} end)()"
+                    "(function(): {ann} local _v{optional_hint} = {base_s}; if _v ~= nil then return {unwrap} end; return {fb} end)()"
                 );
             }
             _ => {}

@@ -1838,9 +1838,11 @@ impl Module {
             );
         }
         if emitter.need_array_snapshot_1 {
+            // Infer the whole table, since inferring just the element
+            // widens {true} to the incompatible invariant type {boolean}.
             out.insert_str(
                 mutation_offset,
-                "local function array_snapshot_1<T>(items: {T}): {T}\n    return if table.isfrozen(items) then items else table.freeze(table.clone(items)) :: {T}\nend\n",
+                "local function array_snapshot_1<T>(items: T & {}): T\n    return if table.isfrozen(items) then items else table.freeze(table.clone(items)) :: typeof(items)\nend\n",
             );
         }
         if emitter.need_array_snapshot {

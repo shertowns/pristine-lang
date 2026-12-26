@@ -20,3 +20,55 @@ test "unit keeps its singleton type inside ordinary values" {
     assert present() == Some(()) && nothing() == None
     assert match from_fn() { E.T(a,b) => a == b, _ => false }
 }
+
+// Luau widens an inferred local to boolean even if the initializer has
+// singleton type true. Cover both lifted statements and nested expressions.
+pub fn by_enum(e: E) -> E { match e { E.T(a,b) => E.T(b,a), E.U(u) => E.U(u), _ => yes() } }
+pub fn by_option(o: Option<()>) -> E { match o { Some(u) => E.U(u), None => yes() } }
+pub fn by_result(r: Result<(),int>) -> E { match r { Ok(u) => E.U(u), Err(_) => yes() } }
+pub fn by_error(r: Result<int,()>) -> () { match r { Ok(_) => unit(), Err(u) => u } }
+pub fn by_if_let(o: Option<()>) -> E { if let u = o[] { E.U(u) } else { yes() } }
+pub fn by_loop(xs: Array<()>) -> Array<E> {
+    var out: Array<E> = []
+    for u in xs { out = out.push(E.U(u)) }
+    out
+}
+pub fn by_index(xs: Array<()>) -> () { xs[0] ?? unit() }
+pub fn by_default(o: Option<()>) -> () { o[] ?? unit() }
+pub fn by_cheap(xs: Array<()>, o: Option<()>) -> ((),()) { (xs[0] ?? (),o[] ?? ()) }
+pub fn by_nested(xs: Array<()>, o: Option<()>) -> ((),(),(),()) {
+    (xs[0] ?? unit(), o[] ?? unit(), match o { Some(u) => u, None => unit() },
+     if let u = o[] { u } else { unit() })
+}
+pub fn by_boxed(o: Option<Option<()>>) -> Option<()> { match o { Some(u) => u, None => None } }
+pub fn by_optional_loop(xs: Array<Option<()>>) -> Option<()> {
+    for o in xs { if let u = o[] { return Some(u) } }
+    None
+}
+pub fn sum_option(a: Option<int>, b: Option<int>) -> Option<int> { option { a[] * 16 + b[] } }
+fn identity<T>(item: T) -> T { item }
+fn first<T>(xs: Array<T>, fallback: T) -> T { xs[0] ?? fallback }
+pub fn by_generic(xs: Array<()>, o: Option<()>) -> ((),Option<()>) { (first(xs,()),identity(o)) }
+pub fn by_block(o: Option<()>) -> Option<()> { option { o[] } }
+pub fn repeated(n: int) -> Array<()> { Array.repeat(unit(),n+1) }
+pub fn repeated_literal(n: int) -> Array<()> { Array.repeat((),n) }
+pub fn discard(_: int) -> () { () }
+fn ignore(_: int) -> () { () }
+pub fn ignores() -> fn(int) -> () { ignore }
+
+test "unit bindings and option extraction" {
+    assert by_enum(from_fn()) == from_fn() && by_option(Some(())) == make()
+    assert by_result(Ok(())) == make() && by_error(Err(())) == ()
+    assert by_if_let(Some(())) == make() && by_if_let(None) == yes()
+    assert by_loop(batch()) == [make(),make()]
+    assert by_index([]) == by_default(None) && by_cheap(batch(),None) == ((),())
+    assert by_nested(batch(),Some(())) == ((),(),(),()) && by_nested([],None) == ((),(),(),())
+    assert by_boxed(Some(None)) == None && by_boxed(Some(Some(()))) == Some(())
+    assert by_optional_loop([None,Some(())]) == Some(())
+    assert sum_option(Some(3),Some(2)) == Some(50) && sum_option(Some(3),None) == None
+    assert by_generic(batch(),None).0 == () && by_generic([],Some(())).1 == Some(())
+    assert by_block(None) == None && by_block(Some(())) == Some(())
+    assert repeated(1) == batch() && repeated_literal(2) == batch()
+    let callback = ignores()
+    assert callback(1) == discard(2)
+}

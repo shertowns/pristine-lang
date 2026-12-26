@@ -116,6 +116,39 @@ fn simple_places_lhs(io_places: &[&Place]) -> String {
 }
 
 impl Emitter<'_> {
+    // Luau widens inferred locals (even the result of a cast) from true
+    // to boolean. Unit and its unboxed optional are the only standalone
+    // singleton values in the Pristine ABI.
+    pub(super) fn singleton_hint(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Unit => ": true",
+            Type::Applied(id) if self.applied[id] == Applied::Option(Type::Unit) => ": true?",
+            _ => "",
+        }
+    }
+
+    pub(super) fn binding_hint(&self, ty: Type, arm: &Arm, index: usize) -> &'static str {
+        let variant = arm.variant.text.as_str();
+        let payload = match ty {
+            Type::Nominal(id) => {
+                let Shape::Enum(variants) = &self.declarations[id].shape else {
+                    unreachable!()
+                };
+                let (_, fields) = variants.iter().find(|(n, _)| n.text == variant).unwrap();
+                fields[index].1
+            }
+            Type::Applied(id) => match (&self.applied[id], variant) {
+                (Applied::Option(t), "Some")
+                | (Applied::Result(t, _), "Ok")
+                | (Applied::Result(_, t), "Err")
+                | (Applied::Outcome(t), "Done") => *t,
+                _ => return "",
+            },
+            _ => unreachable!(),
+        };
+        self.singleton_hint(payload)
+    }
+
     fn fresh_tmp(&mut self) -> String {
         let id = self.tmp_counter;
         self.tmp_counter += 1;
@@ -419,7 +452,8 @@ impl Emitter<'_> {
                             n.text
                         );
                     } else {
-                        emitln!(out, "{indent}for _, v_{} in {iter_src} do", n.text);
+                        let hint = self.singleton_hint(item_ty);
+                        emitln!(out, "{indent}for _, v_{}{hint} in {iter_src} do", n.text);
                     }
                     let iter =
                         self.with_vec3_shadow(&[&n.text], |this| this.iteration(body, indent));
@@ -1362,11 +1396,7 @@ impl Emitter<'_> {
                 emitln!(out, "{indent}do");
                 for (i, (_, arg)) in args.iter().enumerate() {
                     let arg_s = self.expr(arg);
-                    let ty = if arg.ty == Some(Type::Unit) {
-                        ": true"
-                    } else {
-                        ""
-                    };
+                    let ty = self.singleton_hint(arg.ty.unwrap());
                     emitln!(out, "{inner}local _e{i}{ty} = {arg_s}");
                 }
                 let base_s = self.expr(base);
@@ -1385,6 +1415,7 @@ impl Emitter<'_> {
             ExprKind::Default(a, b) => {
                 let ty = a.ty.unwrap();
                 let ann = ty.annotation(self.applied);
+                let optional_hint = if ty == Type::Unit { ": true?" } else { "" };
                 let branch_indent = format!("{inner}  ");
                 let emit_fb = |this: &mut Self, out: &mut String| {
                     this.with_retain_freeze(|this| {
@@ -1421,7 +1452,7 @@ impl Emitter<'_> {
                                 expr::wrap_base(&base_s),
                                 expr::wrap_term(&idx_s)
                             );
-                            emitln!(out, "{inner}local {tv} = {access}");
+                            emitln!(out, "{inner}local {tv}{optional_hint} = {access}");
                             emitln!(out, "{inner}if {tv} ~= nil then");
                             self.emit_leaf_to(out, &branch_indent, &tv, target);
                         }
@@ -1483,7 +1514,7 @@ impl Emitter<'_> {
                             tv.clone()
                         };
                         emitln!(out, "{indent}do");
-                        emitln!(out, "{inner}local {tv} = {base_s}");
+                        emitln!(out, "{inner}local {tv}{optional_hint} = {base_s}");
                         emitln!(out, "{inner}if {tv} ~= nil then");
                         self.emit_leaf_to(out, &branch_indent, &unwrap, target);
                         emitln!(out, "{inner}else");
@@ -1701,7 +1732,8 @@ impl Emitter<'_> {
             self.emit_value_to(out, &inner, value, scrut_mode, ValueTarget::Assign(&subj));
         } else {
             let val_s = self.expr(value);
-            emitln!(out, "{inner}local {subj} = {val_s}");
+            let hint = self.singleton_hint(value.ty.unwrap());
+            emitln!(out, "{inner}local {subj}{hint} = {val_s}");
         }
         let before_u = self.unfrozen_locals.clone();
         let mut surviving_u = before_u.clone();
@@ -1739,7 +1771,8 @@ impl Emitter<'_> {
                         &a.variant.text,
                         bi,
                     );
-                    emitln!(out, "{branch_indent}local v_{} = {payload}", n.text);
+                    let hint = self.binding_hint(value.ty.unwrap(), a, bi);
+                    emitln!(out, "{branch_indent}local v_{}{hint} = {payload}", n.text);
                 }
             }
             let body = self.with_vec3_shadow(&bound, |this| {
@@ -1812,9 +1845,10 @@ impl Emitter<'_> {
                 },
             );
             emitln!(out, "{inner}if ok then");
+            let hint = self.singleton_hint(c.ty.unwrap());
             emitln!(
                 out,
-                "{branch_indent}local v_{} = value :: {}",
+                "{branch_indent}local v_{}{hint} = value :: {}",
                 n.text,
                 c.ty.unwrap().annotation(self.applied)
             );

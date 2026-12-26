@@ -1492,8 +1492,7 @@ struct IdentSpan {
 
 fn is_local_mangle_target(tok: &str, after_dot_or_colon: bool) -> bool {
     !after_dot_or_colon
-        && (tok == "v__"
-            || tok.starts_with("v_")
+        && (tok.starts_with("v_")
             || tok.starts_with("io_")
             || tok.starts_with("guard_")
             || tok.starts_with("set_")
@@ -1671,23 +1670,21 @@ pub(super) fn mangle_luau_chunk(
             tok.strip_prefix("f_")
                 .and_then(|rest| local_fn_map.get(rest).map(String::as_str))
         } else if is_local_mangle_target(tok, s.after_dot_or_colon) {
-            if tok == "v__" {
-                Some("_")
-            } else {
-                let mapped = local_map.entry(tok).or_insert_with(|| {
-                    if tok.starts_with("v__") {
-                        loop {
-                            let cand = format!("_{}", next_short_name(&mut counter, &forbidden));
-                            if !forbidden.contains(cand.as_str()) {
-                                break cand;
-                            }
+            // A discarded Pristine argument can still be read by the
+            // generated guard or forwarding wrapper. Never emit a bare _.
+            let mapped = local_map.entry(tok).or_insert_with(|| {
+                if tok.starts_with("v__") {
+                    loop {
+                        let cand = format!("_{}", next_short_name(&mut counter, &forbidden));
+                        if !forbidden.contains(cand.as_str()) {
+                            break cand;
                         }
-                    } else {
-                        next_short_name(&mut counter, &forbidden)
                     }
-                });
-                Some(mapped.as_str())
-            }
+                } else {
+                    next_short_name(&mut counter, &forbidden)
+                }
+            });
+            Some(mapped.as_str())
         } else {
             None
         };
