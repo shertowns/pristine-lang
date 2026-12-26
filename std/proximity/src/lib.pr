@@ -31,12 +31,23 @@ pub fn point_index(points: Array<Vec2>, cell_size: number) -> Option<PointIndex>
 pub fn point_at_id(index: PointIndex, id: int) -> Option<Vec2> { index.points.get(id) }
 
 record Region { x:int, y:int, width:int, height:int }
+
+// The point filter subtracts the center from each coordinate. Its rounded
+// difference may be within r even when adding r back rounds into the next
+// cell. Widen only the search envelope by two binary64 epsilons. Subtracting
+// zero is exact, and a zero radius always needs just the containing bucket.
+fn extent(center: number, r: number) -> number {
+    if center == 0.0 { r } else { r * 1.0000000000000004 }
+}
+
 fn region(index: PointIndex, p: Vec2, r: number) -> Result<Region,string> {
     if !valid(p) || r < 0.0 || r > 1e12 { return Err("invalid query") }
-    let x = cell(p.0-r,index.span)
-    let y = cell(p.1-r,index.span)
-    let width = cell(p.0+r,index.span) - x + 1
-    let height = cell(p.1+r,index.span) - y + 1
+    let dx = extent(p.0,r)
+    let dy = extent(p.1,r)
+    let x = cell(p.0-dx,index.span)
+    let y = cell(p.1-dy,index.span)
+    let width = cell(p.0+dx,index.span) - x + 1
+    let height = cell(p.1+dy,index.span) - y + 1
     if width > MAX_BUCKETS || height > (div_floor[MAX_BUCKETS,width] ?? 0) { return Err("budget") }
     Ok(Region { x, y, width, height })
 }
@@ -100,6 +111,19 @@ test "negative cells, exact edges, duplicate points and budget errors" {
         assert within(index,(-3.0,4.0),0.0,3) == Ok([0,3])
         assert within(index,origin,-1.0,1) == Err("invalid query")
         assert within(index,origin,1e12,9007199254740991) == Err("budget")
+    } else { assert false }
+}
+
+test "rounded differences cover both cell seams but do not enlarge the radius" {
+    for size in [0.1,1.0,10.0] {
+        let points = [(0.1,0.0),(0.1000000000000004,0.0),(0.0,-1e-17)]
+        if let index = point_index(points,size)[] {
+            assert within(index,(-0.9,0.0),1.0,1000) == Ok([0,2])
+            assert closest(index,(0.0,1.0),1.0,1000) == Ok(Some(2))
+        } else { assert false }
+    }
+    if let index = point_index([(2.0,0.0)],1.0)[] {
+        assert closest(index,(-3.0000000000000004,0.0),5.0,1000) == Ok(Some(0))
     } else { assert false }
 }
 

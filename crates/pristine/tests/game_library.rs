@@ -421,6 +421,21 @@ test "seams at zero, opposite generation order and three cell widths" {
         assert heightmap(w,(-2,-2),(4,4)) == Some(top.concat(bottom))
     } else { assert false }
 }
+test "rounded decimal distances on both sides of bucket boundaries" {
+    var points:Array<Vec2> = [(1e-17,0.0),(-1e-17,0.0)]
+    for i in range(-16,17) {
+        let x = to_number(i)/10.0
+        points = points.push((x,0.0)).push((x-2e-16,0.0)).push((x+2e-16,0.0))
+    }
+    for width in [0.1,0.2,0.5] {
+        if let index = point_index(points,width)[] {
+            for i in range(-10,11) {
+                let center = (to_number(i)/10.0,0.0)
+                for radius in [0.0,0.1,0.5,1.0] { assert check(index,points,center,radius) }
+            }
+        } else { assert false }
+    }
+}
 "#;
     exercise(
         "prop_chunks",
@@ -464,10 +479,10 @@ pub fn pixels(w: int, columns: int, gap: int) -> Array<int> {
     }
     out
 }
-pub fn rows(scroll: int, view: int) -> bool {
-    if let r = visible_rows(9,4,2,scroll,view,0)[] {
+pub fn rows(scroll: int, view: int, overscan: int) -> bool {
+    if let r = visible_rows(9,4,2,scroll,view,overscan)[] {
         for i in range(0,9) {
-            let overlaps = i*6 < scroll+view && i*6+4 > scroll
+            let overlaps = i*6 < scroll+view+6*overscan && i*6+4 > scroll-6*overscan
             if (i >= r.0 && i < r.1) != overlaps { return false }
         }
         true
@@ -476,8 +491,10 @@ pub fn rows(scroll: int, view: int) -> bool {
 test "health panel after damage" {
     let expected = (Engine.px(205,4),Engine.px(60,40),Engine.rgb(188,0,188),Engine.rgb(255,255,255))
     assert hud() == Some(expected)
-    for scroll in range(0,60) {
-        for height in range(1,14) { assert rows(scroll,height) }
+    for scroll in range(0,80) {
+        for height in range(1,14) {
+            for pad in [0,1,3] { assert rows(scroll,height,pad) }
+        }
     }
 }
 test "hit testing agrees with independent rasterization" {

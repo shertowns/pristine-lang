@@ -5,8 +5,29 @@ fn supported(x: number) -> bool {
     x == 0.0 || (abs(x) >= 1e-30 && abs(x) <= 1e30)
 }
 
-fn valid(v: Vector3) -> bool {
-    supported(Engine.x(v)) && supported(Engine.y(v)) && supported(Engine.z(v))
+fn extent(v: Vector3) -> number {
+    max(abs(Engine.x(v)),max(abs(Engine.y(v)),abs(Engine.z(v))))
+}
+
+fn valid(v: Vector3) -> bool { extent(v) <= 1e30 }
+
+// Keep small residual components after damping or rotation. For an entire
+// vector near zero, divide before squaring to avoid an underflowed norm.
+fn rescale(v: Vector3, size: number) -> Vector3 {
+    if size == 0.0 { return v }
+    Engine.vector(Engine.x(v)/size,Engine.y(v)/size,Engine.z(v)/size)
+}
+
+fn axis_of(v: Vector3) -> Option<Vector3> {
+    let size = extent(v)
+    if size == 0.0 { return None }
+    if size < 1e-30 { Engine.unit(rescale(v,size)) } else { Engine.unit(v) }
+}
+
+fn length(v: Vector3) -> number {
+    let size = extent(v)
+    if size > 0.0 && size < 1e-30 { Engine.magnitude(rescale(v,size))*size }
+    else { Engine.magnitude(v) }
 }
 
 fn duration(t: number) -> bool { t >= 0.0 && t <= 1e6 }
@@ -25,14 +46,15 @@ pub fn trajectory(position: Vector3, velocity: Vector3, acceleration: Vector3, s
 fn lead(offset: Vector3, axis: Vector3, velocity: Vector3, speed: number, limit: number)
     -> Option<(Vector3,number)> {
     let cross = Engine.cross(axis,velocity)
-    let across = Engine.magnitude(cross)
+    let across = length(cross)
     if across > speed { return None }
     let forward = sqrt[(speed - across) * (speed + across)] ?? 0.0
     let closing = forward - Engine.dot(velocity,axis)
-    let distance = Engine.magnitude(offset)
+    let distance = length(offset)
     if closing <= 0.0 || closing * limit < distance { return None }
     let launch = Engine.add(Engine.cross(cross,axis),Engine.scale(axis,forward))
-    Some((launch, min(limit,distance / closing)))
+    let time = min(limit,distance / closing)
+    if time > 0.0 { Some((launch,time)) } else { None }
 }
 
 // Return (launch velocity, flight time) for a straight shot at constant
@@ -43,14 +65,27 @@ pub fn intercept(origin: Vector3, target: Vector3, velocity: Vector3, speed: num
     if !valid(origin) || !valid(target) || !valid(velocity) { return None }
     if !supported(speed) || speed <= 0.0 || !duration(limit) { return None }
     let offset = Engine.delta(target,origin)
-    if let axis = Engine.unit(offset)[] { lead(offset,axis,velocity,speed,limit) }
+    if let axis = axis_of(offset)[] { lead(offset,axis,velocity,speed,limit) }
     else { None }
+}
+
+// A point crosses the origin if its endpoints lie on opposite rays.
+// Avoid a squared test that can mistake a tiny nonzero offset for contact.
+fn point_contact(start: Vector3, finish: Vector3) -> Option<number> {
+    let a = extent(start)
+    let b = extent(finish)
+    if a == 0.0 { return Some(0.0) }
+    if b == 0.0 { return Some(1.0) }
+    if rescale(start,a) != rescale(finish,-b) { return None }
+    let total = a+b
+    if total > 0.0 { Some(a/total) } else { None }
 }
 
 // In the target frame the motion is linear. Compute the perpendicular
 // distance with a cross product, avoiding subtraction of two large squares.
 // Use the product of the roots to avoid cancellation near initial contact.
 fn first_contact(start: Vector3, finish: Vector3, radius: number) -> Option<number> {
+    if radius == 0.0 { return point_contact(start,finish) }
     let squared = radius * radius
     let numerator = Engine.dot(start,start) - squared
     if numerator <= 0.0 { return Some(0.0) }
@@ -78,7 +113,7 @@ pub fn sweep_spheres(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3, radius:
 // Remove or reflect only inward normal velocity. Preserve tangential motion.
 pub fn bounce(velocity: Vector3, outward: Vector3, restitution: number) -> Option<Vector3> {
     if !valid(velocity) || !valid(outward) || restitution < 0.0 || restitution > 1.0 { return None }
-    if let n = Engine.unit(outward)[] {
+    if let n = axis_of(outward)[] {
         let rate = min(0.0,Engine.dot(velocity,n))
         Some(Engine.delta(velocity,Engine.scale(n,(1.0 + restitution) * rate)))
     } else { None }
@@ -114,6 +149,21 @@ test "sweep catches tunneling, motion, endpoints and near misses" {
     assert sweep_spheres(xy(-1e15,2.0),xy(1e15,2.0),zero,zero,1.0) == None
     assert sweep_spheres(zero,end,center,center,-1.0) == None
     assert sweep_spheres(zero,xy(1e308,1.0),center,center,1.0) == None
+}
+
+test "damped coordinates keep collisions, flight and reflection" {
+    let zero = xy(0.0,0.0)
+    let velocity = xy(10.0,1e-31)
+    let center = xy(5.0,0.0)
+    assert trajectory(zero,velocity,xy(0.0,-9.8),0.016) != None
+    assert bounce(velocity,xy(-1.0,0.0),0.5) == Some(xy(-5.0,1e-31))
+    assert bounce(velocity,xy(-1e-250,0.0),0.5) == Some(xy(-5.0,1e-31))
+    assert sweep_spheres(xy(0.0,1e-31),xy(10.0,0.0),center,center,1.0) == Some(0.4)
+    assert intercept(zero,xy(20.0,0.0),xy(0.0,1e-31),10.0,5.0) == Some((velocity,2.0))
+    assert intercept(zero,xy(1e-250,0.0),zero,1.0,1.0) == Some((xy(1.0,0.0),1e-250))
+    let small = xy(1e-250,0.0)
+    assert sweep_spheres(small,small,zero,zero,0.0) == None
+    assert sweep_spheres(small,xy(-1e-250,0.0),zero,zero,0.0) == Some(0.5)
 }
 
 test "acceleration and reflection" {

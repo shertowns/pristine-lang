@@ -82,9 +82,9 @@ pub fn visible_rows(count: int, height: int, gap: int, scroll: int, view: int, o
     if !offset(gap) || !offset(scroll) || !offset(overscan) { return None }
     let stride = height+gap
     let past = if (mod[scroll,stride] ?? 0) >= height { 1 } else { 0 }
-    let first = min(count,(div_floor[scroll,stride] ?? 0)+past)
+    let first = (div_floor[scroll,stride] ?? 0)+past
     let end = (div_floor[scroll+view-1,stride] ?? 0)+1
-    Some((max(0,first-overscan),min(count,end+overscan)))
+    Some((clamp(first-overscan,0,count),min(count,end+overscan)))
 }
 
 test "insets, odd pixels and non-hittable gaps" {
@@ -122,6 +122,10 @@ test "virtual lists clip gaps, overscan and empty lists" {
     assert visible_rows(100,10,3,10,3,0) == Some((1,1))
     assert visible_rows(100,10,3,9,5,0) == Some((0,2))
     assert visible_rows(2,10,3,25,10,1) == Some((1,2))
+    assert visible_rows(5,10,0,50,10,2) == Some((3,5))
+    assert visible_rows(5,10,0,60,10,2) == Some((4,5))
+    assert visible_rows(5,10,0,70,10,2) == Some((5,5))
+    assert visible_rows(5,10,0,1000000,10,5) == Some((5,5))
     assert visible_rows(0,10,3,0,20,1) == Some((0,0))
     assert visible_rows(9007199254740991,1,0,LAST,LAST,0) == Some((LAST,LAST+LAST))
     assert visible_rows(1,0,0,0,1,0) == None && visible_rows(4,1,-1,0,10,0) == None
