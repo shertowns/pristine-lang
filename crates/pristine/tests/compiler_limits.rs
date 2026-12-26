@@ -648,3 +648,32 @@ test "writeback" {{ assert run(1)==240 }}
     );
     run_all(&source, "assert(api.run(1)==240)");
 }
+
+#[test]
+fn aggregate_elements_cannot_reset_the_resolved_array_budget() {
+    let mut aliases = String::from("type T0 = int\n");
+    for i in 0..64 {
+        writeln!(aliases, "type T{} = Array<(int,T{i})>", i + 1).unwrap();
+    }
+    run_all(
+        &format!("{aliases}pub fn width(rows:T64) -> int {{ rows.len() }}"),
+        "assert(api.width({})==0 and not pcall(api.width, {1}))",
+    );
+    for shape in [
+        "(T64,int)",
+        "(int,T64)",
+        "Map<int,T64>",
+        "Result<T64,string>",
+        "Result<string,T64>",
+        "fn(int) -> T64",
+        "fn(T64) -> int",
+        "Option<(T64,int)>",
+    ] {
+        let src = format!("{aliases}type Last = Array<{shape}>\nfn f(xs:Last) {{}}");
+        let diagnostic = compile(&src)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {shape}"));
+        assert_eq!(diagnostic.code, "E0302", "{shape}: {diagnostic:?}");
+        assert!(diagnostic.message.contains("64 levels"));
+    }
+}

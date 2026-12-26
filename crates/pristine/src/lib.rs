@@ -187,31 +187,63 @@ enum Applied {
     Result(Type, Type),
 }
 impl Applied {
+    fn for_each_argument(&self, mut visit: impl FnMut(Type)) {
+        match self {
+            Self::Completion(t)
+            | Self::Admission(t)
+            | Self::Outcome(t)
+            | Self::Endpoint(_, t, _)
+            | Self::Atom(t)
+            | Self::Set(t)
+            | Self::Array(t)
+            | Self::Option(t) => visit(*t),
+            Self::Map(k, v) | Self::Result(k, v) => {
+                visit(*k);
+                visit(*v);
+            }
+            Self::Tuple(fields) => fields.iter().copied().for_each(visit),
+            Self::Callable(c) => {
+                visit(c.result);
+                c.params.iter().copied().for_each(visit);
+            }
+        }
+    }
+
     // Arrays require recursive Luau types, host guards and snapshots.
-    // Bound the *resolved* representation, including aliases, option
-    // elements and inferred types, independently of parser recursion.
-    fn check_array_depth(mut ty: Type, types: &[Self], span: Span) -> Result<()> {
+    // Count arrays along each path through the resolved type, even if an
+    // alias, tuple or other constructor separates two array levels.
+    fn check_array_depth(ty: Type, types: &[Self], span: Span) -> Result<()> {
         const LIMIT: usize = 64;
-        if !matches!(ty, Type::Applied(i) if i >= LIMIT) {
+        // Interning always adds children first. A smaller id cannot have
+        // enough distinct descendants to exceed the limit.
+        let Type::Applied(root) = ty else {
+            return Ok(());
+        };
+        if root < LIMIT {
             return Ok(());
         }
-        let mut depth = 0;
-        while let Type::Applied(i) = ty {
-            match types[i] {
-                Self::Array(item) => {
-                    depth += 1;
-                    if depth > LIMIT {
-                        return Err(error(
-                            "E0302",
-                            span,
-                            "array nesting exceeds 64 levels for Luau; use a flat array with indices",
-                        ));
-                    }
-                    ty = item;
-                }
-                Self::Option(item) => ty = item,
-                _ => break,
+        let mut pending = vec![(root, 0)];
+        let mut seen = std::collections::HashMap::new();
+        while let Some((id, depth)) = pending.pop() {
+            if id + depth < LIMIT || seen.get(&id).is_some_and(|&prev| prev >= depth) {
+                continue;
             }
+            // Shared subtrees only need revisiting along a deeper path.
+            seen.insert(id, depth);
+            let shape = &types[id];
+            let next = depth + usize::from(matches!(shape, Self::Array(_)));
+            if next > LIMIT {
+                return Err(error(
+                    "E0302",
+                    span,
+                    "array nesting exceeds 64 levels for Luau; use a flat array with indices",
+                ));
+            }
+            shape.for_each_argument(|child| {
+                if let Type::Applied(i) = child {
+                    pending.push((i, next));
+                }
+            });
         }
         Ok(())
     }
