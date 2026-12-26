@@ -179,6 +179,16 @@ impl Emitter<'_> {
         }
     }
 
+    // A literal constructor (also produced by release inlining) infers
+    // just one tag. Keep the whole enum visible to the other match arms.
+    pub(super) fn match_hint(&self, ty: Type) -> String {
+        if let Type::Nominal(id) = ty {
+            format!(": T_{id}")
+        } else {
+            self.singleton_hint(ty).to_owned()
+        }
+    }
+
     pub(super) fn binding_hint(&self, ty: Type, arm: &Arm, index: usize) -> &'static str {
         self.binding_type(ty, arm, index)
             .map_or("", |t| self.singleton_hint(t))
@@ -1863,7 +1873,7 @@ impl Emitter<'_> {
             self.emit_value_to(out, inner, value, scrut_mode, ValueTarget::Assign(&subj));
         } else {
             let val_s = self.expr(value);
-            let hint = self.singleton_hint(value.ty.unwrap());
+            let hint = self.match_hint(value.ty.unwrap());
             emitln!(out, "{inner}local {subj}{hint} = {val_s}");
         }
         let before_u = self.unfrozen_locals.clone();

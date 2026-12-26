@@ -1681,7 +1681,9 @@ impl Module {
             );
         }
         if !emitter.unit_enum_singletons.is_empty() {
-            let mut singletons = String::new();
+            // Share one module local and one closure capture regardless of
+            // how many unit variants a function mentions.
+            let mut singletons = String::from("local UE_values = table.freeze({\n");
             for &(id, ref variant) in &emitter.unit_enum_singletons {
                 let tbl = format!("{{tag = '{variant}' :: '{variant}'}}");
                 let rhs = if emitter.needs_seal(Type::Nominal(id)) {
@@ -1689,8 +1691,9 @@ impl Module {
                 } else {
                     format!("table.freeze({tbl})")
                 };
-                emitln!(singletons, "local UE_{id}_{variant}: T_{id} = {rhs}");
+                emitln!(singletons, "    v_{id}_{variant} = {rhs} :: T_{id},");
             }
+            singletons.push_str("})\n");
             out.insert_str(mutation_offset, &singletons);
         }
         if emitter.need_empty_array {

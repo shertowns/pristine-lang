@@ -1323,7 +1323,7 @@ impl Emitter<'_> {
                             .any(|d| d.id == Type::Nominal(*id) && d.resource)
                     {
                         self.unit_enum_singletons.insert((*id, tag.text.clone()));
-                        return format!("UE_{id}_{}", tag.text);
+                        return format!("UE_values.v_{id}_{}", tag.text);
                     }
                 }
                 let mut fields = Vec::new();
@@ -1933,7 +1933,7 @@ impl Emitter<'_> {
         let ret_ty = e.ty.unwrap().annotation(self.applied);
         let shape = Applied::of(value.ty.unwrap(), self.applied);
         let option = matches!(shape, Some(Applied::Option(_)));
-        let hint = self.singleton_hint(value.ty.unwrap());
+        let hint = self.match_hint(value.ty.unwrap());
         let mut out = format!("(function(): {ret_ty}\nlocal subject{hint} = {val_s}\n");
         self.with_nested_fn(|this| {
             let before = this.unfrozen_locals.clone();

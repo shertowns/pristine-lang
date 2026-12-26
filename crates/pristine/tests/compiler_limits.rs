@@ -9,7 +9,7 @@ fn run_all(source: &str, check: &str) {
     m.run_tests().unwrap();
     for mode in [EmitOptions::dev(Some(0)), EmitOptions::release()] {
         let code = m.emit_with_options(EmitTarget::Module, mode).unwrap();
-        luau_analyze::check("chains", &code);
+        luau_analyze::check_clean("chains", &code);
         let host = format!("local api = (function()\n{code}\nend)()\n{check}\nprint('checked')");
         for level in 0..=2 {
             assert_eq!(run_lune_opt(&host, level).trim(), "checked");
@@ -141,8 +141,11 @@ fn binding_budget_includes_parameters_and_reuses_space_across_siblings() {
         .unwrap();
     assert_eq!(err.code, "E0302");
     assert!(err.message.contains("200 Luau locals"));
-    let branch = statements.split("let v120 ").next().unwrap();
-    let source = format!("pub fn f(x:int) -> int {{ if x > 0 {{ {branch} v119 }} else {{ {branch} v118 }} }}\ntest \"siblings\" {{ assert f(1) == 120 && f(0) == 118 }}");
+    let mut branch = "let v0 = x\n".to_owned();
+    for i in 1..120 {
+        writeln!(branch, "let v{i} = v{} + 1", i - 1).unwrap();
+    }
+    let source = format!("pub fn f(x:int) -> int {{ if x > 0 {{ {branch} v119 }} else {{ {branch} v119-1 }} }}\ntest \"siblings\" {{ assert f(1) == 120 && f(0) == 118 }}");
     run_all(&source, "assert(api.f(1) == 120 and api.f(0) == 118)");
 }
 
@@ -403,7 +406,7 @@ fn deep_fallbacks_indices_and_aggregate_values_use_bounded_frames() {
             let z = {}
             let t = {}
             let v = {}
-            if let value = z[] {{ t.0 + v.len() }} else {{ -1 }}
+            if let value = z[] {{ if value != None {{ t.0 + v.len() }} else {{ -2 }} }} else {{ -1 }}
         }}
         test "all families" {{
             assert fallback(None) == 0 && fallback(Some(7)) == 7
@@ -948,16 +951,16 @@ pub fn lookup(k:int) -> int {
     );
 }
 
+fn balanced_sum(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        return terms[0].clone();
+    }
+    let (a, b) = terms.split_at(terms.len() / 2);
+    format!("({} + {})", balanced_sum(a), balanced_sum(b))
+}
+
 #[test]
 fn wide_balanced_subtrees_keep_separate_captures_after_many_siblings() {
-    fn sum(terms: &[String]) -> String {
-        if terms.len() == 1 {
-            return terms[0].clone();
-        }
-        let (a, b) = terms.split_at(terms.len() / 2);
-        format!("({} + {})", sum(a), sum(b))
-    }
-
     let mut source = String::new();
     let mut terms = Vec::new();
     for i in 0..20 {
@@ -979,9 +982,9 @@ fn wide_balanced_subtrees_keep_separate_captures_after_many_siblings() {
     writeln!(
         source,
         "{} + {}{}{} }}",
-        sum(&chains),
+        balanced_sum(&chains),
         "(k+".repeat(35),
-        sum(&terms),
+        balanced_sum(&terms),
         ")".repeat(35)
     )
     .unwrap();
@@ -990,8 +993,66 @@ fn wide_balanced_subtrees_keep_separate_captures_after_many_siblings() {
 }
 
 #[test]
+fn unit_variants_share_a_capture_even_with_hundreds_of_tags_or_locals() {
+    for (count, locals) in [(55, 155), (235, 10)] {
+        let tags: Vec<_> = (0..count).map(|i| format!("V{i}")).collect();
+        let checks: Vec<_> = tags
+            .iter()
+            .map(|t| format!("(if tag == Big.{t} {{ 1 }} else {{ 0 }})"))
+            .collect();
+        let mut source = format!(
+            "enum Big {{ {} }}\nfn score(k:int,tag:Big)->int {{\n",
+            tags.join(", ")
+        );
+        let mut values = Vec::new();
+        for i in 0..locals {
+            writeln!(source, "var x{i}=k+{i}").unwrap();
+            values.push(format!("x{i}"));
+        }
+        writeln!(
+            source,
+            "(k{}) + {} + {} }}",
+            "+k".repeat(30),
+            balanced_sum(&values),
+            balanced_sum(&checks)
+        )
+        .unwrap();
+        let expected = 32 + locals * (locals + 1) / 2;
+        writeln!(source, "pub fn f()->int {{ score(1,Big.V{}) }}", count - 1).unwrap();
+        writeln!(
+            source,
+            "test \"one tag matches\" {{ assert f()=={expected} }}"
+        )
+        .unwrap();
+        run_all(&source, &format!("assert(api.f() == {expected})"));
+    }
+}
+
+#[test]
+fn direct_and_inlined_constructors_allow_all_enum_arms() {
+    run_all(
+        r#"
+enum E { Unit, Pair(a:int,s:string) }
+fn mk(n:int)->E { E.Pair(n,"ab") }
+pub fn tail()->int { match E.Pair(5,"ok") { Unit=>0, Pair(a,s)=>a+byte_len(s) } }
+pub fn inlined()->int { 1+match mk(1) { Unit=>0, Pair(a,s)=>a+byte_len(s) } }
+pub fn local_match()->int {
+    let v=match mk(8) { Unit=>0, Pair(a,s)=>a+byte_len(s) }
+    v
+}
+test "constructor tags" { assert tail()==7 && inlined()==4 && local_match()==10 }
+"#,
+        "assert(api.tail()==7 and api.inlined()==4 and api.local_match()==10)",
+    );
+}
+
+#[test]
 fn nested_match_operands_keep_payloads_and_evaluation_order() {
     let mut wildcard = "x".to_owned();
+    let mut left = "x".to_owned();
+    for i in 0..15 {
+        left = format!("(match Some(x) {{ None=>0, Some(a{i})=>a{i}+{left} }} + 1)");
+    }
     for _ in 0..72 {
         wildcard = format!("(1 + match Some(x) {{ None => 0, Some(_) => {wildcard} }})");
     }
@@ -1014,19 +1075,20 @@ fn nested_match_operands_keep_payloads_and_evaluation_order() {
         r#"
 fn maybe(x:int) -> Option<int> {{ if x==0 {{ None }} else {{ Some(x) }} }}
 pub fn wildcard(x:int) -> int {{ {wildcard} }}
+pub fn left(x:int) -> int {{ {left} }}
 pub fn stages(x:int) -> int {{
     var count=0
     let result={chain}
     result+count
 }}
 test "non-tail decisions" {{
-    assert wildcard(5)==77
+    assert wildcard(5)==77 && left(2)==47
     assert stages(2)==214 && stages(0)==1 && stages(-3)==7
 }}"#
     );
     run_all(
         &source,
-        "assert(api.wildcard(5)==77 and api.stages(2)==214 and api.stages(0)==1 and api.stages(-3)==7)",
+        "assert(api.wildcard(5)==77 and api.left(2)==47 and api.stages(2)==214 and api.stages(0)==1 and api.stages(-3)==7)",
     );
 }
 

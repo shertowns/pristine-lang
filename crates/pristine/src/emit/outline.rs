@@ -6,6 +6,16 @@ use super::*;
 pub(super) const EXPR_CHUNK: usize = 24;
 const MAX_OUTLINE_INPUTS: usize = 32;
 
+// Start multiline returns on their own line. A continuation after a nested
+// closure's `end` otherwise appears to start to the left of the statement.
+fn return_body(value: &str) -> String {
+    if value.contains('\n') {
+        format!("\n  return {}\n", value.replace('\n', "\n  "))
+    } else {
+        format!(" return {value} ")
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Outlines {
     depth: usize,
@@ -256,7 +266,7 @@ impl Emitter<'_> {
             let body = self.with_expression_scope(|this| {
                 this.with_nested_fn(|nested| nested.bounded_expr(e, render))
             });
-            return format!("(function(): {ty} return {body} end)()");
+            return format!("(function(): {ty}{}end)()", return_body(&body));
         }
         self.outlined.depth = if split { weight } else { depth + weight };
         let value = if split {
@@ -274,17 +284,18 @@ impl Emitter<'_> {
             let expression = self.with_nested_fn(render);
             self.outlined.nodes = outer_nodes;
             let (params, args) = self.outline_parameters(&expression);
+            let body = return_body(&expression);
             if let Some(group) = &self.outlined.siblings {
                 emitln!(
                     self.outlined.definitions,
-                    "[{slot}] = function({params}): {ty} return {expression} end,"
+                    "[{slot}] = function({params}): {ty}{body}end,"
                 );
                 format!("({group}[{slot}]({args}) :: {ty})")
             } else {
                 let temp = self.fresh_tmp();
                 emitln!(
                     self.outlined.definitions,
-                    "local function {temp}({params}): {ty} return {expression} end"
+                    "local function {temp}({params}): {ty}{body}end"
                 );
                 format!("{temp}({args})")
             }
@@ -305,9 +316,8 @@ impl Emitter<'_> {
             let definitions = outlines.definitions;
             let ty = e.ty.unwrap().annotation(self.applied);
             if let Some(group) = outlines.siblings {
-                return format!(
-                    "(function({group}: {{any}}): {ty} return {value} end)({{\n{definitions}}})"
-                );
+                let body = return_body(&value);
+                return format!("(function({group}: {{any}}): {ty}{body}end)({{\n{definitions}}})");
             }
             format!("(function(): {ty}\n{definitions}return {value} end)()")
         } else {
