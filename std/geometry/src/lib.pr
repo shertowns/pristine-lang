@@ -1,0 +1,134 @@
+// Planar math on tuple values for UI, top-down and side-view gameplay.
+// Rectangles include their edges. Construct bounds with rect to order corners.
+use math::{progress, mix};
+pub type Vec2 = (number, number)
+pub type Rect = (Vec2, Vec2)
+
+// Normalize before squaring to handle tiny and very large coordinates.
+pub fn magnitude(v: Vec2) -> Option<number> {
+    let scale = max(abs(v.0), abs(v.1))
+    if scale == 0.0 { return Some(0.0) }
+    let x = v.0 / scale
+    let y = v.1 / scale
+    option { checked_mul[scale, sqrt[x * x + y * y]] }
+}
+
+pub fn direction(v: Vec2) -> Option<Vec2> {
+    let scale = max(abs(v.0), abs(v.1))
+    if scale == 0.0 { return None }
+    let x = v.0 / scale
+    let y = v.1 / scale
+    let length = sqrt[x * x + y * y] ?? 0.0
+    if length <= 0.0 { None } else { Some((x / length, y / length)) }
+}
+
+// Preserve precision for nearby coordinates, and detect an unrepresentable
+// separation between two finite endpoints.
+fn difference(a: number, b: number) -> Option<number> {
+    if (a < 0.0) != (b < 0.0) && max(abs(a), abs(b)) > 8.98e307 {
+        option { checked_mul[a * 0.5 - b * 0.5, 2.0] }
+    } else { Some(a - b) }
+}
+
+pub fn distance(a: Vec2, b: Vec2) -> Option<number> {
+    option { magnitude((difference(a.0,b.0)[], difference(a.1,b.1)[]))[] }
+}
+
+pub fn point_at(a: Vec2, b: Vec2, t: number) -> Vec2 {
+    (mix(a.0, b.0, t), mix(a.1, b.1, t))
+}
+
+pub fn rect(a: Vec2, b: Vec2) -> Rect {
+    ((min(a.0,b.0), min(a.1,b.1)), (max(a.0,b.0), max(a.1,b.1)))
+}
+
+pub fn contains_point(box: Rect, p: Vec2) -> bool {
+    p.0 >= box.0.0 && p.0 <= box.1.0 && p.1 >= box.0.1 && p.1 <= box.1.1
+}
+
+pub fn overlaps(a: Rect, b: Rect) -> bool {
+    a.0.0 <= b.1.0 && b.0.0 <= a.1.0 && a.0.1 <= b.1.1 && b.0.1 <= a.1.1
+}
+
+pub fn closest_point(box: Rect, p: Vec2) -> Vec2 {
+    (clamp(p.0, box.0.0, box.1.0), clamp(p.1, box.0.1, box.1.1))
+}
+
+pub fn circle_overlaps(center: Vec2, radius: number, box: Rect) -> bool {
+    if radius < 0.0 { return false }
+    if let d = distance(center, closest_point(box, center))[] { d <= radius } else { false }
+}
+
+fn interval(a: number, b: number, low: number, high: number) -> Option<(number, number)> {
+    if max(a,b) < low || min(a,b) > high { return None }
+    if a == b { return Some((0.0, 1.0)) }
+    let t0 = progress(a,b,low)[] ?? 0.0
+    let t1 = progress(a,b,high)[] ?? 1.0
+    Some((min(t0,t1), max(t0,t1)))
+}
+
+// Clip an entire movement segment against a box. The two fractions are the
+// first and last contact. This also handles a point or an axis-parallel ray.
+pub fn segment_rect(a: Vec2, b: Vec2, box: Rect) -> Option<(number, number)> {
+    if let x = interval(a.0,b.0,box.0.0,box.1.0)[] {
+        if let y = interval(a.1,b.1,box.0.1,box.1.1)[] {
+            let enter = max(x.0,y.0)
+            let leave = min(x.1,y.1)
+            if enter <= leave { return Some((enter, leave)) }
+        }
+    }
+    None
+}
+
+// Return the first nearest point within an inclusive radius.
+pub fn nearest(origin: Vec2, points: Array<Vec2>, radius: number) -> Option<int> {
+    var best: Option<int> = None
+    var limit = radius
+    var index = 0
+    for p in points {
+        if let d = distance(origin,p)[] {
+            if d < limit || (d == limit && best == None) {
+                best = Some(index)
+                limit = d
+            }
+        }
+        index = index + 1
+    }
+    best
+}
+
+test "normalization, overflow and stable selection" {
+    let zero = (0.0,0.0)
+    assert magnitude(zero) == Some(0.0) && direction(zero) == None
+    assert magnitude((3.0,4.0)) == Some(5.0)
+    assert direction((0.0,1e-300)) == Some((0.0,1.0))
+    assert direction((-1e308,0.0)) == Some((-1.0,0.0))
+    assert magnitude((1.7e308,1.7e308)) == None
+    assert distance((-1e308,0.0),(1e308,0.0)) == None
+    assert point_at((-1e308,1.0),(1e308,3.0),0.5) == (0.0,2.0)
+    assert nearest(zero, [(3.0,4.0),(-3.0,4.0)], 5.0) == Some(0)
+    assert nearest(zero, [(1.0,0.0)], -1.0) == None
+}
+
+test "touching faces, grazing corners and swept contact" {
+    let box = rect((2.0,2.0),(1.0,1.0))
+    assert contains_point(box, (1.0,1.0)) && !contains_point(box, (3.0,1.0))
+    assert overlaps(box, rect((2.0,2.0),(5.0,5.0)))
+    assert circle_overlaps((2.0,3.0),1.0,box)
+    assert !circle_overlaps((3.0,3.0),1.0,box) && !circle_overlaps((1.0,1.0),-1.0,box)
+    assert segment_rect((0.0,1.5),(4.0,1.5),box) == Some((0.25,0.5))
+    assert segment_rect((4.0,2.0),(0.0,2.0),box) == Some((0.5,0.75))
+    assert segment_rect((1.5,1.5),(1.5,1.5),box) == Some((0.0,1.0))
+    assert segment_rect((0.0,0.0),(0.0,2.0),box) == None
+    assert segment_rect((0.0,2.0),(2.0,0.0),box) == Some((0.5,0.5))
+    assert segment_rect((0.0,1.0),(1.0,0.0),box) == None
+}
+
+property "intersection and distance are symmetric" (x: number, y: number) {
+    let a = (x,y)
+    let b = (y,x)
+    assert distance(a,b) == distance(b,a)
+    let box = rect(a,b)
+    assert contains_point(box,a) && contains_point(box,b)
+    assert segment_rect(a,b,box) == Some((0.0,1.0))
+}

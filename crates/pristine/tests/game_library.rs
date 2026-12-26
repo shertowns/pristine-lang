@@ -105,3 +105,44 @@ test "all obstacle subsets" {
     source.push_str("}\n");
     exercise("grid_combinations", "nav={std='grid'}", &source);
 }
+
+#[test]
+fn buffered_dash_crosses_the_target_once_and_stops_at_first_contact() {
+    exercise(
+        "buffered_dash",
+        "keys={std='input'}\ngeo={std='geometry'}\nanim={std='motion'}\nability={std='cooldown'}\nclock={std='timers'}",
+        r#"
+use keys::{action, press, release, consume_press, digital};
+use geo::{Vec2, rect, point_at, segment_rect};
+use anim::cubic_out;
+use ability::{charges, spend, wait_ms};
+use clock::{timers, after, drain_due, pending};
+pub fn contact(start:Vec2, finish:Vec2) -> Vec2 {
+    let wall = rect((2.0,-0.5),(2.25,0.5))
+    if let hit = segment_rect(start,finish,wall)[] { point_at(start,finish,hit.0) }
+    else { finish }
+}
+test "tap, frame boundary, swept contact, cooldown" {
+    var dash = action()
+    assert press(inout dash,"Shift",false,10)
+    assert release(inout dash,"Shift",15)
+    if let pool = charges(1,100,0)[] {
+        var energy = pool
+        if let queue = timers(4,20)[] {
+            var events = queue
+            if consume_press(inout dash,20,10) && spend(inout energy,20) {
+                assert after(inout events,100,7) == Some(1)
+            }
+            assert !consume_press(inout dash,20,10)
+            let dir = digital(false,true,false,false)
+            let finish = (dir.0 * 8.0 * cubic_out(0.5), 0.0)
+            assert contact((0.0,0.0),finish) == (2.0,0.0)
+            assert drain_due(inout events,119,1) == Some([]) && wait_ms(energy,119) == Some(1)
+            assert drain_due(inout events,120,1) == Some([(1,120,7)])
+            assert pending(events) == 0 && spend(inout energy,120)
+        } else { assert false }
+    } else { assert false }
+}
+"#,
+    );
+}

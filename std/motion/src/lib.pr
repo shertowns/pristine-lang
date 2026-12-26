@@ -1,0 +1,121 @@
+// Time-based animation for cameras, characters and UI. Durations passed
+// to the spring and exponential smoothing functions are in seconds.
+use math::{clamp01, mix};
+pub type Spring = (number, number)
+pub type Keyframe = (int, number)
+
+// Exact solution for a critically damped scalar spring with a target held
+// constant over dt. State contains position and velocity in units/second.
+// Bound intermediates well inside the finite number range.
+pub fn spring_step(state: Spring, goal: number, hz: number, dt: number) -> Option<Spring> {
+    if dt < 0.0 || hz <= 0.0 || max(hz, dt) > 1e60 { return None }
+    let position = state.0
+    let speed = state.1
+    if max(abs(goal), max(abs(position), abs(speed))) > 1e60 { return None }
+    if dt == 0.0 { return Some(state) }
+    let omega = 2.0 * pi() * hz
+    let z = omega * dt
+    let decay = exp[-z] ?? 0.0
+    let x = mix(position, goal, 1.0 - (1.0 + z) * decay) + speed * dt * decay
+    let v = (speed * (1.0 - z) - (position - goal) * omega * z) * decay
+    Some((x,v))
+}
+
+// Each half-life cuts the distance to the target in half. Handle very
+// large ratios before division so a stalled frame can settle safely.
+pub fn damp(value: number, goal: number, half_life: number, dt: number) -> Option<number> {
+    if dt < 0.0 || half_life <= 0.0 { return None }
+    if dt == 0.0 { return Some(value) }
+    if dt / 1024.0 >= half_life { return Some(goal) }
+    let decay = pow[0.5, dt / half_life] ?? 0.0
+    Some(mix(value, goal, 1.0 - decay))
+}
+
+// Signed shortest arc, in radians. Avoid subtracting huge headings first.
+pub fn angle_delta(from: number, to: number) -> number {
+    let a = sin(from)
+    let b = cos(from)
+    let c = sin(to)
+    let d = cos(to)
+    atan2(c * b - d * a, d * b + c * a)
+}
+
+pub fn turn_toward(from: number, to: number, max_radians: number) -> Option<number> {
+    if max_radians < 0.0 { return None }
+    let current = atan2(sin(from), cos(from))
+    let heading = current + clamp(angle_delta(from,to), -max_radians, max_radians)
+    Some(atan2(sin(heading), cos(heading)))
+}
+
+pub fn sine_in_out(t: number) -> number { 0.5 - 0.5 * cos(pi() * clamp01(t)) }
+
+pub fn cubic_out(t: number) -> number {
+    let left = 1.0 - clamp01(t)
+    1.0 - left * left * left
+}
+
+pub fn cubic_in_out(t: number) -> number {
+    let x = clamp01(t)
+    if x < 0.5 { 4.0 * x * x * x } else {
+        let left = 1.0 - x
+        1.0 - 4.0 * left * left * left
+    }
+}
+
+// Linear keyframes at strictly increasing nonnegative millisecond times.
+// Validate the whole track, even when sampling past an endpoint.
+pub fn sample_track(keys: Array<Keyframe>, now_ms: int) -> Option<number> {
+    var previous = -1
+    for key in keys {
+        if key.0 <= previous { return None }
+        previous = key.0
+    }
+    if let first = keys[0] {
+        if now_ms <= first.0 { return Some(first.1) }
+        var left = first
+        for key in keys {
+            if key.0 >= now_ms {
+                let t = (now_ms - left.0) / max(1, key.0 - left.0)
+                return Some(mix(left.1, key.1, t))
+            }
+            left = key
+        }
+        Some(left.1)
+    } else { None }
+}
+
+test "seconds, half-lives, angular wrap and easing endpoints" {
+    let state: Spring = (4.0,1.0)
+    assert spring_step(state,10.0,1.0,0.0) == Some(state)
+    assert spring_step(state,10.0,1.0,10000.0) == Some((10.0,0.0))
+    assert spring_step(state,10.0,0.0,1.0) == None && spring_step(state,10.0,1.0,-0.1) == None
+    assert damp(0.0,8.0,1.0,2.0) == Some(6.0)
+    assert damp(1.0,3.0,1e-300,1e300) == Some(3.0) && damp(1.0,2.0,0.0,1.0) == None
+    assert abs(angle_delta(rad(350.0),rad(10.0)) - rad(20.0)) < 1e-12
+    let angle = turn_toward(rad(350.0),rad(10.0),rad(5.0))[] ?? 0.0
+    assert abs(angle - rad(-5.0)) < 1e-12 && turn_toward(1.0,2.0,-1.0) == None
+    assert sine_in_out(-1.0) == 0.0 && sine_in_out(2.0) == 1.0
+    assert cubic_out(0.5) == 0.875 && cubic_in_out(0.5) == 0.5
+}
+
+test "sampled tracks clamp before and after the animation" {
+    let keys = [(100,0.0),(200,1.0),(600,-1.0)]
+    assert sample_track(keys,-1) == Some(0.0)
+    assert sample_track(keys,200) == Some(1.0) && sample_track(keys,300) == Some(0.5)
+    assert sample_track(keys,9007199254740991) == Some(-1.0)
+    assert sample_track([],0) == None && sample_track([(10,1.0),(10,2.0)],0) == None
+    assert sample_track([(10,1.0),(9,2.0)],20) == None
+}
+
+property "splitting a frame preserves the spring and exponential decay" (ms: int) {
+    let dt = to_number(mod[ms, 2001] ?? 0) / 1000.0
+    let initial: Spring = (-2.0,3.5)
+    let half = spring_step(initial,7.0,1.5,dt * 0.5)[] ?? initial
+    let parts = spring_step(half,7.0,1.5,dt * 0.5)[] ?? initial
+    let full = spring_step(initial,7.0,1.5,dt)[] ?? initial
+    assert abs(full.0 - parts.0) < 1e-11 && abs(full.1 - parts.1) < 1e-11
+    let mid = damp(-5.0,6.0,0.25,dt * 0.5)[] ?? 0.0
+    let a = damp(mid,6.0,0.25,dt * 0.5)[] ?? 0.0
+    let b = damp(-5.0,6.0,0.25,dt)[] ?? 0.0
+    assert abs(a - b) < 1e-11
+}

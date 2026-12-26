@@ -249,8 +249,11 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `csv` — `parse_delimited parse_csv write_delimited write_csv`
 - `ecs` — `Entity Store<T> World world count alive create destroy entities store put component remove_component compact query query_pair`
 - `format` — `group_digits grouped_int fixed_units compact_int`
+- `geometry` — `Vec2 Rect magnitude direction distance point_at rect contains_point overlaps closest_point circle_overlaps segment_rect nearest`
 - `grid` — `MAX_CELLS Grid grid cell coords walkable set_blocked paint neighbors flow_field path`
+- `input` — `digital stick Action action held held_ms press release consume_press clear_action`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
+- `motion` — `Spring Keyframe spring_step damp angle_delta turn_toward sine_in_out cubic_out cubic_in_out sample_track`
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`
 - `rate_limit` — `Bucket bucket available retry_after_ms try_take`

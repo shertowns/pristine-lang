@@ -82,6 +82,12 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [ecs](ecs/src/lib.pr) stores a bounded registry of entities and typed component maps. Handles are local to their world. Recycling a slot changes its generation, so even a delayed write using the old handle fails. `query` and `query_pair` visit live entities in slot order. Use `compact` to release stale component payloads in batches. Each store retains at most one value per slot when managed through the API. Registry and component updates preserve snapshots and can copy the updated collection.
 - [grid](grid/src/lib.pr) provides four-way shortest paths and multi-goal flow fields on up to 65,536 equal-cost cells. Equal distances favor the first supplied goal, then right, down, left and up. An expansion budget caps visited work. Setup still allocates a parent slot per cell. Prefer a reusable flow field for crowds. Recompute it after changing obstacles. `paint` applies a list of changes together and leaves the board untouched if an ID is invalid.
 
+### Geometry, motion and input
+
+- [geometry](geometry/src/lib.pr) works on planar pairs of finite numbers. Construct ordered bounds with `rect`. Edges count as contact. `segment_rect` returns the interval of contact along a whole movement, including an instantaneous corner touch. Use `point_at` for the actual position. `direction` rejects a zero vector, and unrepresentable distances return `None`.
+- [motion](motion/src/lib.pr) uses seconds for `damp` and `spring_step`, radians for turns and milliseconds for keyframes. A spring carries position and velocity. Its target stays fixed during a step. Invalid durations, nonpositive frequencies and inputs above 10⁶⁰ in magnitude return `None`. `sample_track` validates strictly increasing times and clamps outside the track.
+- [input](input/src/lib.pr) normalizes digital directions and applies a radial dead zone. Map physical keys, touch and gamepad controls to an `Action`. Supply a stable source ID and monotonic milliseconds. Forward processed releases to avoid sticking. `consume_press` consumes a buffered tap at most once. Clear actions on focus loss or disconnection.
+
 ## Runnable projects
 
 [Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.

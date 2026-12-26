@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "motion"
+version = "0.1.0"
+
+[packages.".".dependencies]
+math = "std:math"
+
+[packages."std:math"]
+source_sha256 = "75d5b12521ec17566f2bc4dbad700b04f0f72ea35c6c1932fb90f2ccf1cb6acc"
+name = "math"
+version = "0.1.0"
+
+[packages."std:math".dependencies]

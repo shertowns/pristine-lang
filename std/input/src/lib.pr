@@ -1,0 +1,97 @@
+// Feed controller, touch or keyboard inputs from the client adapter.
+// Positive X points right and positive Y points down in screen space.
+use geometry::{Vec2, direction, magnitude};
+
+pub fn digital(left: bool, right: bool, up: bool, down: bool) -> Vec2 {
+    let x = (if right { 1.0 } else { 0.0 }) - (if left { 1.0 } else { 0.0 })
+    let y = (if down { 1.0 } else { 0.0 }) - (if up { 1.0 } else { 0.0 })
+    direction((x,y))[] ?? (0.0,0.0)
+}
+
+// Radial dead zone. Remap the remaining interval to [0,1] and saturate
+// diagonals without changing the direction of travel.
+pub fn stick(raw: Vec2, deadzone: number) -> Option<Vec2> {
+    if deadzone < 0.0 || deadzone >= 1.0 { return None }
+    let distance = magnitude(raw)[] ?? 1.0
+    if distance <= deadzone { return Some((0.0,0.0)) }
+    let span = 1.0 - deadzone
+    if span <= 0.0 { return None }
+    let amount = (min(1.0,distance) - deadzone) / span
+    if let v = direction(raw)[] { Some((v.0 * amount, v.1 * amount)) } else { None }
+}
+
+// An action can have several physical bindings. Keep the ID of each
+// accepted source until release so one binding cannot cancel another.
+record Bindings { down: Map<string, bool>, changed_at: int, last: int, buffered: bool }
+pub type Action = Bindings
+
+pub fn action() -> Action {
+    Bindings { down: Map.new(), changed_at: 0, last: 0, buffered: false }
+}
+
+pub fn held(a: Action) -> bool { a.down.len() > 0 }
+
+pub fn held_ms(a: Action, now_ms: int) -> Option<int> {
+    if !held(a) || now_ms < a.last { None } else { Some(now_ms - a.changed_at) }
+}
+
+// True only for the initial press. Ignore processed events and OS repeats.
+pub fn press(a: inout Action, source: string, processed: bool, now_ms: int) -> bool {
+    if processed || now_ms < a.last || source == "" { return false }
+    let first = !held(a)
+    a.last = now_ms
+    if !a.down.contains(source) { a.down.set(source, true) }
+    if first {
+        a.changed_at = now_ms
+        a.buffered = true
+    }
+    first
+}
+
+// Forward releases even if a GUI has since captured input. True only on
+// the last release. A tap remains buffered after the button comes up.
+pub fn release(a: inout Action, source: string, now_ms: int) -> bool {
+    if now_ms < a.last || !a.down.contains(source) { return false }
+    a.last = now_ms
+    a.down.remove(source)
+    !held(a)
+}
+
+pub fn consume_press(a: inout Action, now_ms: int, window_ms: int) -> bool {
+    if window_ms < 0 || now_ms < a.last { return false }
+    a.last = now_ms
+    let fresh = a.buffered && now_ms - a.changed_at <= window_ms
+    a.buffered = false
+    fresh
+}
+
+// Focus loss and controller disconnects must clear held and queued actions.
+pub fn clear_action(a: inout Action, now_ms: int) -> bool {
+    if now_ms < a.last { return false }
+    a = Bindings { down: Map.new(), changed_at: now_ms, last: now_ms, buffered: false }
+    true
+}
+
+test "screen directions and calibrated stick" {
+    assert digital(true,true,false,false) == (0.0,0.0)
+    assert digital(false,false,true,false) == (0.0,-1.0)
+    let diagonal = digital(false,true,true,false)
+    assert abs(diagonal.0 - 0.7071067811865475) < 1e-12 && diagonal.1 == -diagonal.0
+    assert stick((0.0,0.25),0.25) == Some((0.0,0.0))
+    assert stick((0.625,0.0),0.25) == Some((0.5,0.0))
+    assert stick((-2.0,0.0),0.0) == Some((-1.0,0.0))
+    assert stick((0.0,0.0),1.0) == None && stick((0.0,0.0),-0.1) == None
+}
+
+test "overlapping bindings, captures, rollback, buffered taps and reset" {
+    var jump = action()
+    assert !press(inout jump,"Space",true,1) && !held(jump)
+    assert press(inout jump,"Space",false,10)
+    assert !press(inout jump,"Space",false,11) && !press(inout jump,"Touch",false,12)
+    assert !release(inout jump,"Space",13) && held_ms(jump,14) == Some(4)
+    assert !release(inout jump,"Touch",9) && release(inout jump,"Touch",14)
+    assert !held(jump) && consume_press(inout jump,20,10) && !consume_press(inout jump,20,10)
+    assert press(inout jump,"Pad",false,21) && !consume_press(inout jump,40,9)
+    assert !consume_press(inout jump,41,90) && !clear_action(inout jump,0)
+    assert clear_action(inout jump,42) && !held(jump) && held_ms(jump,45) == None
+}
