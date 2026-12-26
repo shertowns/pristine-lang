@@ -328,11 +328,14 @@ pub fn probe(x:int,y:int,flag:bool)->bool {{
 }}"#
             );
             if index >= 3 {
-                // Reach the dispatch path used by linked, multi-package games.
+                // Fill the local slots before the helpers that probe actually
+                // calls. Unused trailing functions would exercise no dispatch.
                 use std::fmt::Write;
+                let mut prefix = String::new();
                 for i in 0..(65 + self.index(16)) {
-                    write!(source, "\nfn helper_{i}(v:int)->int {{ v }}").unwrap();
+                    writeln!(prefix, "fn helper_{i}(v:int)->int {{ v }}").unwrap();
                 }
+                source.insert_str(0, &prefix);
             }
             out.push(source);
         }
@@ -352,7 +355,15 @@ mod tests {
         assert!(first[167].contains("m.remove(x)"));
         for (index, (a, b)) in first.iter().zip(&other).enumerate().skip(168) {
             assert_ne!(a, b, "static interaction at {index}");
-            pristine::compile(a).unwrap_or_else(|e| panic!("case {index}: {e:?}\n{a}"));
+            let module =
+                pristine::compile(a).unwrap_or_else(|e| panic!("case {index}: {e:?}\n{a}"));
+            if (186..192).contains(&index) {
+                let code = module.emit(pristine::EmitTarget::Module, None).unwrap();
+                for helper in ["first", "replicate", "__inst_0_wrap", "__inst_0_store"] {
+                    let table = code.contains(&format!("function functions.f_{helper}"));
+                    assert_eq!(table, index >= 189, "case {index}, helper {helper}");
+                }
+            }
             pristine::compile(b).unwrap_or_else(|e| panic!("case {index}: {e:?}\n{b}"));
         }
     }
