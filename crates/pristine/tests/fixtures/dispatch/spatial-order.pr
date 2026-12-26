@@ -1,0 +1,45 @@
+record Sample { before:int, after:number }
+fn increment(n:inout int) -> int { n = n+1; n }
+fn move(n:inout int) -> Vector3 {
+    n = n*10
+    Engine.vector(to_number(n),0.0,0.0)
+}
+fn read(a:int, b:number) -> (int,number) { (a,b) }
+fn apply(n:inout int) -> (int,number) {
+    (n,Engine.magnitude(Engine.add(move(inout n),Engine.vector(0.0,0.0,0.0))))
+}
+
+pub fn arguments() -> bool {
+    var a = 1
+    let pair = read(a,Engine.magnitude(Engine.add(move(inout a),Engine.vector(0.0,0.0,0.0))))
+    var b = 2
+    let saved = apply(inout b)
+    var c = 3
+    let direct = (c,Engine.magnitude(Engine.add(
+        { c = c*10; Engine.vector(to_number(c),0.0,0.0) },
+        Engine.vector(0.0,0.0,0.0))))
+    pair == (1,10.0) && a == 10 && saved == (2,20.0) && b == 20 && direct == (3,30.0) && c == 30
+}
+
+pub fn arrays() -> bool {
+    var a = 1
+    let xs = [to_number(a),Engine.magnitude(Engine.add(move(inout a),Engine.vector(0.0,0.0,0.0)))]
+    var b = 2
+    var ys = [to_number(b),Engine.magnitude(Engine.add(move(inout b),Engine.vector(0.0,0.0,0.0)))]
+    ys = ys.push(to_number(b))
+    xs == [1.0,10.0] && ys == [2.0,20.0,20.0]
+}
+
+pub fn records() -> bool {
+    var n = 1
+    let first = Sample { before:n, after:Engine.magnitude(Engine.add(move(inout n),Engine.vector(0.0,0.0,0.0))) }
+    var next = Sample { before:increment(inout n), after:Engine.magnitude(Engine.add(move(inout n),Engine.vector(0.0,0.0,0.0))) }
+    next.before = next.before+1
+    let seen = (next.before,Engine.magnitude(Engine.add(move(inout next.before),Engine.vector(0.0,0.0,0.0))))
+    first.before == 1 && first.after == 10.0 && next.after == 110.0 && n == 110 &&
+        seen == (12,120.0) && next.before == 120
+}
+
+test "spatial preludes respect earlier reads and calls" {
+    assert arguments() && arrays() && records()
+}

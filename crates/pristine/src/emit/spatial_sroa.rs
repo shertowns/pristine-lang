@@ -370,42 +370,45 @@ pub(super) fn is_const_literal(e: &Expr) -> bool {
     )
 }
 
-/// True if `e` has no observable side effects and cannot trap (no calls, no
-/// `inout`, no trapping arithmetic or spatial ops) so hoisting a sibling
-/// spatial op in the same expression cannot reorder side effects or traps.
-pub(super) fn is_pure_for_hoist(e: &Expr) -> bool {
-    use ExprKind::*;
-    match &e.kind {
-        Int(_) | Bool(_) | String(_) | Unit | Name(_) | RobloxEnum(..) | Asset(..) => true,
-        Number(v) => v.is_finite(),
-        Field(x, _) | Not(x) | BitNot(x) | NumericUnary(_, x) => is_pure_for_hoist(x),
-        Neg(x) => e.ty.is_some_and(|t| t.is_number()) && is_pure_for_hoist(x),
-        Bin(Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Word(_), a, b) => {
-            is_pure_for_hoist(a) && is_pure_for_hoist(b)
+impl Emitter<'_> {
+    /// A sibling's spatial prelude may run before this operand is read.
+    /// Even a pure read is unsafe to postpone if the sibling can assign
+    /// to the same local, for example through an inout call.
+    pub(super) fn can_delay(&self, e: &Expr) -> bool {
+        use ExprKind::*;
+        match &e.kind {
+            Int(_) | Bool(_) | String(_) | Unit | RobloxEnum(..) | Asset(..) => true,
+            Name(n) => !self.mutable.contains(&n.text),
+            Number(v) => v.is_finite(),
+            Field(x, _) | Not(x) | BitNot(x) | NumericUnary(_, x) => self.can_delay(x),
+            Neg(x) => e.ty.is_some_and(|t| t.is_number()) && self.can_delay(x),
+            Bin(Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Word(_), a, b) => {
+                self.can_delay(a) && self.can_delay(b)
+            }
+            MathOp(
+                numeric::MathOp::Pi
+                | numeric::MathOp::Abs
+                | numeric::MathOp::Sign
+                | numeric::MathOp::Min
+                | numeric::MathOp::Max
+                | numeric::MathOp::Atan2
+                | numeric::MathOp::Clamp,
+                xs,
+            ) => xs.iter().all(|item| self.can_delay(item)),
+            Engine(
+                engine::Operation::Spatial(
+                    spatial::Op::X
+                    | spatial::Op::Y
+                    | spatial::Op::Z
+                    | spatial::Op::Position
+                    | spatial::Op::RightVector
+                    | spatial::Op::UpVector
+                    | spatial::Op::LookVector,
+                ),
+                xs,
+            ) => xs.iter().all(|item| self.can_delay(item)),
+            _ => false,
         }
-        MathOp(
-            numeric::MathOp::Pi
-            | numeric::MathOp::Abs
-            | numeric::MathOp::Sign
-            | numeric::MathOp::Min
-            | numeric::MathOp::Max
-            | numeric::MathOp::Atan2
-            | numeric::MathOp::Clamp,
-            xs,
-        ) => xs.iter().all(is_pure_for_hoist),
-        Engine(
-            engine::Operation::Spatial(
-                spatial::Op::X
-                | spatial::Op::Y
-                | spatial::Op::Z
-                | spatial::Op::Position
-                | spatial::Op::RightVector
-                | spatial::Op::UpVector
-                | spatial::Op::LookVector,
-            ),
-            xs,
-        ) => xs.iter().all(is_pure_for_hoist),
-        _ => false,
     }
 }
 
@@ -509,7 +512,7 @@ impl Emitter<'_> {
         for a in exprs {
             if prefix_pure {
                 out.push(self.expr(a));
-                prefix_pure = is_pure_for_hoist(a);
+                prefix_pure = self.can_delay(a);
             } else {
                 out.push(self.expr_no_pre(a));
             }
@@ -977,7 +980,7 @@ impl Emitter<'_> {
             let tmp = self.spill_tmp(stmts, indent, &val);
             flat.push(tmp);
         } else {
-            if !is_pure_for_hoist(arg) {
+            if !self.can_delay(arg) {
                 unspilled.push(flat.len());
             }
             flat.push(val);
@@ -1206,7 +1209,7 @@ impl Emitter<'_> {
                     flat.extend(self.emit_vec3_inline(arg).unwrap());
                 } else if prefix_pure {
                     flat.push(self.expr(arg));
-                    prefix_pure = is_pure_for_hoist(arg);
+                    prefix_pure = self.can_delay(arg);
                 } else {
                     flat.push(self.expr_no_pre(arg));
                 }

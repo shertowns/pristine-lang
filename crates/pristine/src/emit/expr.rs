@@ -441,7 +441,7 @@ impl Emitter<'_> {
         paths: &maps::KeyPaths,
     ) -> (bool, String, String) {
         let flat = is_flat_map_key(key.ty);
-        let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+        let mut prefix_pure = self.can_delay(base);
         let base_s = if flat {
             self.read_base_if_no_io(base, std::slice::from_ref(key))
         } else {
@@ -714,7 +714,7 @@ impl Emitter<'_> {
     fn emit_expr_after(&mut self, prefix_pure: &mut bool, e: &Expr) -> String {
         if *prefix_pure {
             let s = self.expr(e);
-            *prefix_pure = spatial_sroa::is_pure_for_hoist(e);
+            *prefix_pure = self.can_delay(e);
             s
         } else {
             self.expr_no_pre(e)
@@ -1226,7 +1226,7 @@ impl Emitter<'_> {
             }
             ExprKind::Invoke(base, args) | ExprKind::Method(base, _, args) => {
                 let target = self.checked_callable(base);
-                let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+                let mut prefix_pure = self.can_delay(base);
                 let arguments = args
                     .iter()
                     .map(|a| self.emit_expr_after(&mut prefix_pure, a))
@@ -1328,7 +1328,7 @@ impl Emitter<'_> {
             ExprKind::ArrayGet(base, index) => {
                 let item_ty = e.ty.unwrap();
                 let sent = array_uses_sentinel(item_ty, self.applied);
-                let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+                let mut prefix_pure = self.can_delay(base);
                 if !expr_has_inout(index) && self.proofs.is_get_in_bounds(e) {
                     let base_s = self.raw_read(base);
                     let idx_s = self.emit_expr_after(&mut prefix_pure, index);
@@ -1848,7 +1848,7 @@ impl Emitter<'_> {
                 let a_s = self.expr(a);
                 let b_s = if matches!(op, Op::And | Op::Or) {
                     self.with_retain_freeze(|this| this.expr_no_pre(b))
-                } else if spatial_sroa::is_pure_for_hoist(a) {
+                } else if self.can_delay(a) {
                     self.expr(b)
                 } else {
                     self.expr_no_pre(b)
@@ -1962,7 +1962,7 @@ impl Emitter<'_> {
         self.need_array_ops = true;
         let ann = e.ty.unwrap().annotation(self.applied);
         let base_s = self.read_base_if_no_io(base, args);
-        let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+        let mut prefix_pure = self.can_delay(base);
         let call = match op.text.as_str() {
             "get" => {
                 let idx_s = self.emit_expr_after(&mut prefix_pure, &args[0]);
@@ -2114,7 +2114,7 @@ impl Emitter<'_> {
         match &a.kind {
             ExprKind::ArrayGet(base, index) if !expr_can_fail(base) && !expr_can_fail(index) => {
                 let base_s = self.read_base_if_no_io(base, std::slice::from_ref(index));
-                let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+                let mut prefix_pure = self.can_delay(base);
                 let idx_s = self.emit_expr_after(&mut prefix_pure, index);
                 let access = format!("{}[{} + 1]", wrap_base(&base_s), wrap_term(&idx_s));
                 let sent = array_uses_sentinel(ty, self.applied);
@@ -2146,7 +2146,7 @@ impl Emitter<'_> {
                 if is_flat_map_key(key.ty) && !expr_can_fail(base) && !expr_can_fail(key) =>
             {
                 let base_s = self.read_base_if_no_io(base, std::slice::from_ref(key));
-                let mut prefix_pure = spatial_sroa::is_pure_for_hoist(base);
+                let mut prefix_pure = self.can_delay(base);
                 let key_s = self.emit_expr_after(&mut prefix_pure, key);
                 let access = format!("{}[{key_s}]", wrap_base(&base_s));
                 if let Some(s) = bool_short(&access) {

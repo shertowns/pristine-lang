@@ -1965,10 +1965,18 @@ impl Emitter<'_> {
     pub(super) fn owned_expr(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Construct(Type::Nominal(id), None, fields, None) => {
+                let mut can_delay = true;
                 let fields = fields
                     .iter()
                     .map(|(f, v)| {
-                        format!("f_{} = {}", f.as_ref().unwrap().text, self.owned_expr(v))
+                        let value = if can_delay {
+                            let value = self.owned_expr(v);
+                            can_delay = self.can_delay(v);
+                            value
+                        } else {
+                            self.without_vec3_pre(|this| this.owned_expr(v))
+                        };
+                        format!("f_{} = {value}", f.as_ref().unwrap().text)
                     })
                     .collect::<Vec<_>>()
                     .join(", ");

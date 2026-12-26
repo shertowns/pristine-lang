@@ -361,3 +361,20 @@ fn reordered_runtime_arguments_are_evaluated_once_in_the_selected_branch() {
         }
     }
 }
+
+#[test]
+fn vector_preludes_cannot_run_before_mutable_reads_or_owned_constructor_fields() {
+    let source = include_str!("fixtures/dispatch/spatial-order.pr");
+    let module = compile(source).unwrap();
+    module.run_tests().unwrap();
+    for mode in modes() {
+        let code = module.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("spatial-order", &code);
+        let host = format!(
+            "local api = (function()\n{code}\nend)()\nassert(api.arguments() and api.arrays() and api.records())\nprint('ok')"
+        );
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&host, level).trim(), "ok");
+        }
+    }
+}
