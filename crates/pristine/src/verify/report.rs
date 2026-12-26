@@ -221,15 +221,16 @@ impl Module {
             .collect()
     }
 
-    pub(crate) fn verify_package(&mut self, offset: usize) -> std::result::Result<(), Box<Report>> {
-        // Check every body, including functions without clauses. At an admitted
-        // dependency call, the remaining obligations describe normal return.
-        let relied = self.functions[offset..]
-            .iter()
-            .filter(|f| f.inout.contains(&true))
+    pub(crate) fn verify_packages(&mut self) -> std::result::Result<(), Box<Report>> {
+        // Resolve all concrete calls before either mode of verification. Symbols
+        // are unique across the graph. Only a call from a checked package into an
+        // unchecked dependency can promote the latter's return boundary.
+        let relied = self
+            .source_functions()
+            .filter(|f| f.checked_entry && f.inout.contains(&true))
             .flat_map(accounts::body_calls)
             .collect::<std::collections::HashSet<_>>();
-        for dependency in &mut self.functions[..offset] {
+        for dependency in &mut self.functions {
             if relied.contains(&dependency.name.text)
                 && accounts::boundary(dependency)
                 && !dependency.checked_entry
@@ -237,19 +238,22 @@ impl Module {
                 dependency.checked_return = true;
             }
         }
-        for f in &mut self.functions[offset..] {
-            f.checked_entry = true;
-        }
-        let cache = cache::Cache::open(self);
-        for f in &self.functions[offset..] {
-            let r = report(self, f, cache.as_ref());
+        // Check every source body in dependency order, including those without
+        // clauses and templates with zero or several requested instances.
+        let cache = std::cell::OnceCell::new();
+        let mut assumptions = std::collections::BTreeMap::new();
+        for f in self.source_functions().filter(|f| f.checked_entry) {
+            let r = report(
+                self,
+                f,
+                cache.get_or_init(|| cache::Cache::open(self)).as_ref(),
+            );
             if r.status != "proved" {
                 return Err(Box::new(r));
             }
-            self.proof_assumptions
-                .insert(f.name.text.clone(), r.normal_return_assumptions);
+            assumptions.insert(f.name.text.clone(), r.normal_return_assumptions);
         }
-
+        self.proof_assumptions = assumptions;
         Ok(())
     }
 }

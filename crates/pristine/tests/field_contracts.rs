@@ -270,3 +270,62 @@ fn independent_lease_epoch_cannot_be_replaced_by_worker_identity() {
     verify(&path, "refuted");
     check_backends(&path, 2, 2, "R0002");
 }
+
+#[test]
+fn manifest_verification_sees_the_concrete_helper_but_still_checks_every_template() {
+    let source = r#"
+use helper::mirror;
+pub fn set_value(items: inout Map<int,int>, key:int, value:int)
+    ensures items.get(key) == Some(value) {
+    items.set(key, mirror(value, Some(0)))
+}
+test "insert" {
+    var m: Map<int,int> = Map.new()
+    set_value(inout m, 3, 5)
+    assert m.get(3) == Some(5)
+}
+"#;
+    let project = support::temp_project(
+        "[crate]\nname='app'\nversion='1.0.0'\nverify=true\n[dependencies]\nhelper={path='dep'}\n",
+        source,
+    );
+    let root = project.path();
+    let dep = root.join("dep");
+    let helper = "pub fn mirror<T>(x:T, other:Option<T>) -> T { x }";
+    support::write_package(&dep, "[crate]\nname='helper'\nversion='1.0.0'\n", helper);
+    let cache = root.join("cache");
+    let (checked, trace) = cli("check", root, &[], &cache);
+    assert_eq!(checked["outcome"], "ok", "{checked}");
+    assert!(trace.contains("proof cache miss set_value"));
+    let (proof, trace) = cli("verify", root, &[], &cache);
+    assert_eq!(proof["result"]["proofs"][0]["status"], "proved", "{proof}");
+    assert!(trace.contains("proof cache hit set_value"));
+    check_backends(root, 1, 0, "");
+
+    fs::write(
+        dep.join("src/lib.pr"),
+        helper.replace("{ x }", "{ other[] ?? x }"),
+    )
+    .unwrap();
+    let (bad, trace) = cli("verify", root, &[], &cache);
+    assert!(trace.contains("proof cache miss set_value"));
+    assert_eq!(bad["result"]["proofs"][0]["status"], "refuted", "{bad}");
+
+    fs::write(dep.join("src/lib.pr"), helper).unwrap();
+    fs::write(
+        dep.join("pristine.toml"),
+        "[crate]\nname='helper'\nversion='1.0.0'\nverify=true\n",
+    )
+    .unwrap();
+    for caller in [source, "pub fn unrelated() -> int { 1 }"] {
+        fs::write(root.join("src/lib.pr"), caller).unwrap();
+        let (blocked, _) = cli("verify", root, &[], &cache);
+        let proof = &blocked["result"]["proofs"][0];
+        assert_eq!(proof["function"], "mirror", "{blocked}");
+        assert_eq!(proof["status"], "unknown");
+        assert_eq!(
+            proof["reason"]["detail"],
+            "generic functions require instantiation"
+        );
+    }
+}

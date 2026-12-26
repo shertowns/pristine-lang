@@ -574,6 +574,7 @@ impl Build<'_> {
                     .then(|| Export::Function(check::Signature::imported(f))),
             );
             f.public &= root;
+            f.checked_entry = package.verify;
             f.emit_on_use = package.embedded_source.is_some();
             f.source = Some(source.clone());
         }
@@ -636,11 +637,6 @@ impl Build<'_> {
             .proof_inputs
             .add(format!("{package:?}").as_bytes());
         self.output.proof_inputs.add(source.text.as_bytes());
-        if package.verify {
-            self.output
-                .verify_package(offset)
-                .map_err(InputError::Verification)?;
-        }
         self.aliases.insert(directory.to_owned(), module.aliases);
         self.exports.insert(directory.to_owned(), exports);
         Ok(())
@@ -730,6 +726,10 @@ pub(crate) fn compile_graph(
     build.package(&graph.root, &root.logical_id())?;
     build.output.set_argument_guards(&build.address_taken);
     specialize::lower(&mut build.output).map_err(InputError::Source)?;
+    build
+        .output
+        .verify_packages()
+        .map_err(InputError::Verification)?;
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root))
         .map_err(InputError::Source)?;
     build.output.release = root.release;
