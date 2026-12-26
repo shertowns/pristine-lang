@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use support::{assert_ok, luau_analyze, repo, run_linked_scenario};
+use support::{assert_ok, luau_analyze, lune_bin, repo, run_linked_scenario};
 
 const PURCHASE: &str = include_str!("fixtures/transactions/purchase.pr");
 const ADAPTER: &str = include_str!("fixtures/transactions/linked/server/src/lib.pr");
@@ -271,4 +271,158 @@ end}}"#
         );
         assert!(report["schedule"]["pending"].as_u64().unwrap() > 0);
     }
+}
+
+fn checked_delivery(argv: &[String], success: bool) -> Value {
+    let output = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+    let row: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("missing delivery report: {output:?}"));
+    assert_eq!(output.status.success(), success, "{row}");
+    assert_eq!(row["schema_version"], 1);
+    assert_eq!(row["completed"], success);
+    row
+}
+
+#[test]
+fn scripted_delivery_checks_frozen_schedules_first_faults_and_replay_fingerprints() {
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path();
+    assert_ok(
+        Command::new("python3")
+            .arg(repo().join("tools/benchmarks/delivery.py"))
+            .arg(env!("CARGO_BIN_EXE_pristine"))
+            .arg(dest)
+            .arg("--quick")
+            .env("PRISTINE_LUNE", lune_bin())
+            .output()
+            .unwrap(),
+    );
+    let read =
+        |file: &str| serde_json::from_slice::<Value>(&fs::read(dest.join(file)).unwrap()).unwrap();
+    let summary = read("summary.json");
+    assert_eq!(summary["controls"], 7);
+    assert_eq!(summary["mutants"], 8);
+    assert_eq!(summary["replays"], 15);
+    let place = dest.join("control/release-2.rbxlx");
+    assert_eq!(luau_analyze::check_rbxlx("delivery", &place), 6);
+    let saved = read("control/release-2-save.json");
+    let argv: Vec<String> = serde_json::from_value(saved["replay"]["argv"].clone()).unwrap();
+    let error = |args: &[String]| checked_delivery(args, false);
+    let mut stale = argv.clone();
+    stale[3] = "1".into();
+    assert_eq!(error(&stale)["error"]["issue"], "stale_replay");
+    let changed = dest.join("changed");
+    fs::write(&changed, "invalid bytes").unwrap();
+    let runner = argv.iter().position(|v| v == "--runner").unwrap() + 1;
+    for index in [2, 4, 5, runner] {
+        let mut stale = argv.clone();
+        stale[index] = changed.to_str().unwrap().into();
+        assert_eq!(error(&stale)["error"]["issue"], "stale_replay");
+    }
+    let mut wrong_trace = argv;
+    wrong_trace
+        .last_mut()
+        .unwrap()
+        .replace_range(65..129, &"0".repeat(64));
+    let divergence = error(&wrong_trace);
+    assert_eq!(divergence["outcome"], "diverged");
+    assert_eq!(divergence["replay"]["first_divergence"]["index"], 2);
+    assert_eq!(
+        divergence["replay"]["first_divergence"]["operation"],
+        "duplicate"
+    );
+}
+
+#[test]
+fn scripted_delivery_rejects_missing_checks_stalled_work_and_unplanned_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    prepare(root);
+    assert_ok(link(root, "build", &["-o", "shop.rbxlx", "--release"]));
+    let scenario = root.join("scenario.luau");
+    let schedule = root.join("commands.json");
+    let script = r#"
+return {name="bounds", queued=true, start=function(ctx)
+    local server = ctx.server
+    local shop = server.open_shop()
+    server.attach(server["$realm"].app, shop)
+    return {
+        observe=function() return {coins=server.snapshot(shop).f_coins[1]} end,
+        actions={
+            submit=function() ctx.clients[1].submit(10, 5) end,
+            hidden=function() ctx.queue:deliver(1, "BuyItem", 1) ctx.queue:drop(2) end,
+            stall=function() while true do end end,
+        },
+        checks={coins=function(o) return {o.coins} end},
+    }
+end}"#;
+    fs::write(&scenario, script).unwrap();
+    let args = [
+        "python3".into(),
+        repo().join("tools/linked.py").to_str().unwrap().into(),
+        root.join("shop.rbxlx").to_str().unwrap().into(),
+        "2".into(),
+        scenario.to_str().unwrap().into(),
+        schedule.to_str().unwrap().into(),
+        "bad".into(),
+        "--lune".into(),
+        lune_bin().to_str().unwrap().into(),
+        "--timeout".into(),
+        "2".into(),
+    ];
+    let run = |steps: Value| {
+        fs::write(&schedule, json!({"bad":{"steps":steps}}).to_string()).unwrap();
+        checked_delivery(&args, false)
+    };
+    for (steps, message) in [
+        (json!([["shutdown"]]), "no expectations"),
+        (
+            json!([["submit"], ["coins", "before", 10], ["shutdown"]]),
+            "pending events",
+        ),
+        (json!([["coins", "x", 10]]), "skipped shutdown"),
+        (
+            json!([["coins", "x", 10], ["shutdown"], ["unknown"]]),
+            "unknown instruction",
+        ),
+        (
+            json!([["coins", "x", 10], ["shutdown", 1]]),
+            "wrong instruction arity",
+        ),
+        (json!([["coins", "x"]]), "missing expectation"),
+        (json!([["coins", "x", 9], ["shutdown"]]), "unexpected state"),
+        (
+            json!([["submit"], ["hidden"], ["coins", "paid", 6], ["shutdown"]]),
+            "unplanned action",
+        ),
+        (json!([["request", 1.25]]), "invalid operand"),
+        (
+            json!([["delay", 9007199254740992_u64, 1]]),
+            "invalid operand",
+        ),
+        (json!(vec![vec!["unused"]; 257]), "1 to 256 steps"),
+    ] {
+        let row = run(steps);
+        assert!(
+            row["error"]["message"].as_str().unwrap().contains(message),
+            "{row}"
+        );
+    }
+    fs::write(
+        &scenario,
+        script.replace("queued=true", "queued=true, traceLimit=0"),
+    )
+    .unwrap();
+    let cut = run(json!([
+        ["submit"],
+        ["drop", 1],
+        ["coins", "x", 10],
+        ["shutdown"]
+    ]));
+    assert_eq!(cut["omitted"], 1);
+    assert_eq!(cut["outcome"], "incomplete");
+    fs::write(&scenario, script).unwrap();
+    let timeout = run(json!([["stall"], ["coins", "x", 10], ["shutdown"]]));
+    assert_eq!(timeout["outcome"], "incomplete");
+    assert_eq!(timeout["error"]["issue"], "timeout");
 }

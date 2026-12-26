@@ -27,3 +27,7 @@ python3 tools/benchmarks/field.py "$CANDIDATE" target/evidence/candidate
 The separate [lease fixture](../../crates/pristine/tests/fixtures/delivery/lease.pr) exercises expired work, duplicate completions and reuse of the same worker identity. [Delivery cases](../../crates/pristine/tests/fixtures/delivery/schedules.json) pin the order, event IDs, expected values and first failing checkpoints for injected defects. These stay outside the 18-function count.
 
 For the initial publication traversal count, emit each file in [publication](publication) with `--release` and pass the emitted file to `tools/.bin/lune run tools/benchmarks/publication/inspect.luau FILE`. The two invocations of each program use separate instances for instrumentation and timings. The split publication is a comparison only. It cannot provide an atomic update across both fields.
+
+## Linked fault controls
+
+Run `python3 tools/benchmarks/delivery.py target/release/pristine target/delivery` to rebuild both realms with the frozen independent lease transition. The command checks the reference transitions, all six generated profiles, every expected observation, the designated first failure of each defect, and a fresh replay for each result. Keep the output directory to reuse the recorded absolute argument vectors. See [the script API and replay example](../../docs/linked-runner.md#replay-an-adversarial-delivery-schedule).

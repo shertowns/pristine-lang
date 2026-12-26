@@ -70,3 +70,46 @@ Supply a Luau file returning a table with a name and a synchronous `run(ctx, arg
 - Call `ctx:shutdown()` exactly once to drain the server's registered close hook and assert that its remote listeners disconnected. Check post-shutdown behavior before returning a nonempty JSON-compatible table summarizing the assertions.
 
 Use separate invocations for public and private cases. Pin the runner, scenario, tools and assertions outside the submission workspace when scoring. This is a local simulator for trusted synchronous code. Deferred work and timers are unsupported. Keep a process timeout in automation. Live transport, Studio scheduling, real client teardown and persistence require separate validation.
+
+## Replay an adversarial delivery schedule
+
+Use the [checked driver](../tools/linked.py) for scripted runs. It sets an external deadline, launches a fresh Lune process and checks the ordered transcript independently. The [qualification command](../tools/benchmarks/delivery.py) assembles the server with the frozen lease function in the evidence directory. It leaves the original source files alone.
+
+```sh
+cargo build --locked --release -p pristine
+python3 tools/benchmarks/delivery.py target/release/pristine target/delivery --quick
+f=crates/pristine/tests/fixtures/delivery
+python3 tools/linked.py target/delivery/control/release-2.rbxlx 2 \
+  "$f/scripted.luau" "$f/schedules.json" save
+```
+
+Omit `--quick` to build all six configurations and compare normalized transcripts. The [fixture](../crates/pristine/tests/fixtures/delivery/scripted.luau) exposes pure state projections after each action. Its seven [schedules](../crates/pristine/tests/fixtures/delivery/schedules.json) cover late replies, a readiness burst and reconnect, save failure and confirmation, a dropped receipt, teardown and both lease completion orders. Each fault must fail at the designated instruction. The missed disconnect and incorrect session routing faults use private copies of the simulated transport. Six others change one Pristine decision each.
+
+To replay the deliberately misrouted receipt, use the argument vector from the trusted local report. This particular example should exit with status 1 both times and identify `recipient` in `error.instruction.label`.
+
+```sh
+python3 - <<'PY'
+import json, subprocess
+from pathlib import Path
+row = json.loads(Path("target/delivery/last_caller/release-2-drop.json").read_text())
+run = subprocess.run(row["replay"]["argv"], capture_output=True, timeout=20)
+again = json.loads(run.stdout)
+assert run.returncode == 1 and again["replay"]["matches"]
+print(again["error"]["instruction"])
+PY
+```
+
+The fingerprint covers the place, scenario, entire schedule file, checked driver, Luau runner, Lune binary, case name, level and deadline. Edited inputs fail with `stale_replay` before launch. A different observation on identical inputs yields `outcome: "diverged"` and the one-based `replay.first_divergence.index`. A successful run requires a zero exit, `completed`, `shutdown`, no pending or omitted events and at least one passing expectation. A matching replay of an intended failure remains a failure.
+
+### Define a script
+
+Each case has a `steps` array of at most 256 instructions. Each instruction is an array starting with an operation name followed by strings, booleans or exact integers. The selected case must fit in 64 KiB. The runner caps transport actions at 512. The default timeout is ten seconds. Use `--timeout` to select a positive number of seconds up to 120.
+
+Set `queued = true` and supply `start(ctx, case)` in place of `run`. Return a table with these entries.
+
+- `actions` maps an operation name to a fixed-arity function. It may send a request or capture a simulated completion. Keep all queue manipulation in explicit instructions.
+- `observe()` returns a new nonempty JSON-compatible state snapshot. The driver records it after every instruction.
+- `checks` maps an expectation name to a function of that state. It returns an array of scalar observations. For example, `["expect", "latest", 20, 0]` requires the projection named `expect` to return `{20, 0}`. The label identifies the intended checkpoint.
+- Optional `restart(index, newClient)` attaches fresh fixture state to the replacement client.
+
+Built-in instructions are `["deliver", id, remote, userId, optionalLabel]`, `["delay", id, ticks]`, `["duplicate", id]`, `["drop", id]`, `["restart", index]` and `["shutdown"]`. For a host completion omit both user ID and label. The simulated transport disconnects the retiring client's endpoints on restart and at scripted shutdown. The production client runtime has no native shutdown hook. An isolated server, two simulated clients and deterministic storage responses cannot establish live network or storage behavior.

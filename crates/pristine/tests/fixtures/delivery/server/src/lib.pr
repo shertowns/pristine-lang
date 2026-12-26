@@ -1,0 +1,134 @@
+// The qualification harness appends the independent frozen lease.pr verbatim.
+use protocol::{Request, Reply};
+
+record Save { owner: int, seq: int, amount: int }
+record State {
+    mode: string, last: Option<Player>, waiting: Option<Save>,
+    pending: bool, confirmed: bool, totals: Map<int,int>, orders: Map<(int,int),int>,
+    job: Lease
+}
+
+fn blank(mode: string) -> State {
+    State { mode, last: None, waiting: None, pending: false, confirmed: false,
+        totals: Map.new(), orders: Map.new(), job: Lease { worker: 0, epoch: 0, done: false, value: 0 } }
+}
+
+fn grant(draft: inout State, order: Save) -> int {
+    let key = (order.owner,order.seq)
+    if let recorded = draft.orders[key] { return recorded }
+    let balance = (draft.totals[order.owner] ?? 0) + order.amount
+    draft.totals.set(order.owner, balance)
+    draft.orders.set(key,balance)
+    balance
+}
+
+fn stage(draft: inout State, order: Save) {
+    if draft.mode == "burst" {
+        draft.waiting = Some(order)
+    } else {
+        let amount = grant(inout draft, order)
+        draft.waiting = Some(order)
+        draft.pending = true
+        draft.confirmed = false
+    }
+}
+
+fn respond(player: Player, seq: int, value: int) uses io(remotes) in no_yield {
+    Reply.sendTo(player, Reply.Request { seq, value })
+}
+
+fn process(s: atom<State>, player: Player, req: Request.Request)
+    uses reads, writes, io(remotes) in no_yield
+{
+    var draft = s.get()
+    let owner = Engine.userId(player)
+    let order = Save { owner, seq: req.seq, amount: req.value }
+    let previous = draft.last
+    draft.last = Some(player)
+    if draft.mode == "lease" {
+        let accepted = finish(inout draft.job, owner, req.seq, req.value)
+        s.set(draft)
+        return
+    }
+    if draft.mode == "burst" || (draft.mode == "save" && !draft.confirmed) {
+        stage(inout draft, order)
+        s.set(draft)
+        return
+    }
+    let repeated = draft.orders.contains((owner,req.seq))
+    let value = if draft.mode == "late" { req.value } else { grant(inout draft, order) }
+    s.set(draft)
+    let target = player
+    respond(target, req.seq, value)
+}
+
+pub fn attach(app: AppScope, mode: string) -> atom<State> uses reads, writes, io(remotes) {
+    let s = atom(blank(mode))
+    let listener = Request.onServer(|p, r| { process(s, p, r) })
+    app.own(listener)
+    s
+}
+
+pub fn observe(s: atom<State>) -> State uses reads { s.get() }
+
+pub fn propose(s: atom<State>) -> string uses reads {
+    if let order = s.get().waiting[] { json_encode(order) } else { "" }
+}
+
+pub fn complete(s: atom<State>, status: string, saved: string)
+    uses reads, writes, io(remotes) in no_yield
+{
+    var draft = s.get()
+    if status == "failed" { assert draft.pending; return }
+    if let order = draft.waiting[] {
+        assert saved == json_encode(order)
+        if let player = draft.last[] {
+            assert Engine.userId(player) == order.owner
+            draft.pending = false
+            draft.confirmed = status == "confirmed"
+            draft.waiting = None
+            s.set(draft)
+            respond(player, order.seq, order.amount)
+        } else { assert false; () }
+    } else { assert false; () }
+}
+
+pub fn reload(s: atom<State>, saved: string) uses writes {
+    match json_decode<Save>(saved) {
+        Ok(order) => {
+            var next = blank("save")
+            let recorded = grant(inout next, order)
+            next.confirmed = true
+            s.set(next)
+        },
+        Err(_) => { assert false; () },
+    }
+}
+
+pub fn assign(s: atom<State>, worker: int, epoch: int) uses reads, writes {
+    var draft = s.get()
+    draft.job = Lease { worker, epoch, done: false, value: 0 }
+    s.set(draft)
+}
+
+test "two users can have the same request ID, a repeat returns its first outcome" {
+    var p = blank("drop")
+    let a = Save { owner: 1, seq: 9, amount: 4 }
+    let b = Save { owner: 2, seq: 9, amount: 6 }
+    assert grant(inout p,a) == 4 && grant(inout p,b) == 6
+    assert grant(inout p,a) == 4 && p.orders.len() == 2
+    assert p.totals.get(1) == Some(4) && p.totals.get(2) == Some(6)
+}
+
+test "coalesce to the latest pending request and retain unconfirmed credit" {
+    let a = Save { owner: 1, seq: 1, amount: 10 }
+    var burst = blank("burst")
+    stage(inout burst, a)
+    let b = Save { ..a, seq: 2, amount: 20 }
+    stage(inout burst, b)
+    assert burst.waiting == Some(b)
+    var save = blank("save")
+    stage(inout save, a)
+    stage(inout save, a)
+    assert save.pending && !save.confirmed && save.totals.get(1) == Some(10)
+}

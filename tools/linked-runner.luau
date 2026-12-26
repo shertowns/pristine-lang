@@ -13,9 +13,10 @@ local report = {
     level = level, requests = 0, responses = 0, omitted = 0,
 }
 local scripts, loaded = {}, {}
-local loading
+local loading, instruction
 local function failure(reason)
     local issue = {message = tostring(reason), precision = "unavailable"}
+    if instruction then issue.instruction = instruction end
     -- Protected callbacks can rethrow at a cleanup site. Prefer the original
     -- Luau chunk location when the VM supplies one from a loaded script.
     local source, line = string.match(issue.message, '^(%[string ".-"%]):(%d+): ')
@@ -66,6 +67,10 @@ local function signal()
         end
     end
     function event:empty() return next(callbacks) == nil end
+    function event:disconnectAll()
+        for _, connection in table.clone(callbacks) do connection:Disconnect() end
+        assert(self:empty(), "client listener survived session teardown")
+    end
     return event
 end
 
@@ -82,6 +87,7 @@ local function newQueue()
         assert(#log.actions < 512, "delivery schedule exceeds 512 steps")
         local record = fields or {}
         record.action, record.id, record.tick = action, id, log.tick
+        if instruction then record.instruction = instruction.index end
         table.insert(log.actions, record)
     end
 
@@ -147,6 +153,7 @@ local function newQueue()
     function queue:deliver(id, remote, userId)
         local entry = get(id)
         local event = entry.event
+        if instruction then instruction.event = table.clone(event) end
         assert(event.remote == remote and event.player == userId, "unexpected recipient or event " .. tostring(id))
         for _, other in pending do
             local due = entries[other].due
@@ -166,9 +173,78 @@ local function newQueue()
     return queue, enqueue, finish, step
 end
 
-local function run(tree, scenario, args)
-    assert(type(scenario.name) == "string" and type(scenario.run) == "function", "invalid scenario")
-    local limit = scenario.traceLimit or 64
+-- The driver owns the instruction pointer. Scenarios provide actions, state
+-- snapshots and projections for assertions, never the loop or delivery order.
+local function play(ctx, scenario, program)
+    local steps = program.steps
+    assert(type(program.case) == "string" and type(steps) == "table" and #steps > 0
+        and #steps <= 256, "invalid scripted schedule")
+    local log = report.schedule
+    log.case, log.observations, log.instructions = program.case, {}, #steps
+    local driver = scenario.start(ctx, program.case)
+    assert(type(driver.observe) == "function" and type(driver.checks) == "table"
+        and type(driver.actions) == "table", "invalid scripted scenario")
+    local checks = 0
+    local q = ctx.queue
+    local actions = {
+        delay = function(id, ticks) q:delay(id, ticks) end,
+        drop = function(id) q:drop(id) end,
+        duplicate = function(id) q:duplicate(id) end,
+        restart = function(index)
+            local client = ctx:restart(index)
+            if driver.restart then driver.restart(index, client) end
+        end,
+        shutdown = function() ctx:shutdown() end,
+    }
+    for i, words in steps do
+        local op = words[1]
+        instruction = {index = i, operation = op, tick = log.tick}
+        if op == "deliver" then
+            instruction.id, instruction.label = words[2], words[5]
+            assert(#words >= 3 and #words <= 5, "invalid delivery")
+            q:deliver(words[2], words[3], words[4])
+        elseif driver.checks[op] then
+            local label = words[2]
+            assert(type(label) == "string" and #label > 0 and #words >= 3, "missing expectation")
+            instruction.label = label
+            instruction.expected = {table.unpack(words, 3)}
+            checks += 1
+        else
+            local fn = actions[op] or driver.actions[op]
+            assert(type(fn) == "function", "unknown instruction " .. tostring(op))
+            local count, varargs = debug.info(fn, "a")
+            assert(not varargs and #words == count + 1, "wrong instruction arity")
+            if op == "delay" or op == "drop" or op == "duplicate" then instruction.id = words[2] end
+            if op == "shutdown" then instruction.label = "shutdown" end
+            fn(table.unpack(words, 2))
+        end
+        local state = driver.observe()
+        assert(type(state) == "table" and next(state), "missing state observation")
+        -- Snapshot before the next instruction can change a fixture-owned table.
+        instruction.state = serde.decode("json", serde.encode("json", state))
+        instruction.tick, instruction.pending = log.tick, log.pending
+        if instruction.expected then
+            local actual = driver.checks[op](instruction.state)
+            instruction.actual = actual
+            assert(type(actual) == "table" and #actual == #instruction.expected, "wrong expectation arity")
+            for j, expected in instruction.expected do
+                assert(actual[j] == expected, "unexpected state at " .. instruction.label)
+            end
+        end
+        table.insert(log.observations, instruction)
+        instruction = nil
+    end
+    report.outcome = "incomplete"
+    assert(checks > 0, "schedule has no expectations")
+    assert(#log.observations == #steps, "unused schedule instructions")
+    assert(report.omitted == 0, "scripted event trace was truncated")
+    return {checks = checks, instructions = #steps, final = log.observations[#steps].state}
+end
+
+local function run(tree, scenario, args, program)
+    assert(type(scenario.name) == "string" and (if program then scenario.queued and
+        type(scenario.start) == "function" else type(scenario.run) == "function"), "invalid scenario")
+    local limit = scenario.traceLimit or (if program then 512 else 64)
     assert(type(limit) == "number" and limit >= 0 and limit % 1 == 0, "invalid traceLimit")
     report.name = scenario.name
     report.players = scenario.players or {1, 2}
@@ -230,11 +306,23 @@ local function run(tree, scenario, args)
         return send(assert(self.players[index], "unknown sender"), name, data)
     end
     local shutdown
+    local function endSession(session)
+        -- Model disposal of the simulated RemoteEvent endpoints. This leaves
+        -- the production client realm and scheduler unchanged.
+        for _, pair in channels do
+            local outbound = pair.outbound[session]
+            if outbound then outbound:disconnectAll() end
+            pair.outbound[session] = nil
+        end
+    end
     function ctx:shutdown()
         assert(shutdown and not report.shutdown, "expected exactly one server shutdown")
         shutdown()
         for name, pair in channels do
             assert(pair.inbound:empty(), "server listener survived shutdown on " .. name)
+        end
+        if program then
+            for _, session in self.players do endSession(session) end
         end
         report.shutdown = true
     end
@@ -323,7 +411,7 @@ local function run(tree, scenario, args)
         function ctx:restart(index)
             local old = assert(self.players[index], "unknown client")
             assert(not report.shutdown, "cannot restart after shutdown")
-            for _, pair in channels do pair.outbound[old] = nil end
+            endSession(old)
             newPlayer(index)
             step("restart", nil, {player = old.UserId, generation = generations[self.players[index]]})
             self.clients[index] = boot(index)
@@ -334,7 +422,7 @@ local function run(tree, scenario, args)
     ctx.server = boot(nil)
     ctx.clients[1] = boot(1)
     ctx.clients[2] = boot(2)
-    local result = scenario.run(ctx, args)
+    local result = if program then play(ctx, scenario, program) else scenario.run(ctx, args)
     report.outcome = "incomplete"
     if finish then finish() end
     assert(report.shutdown, "scenario skipped shutdown")
@@ -349,8 +437,14 @@ local function main()
     local scenario = luau.load(fs.readFile(argv[3]), {
         environment = {print = log, warn = log, roblox = rbx}, injectGlobals = true, debugName = argv[3],
     })
+    local program
+    if argv[4] == "--schedule-v1" then
+        assert(#argv == 5 and #argv[5] <= 65536, "expected one bounded schedule")
+        program = serde.decode("json", argv[5])
+        assert(type(program) == "table", "invalid schedule")
+    end
     local worker = coroutine.create(function()
-        return xpcall(function() run(tree, scenario(), {table.unpack(argv, 4)}) end, failure)
+        return xpcall(function() run(tree, scenario(), {table.unpack(argv, 4)}, program) end, failure)
     end)
     local resumed, ok, reason = coroutine.resume(worker)
     if coroutine.status(worker) ~= "dead" then
@@ -368,6 +462,15 @@ end
 
 local ok, issue = xpcall(main, failure)
 if not ok then report.error = issue end
+if report.schedule and argv[4] == "--schedule-v1" then
+    local log = report.schedule
+    log.digest = serde.hash("sha256", serde.encode("json", log.actions))
+    log.delivered_ids, log.dropped_ids = {}, {}
+    for _, action in log.actions do
+        if action.action == "deliver" then table.insert(log.delivered_ids, action.id) end
+        if action.action == "drop" then table.insert(log.dropped_ids, action.id) end
+    end
+end
 local encoded, text = pcall(serde.encode, "json", report)
 if not encoded then
     report.outcome, report.completed, report.result = "invalid_result", false, nil

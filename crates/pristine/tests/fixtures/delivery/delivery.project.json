@@ -1,0 +1,19 @@
+{
+  "name": "Delivery",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Remotes": {"$className": "Folder", "Request": {"$className": "RemoteEvent"}, "Reply": {"$className": "RemoteEvent"}}
+    },
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap server"}},
+      "Delivery": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/delivery-server"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/protocol"}}
+    },
+    "ReplicatedFirst": {
+      "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap client"}},
+      "Delivery": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/delivery-client"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/protocol"}}
+    }
+  }
+}

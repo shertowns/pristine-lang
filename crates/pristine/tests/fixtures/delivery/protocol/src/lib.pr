@@ -1,0 +1,9 @@
+// Test-only limits. Each message contains a generation or request ID and a value.
+remote Request {
+    request: { seq: int, value: int }
+    limits: { depth: 1, elements: 2, bytes: 16, rate: 1000 per 1 s }
+}
+remote Reply {
+    request: { seq: int, value: int }
+    limits: { depth: 1, elements: 2, bytes: 16, rate: 1000 per 1 s }
+}

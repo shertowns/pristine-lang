@@ -1,0 +1,25 @@
+use protocol::{Request, Reply};
+
+record View { seq: int, value: int }
+
+fn receive(current: View, seq: int, value: int) -> View {
+    if seq > current.seq { View { seq, value } } else { current }
+}
+
+pub fn listen(app: AppScope) -> atom<View> uses reads, writes, io(remotes) {
+    let v = atom(View { seq: 0, value: 0 })
+    let link = Reply.onClient(|r| { v.set(receive(v.get(), r.seq, r.value)) })
+    app.own(link)
+    v
+}
+
+pub fn submit(seq: int, value: int) uses io(remotes) in no_yield {
+    Request.send(Request.Request { seq, value })
+}
+
+pub fn read(v: atom<View>) -> View uses reads { v.get() }
+
+test "only a newer answer can replace the display" {
+    let v = receive(View { seq: 0, value: 0 }, 2, 20)
+    assert receive(v, 1, 10) == v && receive(v, 2, 0) == v && v.value == 20
+}
