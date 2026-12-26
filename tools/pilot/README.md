@@ -4,16 +4,27 @@ This harness scores six bounded programming tasks in released Pristine 0.3.0, Pr
 
 Each submission supplies one expression for a fixed decision function. Inventory, rewards and revision handling start with an empty body. Duplicate purchases, movement correction and listener lifetime start with a seeded error. The evaluator owns the domain, contract, function signature, public example, two-client transport, state and shutdown. This measures small policy decisions. It cannot establish productivity on whole packages, resource management or authoring a protocol from scratch.
 
-## Validate a comparison
+## Offline release controls
 
-Use Python 3.10+, the repository's pinned Lune and Luau analyzer, Rojo 7 and Z3. Set `BASELINE` to an extracted 0.3.0 executable. Build the candidate with `cargo build --locked --release -p pristine`. From the repository root run
+Use Python 3.10+, the repository’s pinned Lune and Luau analyzer, Rojo 7 and Z3. Set `BASELINE` to the Pristine 0.4.0 executable. The candidate must report the version in the current crate manifest. This command checks both Pristine binaries through the v1 CLI and runs the same six policies in strict Luau. It uses reproducible public inputs, records tool and harness hashes and creates no trial slots.
 
 ```sh
+cargo build --locked --release -p pristine
 python3 -m unittest discover -s tools/pilot
+python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate target/release/pristine
+```
+
+Require 18 correct solutions, 18 mutants rejected by the intended behavior check and 72 completed runs. The result measures the evaluator’s controls. It says nothing about model performance.
+
+## Reproduce the original 0.3.0 and 0.4.0 comparison
+
+Set `OLD` and `NEW` to the two historical executables respectively. From the repository root run
+
+```sh
 work=$(mktemp -d)
 plan="$work/comparison"
-python3 tools/pilot/pilot.py freeze "$plan" --baseline "$BASELINE" \
-  --candidate target/release/pristine --model gpt-6.3-astra --reasoning xhigh
+python3 tools/pilot/pilot.py freeze "$plan" --baseline "$OLD" \
+  --candidate "$NEW" --model gpt-6.3-astra --reasoning xhigh
 python3 tools/pilot/pilot.py validate "$plan"
 ```
 

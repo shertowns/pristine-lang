@@ -1,8 +1,35 @@
 """Accounting and isolation controls, independent of the model and compiler."""
+import json
 import unittest
 from unittest.mock import patch
 
 import pilot
+
+
+class ReleaseControls(unittest.TestCase):
+    def test_require_complete_version_matched_reports(self):
+        test = dict(completed=1, selected=1, tests=[dict(status="passed")])
+        report = dict(compiler_version="new", schema_version=1, command="test", outcome="ok", result=test)
+        read = lambda row: pilot.checked_result(json.dumps(row), "new", "test", 0)
+        self.assertEqual(read(report), test)
+        for edit in (dict(compiler_version="old"), dict(command="verify"), dict(schema_version=2),
+                     dict(outcome="failed"), dict(result=dict(test, completed=0)),
+                     dict(result=dict(test, selected=2)), dict(result=dict(test, tests=[])),
+                     dict(result=dict(test, tests=[dict(status="failed")]))):
+            with self.subTest(edit=edit), self.assertRaises(pilot.Reject):
+                read(dict(report, **edit))
+
+    def test_reject_inconsistent_proof_and_exit_status(self):
+        proved = dict(compiler_version="new", schema_version=1, command="verify", outcome="ok",
+                      result=dict(proofs=[dict(function="decide", status="proved")]))
+        refuted = dict(proved, outcome="failed", result=dict(proofs=[dict(function="decide", status="refuted")]))
+        for row, status in ((proved, 0), (refuted, 1)):
+            self.assertEqual(pilot.checked_result(json.dumps(row), "new", "verify", status),
+                             row["result"]["proofs"])
+        for row, status in ((proved, 1), (refuted, 0), (dict(proved, outcome="failed"), 1),
+                            (dict(refuted, outcome="ok"), 0), (dict(proved, result=dict(proofs=[])), 0)):
+            with self.subTest(row=row, status=status), self.assertRaises(pilot.Reject):
+                pilot.checked_result(json.dumps(row), "new", "verify", status)
 
 
 class Scoring(unittest.TestCase):

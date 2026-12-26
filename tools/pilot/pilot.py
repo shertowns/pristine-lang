@@ -31,18 +31,23 @@ def write(path, data):
         f.write("\n")
 
 
-def freeze(args):
-    if args.max_tokens <= 0 or args.seconds <= 0:
-        raise ValueError("budgets must be positive")
+def tool_paths(args, versions):
     tools = {"lune": ROOT / "tools/.bin/lune", "analyze": ROOT / "tools/.bin/luau-analyze",
              "rojo": shutil.which("rojo"), "z3": shutil.which("z3"),
              "baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     for tool, path in tools.items():
         if not path or not os.access(path, os.X_OK):
             raise ValueError(f"missing executable for {tool}")
-    for key, version in (("baseline", "0.3.0"), ("candidate", "0.4.0")):
-        if subprocess.check_output([tools[key], "--version"], text=True).strip() != "pristine " + version:
+    for key, version in versions.items():
+        if subprocess.check_output([tools[key], "--version"], text=True, timeout=15).strip() != "pristine " + version:
             raise ValueError(f"{key} must be pristine {version}")
+    return {name: str(p) for name, p in tools.items()}
+
+
+def freeze(args):
+    if args.max_tokens <= 0 or args.seconds <= 0:
+        raise ValueError("budgets must be positive")
+    tools = tool_paths(args, {"baseline": "0.3.0", "candidate": "0.4.0"})
     attempts = []
     for repeat in range(3):
         for i, task in enumerate(POLICIES):
@@ -55,9 +60,32 @@ def freeze(args):
         "format": 1, "model": args.model, "reasoning": args.reasoning,
         "max_tokens": args.max_tokens, "seconds": args.seconds, "repairs": 3,
         "attempts": attempts, "salts": {name: secrets.randbelow(900000) + 10 for name in POLICIES},
-        "tools": {name: str(p) for name, p in tools.items()},
+        "tools": tools,
         "sha256": {str(p): digest(p) for p in files},
     })
+
+
+def controls(args):
+    """Run the same correct solutions and mutants without creating trial slots."""
+    manifest = (ROOT / "crates/pristine/Cargo.toml").read_text()
+    version = re.search(r'^version = "([^"]+)"$', manifest, re.MULTILINE)
+    if not version or version[1] == "0.4.0":
+        raise ValueError("expected a distinct candidate version in the crate manifest")
+    versions = {"baseline": "0.4.0", "candidate": version[1]}
+    tools = tool_paths(args, versions)
+    # These are public regression controls. Live trials use separate private salts.
+    salts = {name: 1009 + i * 1723 for i, name in enumerate(POLICIES)}
+    harness = [RUNNER, *sorted(HERE.glob("*.py")), *sorted(HERE.glob("*.luau"))]
+
+    def fingerprint():
+        return {**{name: digest(path) for name, path in tools.items()},
+                **{str(path.relative_to(ROOT)): digest(path) for path in harness}}
+
+    before = fingerprint()
+    result = validate({"tools": tools, "versions": versions, "salts": salts})
+    if before != fingerprint():
+        raise RuntimeError("an executable or harness file changed during validation")
+    return {"versions": versions, "sha256": before, "salts": salts, **result}
 
 
 def assemble(policy, luau, body):
@@ -105,10 +133,36 @@ def transcript(text, name, salt):
     return result["checks"]
 
 
+def checked_result(raw, version, command, status):
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get("schema_version") != 1
+            or data.get("compiler_version") != version or data.get("command") != command
+            or not isinstance(data.get("result"), dict)):
+        raise Reject("incomplete")
+    result = data["result"]
+    if status != 0:
+        if command != "verify" or status != 1 or data.get("outcome") not in {"failed", "inconclusive"}:
+            raise Reject("incomplete")
+    elif data.get("outcome") != "ok":
+        raise Reject("incomplete")
+    if command == "check" and result.get("checked") is not True:
+        raise Reject("incomplete")
+    if command == "test" and (result.get("completed") != 1 or result.get("selected") != 1
+                              or [t["status"] for t in result["tests"]] != ["passed"]):
+        raise Reject("incomplete")
+    if command == "verify":
+        proofs = result.get("proofs", [])
+        if len(proofs) != 1 or (proofs[0]["status"] == "proved") != (status == 0):
+            raise Reject("incomplete")
+        return proofs
+    return result
+
+
 def evaluate(plan, config, name, body, salt, cache):
     tools = plan["tools"]
     policy = POLICIES[name]
     luau = config == "luau"
+    v1 = config == "candidate" or config in plan.get("versions", {})
     result = {"accepted": False, "behavior_passed": False, "compiler_calls": 0, "compiler_ms": 0.0}
     try:
         try:
@@ -128,9 +182,12 @@ def evaluate(plan, config, name, body, salt, cache):
                 if tool in CONFIGS or tool == "analyze":
                     result["compiler_calls"] += 1
                     result["compiler_ms"] += (time.monotonic() - start) * 1000
+                if v1 and stage in ("check", "test", "proof") and (p.returncode == 0 or stage == "proof"):
+                    expected = plan.get("versions", {}).get(config, "0.4.0")
+                    return checked_result(p.stdout, expected, args[0], p.returncode)
                 if p.returncode:
                     if stage == "proof" and p.returncode == 1:
-                        return p.stdout if config == "candidate" else p.stderr
+                        return p.stderr
                     result["feedback"] = (p.stdout + p.stderr)[:4096]
                     if stage == "scenario" and "policy mismatch " + name in p.stdout:
                         raise Reject("behavior")
@@ -142,16 +199,19 @@ def evaluate(plan, config, name, body, salt, cache):
                 module.write_text(code)
             else:
                 (folder / "main.pr").write_text(code)
-                flag = "--json=v1" if config == "candidate" else "--json"
+                flag = "--json=v1" if v1 else "--json"
+
                 call(config, "check", "check", "main.pr", flag)
-                tests = json.loads(call(config, "test", "test", "main.pr", flag))
-                tests = tests.get("result", tests)
+                tests = call(config, "test", "test", "main.pr", flag)
+                if not v1:
+                    tests = json.loads(tests)
+                    tests = tests.get("result", tests)
                 if (tests.get("passed") != 1 or tests.get("failed") != 0
                         or [t["name"] for t in tests["tests"]] != ["public example"]):
                     raise Reject("incomplete")
-                proofs = json.loads(call(config, "proof", "verify", "main.pr", flag))
-                if config == "candidate":
-                    proofs = proofs["result"]["proofs"]
+                proofs = call(config, "proof", "verify", "main.pr", flag)
+                if not v1:
+                    proofs = json.loads(proofs)
                 result["proofs"] = proofs
                 if [r["function"] for r in proofs] != ["decide"]:
                     raise Reject("incomplete")
@@ -314,6 +374,9 @@ def summarize(plan, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    checks = sub.add_parser("controls", help="run offline release controls without scheduling model trials")
+    checks.add_argument("--baseline", required=True, type=Path)
+    checks.add_argument("--candidate", required=True, type=Path)
     for action in ("freeze", "validate", "prompt", "feedback", "score", "report"):
         p = sub.add_parser(action)
         p.add_argument("dir", type=Path)
@@ -329,6 +392,9 @@ def main():
         if action in ("feedback", "score"):
             p.add_argument("file", type=Path)
     args = parser.parse_args()
+    if args.action == "controls":
+        print(json.dumps(controls(args), indent=2))
+        return
     if args.action == "freeze":
         freeze(args)
         return
