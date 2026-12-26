@@ -1240,6 +1240,17 @@ impl Emitter<'_> {
             }
             ExprKind::Construct(Type::Nominal(_), None, _, Some(_)) => true,
             ExprKind::Default(a, b) => {
+                // Lifting keeps a temporary live in every fallback arm.
+                // Leave long chains to the bounded expression emitter.
+                let mut depth = 1;
+                let mut tail = b.as_ref();
+                while let ExprKind::Default(_, rest) = &tail.kind {
+                    depth += 1;
+                    if depth > 16 {
+                        return false;
+                    }
+                    tail = rest;
+                }
                 let ty = a.ty.unwrap();
                 let cheap_b = self.is_cheap_pure(b);
                 match &a.kind {

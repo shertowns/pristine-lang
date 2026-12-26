@@ -299,9 +299,10 @@ impl Emitter<'_> {
     }
 
     fn emit_float_tree(&mut self, e: &Expr) -> String {
-        if let Some(value) = self.bound_value(e) {
-            return value.to_owned();
-        }
+        self.bounded_expr(e, |this| this.float_tree_inner(e))
+    }
+
+    fn float_tree_inner(&mut self, e: &Expr) -> String {
         if e.ty.is_some_and(|t| t.is_number()) {
             match &e.kind {
                 ExprKind::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => {
@@ -759,90 +760,81 @@ impl Emitter<'_> {
         acc
     }
 
-    // Only descend into an operand that is safe to evaluate first. Skip
-    // literals and immutable inputs, never mutable reads or lazy arms.
-    // String concatenation has its own flat, chunked lowering.
-    fn leading_operand<'b>(&self, e: &'b Expr) -> Option<&'b Expr> {
-        if self.bound_value(e).is_some() {
-            return None;
+    pub(super) fn with_expression_scope<R>(&mut self, render: impl FnOnce(&mut Self) -> R) -> R {
+        if self.expr_depth == 0 {
+            return render(self);
         }
-        let stable = |expr: &Expr| match &expr.kind {
-            ExprKind::Name(n) => {
-                !self.mutable.contains(&n.text)
-                    && !self.inout.contains(&n.text)
-                    && !self.param_subst.contains_key(&n.text)
-            }
-            ExprKind::Int(_)
-            | ExprKind::Number(_)
-            | ExprKind::String(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Unit => true,
-            _ => false,
-        };
-        match &e.kind {
-            ExprKind::Bin(op, a, b) if !matches!(op, Op::And | Op::Or) && stable(a) => Some(b),
-            ExprKind::Bin(_, first, _)
-            | ExprKind::Invoke(first, _)
-            | ExprKind::Method(first, ..)
-            | ExprKind::NumericUnary(_, first)
-            | ExprKind::Neg(first)
-            | ExprKind::BitNot(first)
-            | ExprKind::Not(first)
-            | ExprKind::ArrayGet(first, _) => Some(first),
-            ExprKind::MathOp(_, args) | ExprKind::Call(_, args) | ExprKind::Engine(_, args) => {
-                args.iter().find(|arg| !stable(arg))
-            }
-            _ => None,
-        }
+        let depth = std::mem::take(&mut self.expr_depth);
+        let outer = std::mem::take(&mut self.outlined);
+        let value = render(self);
+        self.expr_depth = depth;
+        self.outlined = outer;
+        value
     }
 
-    pub(super) fn bound_value(&self, e: &Expr) -> Option<&str> {
-        self.bound_operand
-            .as_ref()
-            .filter(|(ptr, _)| std::ptr::eq(*ptr, e))
-            .map(|(_, value)| value.as_str())
+    // A chain of Luau calls keeps each pending call and its earlier
+    // arguments in registers. Split deep expressions into sibling local
+    // functions with explicit result types. This also keeps each syntax
+    // tree small enough for Luau's type checker. Only the definitions
+    // move. Calls still execute after earlier arguments and in lazy arms.
+    fn bounded_expr(&mut self, e: &Expr, render: impl FnOnce(&mut Self) -> String) -> String {
+        const CHUNK: usize = 24;
+        let depth = self.expr_depth;
+        if !matches!(
+            e.kind,
+            ExprKind::Bin(..)
+                | ExprKind::Call(..)
+                | ExprKind::Bracket(..)
+                | ExprKind::Invoke(..)
+                | ExprKind::Method(..)
+                | ExprKind::Engine(..)
+                | ExprKind::MathOp(..)
+                | ExprKind::NumericUnary(..)
+                | ExprKind::Neg(..)
+                | ExprKind::BitNot(..)
+                | ExprKind::Not(..)
+                | ExprKind::Default(..)
+                | ExprKind::StringOp(..)
+                | ExprKind::Array(..)
+                | ExprKind::ArrayRepeat(..)
+                | ExprKind::Variant(..)
+                | ExprKind::Tuple(..)
+                | ExprKind::Construct(_, _, _, None)
+                | ExprKind::ArrayGet(..)
+                | ExprKind::MapGet(..)
+                | ExprKind::Primitive(..)
+                | ExprKind::ExtractOption(..)
+                | ExprKind::MapOptionGet(..)
+                | ExprKind::MapContains(..)
+        ) {
+            // Never lift a reference across a binding or closure boundary.
+            return self.with_expression_scope(render);
+        }
+        self.expr_depth += 1;
+        let value = if depth > 0 && depth.is_multiple_of(CHUNK) {
+            let ty = e.ty.unwrap().annotation(self.applied);
+            let expression = self.with_nested_fn(render);
+            let temp = self.fresh_tmp();
+            emitln!(
+                self.outlined,
+                "local function {temp}(): {ty} return {expression} end"
+            );
+            format!("{temp}()")
+        } else {
+            render(self)
+        };
+        self.expr_depth = depth;
+        if depth == 0 && !self.outlined.is_empty() {
+            let definitions = std::mem::take(&mut self.outlined);
+            let ty = e.ty.unwrap().annotation(self.applied);
+            format!("(function(): {ty}\n{definitions}return {value} end)()")
+        } else {
+            value
+        }
     }
 
     pub(super) fn expr(&mut self, e: &Expr) -> String {
-        if let Some(value) = self.bound_value(e) {
-            return value.to_owned();
-        }
-        with_stack(|| {
-            // Reserve room for calls and their arguments. Independent
-            // typed initializers limit both register use and the depth
-            // seen by the Luau type checker. The enclosing IIFE keeps
-            // them local to this exact execution site, including in loops.
-            const CHUNK: usize = 24;
-            let mut cuts = Vec::new();
-            let mut current = e;
-            let mut depth = 0;
-            while let Some(first) = self.leading_operand(current) {
-                if depth == CHUNK {
-                    cuts.push(current);
-                    depth = 0;
-                }
-                depth += 1;
-                current = first;
-            }
-            if cuts.is_empty() {
-                return self.expr_inner(e);
-            }
-            self.with_nested_fn(|this| {
-                let mut out = format!("(function(): {}\n", e.ty.unwrap().annotation(this.applied));
-                let saved = this.bound_operand.clone();
-                for cut in cuts.into_iter().rev() {
-                    let temp = this.fresh_tmp();
-                    let ty = cut.ty.unwrap().annotation(this.applied);
-                    let value = this.expr_inner(cut);
-                    emitln!(out, "local {temp}: {ty} = {value}");
-                    this.bound_operand = Some((std::ptr::from_ref(cut), temp));
-                }
-                let tail = this.expr_inner(e);
-                this.bound_operand = saved;
-                write!(out, "return {tail} end)()").unwrap();
-                out
-            })
-        })
+        with_stack(|| self.bounded_expr(e, |this| this.expr_inner(e)))
     }
 
     fn expr_inner(&mut self, e: &Expr) -> String {
@@ -2302,12 +2294,10 @@ impl Emitter<'_> {
                 };
                 if let ExprKind::Engine(engine::Operation::Spatial(inner), inner_args) = &v.kind {
                     if let [cf] = inner_args.as_slice() {
-                        if self.bound_value(v).is_none()
-                            && matches!(
-                                inner,
-                                S::Position | S::RightVector | S::UpVector | S::LookVector
-                            )
-                        {
+                        if matches!(
+                            inner,
+                            S::Position | S::RightVector | S::UpVector | S::LookVector
+                        ) {
                             let base = format!("({})", self.expr(cf));
                             return spatial_sroa::cframe_axis_components(*inner, &base).unwrap()
                                 [comp]
@@ -2319,7 +2309,7 @@ impl Emitter<'_> {
             }
             (S::Magnitude, [v]) => {
                 if let ExprKind::Engine(engine::Operation::Spatial(S::Delta), d_args) = &v.kind {
-                    if d_args.len() == 2 && self.bound_value(v).is_none() {
+                    if d_args.len() == 2 {
                         self.need_spatial_helpers.insert("sp_dist");
                         let vals = self.emit_exprs_ordered(d_args);
                         return format!("sp_dist({}, {})", vals[0], vals[1]);

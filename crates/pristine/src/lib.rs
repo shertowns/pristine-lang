@@ -187,6 +187,35 @@ enum Applied {
     Result(Type, Type),
 }
 impl Applied {
+    // Arrays require recursive Luau types, host guards and snapshots.
+    // Bound the *resolved* representation, including aliases, option
+    // elements and inferred types, independently of parser recursion.
+    fn check_array_depth(mut ty: Type, types: &[Self], span: Span) -> Result<()> {
+        const LIMIT: usize = 64;
+        if !matches!(ty, Type::Applied(i) if i >= LIMIT) {
+            return Ok(());
+        }
+        let mut depth = 0;
+        while let Type::Applied(i) = ty {
+            match types[i] {
+                Self::Array(item) => {
+                    depth += 1;
+                    if depth > LIMIT {
+                        return Err(error(
+                            "E0302",
+                            span,
+                            "array nesting exceeds 64 levels for Luau; use a flat array with indices",
+                        ));
+                    }
+                    ty = item;
+                }
+                Self::Option(item) => ty = item,
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
     fn intern(types: &mut Vec<Self>, shape: Self) -> Type {
         let id = types.iter().position(|t| *t == shape).unwrap_or_else(|| {
             types.push(shape);

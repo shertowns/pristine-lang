@@ -1533,6 +1533,7 @@ impl Checker {
                     let n = &arm.variant;
                     let is_wildcard = arm.owner.is_none() && n.text == "_";
                     let mut scope = locals.clone();
+                    scope.reserve_slots(1, n.span)?;
                     if is_wildcard {
                         if arm_idx + 1 != total_arms {
                             return Err(error(
@@ -1936,6 +1937,7 @@ impl Checker {
                 .ownership("unconsumed"));
             }
         }
+        Applied::check_array_depth(ty, &self.applied, e.span)?;
         if !generic::supported(ty, &self.applied) {
             return Err(error(
                 "E0201",

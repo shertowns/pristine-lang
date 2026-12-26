@@ -140,7 +140,7 @@ fn binding_budget_includes_parameters_and_reuses_space_across_siblings() {
         .err()
         .unwrap();
     assert_eq!(err.code, "E0302");
-    assert!(err.message.contains("200 visible"));
+    assert!(err.message.contains("200 Luau locals"));
     let branch = statements.split("let v120 ").next().unwrap();
     let source = format!("pub fn f(x:int) -> int {{ if x > 0 {{ {branch} v119 }} else {{ {branch} v118 }} }}\ntest \"siblings\" {{ assert f(1) == 120 && f(0) == 118 }}");
     run_all(&source, "assert(api.f(1) == 120 and api.f(0) == 118)");
@@ -215,4 +215,162 @@ test "mixed vector and scalar values" {
         for i = 1,45 do assert(math.abs(xs[i] - math.sqrt(77)) < 1e-12) end
     "#,
     );
+}
+
+#[test]
+fn nested_calls_preserve_earlier_effects_and_limit_vector_temporaries() {
+    let pairs = 220;
+    let scales = 145;
+    let chain = |base: &str| {
+        format!(
+            "{}{base}{}",
+            "Engine.scale(".repeat(scales),
+            ",1.0)".repeat(scales)
+        )
+    };
+    let arguments = format!(
+        "{}{}{}",
+        "pair(step(inout n),".repeat(pairs),
+        pairs + 1,
+        ")".repeat(pairs),
+    );
+    let value = chain("Engine.vector(to_number(step(inout n)),0.0,0.0)");
+    let source = format!(
+        r#"
+        fn step(n: inout int) -> int {{ n = n + 1; n }}
+        fn pair(first: int, next: int) -> int {{ assert next == first + 1; first }}
+        fn scaled(v: Vector3) -> Vector3 {{ {} }}
+        pub fn sample(run: bool) -> int {{
+            var n = 0
+            let taken = run && {arguments} == 1
+            assert taken == run
+            let v = {value}
+            assert Engine.x(scaled(v)) == to_number(n)
+            let d = Engine.magnitude(Engine.delta({value},v))
+            assert d == 1.0
+            n
+        }}
+        test "order" {{ assert sample(false) == 2 && sample(true) == 222 }}
+        "#,
+        chain("v")
+    );
+    run_all(
+        &source,
+        "assert(api.sample(false) == 2 and api.sample(true) == 222)",
+    );
+}
+
+#[test]
+fn vector_arguments_in_a_hoisted_distance_run_once() {
+    // A previous scalar replacement copied the AST under magnitude(delta)
+    // and lost the identity of a subexpression evaluated by the outer chain.
+    let source = format!(
+        r#"
+        fn bump(n: inout int) -> Vector3 {{
+            n = n + 1
+            Engine.vector(to_number(n), 0.0, 0.0)
+        }}
+        fn helper(a: Vector3, x: number, b: Vector3) -> number {{
+            Engine.x(a) + x + Engine.x(b)
+        }}
+        pub fn sample() -> (number, int) {{
+            var n = 0
+            let z = Engine.vector(0.0, 0.0, 0.0)
+            let r = helper(z, Engine.magnitude(Engine.delta({}bump(inout n){}, z)), Engine.add(z, z))
+            (r, n)
+        }}
+        test "one read" {{ assert sample() == (1.0, 1) }}
+    "#,
+        "Engine.add(z,".repeat(25),
+        ")".repeat(25)
+    );
+    run_all(
+        &source,
+        "local pair = api.sample() assert(pair.f_0 == 1 and pair.f_1 == 1)",
+    );
+}
+
+#[test]
+fn deep_fallbacks_indices_and_aggregate_values_use_bounded_frames() {
+    let n = 220;
+    let nest = |left: &str, value: &str, right: &str| {
+        format!("{}{value}{}", left.repeat(n), right.repeat(n))
+    };
+    let source = format!(
+        r#"
+        pub fn fallback(x: Option<int>) -> int {{ {}0 }}
+        pub fn at(xs: Array<int>) -> int {{ {} ?? -1 }}
+        pub fn lookup(x: int) -> int {{
+            var m: Map<int,int> = Map.new()
+            m.set(0,x)
+            {} ?? -1
+        }}
+        pub fn divided(x: int) -> int {{ {} ?? -1 }}
+        pub fn nested(x: int) -> int {{
+            let z = {}
+            let t = {}
+            let v = {}
+            if let value = z[] {{ t.0 + v.len() }} else {{ -1 }}
+        }}
+        test "all families" {{
+            assert fallback(None) == 0 && fallback(Some(7)) == 7
+            assert at([0]) == 0 && at([]) == -1
+            assert lookup(0) == 0 && lookup(1) == -1
+            assert divided(-12) == -12 && nested(7) == 8
+        }}
+    "#,
+        "x[] ?? ".repeat(n),
+        nest("xs[", "0", "]"),
+        nest("m[", "0", "]"),
+        nest("div_floor[", "x", ",1]"),
+        nest("Some(", "x", ")"),
+        nest("(x,", "x", ")"),
+        format_args!("{}x{}", "[".repeat(64), "]".repeat(64))
+    );
+    run_all(
+        &source,
+        r#"
+        assert(api.fallback(nil) == 0 and api.fallback(7) == 7)
+        assert(api.at({0}) == 0 and api.at({}) == -1)
+        assert(api.lookup(0) == 0 and api.lookup(1) == -1)
+        assert(api.divided(-12) == -12 and api.nested(7) == 8)
+    "#,
+    );
+}
+
+#[test]
+fn resolved_array_depth_is_bounded_even_across_aliases() {
+    let array = |n: usize| format!("{}int{}", "Array<".repeat(n), ">".repeat(n));
+    let aliases = format!("type Rows = {}\ntype Matrix = Array<Rows>", array(64));
+    let literal = format!("{}0{}", "[".repeat(65), "]".repeat(65));
+    for source in [
+        format!("fn f(x:{}) {{}}", array(65)),
+        format!("{aliases}\nfn f(x:Matrix) {{}}"),
+        format!("fn f() {{ let xs = {literal} }}"),
+    ] {
+        let diagnostic = compile(&source).err().unwrap();
+        assert_eq!(diagnostic.code, "E0302", "{diagnostic:?}");
+        assert!(diagnostic.message.contains("64 levels"));
+    }
+    let source = format!("pub fn f(x:{}) -> int {{ x.len() }}", array(64));
+    run_all(&source, "assert(api.f({})==0 and not pcall(api.f, {1}))");
+}
+
+#[test]
+fn generated_temporaries_scopes_and_endpoints_share_the_budget() {
+    let mut prefix = String::new();
+    for i in 0..195 {
+        writeln!(prefix, "let v{i} = x+{i}").unwrap();
+    }
+    for tail in [
+        "let (a,b)=(v0,v1) let c = match Some(a) {Some(u)=>u, None=>b} c",
+        "for i in range(0,1) {assert i==0} v1",
+        "if let a = Some(2)[] {a} else {v1}",
+        "let (tx,rx)=channel<int>() let done=rx.finish() v1",
+        "let owner=TaskScope.new() let next=v1 close(owner) next",
+    ] {
+        let source = format!("pub fn f(x:int)->int uses writes,yields {{ {prefix}{tail} }}");
+        let err = compile(&source).err().unwrap();
+        assert_eq!(err.code, "E0302", "{tail}: {err:?}");
+    }
 }

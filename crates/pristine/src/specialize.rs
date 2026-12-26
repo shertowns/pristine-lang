@@ -134,6 +134,7 @@ impl Pass<'_> {
     fn ty(&mut self, t: &mut Type, span: Span) -> Result<()> {
         if !self.args.is_empty() && generic::open(*t, self.types) {
             *t = generic::substitute(*t, &self.args, self.types, span)?;
+            Applied::check_array_depth(*t, self.types, span)?;
         }
         Ok(())
     }

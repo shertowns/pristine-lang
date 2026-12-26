@@ -16,6 +16,7 @@ impl Locals {
         }
         self.owner_types.insert(n.text.clone(), kind);
         self.scopes.insert(n.text.clone(), tasks::ScopeState::Open);
+        self.reserve_slots(0, n.span)?;
         owned.push(n.clone());
         Ok(())
     }

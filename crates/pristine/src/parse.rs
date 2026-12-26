@@ -295,7 +295,10 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) -> Result<Type> {
-        self.nested(Self::type_inner)
+        let span = self.peek().span;
+        let ty = self.nested(Self::type_inner)?;
+        Applied::check_array_depth(ty, &self.applied, span)?;
+        Ok(ty)
     }
 
     fn type_inner(&mut self) -> Result<Type> {

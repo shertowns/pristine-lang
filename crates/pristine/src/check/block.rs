@@ -33,6 +33,7 @@ impl Checker {
         locals: &Locals,
     ) -> Result<()> {
         let mut inner = locals.clone();
+        inner.reserve_slots(4, n.span)?;
         inner
             .nonzero
             .retain(|name| !inner.places.contains_key(name));
@@ -251,6 +252,7 @@ impl Checker {
                         cond.span,
                     )?;
                     let mut inner = cond_locals.guarded(cond, true);
+                    inner.reserve_slots(2, cond.span)?;
                     inner.receiver_outer = Some(
                         locals
                             .endpoints
@@ -706,9 +708,11 @@ impl Checker {
     ) -> Result<(Locals, Locals)> {
         if let Some(name) = binding {
             let ty = self.expr(cond, &locals.speculative(), None)?;
-            let mut yes = locals.clone();
+            let mut no = locals.clone();
+            no.reserve_slots(2, name.span)?;
+            let mut yes = no.clone();
             bind(&mut yes, name, ty)?;
-            Ok((yes, locals.clone()))
+            Ok((yes, no))
         } else {
             matches_type(self.expr(cond, locals, None)?, Type::Bool, cond.span)?;
             Ok((locals.guarded(cond, true), locals.guarded(cond, false)))

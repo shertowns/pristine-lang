@@ -546,7 +546,9 @@ impl Emitter<'_> {
             return (String::new(), f(self));
         }
         let saved = self.vec3_pre.replace((indent.to_owned(), String::new()));
-        let res = f(self);
+        // A hoisted temporary must also own its outlined operands. The
+        // surrounding expression executes after this prelude.
+        let res = self.with_expression_scope(f);
         let (_, pre) = self.vec3_pre.take().unwrap();
         self.vec3_pre = saved;
         (pre, res)
@@ -555,13 +557,6 @@ impl Emitter<'_> {
     /// Zero-statement pure decomposition of a `Vector3` expression into 3 Luau scalar
     /// expressions. Safe to evaluate once per component without duplicating side effects.
     pub(super) fn emit_vec3_inline(&mut self, e: &Expr) -> Option<[String; 3]> {
-        if let Some(value) = self.bound_value(e) {
-            return Some([
-                format!("{value}[1]"),
-                format!("{value}[2]"),
-                format!("{value}[3]"),
-            ]);
-        }
         use spatial::Op as S;
         match &e.kind {
             ExprKind::Name(n) => {
@@ -650,6 +645,29 @@ impl Emitter<'_> {
         tmp
     }
 
+    // Scalarizing a single long expression can leave hundreds of temporary
+    // coordinates live even if the source declares only one local. Fall back
+    // to boxed operations (which use the normal expression budget) first.
+    fn large_vector_tree(&self, e: &Expr) -> bool {
+        use std::ops::ControlFlow;
+        let mut budget = self
+            .vec3_local_budget
+            .saturating_sub(self.vec3_locals.len())
+            .min(12);
+        e.try_walk(|node| {
+            if let AstNode::Expr(value) = node {
+                if is_vec3_ty(value.ty) && !matches!(value.kind, ExprKind::Name(_)) {
+                    if budget == 0 {
+                        return ControlFlow::Break(());
+                    }
+                    budget -= 1;
+                }
+            }
+            ControlFlow::Continue(())
+        })
+        .is_break()
+    }
+
     /// Decomposes a `Vector3` expression into 3 scalar Luau expressions, appending
     /// any prerequisite temp bindings and `R0001` finite checks to `stmts`.
     /// Returns `None` if `e` is not directly decomposable (caller can use
@@ -662,6 +680,9 @@ impl Emitter<'_> {
     ) -> Option<[String; 3]> {
         if let Some(inline) = self.emit_vec3_inline(e) {
             return Some(inline);
+        }
+        if self.large_vector_tree(e) {
+            return None;
         }
         use spatial::Op as S;
         match &e.kind {
@@ -1266,8 +1287,8 @@ impl Emitter<'_> {
             }
             (S::Magnitude, [v]) => {
                 if let ExprKind::Engine(engine::Operation::Spatial(S::Delta), d_args) = &v.kind {
-                    if let [a, b] = d_args.as_slice() {
-                        return self.emit_spatial_op_sroa(S::Distance, &[a.clone(), b.clone()]);
+                    if d_args.len() == 2 {
+                        return self.emit_spatial_op_sroa(S::Distance, d_args);
                     }
                 }
                 if let Some((indent, mut pre_buf)) = self.vec3_pre.take() {

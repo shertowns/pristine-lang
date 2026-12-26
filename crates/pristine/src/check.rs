@@ -42,6 +42,9 @@ struct EntrySnapshots {
 
 #[derive(Clone, Default)]
 struct Locals {
+    // Ambient Luau locals for the current lexical scope (loop state,
+    // match subjects, if-let results and host inout guards).
+    generated_slots: usize,
     connection_result: bool,
     post_snapshots: Option<std::rc::Rc<EntrySnapshots>>,
     // Only immutable direct copies of a locally allocated scope have a known origin.
@@ -146,6 +149,23 @@ pub(super) fn literal_number(e: &Expr) -> Option<f64> {
 }
 
 impl Locals {
+    fn reserve_slots(&mut self, count: usize, span: Span) -> Result<()> {
+        self.generated_slots += count;
+        // Keep room for a statement's result and scratch values, e.g.
+        // an unpacked tuple or a direct inout return. Sibling blocks
+        // inherit independent copies, so their costs never add up.
+        const SCRATCH: usize = 3;
+        let visible = self.types.len() + self.scopes.len() + self.endpoints.len();
+        if visible + self.generated_slots + SCRATCH > 200 {
+            return Err(error(
+                "E0302",
+                span,
+                "binding budget exceeds 200 Luau locals including generated temporaries; split the function or group related values in a record",
+            ));
+        }
+        Ok(())
+    }
+
     fn fresh_temp_name(&self, prefix: &str, span: Span) -> Name {
         let mut text = format!("{prefix}{}", span.start);
         while self.types.contains_key(&text)
@@ -444,16 +464,7 @@ fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
             format!("duplicate binding '{}'", name.text),
         ));
     }
-    // Count simultaneously visible values, not the total number of
-    // declarations in sibling blocks. Luau counts parameters as locals.
-    if locals.types.len() > 200 {
-        return Err(error(
-            "E0302",
-            name.span,
-            "more than 200 visible value bindings exceed the Luau local limit; split the function or group related values in a record",
-        ));
-    }
-    Ok(())
+    locals.reserve_slots(0, name.span)
 }
 impl Checker {
     fn check_function(&mut self, f: &mut Function) -> Result<()> {
@@ -577,11 +588,14 @@ impl Checker {
                     return Err(error("E0202", p.span, "duplicate owner"));
                 }
                 locals.owner_types.insert(p.text.clone(), *kind);
+                locals.reserve_slots(0, p.span)?;
                 locals.incoming.push(p.clone());
                 continue;
             }
             bind(&mut locals, p, *ty)?;
             if *inout {
+                // Cached get value and the original setter in a host guard.
+                locals.reserve_slots(2, p.span)?;
                 locals.places.insert(p.text.clone(), 0);
                 locals.external_places.insert(p.text.clone());
             }
