@@ -1,0 +1,115 @@
+// Timed statuses share one explicit per-entity clock. Advance it before
+// handling input at a new time. All stacks of a status expire together.
+record Status { count: int, cap: int, deadline: int }
+record Timeline { now: int, capacity: int, items: Map<string,Status> }
+pub type Effects = Timeline
+// (id, stacks, absolute expiry in milliseconds)
+pub type Effect = (string,int,int)
+
+pub fn effects(capacity: int, now_ms: int) -> Option<Effects> {
+    if capacity < 1 || now_ms < 0 { return None }
+    Some(Timeline { now: now_ms, capacity, items: Map.new() })
+}
+
+pub fn stacks(e: Effects, id: string) -> int {
+    if let row = e.items[id] { row.count } else { 0 }
+}
+
+pub fn remaining_ms(e: Effects, id: string) -> int {
+    if let row = e.items[id] { row.deadline - e.now } else { 0 }
+}
+
+// Reapplying at the cap refreshes the lifetime. Shorter durations never
+// shorten an active effect. Keep the same stack cap until removal.
+pub fn apply_effect(e: inout Effects, id: string, count: int, cap: int, ttl_ms: int) -> Option<int> {
+    if id == "" || count <= 0 || cap < 1 || ttl_ms <= 0 { return None }
+    if ttl_ms > 9007199254740991 - e.now { return None }
+    var deadline = e.now + ttl_ms
+    var total = min(count,cap)
+    if let row = e.items[id] {
+        if row.cap != cap { return None }
+        total = row.count + min(row.cap - row.count,count)
+        deadline = max(row.deadline,deadline)
+    } else if e.items.len() >= e.capacity { return None }
+    e.items.set(id, Status { count: total, cap, deadline })
+    Some(total)
+}
+
+// Remove up to count stacks and return how many were dispelled.
+pub fn dispel(e: inout Effects, id: string, count: int) -> int {
+    if count <= 0 { return 0 }
+    if let row = e.items[id] {
+        if count >= row.count { e.items.remove(id) }
+        else { e.items.set(id, Status { ..row, count: row.count - count }) }
+        return min(row.count,count)
+    }
+    0
+}
+
+fn by_deadline(a: Effect, b: Effect) -> int {
+    if a.2 != b.2 { return a.2 - b.2 }
+    if a.0 == b.0 { 0 } else if as_bytes(a.0) < as_bytes(b.0) { -1 } else { 1 }
+}
+
+pub fn active_effects(e: Effects) -> Array<Effect> {
+    var rows: Array<Effect> = []
+    for (id,row) in e.items { rows = rows.push((id,row.count,row.deadline)) }
+    rows.sort_by(by_deadline)
+}
+
+// Drain expirations exactly once, in deadline order with ties by ID.
+// The interval is half open. An application at the deadline starts fresh.
+pub fn advance_effects(e: inout Effects, now_ms: int) -> Option<Array<Effect>> {
+    if now_ms < e.now { return None }
+    if now_ms == e.now { return Some([]) }
+    var expired: Array<Effect> = []
+    var keep = e.items
+    for (id,row) in e.items {
+        if row.deadline <= now_ms {
+            expired = expired.push((id,row.count,row.deadline))
+            keep.remove(id)
+        }
+    }
+    e = Timeline { ..e, now: now_ms, items: keep }
+    Some(expired.sort_by(by_deadline))
+}
+
+test "refresh, cleanse, capacity, order and clock reversal" {
+    assert effects(0,0) == None && effects(2,-1) == None
+    if let empty = effects(3,10)[] {
+        var e = empty
+        assert apply_effect(inout e,"burn",2,3,10) == Some(2)
+        assert apply_effect(inout e,"burn",2,3,4) == Some(3)
+        assert remaining_ms(e,"burn") == 10 && stacks(e,"burn") == 3
+        assert apply_effect(inout e,"slow",1,1,20) == Some(1)
+        assert apply_effect(inout e,"chill",1,1,10) == Some(1)
+        let saved = e
+        assert apply_effect(inout e,"extra",1,1,5) == None
+        assert apply_effect(inout e,"slow",1,2,5) == None
+        assert advance_effects(inout e,9) == None && e == saved
+        assert advance_effects(inout e,15) == Some([])
+        assert dispel(inout e,"burn",1) == 1
+        assert apply_effect(inout e,"slow",1,1,20) == Some(1)
+        assert active_effects(e) == [("burn",2,20),("chill",1,20),("slow",1,35)]
+        assert advance_effects(inout e,20) == Some([("burn",2,20),("chill",1,20)])
+        assert advance_effects(inout e,20) == Some([]) && stacks(e,"burn") == 0
+        assert apply_effect(inout e,"burn",1,4,5) == Some(1)
+        assert dispel(inout e,"slow",99) == 1 && dispel(inout e,"slow",1) == 0
+        assert advance_effects(inout e,100) == Some([("burn",1,25)])
+        assert active_effects(e) == [] && remaining_ms(e,"burn") == 0
+        assert stacks(saved,"burn") == 3 && active_effects(empty) == []
+    } else { assert false }
+}
+
+property "expiration, saturation and overflow" (duration: int) {
+    if let start = effects(1,0)[] {
+        var e = start
+        let ttl = max(1,abs(duration))
+        let high = 9007199254740991
+        assert apply_effect(inout e,"x",high,high,ttl) == Some(high)
+        assert apply_effect(inout e,"x",1,high,1) == Some(high)
+        assert advance_effects(inout e,ttl-1) == Some([])
+        assert advance_effects(inout e,ttl) == Some([("x",high,ttl)])
+        assert apply_effect(inout e,"x",1,1,high) == None && active_effects(e) == []
+    } else { assert false }
+}

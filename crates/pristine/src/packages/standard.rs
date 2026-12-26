@@ -20,9 +20,11 @@ macro_rules! packages {
 packages!(
     "arrays",
     "collections",
+    "combat",
     "cooldown",
     "csv",
     "ecs",
+    "effects",
     "format",
     "geometry",
     "grid",

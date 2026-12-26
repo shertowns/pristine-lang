@@ -1,0 +1,114 @@
+// Integer combat with a separate shield pool. All health changes are
+// explicit. Healing cannot revive, and a defeated target cannot be hit twice.
+record Vitals { hp: int, limit: int, shield: int, capacity: int }
+record Breakdown { reduced: int, absorbed: int, lost: int, excess: int, defeated: bool }
+pub type Health = Vitals
+pub type Damage = Breakdown
+
+pub fn restore_health(limit: int, hp: int, capacity: int, shield: int) -> Option<Health> {
+    if limit <= 0 || hp < 0 || hp > limit || shield < 0 || shield > capacity { return None }
+    if hp == 0 && shield != 0 { return None }
+    Some(Vitals { hp, limit, shield, capacity })
+}
+
+pub fn health(max_hp: int, max_shield: int) -> Option<Health> {
+    restore_health(max_hp, max_hp, max_shield, max_shield)
+}
+
+pub fn hp(h: Health) -> int { h.hp }
+pub fn max_hp(h: Health) -> int { h.limit }
+pub fn shield(h: Health) -> int { h.shield }
+pub fn max_shield(h: Health) -> int { h.capacity }
+pub fn alive(h: Health) -> bool { h.hp > 0 }
+
+pub fn reduced(d: Damage) -> int { d.reduced }
+pub fn absorbed(d: Damage) -> int { d.absorbed }
+pub fn hp_lost(d: Damage) -> int { d.lost }
+pub fn overkill(d: Damage) -> int { d.excess }
+pub fn defeated(d: Damage) -> bool { d.defeated }
+
+// Flat armor applies first. Resistance prevents floor(remainder * bps /
+// 10000) damage. Split before multiplying to stay exact up to INT_MAX.
+pub fn incoming(raw: int, armor: int, resist_bps: int) -> Option<int> {
+    if raw < 0 || armor < 0 || resist_bps < 0 || resist_bps > 10000 { return None }
+    let rest = raw - min(armor,raw)
+    let blocks = div_floor[rest,10000] ?? 0
+    let tail = mod[rest,10000] ?? 0
+    let prevented = blocks * resist_bps + (div_floor[tail * resist_bps,10000] ?? 0)
+    Some(rest - prevented)
+}
+
+pub fn strike(h: inout Health, raw: int, armor: int, resist_bps: int) -> Option<Damage> {
+    if !alive(h) { return None }
+    if let amount = incoming(raw,armor,resist_bps)[] {
+        let spent = min(h.shield,amount)
+        let lost = min(h.hp,amount - spent)
+        let report = Breakdown {
+            reduced: raw - amount, absorbed: spent, lost,
+            excess: amount - spent - lost, defeated: lost == h.hp
+        }
+        h = Vitals { ..h, hp: h.hp - lost, shield: h.shield - spent }
+        Some(report)
+    } else { None }
+}
+
+pub fn heal(h: inout Health, amount: int) -> Option<int> {
+    if amount < 0 || !alive(h) { return None }
+    let applied = min(h.limit - h.hp, amount)
+    h.hp = h.hp + applied
+    Some(applied)
+}
+
+pub fn recharge(h: inout Health, amount: int) -> Option<int> {
+    if amount < 0 || !alive(h) { return None }
+    let applied = min(h.capacity - h.shield, amount)
+    h.shield = h.shield + applied
+    Some(applied)
+}
+
+pub fn revive(h: inout Health, amount: int) -> bool {
+    if alive(h) || amount <= 0 || amount > h.limit { return false }
+    h.hp = amount
+    true
+}
+
+test "staged damage, refill, defeat and explicit revival" {
+    assert health(0,0) == None && health(1,-1) == None
+    assert restore_health(1,2,0,0) == None && restore_health(10,0,5,1) == None
+    if let start = health(100,30)[] {
+        var h = start
+        assert strike(inout h,10,0,-1) == None && h == start
+        assert strike(inout h,40,5,2500) == Some(Breakdown {
+            reduced:13, absorbed:27, lost:0, excess:0, defeated:false })
+        assert shield(h) == 3 && hp(h) == 100
+        assert recharge(inout h,100) == Some(27)
+        assert strike(inout h,150,0,0) == Some(Breakdown {
+            reduced:0, absorbed:30, lost:100, excess:20, defeated:true })
+        assert !alive(h) && strike(inout h,1,0,0) == None
+        assert heal(inout h,50) == None && recharge(inout h,5) == None
+        assert !revive(inout h,101) && revive(inout h,30) && !revive(inout h,50)
+        assert heal(inout h,9007199254740991) == Some(70) && hp(h) == max_hp(h)
+        assert shield(h) == 0 && shield(start) == max_shield(start)
+    } else { assert false }
+}
+
+test "resistance uses integer arithmetic even for the largest hit" {
+    let high = 9007199254740991
+    assert incoming(high,0,10000) == Some(0)
+    assert incoming(high,0,9999) == Some(900719925475)
+    assert incoming(high,0,5000) == Some(4503599627370496)
+    assert incoming(high,high,0) == Some(0) && incoming(1,0,1) == Some(1)
+    assert incoming(-1,0,0) == None && incoming(1,-1,0) == None && incoming(1,1,10001) == None
+}
+
+property "every point of a hit is accounted for once" (hit: int, armor: int, percent: int) {
+    var h = Vitals { hp: 100, limit: 100, shield: 25, capacity: 25 }
+    let raw = abs(hit)
+    let bps = mod[percent,10001] ?? 0
+    let impact = strike(inout h,raw,abs(armor),bps)
+    if let d = impact[] {
+        assert reduced(d) + absorbed(d) + hp_lost(d) + overkill(d) == raw
+        assert hp(h) == 100 - hp_lost(d) && shield(h) == 25 - absorbed(d)
+        assert defeated(d) == !alive(h) && (overkill(d) == 0 || defeated(d))
+    } else { assert false }
+}

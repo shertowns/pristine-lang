@@ -146,3 +146,68 @@ test "tap, frame boundary, swept contact, cooldown" {
 "#,
     );
 }
+
+#[test]
+fn damage_matches_wide_integer_arithmetic_and_expiring_armor() {
+    let mut source = String::from(
+        r#"
+use combat::{Health, health, strike, hp, shield, incoming, hp_lost, defeated};
+use aura::{Effects, effects, apply_effect, stacks, advance_effects};
+pub fn hit(h: inout Health, buffs: Effects, raw:int) -> int {
+    let resistance = min(4,stacks(buffs,"armor")) * 2500
+    let report = strike(inout h,raw,0,resistance)
+    if let d = report[] {
+        assert defeated(d) == (hp(h) == 0)
+        hp_lost(d)
+    } else { -1 }
+}
+test "armor expires before this tick's impact" {
+    if let start = health(100,25)[] {
+        if let begin = effects(2,0)[] {
+            var h = start
+            var buffs = begin
+            assert apply_effect(inout buffs,"armor",3,4,50) == Some(3)
+            assert advance_effects(inout buffs,49) == Some([])
+            assert hit(inout h,buffs,80) == 0 && shield(h) == 5
+            assert advance_effects(inout buffs,50) == Some([("armor",3,50)])
+            assert hit(inout h,buffs,80) == 75
+            assert hit(inout h,buffs,80) == 25 && hit(inout h,buffs,80) == -1
+            assert hp(start) == 100 && shield(start) == 25
+        } else { assert false }
+    } else { assert false }
+}
+test "wide arithmetic" {
+"#,
+    );
+    let high = pristine::MAX_INT;
+    for raw in [
+        0,
+        1,
+        3,
+        9999,
+        10000,
+        10001,
+        high / 2,
+        high - 9999,
+        high - 1,
+        high,
+    ] {
+        for armor in [0, 1, 9999, high] {
+            for bps in [0, 1, 2499, 3333, 4000, 5000, 6667, 9999, 10000] {
+                let remainder = i128::from((raw - armor).max(0));
+                let effective = remainder - (remainder * bps / 10_000);
+                writeln!(
+                    source,
+                    "  assert incoming({raw},{armor},{bps}) == Some({effective})"
+                )
+                .unwrap();
+            }
+        }
+    }
+    source.push_str("}\n");
+    exercise(
+        "integer_combat",
+        "combat={std='combat'}\naura={std='effects'}",
+        &source,
+    );
+}

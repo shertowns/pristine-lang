@@ -241,9 +241,11 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 
 - `arrays` — `map filter filter_map flatten flat_map fold any all count_where find find_index partition zip enumerate reverse take drop_first chunks lower_bound_by binary_search_by`
 - `collections` — `sorted_keys sorted_entries map_values merge_with frequencies index_by group_by distinct_by`
+- `combat` — `Health Damage restore_health health hp max_hp shield max_shield alive reduced absorbed hp_lost overkill defeated incoming strike heal recharge revive`
 - `cooldown` — `Charges charges available wait_ms spend refill`
 - `csv` — `parse_delimited parse_csv write_delimited write_csv`
 - `ecs` — `Entity Store<T> World world count alive create destroy entities store put component remove_component compact query query_pair`
+- `effects` — `Effects Effect effects stacks remaining_ms apply_effect dispel active_effects advance_effects`
 - `format` — `group_digits grouped_int fixed_units compact_int`
 - `geometry` — `Vec2 Rect magnitude direction distance point_at rect contains_point overlaps closest_point circle_overlaps segment_rect nearest`
 - `grid` — `MAX_CELLS Grid grid cell coords walkable set_blocked paint neighbors flow_field path`

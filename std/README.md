@@ -88,6 +88,11 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [motion](motion/src/lib.pr) uses seconds for `damp` and `spring_step`, radians for turns and milliseconds for keyframes. A spring carries position and velocity. Its target stays fixed during a step. Invalid durations, nonpositive frequencies and inputs above 10⁶⁰ in magnitude return `None`. `sample_track` validates strictly increasing times and clamps outside the track.
 - [input](input/src/lib.pr) normalizes digital directions and applies a radial dead zone. Map physical keys, touch and gamepad controls to an `Action`. Supply a stable source ID and monotonic milliseconds. Forward processed releases to avoid sticking. `consume_press` consumes a buffered tap at most once. Clear actions on focus loss or disconnection.
 
+### Health and timed statuses
+
+- [combat](combat/src/lib.pr) counts integer HP and shield points. Flat armor applies first. Resistance prevents a fraction of the rest, rounded down, in basis points from 0 to 10,000. The shield absorbs damage before HP. Inspect each `Damage` for mitigation, shield use, HP lost, overkill and a first defeat. Only `revive` restores a defeated target.
+- [effects](effects/src/lib.pr) tracks capped stacks per status ID and entity. Call `advance_effects` with monotonic milliseconds before processing events. It drains expired statuses in deadline and ID order. A refresh extends all stacks together. Applying at the old deadline starts a new effect.
+
 ### Inventory, loot and progression
 
 - [inventory](inventory/src/lib.pr) counts distinct stacks and limits their quantities. `exchange` pays costs before adding rewards. `trade` prepares both changes before replacing either bag. The caller still owns persistence across player profiles.
