@@ -628,6 +628,9 @@ impl Machine<'_> {
         let v = format!("input{}", self.enc.symbols);
         self.enc.symbols += 1;
         writeln!(self.enc.script, "(declare-const {v} {sort})").unwrap();
+        // A checked return replaces each loan and the result with an
+        // independent typed value, just like a fresh entry parameter.
+        self.typed_input(t, &v)?;
         Ok(v)
     }
     fn body(&mut self, f: &Function, env: &mut Frame, entry: &str) -> Check<String> {
@@ -795,7 +798,6 @@ pub(super) fn prove(m: &Module, f: &Function) -> Check<Outcome> {
     let mut inputs = Vec::new();
     for (p, t) in &f.params {
         let v = machine.fresh(*t)?;
-        machine.typed_input(*t, &v)?;
         env.insert(p.text.clone(), (*t, v.clone()));
         inputs.push((*t, v));
     }

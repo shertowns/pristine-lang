@@ -65,6 +65,8 @@ Inspect every required function in `result.proofs`. Only `proved` satisfies a pr
 
 Read `normal_return_assumptions` and `runtime_checks` alongside the status. Advisory preconditions can limit a proof's domain while executable code still accepts other inputs. A `rerun.argv` invokes the verifier again. For a refutation, `replay.argv` invokes `run` on the model inputs only when the CLI can represent them. A successful execution can still return a value violating the postcondition. Unsupported witness execution has `supported: false` and null arguments.
 
+For a generic dependency, `runtime_checks.postconditions_for_verified_callers` is true if any concrete instance checks those clauses on return to a verified caller. The template can still have an unknown proof status. Multiple instances enforcing the same clauses appear once in the caller's `normal_return_assumptions`. Two declarations in different files remain distinct.
+
 ### Guarded updates and collection witnesses
 
 The source verifier can merge flat scalar record writes across an `if`. On integer-valued maps and sets it supports keys of type `int`, `string`, `(int, int)` and `(int, string)`, including tuple parameters. A final collection conditional can assign fields and return a value. Conditions use the state before either arm executes, assignments within an arm run in source order, and `old` always refers to function entry. Arithmetic and assertion obligations apply only to reachable arms. Nested writes, early exits and calls that borrow mutable arguments in the new arms remain inconclusive.

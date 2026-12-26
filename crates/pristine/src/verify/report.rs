@@ -2,7 +2,7 @@ use super::*;
 
 /// A modular proof assumes these clauses only after this callee returns and
 /// its release wrapper finishes. The source path distinguishes same-named exports.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ReturnAssumption {
     pub callee: String,
     pub file: std::path::PathBuf,
@@ -164,7 +164,7 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
                 .as_ref()
                 .expect("checked dependency has a source file");
             let name = &source.text[callee.name.span.start..callee.name.span.end];
-            normal_return_assumptions.push(ReturnAssumption {
+            let assumption = ReturnAssumption {
                 callee: name.to_owned(),
                 file: source
                     .resolve(callee.name.span)
@@ -178,7 +178,11 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
                             .map_or(clause.span, |(_, local)| local)
                     })
                     .collect(),
-            });
+            };
+            // Separate concrete instances can enforce the same source clause.
+            if !normal_return_assumptions.contains(&assumption) {
+                normal_return_assumptions.push(assumption);
+            }
         }
         for assumption in &normal_return_assumptions {
             let checks = assumption
@@ -237,6 +241,13 @@ impl Module {
             {
                 dependency.checked_return = true;
             }
+        }
+        // Reports are per source declaration. This flag describes retained
+        // wrappers, independently of the template's own proof outcome.
+        for (range, template) in &mut self.templates {
+            template.checked_return = self.functions[range.clone()]
+                .iter()
+                .any(|f| f.checked_return);
         }
         // Check every source body in dependency order, including those without
         // clauses and templates with zero or several requested instances.

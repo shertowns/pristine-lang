@@ -329,3 +329,111 @@ test "insert" {
         );
     }
 }
+
+fn checked_collection_project(caller: &str, dependency: &str) -> tempfile::TempDir {
+    let dir = support::temp_project(
+        "[crate]\nname='app'\nversion='1.0.0'\nverify=true\n[dependencies]\nledger={path='dep'}\n",
+        caller,
+    );
+    support::write_package(
+        &dir.path().join("dep"),
+        "[crate]\nname='ledger'\nversion='1.0.0'\n",
+        dependency,
+    );
+    dir
+}
+
+#[test]
+fn normal_returns_supply_typed_results_and_exclusive_loans_even_without_a_value_postcondition() {
+    // The dependency does not specify *which* integer it returns, writes to x
+    // or leaves at key 3. Each is nevertheless a Pristine int on normal return.
+    let caller = r#"
+use ledger::reset;
+pub fn caller(m:inout Map<int,int>, x:inout int) -> int
+    ensures result >= -9007199254740991 && result <= 9007199254740991
+    ensures x >= -9007199254740991 && x <= 9007199254740991
+    ensures (m[3] ?? 0) >= -9007199254740991 && (m[3] ?? 0) <= 9007199254740991
+{ reset(inout m, inout x) }
+test "checked return" {
+    var m:Map<int,int> = Map.new()
+    var x = 1
+    assert caller(inout m, inout x) == 0
+    assert x == 0 && m.get(3) == Some(0)
+}"#;
+    let dep = r#"pub fn reset(m:inout Map<int,int>, x: inout int) -> int ensures true {
+        m.set(3, 0)
+        x = 0
+        0
+    }"#;
+    let dir = checked_collection_project(caller, dep);
+    let path = dir.path();
+    let cache = path.join("proofs");
+    let (off, _) = cli("check", path, &[], Path::new("off"));
+    assert_eq!(off["outcome"], "ok", "{off}");
+    let (cold, log) = cli("verify", path, &[], &cache);
+    assert!(log.contains("proof cache miss caller"), "{log}");
+    let (warm, log) = cli("verify", path, &[], &cache);
+    assert!(log.contains("proof cache hit caller"), "{log}");
+    assert_eq!(cold, warm);
+    assert_eq!(warm["outcome"], "ok", "{warm}");
+    check_backends(path, 1, 0, "");
+    for field in ["result", "x", "(m[3] ?? 0)"] {
+        let mutant = caller.replace(
+            &format!("{field} <= 9007199254740991"),
+            &format!("{field} < 0"),
+        );
+        fs::write(path.join("src/lib.pr"), mutant).unwrap();
+        let (bad, trace) = cli("verify", path, &[], &cache);
+        assert!(trace.contains("proof cache miss caller"));
+        assert_eq!(bad["result"]["proofs"][0]["status"], "refuted", "{bad}");
+    }
+}
+
+#[test]
+fn specialization_reports_the_source_return_boundary_once_and_checks_each_instance() {
+    let caller = r#"
+use ledger::bump;
+pub fn caller(m:inout Map<int,int>, x:inout int, fail_first:bool) -> int ensures result == 1 {
+    let n = bump(inout x, 0, fail_first)
+    bump(inout x, true, !fail_first)
+}
+test "int instance" {
+    var m:Map<int,int> = Map.new()
+    var x = 12
+    assert caller(inout m, inout x, true) == 1
+}
+test "bool instance" {
+    var m:Map<int,int> = Map.new()
+    var x = 12
+    assert caller(inout m, inout x, false) == 1
+}"#;
+    let dep = r#"pub fn bump<T>(x:inout int, opt:T, bad:bool) -> int ensures result == 1 {
+        let boxed = Some(opt)
+        x = 0
+        if bad { 0 } else { 1 }
+    }"#;
+    let dir = checked_collection_project(caller, dep);
+    let path = dir.path();
+    let (out, _) = cli("verify", path, &[], Path::new("off"));
+    let proofs = out["result"]["proofs"].as_array().unwrap();
+    assert_eq!(proofs.len(), 2, "{out}");
+    let template = proofs.iter().find(|r| r["function"] == "bump").unwrap();
+    assert_eq!(template["status"], "unknown");
+    assert_eq!(
+        template["runtime_checks"]["postconditions_for_verified_callers"],
+        true
+    );
+    let proof = proofs.iter().find(|r| r["function"] == "caller").unwrap();
+    assert_eq!(proof["status"], "proved");
+    let relied = proof["normal_return_assumptions"].as_array().unwrap();
+    assert_eq!(relied.len(), 1, "{proof}");
+    assert_eq!(relied[0]["callee"], "bump");
+    assert_eq!(relied[0]["checks"].as_array().unwrap().len(), 1);
+    check_backends(path, 2, 2, "R0006");
+    fs::write(
+        path.join("dep/src/lib.pr"),
+        dep.replace("if bad { 0 } else { 1 }", "1"),
+    )
+    .unwrap();
+    check_backends(path, 2, 0, "");
+}
