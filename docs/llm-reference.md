@@ -257,6 +257,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `motion` — `Spring Keyframe spring_step damp angle_delta turn_toward sine_in_out cubic_out cubic_in_out sample_track`
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `progression` — `Track track level total_xp capped remaining_xp level_fraction earn`
+- `projectiles` — `trajectory intercept sweep_spheres bounce`
 - `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`
 - `rate_limit` — `Bucket bucket available retry_after_ms try_take`
 - `receipts` — `Log Credits receipts lookup remember credited grant_credit`

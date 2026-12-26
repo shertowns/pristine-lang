@@ -211,3 +211,79 @@ test "wide arithmetic" {
         &source,
     );
 }
+
+// A quadratic in relative coordinates is an independent oracle for the
+// library's cross-product computation. Integer discriminants include tangencies.
+fn contact_time(p: [i64; 3], v: [i64; 3], radius: i64) -> f64 {
+    let dot = |a: [i64; 3], b: [i64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<i64>();
+    let a = dot(v, v);
+    let b = dot(p, v);
+    let c = dot(p, p) - radius * radius;
+    if c <= 0 {
+        return 0.0;
+    }
+    let discriminant = b * b - a * c;
+    if a == 0 || b >= 0 || discriminant < 0 {
+        return -1.0;
+    }
+    let time = (-(b as f64) - (discriminant as f64).sqrt()) / a as f64;
+    if time <= 1.0 {
+        time
+    } else {
+        -1.0
+    }
+}
+
+#[test]
+fn moving_spheres_match_independent_contact_times_on_both_runtimes() {
+    let mut source = String::from(
+        r#"
+use shot::sweep_spheres;
+type I3 = (int,int,int)
+fn vec(x:I3) -> Vector3 { Engine.vector(to_number(x.0),to_number(x.1),to_number(x.2)) }
+pub fn agrees(p:I3, v:I3, r:int, expected:number) -> bool {
+    let b0 = Engine.vector(30.0,-20.0,12.0)
+    let b1 = Engine.vector(32.0,-19.0,11.0)
+    let a0 = Engine.add(b0,vec(p))
+    let a1 = Engine.add(b1,Engine.add(vec(p),vec(v)))
+    match sweep_spheres(a0,a1,b0,b1,to_number(r)) {
+        Some(t) => expected >= 0.0 && abs(t - expected) < 1e-10,
+        None => expected < 0.0,
+    }
+}
+test "contacts in a moving frame" {
+"#,
+    );
+    for p in [
+        [-8, 0, 0],
+        [-8, 2, 0],
+        [0, 0, 0],
+        [5, 4, -3],
+        [3, 4, 0],
+        [2, 2, 2],
+        [-9, -9, 3],
+        [2, 3, -4],
+    ] {
+        for v in [
+            [0, 0, 0],
+            [12, 0, 0],
+            [8, 0, 0],
+            [-10, -8, 6],
+            [-4, -3, -5],
+            [12, 12, 0],
+            [-1, -5, 9],
+        ] {
+            for r in [0, 1, 2, 3, 5] {
+                let t = contact_time(p, v, r);
+                writeln!(
+                    source,
+                    "  assert agrees(({},{},{}),({},{},{}),{r},{t:.16})",
+                    p[0], p[1], p[2], v[0], v[1], v[2]
+                )
+                .unwrap();
+            }
+        }
+    }
+    source.push_str("}\n");
+    exercise("swept_contacts", "shot={std='projectiles'}", &source);
+}

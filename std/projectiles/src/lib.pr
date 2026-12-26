@@ -1,0 +1,140 @@
+// Analytic motion in game units and seconds. Uses native Pristine Vector3
+// values. No engine services, world queries or mutable objects are required.
+// Bound inputs so even products of squared lengths stay finite.
+fn supported(x: number) -> bool {
+    x == 0.0 || (abs(x) >= 1e-30 && abs(x) <= 1e30)
+}
+
+fn valid(v: Vector3) -> bool {
+    supported(Engine.x(v)) && supported(Engine.y(v)) && supported(Engine.z(v))
+}
+
+fn duration(t: number) -> bool { t >= 0.0 && t <= 1e6 }
+
+// (new position, new velocity) under constant acceleration.
+pub fn trajectory(position: Vector3, velocity: Vector3, acceleration: Vector3, seconds: number)
+    -> Option<(Vector3,Vector3)> {
+    if !duration(seconds) || !valid(position) || !valid(velocity) || !valid(acceleration) { return None }
+    let change = Engine.scale(acceleration,seconds)
+    let mean = Engine.add(velocity,Engine.scale(change,0.5))
+    Some((Engine.add(position,Engine.scale(mean,seconds)), Engine.add(velocity,change)))
+}
+
+// Match the target's transverse velocity. The remaining speed is directed
+// toward the target. Choosing the positive root gives the earliest hit.
+fn lead(offset: Vector3, axis: Vector3, velocity: Vector3, speed: number, limit: number)
+    -> Option<(Vector3,number)> {
+    let cross = Engine.cross(axis,velocity)
+    let across = Engine.magnitude(cross)
+    if across > speed { return None }
+    let forward = sqrt[(speed - across) * (speed + across)] ?? 0.0
+    let closing = forward - Engine.dot(velocity,axis)
+    let distance = Engine.magnitude(offset)
+    if closing <= 0.0 || closing * limit < distance { return None }
+    let launch = Engine.add(Engine.cross(cross,axis),Engine.scale(axis,forward))
+    Some((launch, min(limit,distance / closing)))
+}
+
+// Return (launch velocity, flight time) for a straight shot at constant
+// speed against a point with constant velocity. No direction exists when
+// the two points coincide. A receding or too distant target can be unreachable.
+pub fn intercept(origin: Vector3, target: Vector3, velocity: Vector3, speed: number, limit: number)
+    -> Option<(Vector3,number)> {
+    if !valid(origin) || !valid(target) || !valid(velocity) { return None }
+    if !supported(speed) || speed <= 0.0 || !duration(limit) { return None }
+    let offset = Engine.delta(target,origin)
+    if let axis = Engine.unit(offset)[] { lead(offset,axis,velocity,speed,limit) }
+    else { None }
+}
+
+// In the target frame the motion is linear. Compute the perpendicular
+// distance with a cross product, avoiding subtraction of two large squares.
+// Use the product of the roots to avoid cancellation near initial contact.
+fn first_contact(start: Vector3, finish: Vector3, radius: number) -> Option<number> {
+    let squared = radius * radius
+    let numerator = Engine.dot(start,start) - squared
+    if numerator <= 0.0 { return Some(0.0) }
+    let motion = Engine.delta(finish,start)
+    let approach = -Engine.dot(start,motion)
+    if approach <= 0.0 { return None }
+    let cross = Engine.cross(start,motion)
+    let discriminant = squared * Engine.dot(motion,motion) - Engine.dot(cross,cross)
+    if discriminant < 0.0 { return None }
+    let denom = approach + (sqrt[discriminant] ?? 0.0)
+    if denom <= 0.0 { return None }
+    if numerator <= denom { return Some(numerator / denom) }
+    if Engine.dot(finish,finish) <= squared { Some(1.0) } else { None }
+}
+
+// First contact fraction in [0,1] between two linearly moving spheres.
+// Supply the sum of the radii. Initial overlap and tangency count.
+pub fn sweep_spheres(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3, radius: number)
+    -> Option<number> {
+    if radius < 0.0 || !supported(radius) { return None }
+    if !valid(a0) || !valid(a1) || !valid(b0) || !valid(b1) { return None }
+    first_contact(Engine.delta(a0,b0), Engine.delta(a1,b1), radius)
+}
+
+// Remove or reflect only inward normal velocity. Preserve tangential motion.
+pub fn bounce(velocity: Vector3, outward: Vector3, restitution: number) -> Option<Vector3> {
+    if !valid(velocity) || !valid(outward) || restitution < 0.0 || restitution > 1.0 { return None }
+    if let n = Engine.unit(outward)[] {
+        let rate = min(0.0,Engine.dot(velocity,n))
+        Some(Engine.delta(velocity,Engine.scale(n,(1.0 + restitution) * rate)))
+    } else { None }
+}
+
+fn xy(x: number, y: number) -> Vector3 { Engine.vector(x,y,0.0) }
+
+test "moving, receding, closing and tangent intercepts" {
+    let origin = xy(0.0,0.0)
+    let target = xy(20.0,0.0)
+    assert intercept(origin,target,xy(0.0,3.0),5.0,5.0) == Some((xy(4.0,3.0),5.0))
+    assert intercept(origin,target,xy(0.0,3.0),5.0,4.999) == None
+    assert intercept(origin,target,xy(-5.0,0.0),5.0,20.0) == Some((xy(5.0,0.0),2.0))
+    assert intercept(origin,target,xy(-10.0,0.0),10.0,2.0) == Some((xy(10.0,0.0),1.0))
+    assert intercept(origin,target,xy(-7.0,0.0),3.0,8.0) == Some((xy(3.0,0.0),2.0))
+    assert intercept(origin,target,xy(-2.0,3.0),3.0,10.0) == Some((xy(0.0,3.0),10.0))
+    assert intercept(origin,target,xy(3.0,0.0),3.0,100.0) == None
+    assert intercept(origin,target,xy(0.0,4.0),3.0,100.0) == None
+    assert intercept(origin,origin,origin,1.0,5.0) == None
+    assert intercept(origin,target,origin,0.0,5.0) == None
+}
+
+test "sweep catches tunneling, motion, endpoints and near misses" {
+    let zero = xy(0.0,0.0)
+    let end = xy(10.0,0.0)
+    let center = xy(6.0,0.0)
+    assert sweep_spheres(zero,end,center,center,1.0) == Some(0.5)
+    assert sweep_spheres(zero,end,end,zero,2.0) == Some(0.4)
+    assert sweep_spheres(zero,end,end,end,0.0) == Some(1.0)
+    assert sweep_spheres(zero,zero,zero,end,0.0) == Some(0.0)
+    assert sweep_spheres(zero,zero,center,center,1.0) == None
+    assert sweep_spheres(zero,end,xy(5.0,1.0),xy(5.0,1.0),1.0) == Some(0.5)
+    assert sweep_spheres(xy(-1e15,2.0),xy(1e15,2.0),zero,zero,1.0) == None
+    assert sweep_spheres(zero,end,center,center,-1.0) == None
+    assert sweep_spheres(zero,xy(1e308,1.0),center,center,1.0) == None
+}
+
+test "acceleration and reflection" {
+    let p = xy(0.0,0.0)
+    let v = xy(1.0,3.0)
+    let a = xy(0.0,-2.0)
+    assert trajectory(p,v,a,2.0) == Some((xy(2.0,2.0),xy(1.0,-1.0)))
+    assert trajectory(p,v,a,-1.0) == None && trajectory(p,v,a,1e15) == None
+    assert bounce(v,xy(0.0,-2.0),0.5) == Some(xy(1.0,-1.5))
+    assert bounce(v,xy(0.0,1.0),1.0) == Some(v) && bounce(v,p,1.0) == None
+}
+
+property "all reported straight shots meet the target in time" (x: int, y: int, z: int) {
+    let start = Engine.vector(1.0,2.0,-3.0)
+    let target = Engine.vector(17.0,13.0,7.0)
+    let velocity = Engine.vector(to_number(mod[x,11] ?? 0),to_number(mod[y,13] ?? 0),to_number(mod[z,17] ?? 0))
+    if let plan = intercept(start,target,velocity,30.0,10.0)[] {
+        let time = plan.1
+        let hit = Engine.add(start,Engine.scale(plan.0,time))
+        let moved = Engine.add(target,Engine.scale(velocity,time))
+        assert time > 0.0 && time <= 10.0 && abs(Engine.magnitude(plan.0) - 30.0) < 1e-10
+        assert Engine.distance(hit,moved) < 1e-9
+    } else { assert false }
+}

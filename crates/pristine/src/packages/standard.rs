@@ -36,6 +36,7 @@ packages!(
     "motion",
     "options",
     "progression",
+    "projectiles",
     "random",
     "rate_limit",
     "receipts",
