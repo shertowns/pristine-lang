@@ -1,0 +1,58 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "treasure_haul"
+version = "0.1.0"
+
+[packages.".".dependencies]
+inventory = "std:inventory"
+loot = "std:loot"
+options = "std:options"
+progression = "std:progression"
+random = "std:random"
+receipts = "std:receipts"
+
+[packages."std:inventory"]
+source_sha256 = "dcbe20acabe3335d0e16054510982788cf10dd340976af8148ba0e2c8a8ac042"
+name = "inventory"
+version = "0.1.0"
+
+[packages."std:inventory".dependencies]
+
+[packages."std:loot"]
+source_sha256 = "114ba8da245ebe1abfc74394fc12081b3a5a1a0f97fd86aa5af2baec221e6618"
+name = "loot"
+version = "0.1.0"
+
+[packages."std:loot".dependencies]
+random = "std:random"
+
+[packages."std:options"]
+source_sha256 = "d6eeb4d658e86514a4b90edb26c255299e860c70f8647e059740aa81657b5ef9"
+name = "options"
+version = "0.1.0"
+
+[packages."std:options".dependencies]
+
+[packages."std:progression"]
+source_sha256 = "2a413a241f35bd94f752526b03d5a6ac1d9c400b0e7340e5f84999684e59d985"
+name = "progression"
+version = "0.1.0"
+
+[packages."std:progression".dependencies]
+
+[packages."std:random"]
+source_sha256 = "ca7302d2a8a7929f047d6c0122aff28b242ba08a2cbb5de99cfac6bbc698fa95"
+name = "random"
+version = "1.1.0"
+
+[packages."std:random".dependencies]
+
+[packages."std:receipts"]
+source_sha256 = "f7b97a26bacc0f7d0809d36bc06824e322400670cf455b2d5eb1ad4d5fe153ca"
+name = "receipts"
+version = "0.1.0"
+
+[packages."std:receipts".dependencies]

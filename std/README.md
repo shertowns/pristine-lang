@@ -103,4 +103,6 @@ All array indices start at zero. Array and map operations preserve input snapsho
 
 [Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.
 
+[Treasure haul](../examples/treasure-haul/README.md) replays a bounded chest history. A full bag rolls back the random draw, rare-item streak, XP and receipt. Retrying a confirmed request returns its original award.
+
 The [expense report](../examples/expense-report/README.md) combines parsing, grouping, exact arithmetic and error handling. The [daily rewards](../examples/daily-rewards/README.md) combines a UTC calendar, weighted sampling, request budgets, retries and replica recovery. Both run locally from this checkout.

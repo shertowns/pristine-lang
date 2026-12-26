@@ -1,0 +1,13 @@
+[crate]
+name = "treasure_haul"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+inventory = { std = "inventory" }
+loot = { std = "loot" }
+options = { std = "options" }
+progression = { std = "progression" }
+random = { std = "random" }
+receipts = { std = "receipts" }

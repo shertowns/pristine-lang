@@ -1,0 +1,167 @@
+// One short expedition per player. The server validates each chest ID and
+// location before calling open_saved with the latest authoritative value.
+use inventory::{Bundle, restore_bag, contents, add};
+use loot::{loot_table, draw_pity};
+use options::ok_or;
+use progression::{track, earn, total_xp};
+use random::{seed, state};
+use receipts::{Log, receipts, lookup, remember};
+
+record Award { id: string, site: string, item: string }
+record Journal { schema: int, start: int, cargo: Bundle, awards: Array<Award> }
+record Profile { word: int, misses: int, items: Bundle, xp: int, claims: Log }
+
+pub fn launch(key: int) -> string {
+    json_encode(Journal { schema: 1, start: state(seed(key)), cargo: Map.new(), awards: [] })
+}
+
+fn initial(book: Journal) -> Result<Profile,string> {
+    if book.schema != 1 || book.start != state(seed(book.start)) { return Err("version or seed") }
+    if book.awards.len() > 12 { return Err("too many awards") }
+    let b = try ok_or(restore_bag(2, 20, book.cargo), "invalid cargo")
+    Ok(Profile { word: book.start, misses: 0, items: contents(b), xp: 0, claims: receipts() })
+}
+
+fn reward(p: Profile, site: string) -> Result<(string,int,int),string> {
+    if site != "reef" && site != "wreck" { return Err("unknown site") }
+    let rare = if site == "reef" { 1 } else { 3 }
+    let table = try ok_or(loot_table([("shell",9),("pearl",rare)]), "bad table")
+    var stream = seed(p.word)
+    var misses = p.misses
+    let draw = draw_pity(table, inout stream, "pearl", 3, inout misses)
+    let item = try ok_or(draw, "bad streak")
+    Ok((item, state(stream), misses))
+}
+
+fn pack(p: inout Profile, item: string) -> Result<(),string> {
+    var bag = try ok_or(restore_bag(2, 20, p.items), "invalid cargo")
+    if !add(inout bag, item, 1) { return Err("full") }
+    var xp = try ok_or(track([0,25,75,150,300], p.xp), "bad XP")
+    let gained = try ok_or(earn(inout xp, 25), "bad grant")
+    if gained.0 != 25 { return Err("closed") }
+    p.items = contents(bag)
+    p.xp = total_xp(xp)
+    Ok(())
+}
+
+// Prepare the entire grant in local copies. Only the last assignment commits.
+fn open_chest(p: inout Profile, id: string, site: string) -> Result<(string,bool),string> {
+    let prior = try lookup(p.claims, id, site)
+    if let reply = prior[] { return Ok((reply,false)) }
+    let roll = try reward(p, site)
+    var draft = Profile { ..p, word: roll.1, misses: roll.2 }
+    let _ = try pack(inout draft, roll.0)
+    let fresh = try remember(inout draft.claims, id, site, roll.0, 12)
+    if !fresh { return Err("closed") }
+    p = draft
+    Ok((roll.0,true))
+}
+
+fn replay(book: Journal) -> Result<Profile,string> {
+    var p = try initial(book)
+    for entry in book.awards {
+        let granted = try open_chest(inout p, entry.id, entry.site)
+        if !granted.1 || granted.0 != entry.item { return Err("inconsistent history") }
+    }
+    Ok(p)
+}
+
+// Return the proposed save and reply. A host should acknowledge delivery
+// only after confirming that the corresponding save is durable.
+pub fn open_saved(saved: string, id: string, site: string) -> Result<(string,string),string> {
+    var book = try json_decode<Journal>(saved)
+    if json_encode(book) != saved { return Err("noncanonical save") }
+    var p = try replay(book)
+    let granted = try open_chest(inout p, id, site)
+    if !granted.1 { return Ok((saved, granted.0)) }
+    book.awards = book.awards.push(Award { id, site, item: granted.0 })
+    Ok((json_encode(book), granted.0))
+}
+
+fn preview() -> Result<string,string> {
+    let first = try open_saved(launch(1), "chest-a", "reef")
+    let retry = try open_saved(first.0, "chest-a", "reef")
+    let book = try json_decode<Journal>(retry.0)
+    let p = try replay(book)
+    Ok(str_join(["Found ", first.1, ", retry ", retry.1, ", XP ", int_text(p.xp),
+        ", receipts ", int_text(p.claims.len())], ""))
+}
+
+pub fn demo() -> string {
+    match preview() { Ok(s) => s, Err(e) => e }
+}
+
+test "the same saved input produces the same proposal, even after a lost reply" {
+    let save = launch(1)
+    let opened = open_saved(save, "chest-a", "reef")
+    assert open_saved(save, "chest-a", "reef") == opened
+    match opened {
+        Ok(pair) => {
+            assert pair.1 == "shell"
+            assert open_saved(pair.0, "chest-a", "reef") == opened
+            assert open_saved(pair.0, "chest-a", "wreck") == Err("conflict")
+        },
+        Err(_) => { assert false },
+    }
+}
+
+test "damaged, duplicated and unsupported history cannot be overwritten" {
+    let row = Award { id: "c", site: "reef", item: "shell" }
+    let book = Journal { schema: 1, start: 1, cargo: Map.new(), awards: [row] }
+    let copy = Journal { ..book, awards: [row, row] }
+    let wrong = Journal { ..book, awards: [Award { ..row, item: "pearl" }] }
+    for bad in [copy, wrong, Journal { ..book, schema: 2 }, Journal { ..book, start: 0 }] {
+        assert match open_saved(json_encode(bad), "new", "reef") { Err(_) => true, Ok(_) => false }
+    }
+    assert match open_saved("bad", "new", "reef") { Err(_) => true, Ok(_) => false }
+    assert open_saved(launch(1), "", "reef") == Err("invalid")
+}
+
+test "twelve openings cap the expedition and a replay still succeeds" {
+    var saved = launch(1)
+    var first = ""
+    var misses = 0
+    for i in range(0,12) {
+        match open_saved(saved, int_text(i), "reef") {
+            Ok(pair) => {
+                if i == 0 { first = pair.1 }
+                saved = pair.0
+                misses = if pair.1 == "pearl" { 0 } else { misses + 1 }
+                assert misses < 3
+            },
+            Err(_) => { assert false },
+        }
+    }
+    assert open_saved(saved, "extra", "wreck") == Err("closed")
+    assert open_saved(saved, "0", "reef") == Ok((saved, first))
+}
+
+property "a full bag keeps the next draw, XP, streak and receipt unchanged" (key: int) {
+    var cargo: Bundle = Map.new()
+    cargo.set("anchor", 1)
+    cargo.set("compass", 1)
+    let book = Journal { schema: 1, start: state(seed(key)), cargo, awards: [] }
+    match initial(book) {
+        Ok(p) => {
+            var profile = p
+            assert open_chest(inout profile, "a", "reef") == Err("full")
+            assert profile == p
+            profile.items.remove("anchor")
+            let expected = profile
+            var clean = expected
+            let accepted = open_chest(inout profile, "a", "reef")
+            assert accepted == open_chest(inout clean, "a", "reef")
+            assert profile == clean && profile.xp == 25 && profile.claims.len() == 1
+        },
+        Err(_) => { assert false },
+    }
+}
+
+property "one request stays idempotent through JSON reload" (key: int, wreck: bool) {
+    let site = if wreck { "wreck" } else { "reef" }
+    let first = open_saved(launch(key), "chest", site)
+    match first {
+        Ok(pair) => { assert open_saved(pair.0, "chest", site) == first },
+        Err(_) => { assert false },
+    }
+}

@@ -180,6 +180,10 @@ fn examples_have_replayable_tests_and_the_documented_output() {
         ("expense-report", "Lunch 8.25\nTrain 9.99"),
         ("reef-patrol", "Diver cells 9 and 2, carry 50 ms"),
         (
+            "treasure-haul",
+            "Found shell, retry shell, XP 25, receipts 1",
+        ),
+        (
             "daily-rewards",
             "Day 2 balance 1,150 coins, next claim in 00:01:30",
         ),

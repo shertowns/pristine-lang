@@ -38,7 +38,9 @@ pub fn select_ticket(t: LootTable, ticket: int) -> Option<string> {
 
 pub fn draw(t: LootTable, stream: inout Random) -> string {
     let ticket = index(inout stream, t.total)
-    if let id = select_ticket(t,ticket)[] { id } else { assert false; "" }
+    let id = select_ticket(t,ticket)[] ?? ""
+    assert id != ""
+    id
 }
 
 // Guarantee the chosen ID by the Nth draw. Save the stream state and
