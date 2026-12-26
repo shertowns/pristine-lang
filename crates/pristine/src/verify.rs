@@ -119,6 +119,8 @@ struct Encoding<'a> {
     interval_products: bool,
     product_zero_paths: Vec<String>,
     intervals: HashMap<String, (f64, f64)>,
+    // Binary64 terms whose values have an exact, order-preserving Int form.
+    exact_integers: HashMap<String, String>,
     sin_terms: Vec<String>,
     var_types: HashMap<String, Type>,
     ret: Option<ReturnState>,

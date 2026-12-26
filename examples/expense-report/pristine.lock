@@ -1,0 +1,81 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "expense_report"
+version = "0.1.0"
+
+[packages.".".dependencies]
+collections = "std:collections"
+csv = "std:csv"
+format = "std:format"
+options = "std:options"
+results = "std:results"
+seq = "std:arrays"
+stats = "std:stats"
+text = "std:text"
+
+[packages."std:arrays"]
+source_sha256 = "460714a32dec8bc0fd657c24ed6e99db949cc14a82d4a5042901f39882d21f99"
+name = "arrays"
+version = "0.1.0"
+
+[packages."std:arrays".dependencies]
+
+[packages."std:collections"]
+source_sha256 = "9a518580ecdf478fe6d217c2c75c36b10d730ced033a75dc4e470ce73e76bed7"
+name = "collections"
+version = "0.1.0"
+
+[packages."std:collections".dependencies]
+
+[packages."std:csv"]
+source_sha256 = "c86507f52dfc8eab1c014cb228666fbbab27f95b8fb328935957392c7a8e173a"
+name = "csv"
+version = "0.1.0"
+
+[packages."std:csv".dependencies]
+
+[packages."std:format"]
+source_sha256 = "561a2b8c5d06b2a88c24f840b106a63239e9df0730d6a7fd16acded4dbb7983b"
+name = "format"
+version = "0.1.0"
+
+[packages."std:format".dependencies]
+
+[packages."std:math"]
+source_sha256 = "75d5b12521ec17566f2bc4dbad700b04f0f72ea35c6c1932fb90f2ccf1cb6acc"
+name = "math"
+version = "0.1.0"
+
+[packages."std:math".dependencies]
+
+[packages."std:options"]
+source_sha256 = "d6eeb4d658e86514a4b90edb26c255299e860c70f8647e059740aa81657b5ef9"
+name = "options"
+version = "0.1.0"
+
+[packages."std:options".dependencies]
+
+[packages."std:results"]
+source_sha256 = "101008ce5b8f17275b0d0df17e1d3c99e52cced3a1993f2db1c7eac853549b64"
+name = "results"
+version = "0.1.0"
+
+[packages."std:results".dependencies]
+
+[packages."std:stats"]
+source_sha256 = "68f25370ed84cb9c600f3d6dc33b343c51048d07ea9cdb5b547d5cb0ef55794e"
+name = "stats"
+version = "0.1.0"
+
+[packages."std:stats".dependencies]
+arithmetic = "std:math"
+
+[packages."std:text"]
+source_sha256 = "f93eb10d7060420d2383a9ae42d57d2c4411c5ea4834024d85cd7dcf5d6bb999"
+name = "text"
+version = "0.1.0"
+
+[packages."std:text".dependencies]

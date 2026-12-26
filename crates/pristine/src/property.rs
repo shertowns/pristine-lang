@@ -257,6 +257,10 @@ pub(super) struct Cases {
     rows: Vec<Vec<usize>>,
 }
 impl Cases {
+    pub(super) fn trial_count(&self) -> usize {
+        self.rows.len()
+    }
+
     pub fn new(m: &Module, params: &[(Name, Type)], seed: u64) -> Self {
         let mut rng = Random(seed);
         let mut pools = Vec::new();

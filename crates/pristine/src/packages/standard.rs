@@ -1,0 +1,46 @@
+//! The CLI ships these ordinary Pristine packages. No install step or checkout is needed.
+pub struct StandardPackage {
+    pub name: &'static str,
+    pub source: &'static str,
+    pub(super) manifest: &'static str,
+}
+
+macro_rules! packages {
+    ($($name:literal),+ $(,)?) => {
+        pub const STANDARD_LIBRARY: &[StandardPackage] = &[$(
+            StandardPackage {
+                name: $name,
+                manifest: include_str!(concat!("../../../../std/", $name, "/pristine.toml")),
+                source: include_str!(concat!("../../../../std/", $name, "/src/lib.pr")),
+            },
+        )+];
+    };
+}
+
+packages!(
+    "arrays",
+    "collections",
+    "csv",
+    "format",
+    "math",
+    "options",
+    "random",
+    "rate_limit",
+    "replication",
+    "results",
+    "retry",
+    "stats",
+    "text",
+    "time",
+);
+
+pub fn standard_package(name: &str) -> Result<&'static StandardPackage, String> {
+    STANDARD_LIBRARY
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| {
+            format!(
+                "unknown standard package {name:?}. Run `pristine std` to list bundled packages"
+            )
+        })
+}

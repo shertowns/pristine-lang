@@ -1,0 +1,5 @@
+[crate]
+name = "text"
+version = "0.1.0"
+realm = "shared"
+capabilities = []

@@ -1,0 +1,9 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "arrays"
+version = "0.1.0"
+
+[packages.".".dependencies]

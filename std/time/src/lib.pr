@@ -1,0 +1,152 @@
+// Pure integer seconds. Callers supply Unix time for calendar functions and
+// monotonic time for durations. No implicit clock or timezone is consulted.
+use text::{parse_int};
+
+pub const SECOND: int = 1
+pub const MINUTE: int = 60
+pub const HOUR: int = 3600
+pub const DAY: int = 86400
+pub const WEEK: int = 604800
+
+// Epoch day zero was Thursday 1970-01-01. Use floor division before 1970.
+pub fn utc_day(unix_seconds: int) -> int { div_floor[unix_seconds, DAY] ?? 0 }
+
+pub fn seconds_today(unix_seconds: int) -> int { mod[unix_seconds, DAY] ?? 0 }
+
+pub fn until_midnight(unix_seconds: int) -> int { DAY - seconds_today(unix_seconds) }
+
+// ISO weekday, Monday = 1 through Sunday = 7.
+pub fn weekday(unix_seconds: int) -> int {
+    (mod[utc_day(unix_seconds) + 3, 7] ?? 0) + 1
+}
+
+// Number of whole periods since zero. The next boundary is strictly later.
+pub fn period_index(seconds: int, period: int) -> Option<int> {
+    if period <= 0 { None } else { Some(div_floor[seconds, period] ?? 0) }
+}
+
+pub fn until_next(seconds: int, period: int) -> Option<int> {
+    if period <= 0 { None } else { Some(period - (mod[seconds, period] ?? 0)) }
+}
+
+// Return None if the clock moved backwards or the duration is unrepresentable.
+pub fn elapsed(start: int, now: int) -> Option<int> {
+    if now < start || (start < 0 && now > 9007199254740991 + start) { None }
+    else { Some(now - start) }
+}
+
+pub fn split_seconds(seconds: int) -> Option<(int, int, int)> {
+    if seconds < 0 { return None }
+    let hours = div_floor[seconds, HOUR] ?? 0
+    let minutes = div_floor[mod[seconds, HOUR] ?? 0, MINUTE] ?? 0
+    Some((hours, minutes, mod[seconds, MINUTE] ?? 0))
+}
+
+fn two(n: int) -> string {
+    if n < 10 { concat("0", int_text(n)) } else { int_text(n) }
+}
+
+// Signed HH:MM:SS. Durations above one day retain the full hour count.
+pub fn duration_text(seconds: int) -> string {
+    let sign = if seconds < 0 { "-" } else { "" }
+    match split_seconds(abs(seconds)) {
+        Some(parts) => concat(sign, str_join([two(parts.0), two(parts.1), two(parts.2)], ":")),
+        None => { assert false; "" },
+    }
+}
+
+// Proleptic Gregorian dates, years 0001..9999. Convert between Unix
+// seconds and UTC dates without platform-specific timezone or clock APIs.
+pub fn is_leap_year(year: int) -> bool {
+    year >= 1 && year <= 9999 && (mod[year, 4] ?? 0) == 0 &&
+        ((mod[year, 100] ?? 0) != 0 || (mod[year, 400] ?? 0) == 0)
+}
+
+pub fn days_in_month(year: int, month: int) -> Option<int> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 { return None }
+    if month == 2 && is_leap_year(year) { return Some(29) }
+    let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    days.get(month - 1)
+}
+
+fn before_year(year: int) -> int {
+    let y = year - 1
+    y * 365 + (div_floor[y, 4] ?? 0) - (div_floor[y, 100] ?? 0) + (div_floor[y, 400] ?? 0)
+}
+
+pub fn from_ymd(year: int, month: int, day: int) -> Option<int> {
+    let length = days_in_month(year, month)
+    if day < 1 || day > (length[] ?? 0) { return None }
+    var days = before_year(year) - before_year(1970) + day - 1
+    for m in range(1, month) { days = days + (days_in_month(year, m)[] ?? 0) }
+    Some(days * DAY)
+}
+
+pub fn ymd(unix_seconds: int) -> Option<(int, int, int)> {
+    let day = utc_day(unix_seconds) + before_year(1970)
+    if day < 0 || day >= before_year(10000) { return None }
+    var year = 1
+    var high = 10000
+    while high - year > 1 max(14) {
+        let mid = div_floor[year + high, 2] ?? 0
+        if before_year(mid) <= day { year = mid } else { high = mid }
+    }
+    var offset = day - before_year(year)
+    for month in range(1, 13) {
+        let length = days_in_month(year, month)[] ?? 0
+        if offset < length { return Some((year, month, offset + 1)) }
+        offset = offset - length
+    }
+    None
+}
+
+pub fn iso_date(unix_seconds: int) -> Option<string> {
+    if let date = ymd(unix_seconds)[] {
+        let year = str_slice(int_text(10000 + date.0), 1, 5)
+        Some(str_join([year, two(date.1), two(date.2)], "-"))
+    } else { None }
+}
+
+// Strict YYYY-MM-DD. A successful parse returns midnight UTC in Unix seconds.
+pub fn parse_date(text: string) -> Option<int> {
+    if byte_len(text) != 10 { return None }
+    let year = parse_int(str_slice(text, 0, 4))[] ?? 0
+    let month = parse_int(str_slice(text, 5, 7))[] ?? 0
+    let day = parse_int(str_slice(text, 8, 10))[] ?? 0
+    if let timestamp = from_ymd(year, month, day)[] {
+        if iso_date(timestamp) == Some(text) { Some(timestamp) } else { None }
+    } else { None }
+}
+
+test "Gregorian epoch, leap days and invalid dates" {
+    assert from_ymd(1970, 1, 1) == Some(0)
+    assert ymd(-1) == Some((1969, 12, 31))
+    assert parse_date("2000-02-29") == Some(951782400)
+    assert iso_date(951868799) == Some("2000-02-29")
+    assert !is_leap_year(1900) && is_leap_year(2000) && !is_leap_year(2100)
+    assert days_in_month(2024, 2) == Some(29) && days_in_month(2100, 2) == Some(28)
+    assert iso_date(-62135596800) == Some("0001-01-01")
+    assert iso_date(253402300799) == Some("9999-12-31")
+    assert ymd(-62135596801) == None && ymd(253402300800) == None
+    assert from_ymd(9007199254740991, 2, 1) == None
+    for invalid in ["1900-02-29", "2024-04-31", "2024-01-00", "0000-01-01", "2024/01/01", "2024-+1-01"] {
+        assert parse_date(invalid) == None
+    }
+}
+
+test "UTC day and weekday boundaries" {
+    assert utc_day(-1) == -1 && seconds_today(-1) == 86399 && until_midnight(-1) == 1
+    assert utc_day(0) == 0 && until_midnight(0) == DAY && weekday(0) == 4
+    assert utc_day(DAY) == 1 && weekday(-3 * DAY) == 1 && weekday(3 * DAY) == 7
+    assert until_midnight(WEEK - 1) == 1 && until_midnight(WEEK) == DAY
+}
+
+test "periods and monotonic durations" {
+    assert period_index(-1, MINUTE) == Some(-1) && until_next(-1, MINUTE) == Some(1)
+    assert period_index(120, MINUTE) == Some(2) && until_next(120, MINUTE) == Some(60)
+    assert period_index(0, -1) == None && until_next(5, 0) == None
+    assert elapsed(5, 5) == Some(0) && elapsed(100, 99) == None
+    assert elapsed(-1, 9007199254740991) == None
+    assert split_seconds(-1) == None && split_seconds(3661) == Some((1, 1, 1))
+    assert duration_text(-61) == "-00:01:01" && duration_text(360001) == "100:00:01"
+}

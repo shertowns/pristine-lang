@@ -1,0 +1,72 @@
+// A deterministic token bucket. Keep a separate bucket per caller. Time is
+// injected in nonnegative monotonic milliseconds. No clock or I/O is hidden.
+record TokenBucket { capacity: int, rate: int, credit: int, at: int }
+pub type Bucket = TokenBucket
+
+// One token is 1000 credit units. An integer refill rate in tokens per
+// second is also the number of credit units earned each millisecond.
+pub fn bucket(capacity: int, per_second: int, now_ms: int) -> Option<Bucket> {
+    if capacity <= 0 || capacity > 9007199254740 || per_second <= 0 || now_ms < 0 {
+        return None
+    }
+    let full = capacity * 1000
+    Some(TokenBucket { capacity: full, rate: per_second, credit: full, at: now_ms })
+}
+
+fn refilled(b: Bucket, now_ms: int) -> int {
+    if now_ms <= b.at || b.credit == b.capacity { return b.credit }
+    let elapsed = now_ms - b.at
+    let room = b.capacity - b.credit
+    // Compare before multiplying, even after a very long idle period.
+    if elapsed > (div_floor[room - 1, b.rate] ?? 0) { b.capacity }
+    else { b.credit + elapsed * b.rate }
+}
+
+// A read at an earlier time cannot mint tokens.
+pub fn available(b: Bucket, now_ms: int) -> int {
+    div_floor[refilled(b, now_ms), 1000] ?? 0
+}
+
+// None means impossible cost or backwards time. Some(0) means ready now.
+pub fn retry_after_ms(b: Bucket, cost: int, now_ms: int) -> Option<int> {
+    if now_ms < b.at || cost <= 0 || cost > (div_floor[b.capacity, 1000] ?? 0) { return None }
+    let missing = cost * 1000 - refilled(b, now_ms)
+    if missing <= 0 { Some(0) } else { Some(1 + (div_floor[missing - 1, b.rate] ?? 0)) }
+}
+
+pub fn try_take(b: inout Bucket, cost: int, now_ms: int) -> bool {
+    if now_ms < b.at || cost <= 0 || cost > (div_floor[b.capacity, 1000] ?? 0) { return false }
+    let credit = refilled(b, now_ms)
+    let debit = cost * 1000
+    let allowed = credit >= debit
+    b.credit = if allowed { credit - debit } else { credit }
+    b.at = now_ms
+    allowed
+}
+
+test "bursts, partial refill and rollback of the clock" {
+    if let initial = bucket(2, 3, 10)[] {
+        var b = initial
+        assert try_take(inout b, 2, 10)
+        assert !try_take(inout b, 1, 343)
+        assert retry_after_ms(b, 1, 343) == Some(1)
+        assert !try_take(inout b, 1, 10)
+        assert try_take(inout b, 1, 344)
+        assert available(b, 677) == 1
+        assert available(b, 9007199254740991) == 2
+        assert available(initial, 10) == 2
+        assert retry_after_ms(b, 3, 700) == None
+    } else { assert false }
+}
+
+test "invalid settings and extreme rates" {
+    assert bucket(0, 1, 0) == None && bucket(1, -1, 0) == None
+    assert bucket(9007199254741, 1, 0) == None && bucket(1, 1, -1) == None
+    if let initial = bucket(1, 9007199254740991, 0)[] {
+        var b = initial
+        assert !try_take(inout b, 0, 0) && !try_take(inout b, 9007199254740991, 0)
+        assert b == initial
+        assert try_take(inout b, 1, 0)
+        assert try_take(inout b, 1, 9007199254740991)
+    } else { assert false }
+}

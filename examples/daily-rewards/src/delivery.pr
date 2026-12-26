@@ -1,0 +1,61 @@
+// The host writes the same proposal on each retry and reads back the saved
+// data. A transport success alone cannot confirm a grant. The ticket belongs
+// to one operation on one session. Cancel it when that session ends.
+fn acknowledge(plan: inout Retry, ticket: int, expected: Profile, saved_json: string, now_ms: int) -> bool {
+    let confirmed = match json_decode<Profile>(saved_json) {
+        Ok(saved) => valid(saved) && saved == expected,
+        Err(_) => false,
+    }
+    finish_attempt(inout plan, ticket, confirmed, now_ms) && confirmed
+}
+
+test "a timeout followed by an old save, stale callback and duplicate reply" {
+    let saved = fresh(11)
+    let expected = Profile { owner: 11, day: 1, count: 1, coins: 0, tokens: 1 }
+    assert propose(saved, DAY) == Ok(expected)
+    let reply = json_encode(expected)
+    if let config = retry(3, 100, 10, 20)[] {
+        var plan = config
+        assert start_attempt(inout plan, 0) == Some(1)
+        assert start_attempt(inout plan, 109) == None
+        assert start_attempt(inout plan, 110) == Some(2)
+        assert !acknowledge(inout plan, 1, expected, reply, 111)
+        assert !acknowledge(inout plan, 2, expected, json_encode(saved), 112)
+        assert !succeeded(plan)
+        assert start_attempt(inout plan, 132) == Some(3)
+        assert acknowledge(inout plan, 3, expected, reply, 133)
+        assert !acknowledge(inout plan, 3, expected, reply, 134)
+        assert succeeded(plan)
+        assert propose(expected, DAY) == Err("already claimed")
+    } else { assert false }
+}
+
+test "bad data, another player's save and disconnect cannot grant a reward" {
+    if let config = retry(2, 100, 0, 0)[] {
+        var plan = config
+        let expected = Profile { owner: 11, day: 1, count: 1, coins: 0, tokens: 1 }
+        let other = Profile { owner: 22, day: 1, count: 1, coins: 0, tokens: 1 }
+        assert start_attempt(inout plan, 0) == Some(1)
+        assert !acknowledge(inout plan, 1, expected, "{", 1)
+        assert start_attempt(inout plan, 2) == Some(2)
+        assert !acknowledge(inout plan, 2, expected, json_encode(other), 3)
+        assert exhausted(plan)
+        var disconnected = config
+        assert start_attempt(inout disconnected, 0) == Some(1)
+        cancel(inout disconnected)
+        assert !acknowledge(inout disconnected, 1, expected, json_encode(expected), 2)
+        assert !succeeded(disconnected)
+    } else { assert false }
+}
+
+test "client refreshes after a gap and ignores the previous session" {
+    var stream = cursor()
+    let old = restart(inout stream)
+    assert should_apply(snapshot(inout stream, old, 1))
+    assert needs_snapshot(patch(inout stream, old, 3))
+    assert should_apply(snapshot(inout stream, old, 3))
+    let current = restart(inout stream)
+    assert is_ignored(patch(inout stream, old, 4))
+    assert should_apply(snapshot(inout stream, current, 4))
+    assert is_ignored(patch(inout stream, current, 4))
+}

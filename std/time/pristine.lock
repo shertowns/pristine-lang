@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "time"
+version = "0.1.0"
+
+[packages.".".dependencies]
+text = "std:text"
+
+[packages."std:text"]
+source_sha256 = "f93eb10d7060420d2383a9ae42d57d2c4411c5ea4834024d85cd7dcf5d6bb999"
+name = "text"
+version = "0.1.0"
+
+[packages."std:text".dependencies]

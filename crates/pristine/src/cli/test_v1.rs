@@ -96,7 +96,7 @@ fn lune_diagnostic(m: &Module, path: &Path, map: &SourceMap, code: &str, message
         let Some((source, offset)) = m.test_frame(entry) else {
             continue;
         };
-        let file = v1::relative(path, &source);
+        let file = v1::source_path(path, &source);
         // The narrowest statement is a hint, not an exact expression span.
         let span = json!({
             "start": offset, "end": offset, "line": entry.pr_line, "column": entry.pr_col,
@@ -131,7 +131,7 @@ impl<'a> Suite<'a> {
             .map(|case| {
                 json!({
                     "index": case.index, "package": case.package, "root": case.root,
-                    "file": v1::relative(path, &case.file), "name": case.name,
+                    "file": v1::source_path(path, &case.file), "name": case.name,
                     "kind": if case.property { "property" } else { "test" },
                     "status": "not_run",
                 })

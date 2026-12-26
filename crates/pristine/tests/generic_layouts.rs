@@ -1,0 +1,142 @@
+mod support;
+
+use pristine::{compile, EmitOptions, EmitTarget};
+use support::run_both_backends;
+
+#[test]
+fn concrete_layouts_propagate_through_nested_calls_and_failable_operations() {
+    run_both_backends(
+        "generic_layouts",
+        r#"
+fn wrap<T>(value: T) -> Option<T> { Some(value) }
+fn nested<T>(value: T) -> Option<Option<T>> { wrap(wrap(value)) }
+fn read<T>(xs: Array<T>) -> Option<T> uses fails { wrap(xs[0]) }
+fn insert<T>(m: inout Map<int, T>, key: int, v: T) -> Option<T> {
+    let old = m.get(key)
+    m.set(key, v)
+    old
+}
+fn add_tag<T, E>(input: Option<T>, error: E) -> Result<(string, T), E> {
+    match input { Some(x) => Ok(("found", x)), None => Err(error) }
+}
+fn traverse<A, B>(a: A, f: fn(A) -> B) -> (B, Option<B>) {
+    let b = f(a)
+    (b, wrap(b))
+}
+fn from_body<T>(t: T) -> bool {
+    let some = wrap(t)
+    match some { Some(_) => true, None => false }
+}
+pub fn probe() -> bool {
+    let none: Option<int> = None
+    let x = wrap(none)
+    let empty: Array<int> = []
+    let missing: Option<int> = read[empty] ?? None
+    let first = read[[none]] ?? None
+    var m: Map<int, Option<int>> = Map.new()
+    let a = insert(inout m, 0, none)
+    let b = insert(inout m, 0, Some(4))
+    x == Some(none) && first == x && missing == None && a == None && b == x &&
+        m.get(0) == Some(Some(4)) && nested(false) == Some(Some(false)) &&
+        add_tag(x, "missing") == Ok(("found", none)) && add_tag(none, 5) == Err(5) &&
+        traverse(1, |n| int_text(n)) == ("1", Some("1")) && from_body(0) &&
+        wrap<int>(1) == wrap(1) && wrap<string>("x") == Some("x")
+}
+test "layouts" { assert probe() }
+"#,
+    );
+}
+
+#[test]
+fn closure_parameters_bound_by_the_caller_can_still_be_generic() {
+    run_both_backends(
+        "generic_closures",
+        r#"
+fn find<T>(items: Array<T>, pred: fn(T) -> bool) -> Option<T> {
+    for x in items { if pred(x) { return Some(x) } }
+    None
+}
+fn first<T>(items: Array<T>) -> Option<T> { find(items, |x| true) }
+test "first" { assert first([true]) == Some(true) }
+fn transform<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> {
+    var out: Array<B> = []
+    for x in xs { out = out.push(f(x)) }
+    out
+}
+fn repeat_items<T>(items: Array<T>) -> Array<T> { transform(items, |x| x) }
+fn count<T>(items: Array<T>) -> int {
+    let labels = transform(items, |x| "x")
+    labels.len()
+}
+fn optional<T>(items: Array<T>) -> Array<Option<T>> { transform(items, |x| None) }
+test "optional" {
+    let empty: Option<int> = None
+    assert repeat_items([empty, Some(1)]) == [empty, Some(1)]
+    assert count([true, false]) == 2
+    assert optional([9]) == [empty]
+}
+"#,
+    );
+}
+
+#[test]
+fn generic_calls_reject_inconsistent_layouts_unbound_closures_and_owners() {
+    for (code, source) in [
+        ("E0201", "fn wrap<T>(x:T)->Option<T> { Some(x) } fn f()->Option<string> { wrap(1) }"),
+        ("E0201", "fn pair<T>(x:T,y:T)->(T,T) { (x,y) } fn f() { let x = pair(1, false) }"),
+        ("E0201", "fn same<T>(x:T)->Option<T> { Some(x) } fn f() { let x = same<int>(true) }"),
+        ("E0224", "fn check<T>(f:fn(T) -> bool)->bool { true } fn f()->bool { check(|x| true) }"),
+        ("E0232", "fn blank<T>()->bool { let x: Option<T> = None; true } fn f()->bool { blank<Connection>() }"),
+        ("E0209", "fn head<T>(xs:Array<T>)->Option<T> uses fails { Some(xs[0]) } fn f()->Option<int> { head([1]) }"),
+    ] {
+        let diagnostic = compile(source).err().expect(source);
+        assert_eq!(diagnostic.code, code, "{source}: {}", diagnostic.message);
+    }
+}
+
+#[test]
+fn contracts_are_reported_once_per_source_declaration_even_without_callers() {
+    let source = r#"
+pub fn unused<T>(x:T) -> Option<T> ensures false { Some(x) }
+pub fn wrapped<T>(x:T) -> Option<T> requires true { Some(x) }
+pub fn check_both() -> bool { wrapped(5) == Some(5) && wrapped(true) == Some(true) }
+pub fn another<T>(x:T) -> (T,T) ensures false { (x,x) }
+"#;
+    let reports = compile(source).unwrap().verify_contracts();
+    let names = reports
+        .iter()
+        .map(|r| r.function.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["unused", "wrapped", "another"]);
+    for report in reports {
+        assert_eq!(report.status, "unknown");
+        assert_eq!(report.diagnostic.code, "V0002");
+        assert!(report.diagnostic.message.contains("generic"));
+    }
+}
+
+#[test]
+fn test_only_instances_stay_out_of_application_modules() {
+    let source = r#"
+fn paired<T>(x:T) -> (string, T) { ("used by the application", x) }
+fn sample<T>(x:T) -> (string, T) { ("used only in tests", x) }
+pub fn label() -> string { paired(123).0 }
+test "examples" {
+    assert sample(5) == ("used only in tests", 5)
+    assert label() == "used by the application"
+}
+"#;
+    let module = compile(source).unwrap();
+    module.run_tests().unwrap();
+    for opts in [EmitOptions::dev(None), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, opts).unwrap();
+        assert!(code.contains("used by the application"));
+        assert!(!code.contains("used only in tests"));
+        support::luau_analyze::check("app_instance", &code);
+        let script = format!("local app=(function()\n{code}\nend)()\nprint(app.label())");
+        assert_eq!(support::run_lune(&script).trim(), "used by the application");
+        let tests = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        assert!(tests.contains("used only in tests"));
+        support::run_lune(&tests);
+    }
+}

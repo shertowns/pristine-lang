@@ -1,0 +1,64 @@
+// The host owns the authenticated player ID, UTC clock and monotonic clock.
+// This example keeps the policy deterministic and the I/O outside it.
+use format::{grouped_int};
+use limits::{Bucket, bucket, try_take};
+use arithmetic::{checked_add};
+use options::{ok_or};
+use random::{seed, weighted_index_real};
+use replication::{cursor, restart, patch, snapshot, is_ignored, needs_snapshot, should_apply};
+use retry::{Retry, retry, start_attempt, finish_attempt, cancel, succeeded, exhausted};
+use time::{DAY, utc_day, until_midnight, duration_text};
+
+mod calendar;
+mod delivery;
+
+// Each player has a separate three-request burst and one request per second.
+fn allow(players: inout Map<int, Bucket>, player: int, now_ms: int) -> bool {
+    if now_ms < 0 { return false }
+    let existing = players.get(player)
+    let selected = match existing { Some(b) => Some(b), None => bucket(3, 1, now_ms) }
+    if let initial = selected[] {
+        var b = initial
+        let accepted = try_take(inout b, 1, now_ms)
+        players.set(player, b)
+        accepted
+    } else { false }
+}
+
+test "bursts are isolated and a disconnect clears only one player" {
+    var players: Map<int, Bucket> = Map.new()
+    for i in range(0, 3) { assert allow(inout players, 11, 0) }
+    assert !allow(inout players, 11, 999)
+    assert allow(inout players, 22, 999)
+    assert allow(inout players, 11, 1000)
+    players.remove(22)
+    assert !allow(inout players, 11, 1000)
+    assert allow(inout players, 22, 1000)
+}
+
+// An independent weighted draw. Keep the stream seed in the authoritative
+// session so a rejected request cannot reroll the same reward.
+pub fn treasure(saved_seed: int) -> Option<string> {
+    let labels = ["shell", "anchor", "disabled", "pearl"]
+    var stream = seed(saved_seed)
+    let index = weighted_index_real(inout stream, [6.0, 2.0, 0.0, 0.5])
+    match index { Some(i) => labels.get(i), None => None }
+}
+
+pub fn demo() -> string {
+    let now = 2 * DAY - 90
+    let previous = Profile { owner: 11, day: 0, count: 1, coins: 950, tokens: 1 }
+    match propose(previous, now) {
+        Ok(next) => str_join([
+            "Day", int_text(next.count), "balance", grouped_int(next.coins),
+            "coins, next claim in", duration_text(until_midnight(now))
+        ], " "),
+        Err(reason) => reason,
+    }
+}
+
+test "the same seed and clock reproduce the preview" {
+    assert demo() == "Day 2 balance 1,150 coins, next claim in 00:01:30"
+    assert treasure(1) == Some("shell")
+    for n in range(0, 100) { assert treasure(n * 10315) != Some("disabled") }
+}

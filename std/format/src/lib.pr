@@ -1,0 +1,68 @@
+// Exact decimal formatting for counts and scaled integer amounts.
+fn signed(n: int, text: string) -> string {
+    if n < 0 { concat("-", text) } else { text }
+}
+
+pub fn group_digits(n: int, separator: string) -> string {
+    let digits = int_text(abs(n))
+    let size = byte_len(digits)
+    var groups: Array<string> = []
+    let first = (mod[size - 1, 3] ?? 0) + 1
+    groups = groups.push(str_slice(digits, 0, first))
+    var i = first
+    while i < size max(5) {
+        groups = groups.push(str_slice(digits, i, i + 3))
+        i = i + 3
+    }
+    signed(n, str_join(groups, separator))
+}
+
+pub fn grouped_int(n: int) -> string { group_digits(n, ",") }
+
+// Interpret amount as integer minor units with 0..16 decimal places.
+pub fn fixed_units(amount: int, places: int) -> Option<string> {
+    if places < 0 || places > 16 { return None }
+    if places == 0 { return Some(int_text(amount)) }
+    let digits = int_text(abs(amount))
+    let length = byte_len(digits)
+    let split = length - places
+    let whole = if split > 0 { str_slice(digits, 0, split) } else { "0" }
+    let zeros = str_slice("0000000000000000", 0, max(0, -split))
+    let fraction = concat(zeros, str_slice(digits, max(0, split), length))
+    Some(signed(amount, concat(whole, concat(".", fraction))))
+}
+
+// Truncate toward zero at three significant digits, never promoting 999999 to 1M.
+pub fn compact_int(n: int) -> string {
+    let digits = int_text(abs(n))
+    let size = byte_len(digits)
+    if size <= 3 { return int_text(n) }
+    let suffixes = ["", "K", "M", "B", "T", "Qa"]
+    let group = div_floor[size - 1, 3] ?? 0
+    let whole_size = size - group * 3
+    let whole = str_slice(digits, 0, whole_size)
+    var end = 3
+    while end > whole_size && str_slice(digits, end - 1, end) == "0" max(2) {
+        end = end - 1
+    }
+    let fraction = if end > whole_size { concat(".", str_slice(digits, whole_size, end)) } else { "" }
+    signed(n, concat(whole, concat(fraction, suffixes[group] ?? "")))
+}
+
+test "grouped and scaled integers" {
+    assert grouped_int(0) == "0" && grouped_int(123) == "123"
+    assert grouped_int(-9007199254740991) == "-9,007,199,254,740,991"
+    assert group_digits(89150, " ") == "89 150"
+    assert fixed_units(0, 0) == Some("0") && fixed_units(-5, 2) == Some("-0.05")
+    assert fixed_units(100, 2) == Some("1.00") && fixed_units(99, 2) == Some("0.99")
+    assert fixed_units(9007199254740991, 4) == Some("900719925474.0991")
+    assert fixed_units(1, 16) == Some("0.0000000000000001")
+    assert fixed_units(1, 17) == None && fixed_units(1, -1) == None
+}
+
+test "compact counts retain magnitude" {
+    assert compact_int(999) == "999" && compact_int(1000) == "1K"
+    assert compact_int(1050) == "1.05K" && compact_int(10999) == "10.9K"
+    assert compact_int(-999999) == "-999K" && compact_int(1000000) == "1M"
+    assert compact_int(9007199254740991) == "9Qa"
+}

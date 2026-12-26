@@ -29,6 +29,7 @@ mod eval;
 mod failure;
 mod generic;
 mod json_codec;
+pub mod lint;
 mod maps;
 mod nominal;
 pub mod numeric;
@@ -36,6 +37,7 @@ pub mod parallel;
 mod quantity;
 pub mod release_checks;
 mod remote;
+mod specialize;
 pub use quantity::Bounds;
 mod parse;
 mod strings;
@@ -784,11 +786,14 @@ impl Block {
 #[derive(Debug, Clone)]
 struct Function {
     references: Vec<(Span, String)>,
+    // Bundled helpers and generated instances are emitted only for callers.
+    emit_on_use: bool,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
     bounds: Vec<Option<Type>>,
     type_params: u8,
+    specialize: bool,
     dense: u8,
     source: Option<Arc<SourceFile>>,
     public: bool,
@@ -811,11 +816,13 @@ impl Function {
     fn new(name: Name, body: Block) -> Self {
         Self {
             references: Vec::new(),
+            emit_on_use: false,
             deinit: false,
             acquires: false,
             explicit_authority: false,
             bounds: Vec::new(),
             type_params: 0,
+            specialize: false,
             dense: 0,
             source: None,
             public: false,
@@ -886,12 +893,33 @@ pub struct Module {
     declarations: Vec<Declaration>,
     project: bool,
     functions: Vec<Function>,
+    // Generic source declarations and the (possibly empty) range of concrete
+    // bodies replacing each declaration in functions, in source order.
+    templates: Vec<(std::ops::Range<usize>, Function)>,
     tests: Vec<Test>,
     test_sources: Vec<test_runner::Source>,
     order: Vec<usize>,
 }
 
 impl Module {
+    fn source_functions(&self) -> impl Iterator<Item = &Function> {
+        let mut templates = self.templates.iter().peekable();
+        let mut next = 0;
+        std::iter::from_fn(move || {
+            if templates
+                .peek()
+                .is_some_and(|(range, _)| range.start == next)
+            {
+                let (range, template) = templates.next().unwrap();
+                next = range.end;
+                return Some(template);
+            }
+            let f = self.functions.get(next)?;
+            next += 1;
+            Some(f)
+        })
+    }
+
     /// Test and property names in execution order, before CLI filtering.
     pub fn test_names(&self) -> impl Iterator<Item = &str> {
         self.tests.iter().map(|test| test.name.text.as_str())
@@ -935,6 +963,7 @@ fn compile_source(source: &str, file: Option<&SourceFile>) -> Result<Module> {
         file,
         &mut Default::default(),
     )?;
+    specialize::lower(&mut module)?;
     module.proof_inputs.add(b"standalone");
     module.proof_inputs.add(source.as_bytes());
     Ok(module)

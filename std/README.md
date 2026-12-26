@@ -1,0 +1,76 @@
+# Pristine standard library
+
+The compiler bundles these ordinary, shared Pristine packages. They require no capabilities. Run `pristine std` to list them or `pristine std arrays` to read a package’s source, including signatures and executable examples. These commands are available in builds from this checkout.
+
+## Start a project
+
+Run `pristine init report`. Add the following dependencies to `report/pristine.toml`, using the existing `[dependencies]` section if present.
+
+```toml
+[dependencies]
+seq = { std = "arrays" }
+stats = { std = "stats" }
+```
+
+Replace `report/src/lib.pr` with this program. The manifest key is the import name.
+
+```pristine
+use seq::{filter, map};
+use stats::mean;
+
+pub fn average(xs: Array<int>) -> Option<number> {
+    let accepted = filter(xs, |x| x >= 0)
+    mean(map(accepted, |x| to_number(x)))
+}
+
+test "ignore missing measurements" {
+    assert average([2, -1, 5]) == Some(3.5)
+    assert average([-1]) == None
+}
+```
+
+```sh
+pristine resolve report
+pristine test report --json=v1 --root-only --fail-empty
+pristine run report average '[2,-1,5]'
+pristine test report --release
+```
+
+The call returns `Some(3.5)`. The release test requires Lune. By default `test` includes dependency tests. Use `--root-only` with `--json=v1` to select your tests.
+
+Emitted application modules include only reachable bundled functions and generic instances, including callbacks and transitive helpers. Test builds also include the bundled tests and their instances.
+
+Commit `pristine.lock`. Bundled packages resolve locally, even on first use. The lock records each package’s version, source digest and dependencies. For example, `stats` imports `math`. Run `pristine resolve report --offline` to check an existing lock. After a compiler upgrade changes a digest, inspect the packaged source, resolve again and review the lock diff. A dependency selects one of `std`, `path` or `git`.
+
+For Rojo builds, choose a server or client root and give each package in the graph a module marker by **package name**, including transitive dependencies. The example uses `-- pristine:module arrays`, `-- pristine:module stats` and `-- pristine:module math` in addition to the project’s own module and bootstrap. In a two-realm build, qualify each marker with `server/` or `client/`.
+
+## Choose a package
+
+All array indices start at zero. Array and map operations preserve input snapshots. Pass a `var` as `inout` only where a signature requests it. Generic helpers for options, results, tuples and map values compile to the concrete layouts used by Pristine callers. To call such a helper from a Luau host, export a concrete wrapper like `average` above.
+
+### Collections and typed errors
+
+- [arrays](arrays/src/lib.pr) preserves order through `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `fold`, `partition` and `enumerate`. Use `any`, `all`, `count_where`, `find` and `find_index` for queries. `zip` stops at the shorter input. `take` and `drop_first` clamp counts. `chunks` keeps a short final chunk and returns `None` for a nonpositive width. `reverse` returns a new sequence. On sorted input, `lower_bound_by` returns the first insertion point and `binary_search_by` finds the first equal item. Compare an item with the target using a negative, zero or positive result.
+- [collections](collections/src/lib.pr) works with string keys. `sorted_keys` and `sorted_entries` give deterministic order. `map_values` changes values, `merge_with` calls the resolver with the old and incoming values, and `frequencies` counts labels. `index_by` returns the first duplicate key as an error. `group_by` keeps encounter order within a group. `distinct_by` keeps the first occurrence of each key.
+- [options](options/src/lib.pr) distinguishes `Some(None)` from `None`. Use `value_or` for a ready fallback or `value_or_else` for a lazy one. `map_option`, `then_option`, `filter_option`, `zip_options`, `flatten_option` and `ok_or` transform and combine values. `collect_options` returns `None` at the first missing item.
+- [results](results/src/lib.pr) transforms success or error with `map_ok`, `map_err`, `and_then` and `recover`. `ok_value` and `err_value` project either side. `collect_results` reports the first error in input order. `partition_results` keeps all successes and errors in two arrays.
+
+### Text, numbers and statistics
+
+- [text](text/src/lib.pr) counts Unicode scalar values with `char_count`, `slice_chars` and `reverse_chars`. Combining marks count separately. `pad_left` and `pad_right` require a one-scalar fill and at most 16,777,216 added characters. `strip_prefix`, `strip_suffix` and `split_once` use literal text. `lines` recognizes LF, CRLF and CR. `words` and `collapse_whitespace` handle ASCII whitespace. `parse_int` accepts an optional sign and decimal digits within the exact integer range. Trim explicitly with `str_trim` if needed.
+- [csv](csv/src/lib.pr) reads and writes tables of strings with `parse_csv` and `write_csv`. `parse_delimited` and `write_delimited` take a one-scalar separator, such as a tab. Quoted cells may include separators, doubled quotes and newlines. The parser recognizes LF, CRLF and CR and reports malformed quoting by logical row. The writer separates records with CRLF and rejects rows with no columns.
+- [format](format/src/lib.pr) groups integers with `grouped_int` or a custom separator via `group_digits`. `fixed_units(-5, 2)` gives `Some("-0.05")` for integer minor units with 0–16 decimal places. `compact_int` truncates toward zero to three significant digits, so `999999` displays as `999K`.
+- [math](math/src/lib.pr) supplies `INT_MIN` and `INT_MAX`, `checked_add`, `checked_sub`, `checked_product`, `saturating_add`, `saturating_sub`, `ceil_div`, `gcd` and `lcm`. Checked operations return `None` for overflow or division by zero. `clamp01`, `smoothstep` and `mix` clamp their inputs or weights. `progress` accepts descending intervals and rejects equal endpoints.
+- [stats](stats/src/lib.pr) provides `sum_int` with checked intermediate totals, scaled compensated `sum` and `mean`, `min_max`, population `variance`, `sample_variance`, `median` and `quantile`. Empty sums are zero. Other empty samples give `None`. Sample variance needs at least two values. Quantiles interpolate at rank `p * (n - 1)` for `p` from 0 to 1. Floating-point results are approximate.
+
+### Time, sampling and state
+
+- [time](time/src/lib.pr) uses whole seconds. `utc_day`, `seconds_today`, `until_midnight` and ISO `weekday` take Unix timestamps. `period_index` and `until_next` require a positive period. Boundaries point to the strictly next occurrence. `elapsed` rejects a clock rollback. `split_seconds` and `duration_text` retain hours beyond 24. `from_ymd` and `ymd` convert Gregorian dates in years 0001–9999 to and from UTC. `iso_date` and `parse_date` use strict `YYYY-MM-DD` text. `is_leap_year` and `days_in_month` validate the calendar.
+- [random](random/src/lib.pr) is a deterministic MINSTD stream. `seed(state(stream))` resumes it. `fork` advances the parent, `derive` leaves it unchanged. `unit` yields a number in `[0, 1)`. `range_int` is inclusive. `index` requires 1–2,147,483,646 choices. `choose` and `shuffled` sample arrays. `weighted_index` requires nonnegative integers totaling at most 2,147,483,646. `weighted_index_real` normalizes positive weights and skips disabled entries. Both return `None` without a draw when no entry qualifies.
+- [rate_limit](rate_limit/src/lib.pr) takes a burst capacity, a positive integer rate per second and monotonic milliseconds. Keep one `Bucket` per caller. `available` and `retry_after_ms` inspect it. `try_take` spends a positive cost, keeping fractional refill credit. Invalid requests and clock rollback cannot increase the balance.
+- [retry](retry/src/lib.pr) models one operation per `Retry`. The host supplies nonnegative monotonic milliseconds and performs the work. `start_attempt` returns a local ticket. `finish_attempt` accepts that ticket once before the deadline. Failure backs off exponentially up to the cap. `next_action_ms` gives the next start or deadline. `cancel` is terminal. Use `succeeded` and `exhausted` to distinguish outcomes. A timeout alone cannot tell you whether an external write took effect.
+- [replication](replication/src/lib.pr) tracks one `Cursor` per owner stream. `restart` advances its generation. `snapshot` and `patch` classify updates with `should_apply`, `is_ignored` and `needs_snapshot`. A revision gap requires a fresh snapshot.
+
+## Runnable projects
+
+The [expense report](../examples/expense-report/README.md) combines parsing, grouping, exact arithmetic and error handling. The [daily rewards](../examples/daily-rewards/README.md) combines a UTC calendar, weighted sampling, request budgets, retries and replica recovery. Both run locally from this checkout.

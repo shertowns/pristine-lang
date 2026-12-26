@@ -1,0 +1,74 @@
+// Absent values stay distinct from false, zero, empty strings and Some(None).
+pub fn value_or<T>(value: Option<T>, fallback: T) -> T {
+    match value { Some(x) => x, None => fallback }
+}
+
+// Only evaluate the fallback if the value is absent.
+pub fn value_or_else<T>(value: Option<T>, fallback: fn() -> T) -> T {
+    match value { Some(x) => x, None => fallback() }
+}
+
+pub fn map_option<T, U>(value: Option<T>, transform: fn(T) -> U) -> Option<U> {
+    match value { Some(x) => Some(transform(x)), None => None }
+}
+
+pub fn then_option<T, U>(value: Option<T>, step: fn(T) -> Option<U>) -> Option<U> {
+    match value { Some(x) => step(x), None => None }
+}
+
+pub fn filter_option<T>(value: Option<T>, keep: fn(T) -> bool) -> Option<T> {
+    match value { Some(x) => if keep(x) { Some(x) } else { None }, None => None }
+}
+
+pub fn zip_options<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
+    match a {
+        Some(x) => match b { Some(y) => Some((x, y)), None => None },
+        None => None,
+    }
+}
+
+pub fn flatten_option<T>(value: Option<Option<T>>) -> Option<T> {
+    match value { Some(inner) => inner, None => None }
+}
+
+pub fn ok_or<T, E>(value: Option<T>, error: E) -> Result<T, E> {
+    match value { Some(x) => Ok(x), None => Err(error) }
+}
+
+// Preserve order. Return None at the first missing item.
+pub fn collect_options<T>(items: Array<Option<T>>) -> Option<Array<T>> {
+    var values: Array<T> = []
+    for item in items {
+        match item {
+            Some(x) => { values = values.push(x) },
+            None => { return None },
+        }
+    }
+    Some(values)
+}
+
+fn unreachable_default() -> int { assert false; 0 }
+fn positive(n: int) -> Option<int> { if n > 0 { Some(n) } else { None } }
+
+test "present values and lazy fallback" {
+    let absent: Option<int> = None
+    assert value_or(absent, 7) == 7
+    assert value_or(Some(false), true) == false
+    assert value_or_else(Some(0), unreachable_default) == 0
+    assert value_or_else(absent, || 3) == 3
+    assert map_option(Some(3), |n| int_text(n)) == Some("3")
+    assert then_option(Some(-1), positive) == None
+    assert filter_option(Some(4), |n| n < 3) == None
+    assert ok_or(absent, "missing") == Err("missing")
+}
+
+test "nested and combined options" {
+    let missing: Option<int> = None
+    let present: Option<Option<int>> = Some(missing)
+    assert flatten_option(present) == None
+    assert map_option(Some(1), |x| missing) == present
+    assert zip_options(Some(3), Some("x")) == Some((3, "x"))
+    assert zip_options(missing, Some(1)) == None
+    assert collect_options([Some(1), Some(2)]) == Some([1, 2])
+    assert collect_options([Some(1), missing]) == None
+}

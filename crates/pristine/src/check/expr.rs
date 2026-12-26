@@ -258,7 +258,19 @@ impl Checker {
             let ty = self.binary(*op, a, b, locals, hint, e.span)?;
             return self.finish_expr(e, locals, hint, accept_connection, ty);
         }
-        self.nonbinary_expr(e, locals, hint, accept_connection)
+        self.nonbinary_expr(e, locals, hint, accept_connection, false)
+    }
+
+    // Generic calls and Parallel workers can know the parameter types before
+    // they know the result. A caller's own type variables are already known.
+    pub(super) fn infer_closure(
+        &mut self,
+        e: &mut Expr,
+        locals: &Locals,
+        hint: Option<Type>,
+    ) -> Result<Type> {
+        debug_assert!(matches!(e.kind, ExprKind::Closure(..)));
+        self.nonbinary_expr(e, locals, hint, false, true)
     }
 
     fn nonbinary_expr(
@@ -267,6 +279,7 @@ impl Checker {
         locals: &Locals,
         hint: Option<Type>,
         accept_connection: bool,
+        infer_closure_result: bool,
     ) -> Result<Type> {
         if let Some((family, item)) = self.roblox_enum_path(e, locals) {
             let kind = spatial::Kind::enum_family(&family.text).ok_or_else(|| {
@@ -726,18 +739,11 @@ impl Checker {
                 capture.failure_depth = 0;
                 capture.nonzero.clear();
                 for (param, param_ty) in params.iter().zip(&target.params) {
-                    if generic::open(*param_ty, &self.applied) {
-                        return Err(error(
-                            "E0224",
-                            param.span,
-                            "closure parameter type could not be inferred; supply a type argument",
-                        ));
-                    }
                     if param.text != "_" {
                         bind(&mut capture, param, *param_ty)?;
                     }
                 }
-                let open_result = generic::open(target.result, &self.applied);
+                let open_result = infer_closure_result;
                 let result_hint = (!open_result).then_some(target.result);
                 let saved = std::mem::replace(&mut self.context, target.effects.clone());
                 let saved_res = std::mem::replace(&mut self.enclosing_result, result_hint);
@@ -884,7 +890,13 @@ impl Checker {
                 } else {
                     None
                 };
-                let worker_ty = self.expr(&mut args[worker_idx], locals, worker_hint)?;
+                let worker = &mut args[worker_idx];
+                let worker_ty =
+                    if res_hint.is_none() && matches!(worker.kind, ExprKind::Closure(..)) {
+                        self.infer_closure(worker, locals, worker_hint)?
+                    } else {
+                        self.expr(worker, locals, worker_hint)?
+                    };
                 let (_, callable) = self.callable_type(worker_ty).ok_or_else(|| {
                     error(
                         "E0224",
@@ -1838,7 +1850,7 @@ impl Checker {
                         return Err(error("E0213", arg.span, "expected explicit inout argument"));
                     }
                 }
-                self.instantiate(&mut sig, explicit, args, hint, &scope, e.span)?;
+                let resolved = self.instantiate(&mut sig, explicit, args, hint, &scope, e.span)?;
                 for (arg, t) in args.iter_mut().zip(sig.params) {
                     let actual = match arg.ty {
                         Some(t) => t,
@@ -1865,6 +1877,15 @@ impl Checker {
                     matches_type(actual, t, arg.span)?;
                 }
                 self.charge(&sig.effects, locals, n.span)?;
+                if sig.specialize {
+                    // Preserve inferred arguments until all project packages are linked.
+                    rewrite = Some(ExprKind::Instantiate(
+                        n.clone(),
+                        resolved.into_iter().map(|ty| (ty, e.span)).collect(),
+                        e.span,
+                        std::mem::take(args),
+                    ));
+                }
                 sig.result
             }
             ExprKind::Neg(a) => {

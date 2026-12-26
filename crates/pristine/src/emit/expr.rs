@@ -1649,6 +1649,14 @@ impl Emitter<'_> {
                     self.helpers.insert("chk_f".into());
                     return format!("chk_f({inner})");
                 }
+                // Luau can keep a local operand in its original register until the
+                // arithmetic/comparison instruction. A write-back in the right
+                // operand would then replace the left value before it is read.
+                // Keep both bindings inside this expression, including in lazy arms.
+                if !matches!(op, Op::And | Op::Or) && expr_has_inout(b) {
+                    let body = self.binary_op(e, *op, "_lhs", "_rhs");
+                    return self.emit_bound_args(&[("_lhs", a), ("_rhs", b)], &body);
+                }
                 let a_s = self.expr(a);
                 let b_s = if matches!(op, Op::And | Op::Or) {
                     self.with_retain_freeze(|this| this.expr_no_pre(b))
@@ -1657,45 +1665,51 @@ impl Emitter<'_> {
                 } else {
                     self.expr_no_pre(b)
                 };
-                let symbol = match op {
-                    Op::Word(op) => {
-                        let ty = e.ty.unwrap();
-                        let name = match op {
-                            WordOp::And => "band",
-                            WordOp::Or => "bor",
-                            WordOp::Xor => "bxor",
-                            WordOp::Shl => "lshift",
-                            WordOp::Shr if ty == Type::I32 => "arshift",
-                            WordOp::Shr => "rshift",
-                        };
-                        let rhs = if matches!(op, WordOp::Shl | WordOp::Shr) {
-                            format!("math.clamp({b_s}, -32, 32)")
-                        } else {
-                            b_s
-                        };
-                        return self.word_result(ty, format!("bit32.{name}({a_s}, {rhs})"));
-                    }
-                    Op::Add | Op::Sub | Op::Mul | Op::Div => {
-                        let name = match op {
-                            Op::Add => "add",
-                            Op::Sub => "sub",
-                            Op::Mul => "mul",
-                            _ => "div",
-                        };
-                        return self.arithmetic(e.ty.unwrap(), name, &a_s, &b_s, e);
-                    }
-                    Op::Eq => "==",
-                    Op::Ne => "~=",
-                    Op::Lt => "<",
-                    Op::Le => "<=",
-                    Op::Gt => ">",
-                    Op::Ge => ">=",
-                    Op::And => "and",
-                    Op::Or => "or",
-                };
-                format!("({a_s} {symbol} {b_s})")
+                self.binary_op(e, *op, &a_s, &b_s)
             }
         }
+    }
+
+    fn binary_op(&mut self, e: &Expr, op: Op, a_s: &str, b_s: &str) -> String {
+        let symbol = match op {
+            Op::Word(op) => {
+                let ty = e.ty.unwrap();
+                let name = match op {
+                    WordOp::And => "band",
+                    WordOp::Or => "bor",
+                    WordOp::Xor => "bxor",
+                    WordOp::Shl => "lshift",
+                    WordOp::Shr if ty == Type::I32 => "arshift",
+                    WordOp::Shr => "rshift",
+                };
+                let clamped;
+                let rhs = if matches!(op, WordOp::Shl | WordOp::Shr) {
+                    clamped = format!("math.clamp({b_s}, -32, 32)");
+                    &clamped
+                } else {
+                    b_s
+                };
+                return self.word_result(ty, format!("bit32.{name}({a_s}, {rhs})"));
+            }
+            Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                let name = match op {
+                    Op::Add => "add",
+                    Op::Sub => "sub",
+                    Op::Mul => "mul",
+                    _ => "div",
+                };
+                return self.arithmetic(e.ty.unwrap(), name, a_s, b_s, e);
+            }
+            Op::Eq => "==",
+            Op::Ne => "~=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+            Op::And => "and",
+            Op::Or => "or",
+        };
+        format!("({a_s} {symbol} {b_s})")
     }
 
     fn is_inline_safe_arg(&self, e: &Expr) -> bool {

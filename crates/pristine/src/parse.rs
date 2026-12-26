@@ -11,12 +11,12 @@ mod task_scope;
 use super::*;
 
 #[derive(Clone, Copy)]
-struct Token<'a> {
-    s: &'a str,
-    span: Span,
+pub(super) struct Token<'a> {
+    pub(super) s: &'a str,
+    pub(super) span: Span,
     newline_before: bool,
 }
-fn lex(src: &str) -> Result<Vec<Token<'_>>> {
+pub(super) fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     let mut i = 0;

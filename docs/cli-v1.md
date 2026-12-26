@@ -1,6 +1,6 @@
 # Machine-readable CLI reports
 
-Pristine 0.4.0 supports `--json=v1` on `check`, `verify`, `test` and linked `build`. Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
+Pristine 0.4.0 supports `--json=v1` on `check`, `verify`, `test` and linked `build`. Builds from this checkout also support [lint and fuzz reports](quality-tools.md). Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
 
 ```sh
 pristine check main.pr --json=v1
@@ -35,6 +35,8 @@ Read one JSON object from stdout even on a nonzero exit. Send logs to stderr. Re
 | `tool_error` | An external tool could not run successfully. |
 
 Use the input directory for a project, or the file's parent for a standalone source, as the base for relative paths. For linked builds, this is the primary project. Paths may refer to a sibling using `../`. `inputs` also records the client and Rojo paths if applicable. A successful linked check or build reports `result.linked` and resolved per-realm `profiles`. A build includes `output`. The client profile disables native emission.
+
+Bundled sources have stable identifiers such as `std:arrays/src/lib.pr`. Use `pristine std arrays` to read that exact source. A project file whose name literally starts with `std:` has a leading `./` in the report.
 
 ## Diagnostics
 

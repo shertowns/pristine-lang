@@ -1,0 +1,15 @@
+[crate]
+name = "expense_report"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+seq = { std = "arrays" }
+collections = { std = "collections" }
+csv = { std = "csv" }
+format = { std = "format" }
+options = { std = "options" }
+results = { std = "results" }
+stats = { std = "stats" }
+text = { std = "text" }

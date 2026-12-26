@@ -1,0 +1,15 @@
+[crate]
+name = "daily_rewards"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+format = { std = "format" }
+limits = { std = "rate_limit" }
+arithmetic = { std = "math" }
+options = { std = "options" }
+random = { std = "random" }
+replication = { std = "replication" }
+retry = { std = "retry" }
+time = { std = "time" }

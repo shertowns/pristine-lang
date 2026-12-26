@@ -2,9 +2,17 @@
 // The entry point buy declares no_yield so it can also run in a remote callback.
 use protocol::{BuyItem, Receipt};
 
+// Compute a receipt from the original balance and the amount actually
+// committed. Reading "balance" must precede the inout write-back.
+fn accept_balance(balance: inout int, current: int) -> int {
+    balance = current
+    balance
+}
+
 fn process(shop: atom<Shop>, player: Player, request: BuyItem.Request)
     uses reads, writes, io(remotes) in no_yield {
     let buyer = Engine.userId(player)
+    var balance = shop.get().coins[buyer] ?? 0
     let key = (buyer, request.item)
     let accepted = if (shop.get().inventory[key] ?? 0) < 9007199254740991 {
         match buy(shop, buyer, request.item, request.id) {
@@ -12,9 +20,11 @@ fn process(shop: atom<Shop>, player: Player, request: BuyItem.Request)
         }
     } else { false }
     let state = shop.get()
+    let charged = balance - accept_balance(inout balance, state.coins[buyer] ?? 0)
+    assert charged == (if accepted { state.prices[request.item] ?? 0 } else { 0 })
     Receipt.sendTo(player, Receipt.Request {
         id: request.id, accepted,
-        coins: state.coins[buyer] ?? 0,
+        coins: balance,
         count: state.inventory[key] ?? 0
     })
 }
@@ -23,3 +33,6 @@ pub fn attach(app: AppScope, shop: atom<Shop>) uses reads, writes, io(remotes) i
     let listener = BuyItem.onServer(|player, request| { process(shop, player, request) })
     app.own(listener)
 }
+
+// Test-only host boundary for reloading a previously confirmed snapshot.
+pub fn restore_shop(saved: Shop) -> atom<Shop> uses writes { atom(saved) }

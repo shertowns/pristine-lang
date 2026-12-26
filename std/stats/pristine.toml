@@ -1,0 +1,8 @@
+[crate]
+name = "stats"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+arithmetic = { std = "math" }

@@ -1,20 +1,16 @@
 # Pristine Complete Language & API Reference
 
-Dense, authoritative reference for writing, checking, and building Pristine code targeting Roblox Luau (`--!strict`).
-
----
-
-## 1. Hard Rules & Common Pitfalls (Not Rust / Not Luau / Not TS)
+## 1. Rules and common pitfalls
 
 | Rule | Do This | Never Do This |
 | --- | --- | --- |
-| Early `return` | Trailing expression is default return value, or `return expr` / `return` for early exit (runs `defer`/affine cleanup & `inout` write-back; forbidden in speculative failure blocks or affine return types). | Returning with open `TaskScope` |
+| Early `return` | A trailing expression returns its value. `return expr` / `return` runs cleanup and `inout` write-back. Forbidden in speculative blocks and for affine results. | Returning with open `TaskScope` |
 | Bounded loops only | Finite loops: `for x in arr`/`set`/`map`/`rx`, `for i in range(a, b)`, `for (k, v) in om.drain()`, and `while cond max(bound) { ... }`. No recursion. | Unbounded `while`, recursion |
 | No `%` operator | `mod[a, b] ?? 0`, `div_floor[a, b] ?? 0` (bracket calls handle `fails`). | `a % b` |
 | No implicit numeric casts | `int` (±(2⁵³−1)), `u32`, `i32`, `number` (finite f64) never coerce. Use `to_number(n)` (`in frame`, Z3-verified) or `floor[x]`/`round[x]`/`trunc[x]`. | Passing `int` to `number` |
-| Explicit `inout` | `fn inc(x: inout int)` called as `inc(inout count)` on a `var` binding. | `inc(count)` |
+| Explicit `inout` | `fn inc(x: inout int)` called as `inc(inout count)` on a `var` binding. Binary operands evaluate left to right. `&&` and `||` short-circuit. | `inc(count)` |
 | Roblox property writes | `h.Prop` to read (`uses reads`), `h.setProp(v)` to write (`uses writes`). | `h.Prop = v` |
-| Non-escaping inline closures | `\|x\| expr`, `\|a, b\| { ... }`, `\|\| expr` work at any expected `fn(...)` site (`arr.sort_by`, generic HOFs, `Parallel.*`, `atom.update`, `Set.filter`, `UiView`, `Signal.connect`, `Engine` events). Captures immutable `let`s only. | Untyped closure |
+| Non-escaping inline closures | `\|x\| expr`, `\|a, b\| { ... }`, `\|\| expr` need an expected `fn(...)` type. Capture immutable `let`s only. | Untyped closure |
 | Affine resources | `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, `resource`, `resource record` must be consumed once (`dispose`, `close`, `join`, `scope.own`, `parent_to`, `move`). | Ignoring/copying or `let _ = conn` |
 | Exhaustive `match` + `_ =>` | Match `Option`, `Result`, `Outcome`, or local `enum`. Last-arm `_ =>` wildcard allowed if uncovered variants hold no affine payloads (`_` also binds payloads like `Ok(_)`). | `_ =>` not last / dropping affine |
 | Snapshot values | Records, arrays, maps, sets have snapshot semantics (never alias later mutations). Use `atom<T>` for shared mutable state. | Assuming shared refs |
@@ -28,27 +24,27 @@ Dense, authoritative reference for writing, checking, and building Pristine code
 - Line comments: `// ...` (no block comments).
 - Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
 - Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
-- Reserved keywords (cannot be identifiers): `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
+- Reserved keywords: `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
 - Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
 
 ### Top-Level Declarations
 ```pristine
-use dep::symbol;                         // import function, const, type, or remote from dependency
-use dep::{a, b, c};                      // grouped import (trailing comma optional)
-use "hyphen-dep"::{Score, add};          // quoted alias for hyphenated dependency name
-mod submodule;                           // inline submodule.pr or submodule/mod.pr (multi-file crate)
+use dep::symbol;  // import a function, const, type or remote
+use dep::{a, b, c};  // grouped import (trailing comma optional)
+use "hyphen-dep"::{Score, add};  // quote hyphenated aliases
+mod submodule;  // inline submodule.pr or submodule/mod.pr
 
-pub const LIMIT: int = 100               // scalar or nested record literal only; pub exports frozen Luau value
-pub type Alias = OtherType;              // or generic: pub type Pair<A, B> = (A, B);
-pub type Health = number where 0 <= self && self <= 1000;  // refinement type (lower <= self && self <= upper)
+pub const LIMIT: int = 100  // scalar or nested record literal only; pub exports frozen Luau value
+pub type Alias = OtherType;  // pub type Pair<A, B> = (A, B);
+pub type Health = number where 0 <= self && self <= 1000;
 
-record Point { x: int, y: int }          // nominal value record (private fields outside crate unless wire/const)
+record Point { x: int, y: int }  // nominal value record (private fields outside crate unless wire/const)
 resource record Session { conn: Connection, id: int } // affine record containing owned handles
 enum Hit { Blocked, Damage(amount: int) } // nominal tagged union
 
-signal OnScored: fn(int) -> () uses reads, writes in no_yield;    // package-private no_yield signal
+signal OnScored: fn(int) -> () uses reads, writes in no_yield;  // package-private no_yield signal
 
-resource Lease(id: int) { deinit uses writes { release(id) } }               // sync RAII resource
+resource Lease(id: int) { deinit uses writes { release(id) } }  // sync RAII resource
 resource AsyncLease(id: int) { async close uses io(datastore) { end(id) } }  // async TaskScope resource
 
 pub fn f<A, B>(a: A, b: inout int, g: fn(A) -> B) -> B uses reads, writes in no_yield authority(reads, writes)
@@ -99,7 +95,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 - **Refinements**: `type Health = number where 0 <= self && self <= 1000;` (also inline on record fields and params). Construct/check via bracket call `Health[x] ?? 0` (`uses fails`). Reading a refined value into `number` widens automatically; `inout` stays invariant.
 - **Containers**: `Array<T>` (dense 0-based arrays including `Array<Option<T>>` with compiler-managed sentinel so `None` never creates Luau table holes), `Map<K, V>` (`K` = `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free `enum`, or tuples/records of key components; `Map` stores `Option<T>` and distinguishes absent key vs present `None`), `Set<T>` (immutable value set over scalar, handle, or composite map-key types), `atom<T>` (shared mutable cell), `OwnerMap<K, V>` (affine map of owned resources).
 - **Callables**: `fn(A, B) -> R uses ... in ... authority(...)`. Cannot declare `uses fails` directly as a first-class callable.
-- **Generics**: Multi-parameter generics up to 8 type parameters on functions (`fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B>`, `fn apply<A, B, F: fn(A) -> B>(x: A, f: F) -> B`) and type aliases (`type Pair<A, B> = (A, B);`, `type Lookup<K, V> = Map<K, Option<V>>;`). Type arguments are inferred from arguments, inline closures, callable bounds, and expected return type, or supplied explicitly (`map<int, string>(xs, f)`).
+- **Generics**: Up to 8 parameters on functions (`fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B>`, `fn apply<A, B, F: fn(A) -> B>(x: A, f: F) -> B`) and type aliases (`type Pair<A, B> = (A, B);`, `type Lookup<K, V> = Map<K, Option<V>>;`). Type arguments are inferred from arguments, inline closures, callable bounds, and expected return type, or supplied explicitly (`map<int, string>(xs, f)`). Generic options, results, tuples and map values specialize at Pristine call sites. Export a concrete wrapper to Luau.
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).
 - **Roblox handle types**:
@@ -150,7 +146,7 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 ### Pure Math, Word, String & Bytes Builtins (`in frame`)
 - **Math & numeric conversions**: `to_number(int) -> number` (exact `int -> number`, Z3-verified), `abs(x)`, `sign(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` (overloaded on `int` or `number`), `sin(x)`, `cos(x)`, `atan(x)`, `atan2(y, x)`, `rad(x)`, `pi() -> number`, `noise(x, y, z) -> number`, `low_u32(int) -> u32`, `u32_to_int(u32) -> int`, `low_i32(int) -> i32`, `i32_to_int(i32) -> int`.
 - **`string`**: `concat(a, b)`, `ascii_upper(s)`, `ascii_lower(s)`, `ascii_alnum(s)`, `byte_len(s) -> int`, `truncate_bytes(s, max_bytes)` (UTF-8 boundary safe), `int_text(n)`, `bool_text(b)`, `str_contains(haystack, needle) -> bool`, `starts_with(s, prefix) -> bool`, `ends_with(s, suffix) -> bool`, `str_trim(s)`, `str_slice(s, start, end)` (0-based UTF-8-safe byte range), `str_split(s, sep) -> Array<string>` (literal sep; `""` splits chars), `str_replace(s, from, to)` (literal), `str_join(parts: Array<string>, sep) -> string`.
-- **`bytes` & JSON (`in frame`)**: `as_bytes(s)`, `bytes_concat(a, b)`, `bytes_len(b)`, `bytes_contains(haystack, needle)`, `ascii_lower(b)`, `bytes_trim(b)`; `json_encode(val) -> string`, `json_decode<T>(s: string) -> Result<T, string>` (scalars, `Refined`, `Option`, `Array`, `Map<string, V>`, plain records/enums; canonical sorted keys; ignores unknown extra record fields).
+- **`bytes` & JSON (`in frame`)**: `as_bytes(s)`, `bytes_concat(a, b)`, `bytes_len(b)`, `bytes_contains(haystack, needle)`, `ascii_lower(b)`, `bytes_trim(b)`; `json_encode(val) -> string`, `json_decode<T>(s: string) -> Result<T, string>` (scalars, `Refined`, `Option`, `Array`, `Map<string, V>`, plain records/enums; sorted keys even in enum payloads, shortest round-tripping number digits; ignores unknown extra record fields).
 
 ### Containers & Shared State
 - **`Array<T>`** (0-based, snapshot values): `Array.repeat(v, n) -> Array<T>`, `arr.len() -> int`, `arr.get(i) -> Option<T>`, `arr[i]` (`uses fails`), `arr.set(i, v) -> Option<Array<T>>`, `arr[i] = v` (on `var`/`inout`), `arr.push(v)`, `arr.concat(other)`, `arr.slice(start, end)`, `arr.sort()` (scalars), `arr.sort_by(cmp)` (stable sort with `cmp: fn(T, T) -> int`, pure/`reads`).
@@ -184,14 +180,14 @@ property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only
 
 ---
 
-## 6. Roblox Engine, Client APIs, Enums, Dump-Driven Properties & UI
+## 6. Roblox Engine, client, enums, properties and UI
 
-### Pure Datatype, UI Layout & 3D Geometry Constructors (`Engine.*`, pure / `in frame`)
+### Datatypes, UI layout and geometry (`Engine.*`, `in frame`)
 - **UI & Color**: `Engine.rgb(r: int, g: int, b: int) -> Color3` (`0..=255`), `Engine.vector2(x: number, y: number) -> Vector2`, `Engine.center() -> Vector2` (`(0.5, 0.5)`), `Engine.udim(scale: number, offset: int) -> UDim`, `Engine.radius(px: int) -> UDim` (`(0, px)`), `Engine.udim2(xs: number, xo: int, ys: number, yo: int) -> UDim2`, `Engine.px(w: int, h: int) -> UDim2` (`(0, w, 0, h)`), `Engine.fill() -> UDim2` (`(1, 0, 1, 0)`), `Engine.font(family: string, weight: FontWeight, style: FontStyle) -> Font`.
 - **Particles**: `Engine.numberKeypoint(time: number, value: number, envelope: number) -> NumberSequenceKeypoint`, `Engine.numberSequence(points: Array<NumberSequenceKeypoint>) -> NumberSequence` (2..20 keypoints, times `0..=1`, nondecreasing, starts at 0, ends at 1).
 - **3D Spatial**: `Engine.vector(x, y, z) -> Vector3`, `Engine.pose(pos: Vector3, rx, ry, rz) -> CFrame`, `Engine.position(cf) -> Vector3`, `Engine.delta(a, b)` / `Engine.add(a, b)` / `Engine.cross(a, b) -> Vector3`, `Engine.scale(v, s) -> Vector3`, `Engine.dot(a, b)` / `Engine.magnitude(v)` / `Engine.distance(a, b) -> number`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a, b, t) -> Vector3`, `Engine.lookAt(pos, target) -> Option<CFrame>`, `Engine.lerpPose(a, b, t) -> CFrame`, `Engine.rightVector(cf)` / `Engine.upVector(cf)` / `Engine.lookVector(cf) -> Vector3`, `Engine.x(v)` / `Engine.y(v)` / `Engine.z(v) -> number`, `Engine.toWorld(base, local)` / `Engine.toLocal(base, world) -> CFrame`, `Engine.pointToWorld(cf, v)` / `Engine.directionToWorld(cf, v)` / `Engine.pointToLocal(cf, v)` / `Engine.directionToLocal(cf, v) -> Vector3`, `Engine.hitDistance(h: SpatialHit) -> number`, `Engine.hitPosition(h)` / `Engine.hitNormal(h) -> Vector3`, `Engine.hitInstance(h: SpatialHit) -> Option<Instance>`.
 
-### Engine World, Instance, Player, Client, Frame & Service Operations (`Engine.*`)
+### Engine operations (`Engine.*`)
 - **Instance / Hierarchy / Time / Creation** (cross-realm):
   - `Engine.clock() -> number` (`reads in frame`, monotonic `os.clock()`), `Engine.serverTime() -> number` (`reads in frame`, synchronized `Workspace:GetServerTimeNow()`), `Engine.workspace() -> Instance` (`reads`, cross-realm read-only root), `Engine.asInstance(h) -> Instance` (widens ordinary handle to `Instance`; use `h.Name`, `h.setName(s)`, `h.ClassName`, `a.IsPlaying` via dump-driven properties).
   - **Lookup, traversal & narrowing (`reads`)**: `Engine.findChild(parent, name) -> Option<Instance>`, `Engine.findChildPath(parent, path: Array<string>) -> Option<Instance>`, `Engine.parent(h) -> Option<Instance>`, `Engine.getChildren(h) -> Array<Instance>`, `Engine.asBasePart` / `asPart` / `asMeshPart` / `asFolder` / `asAudioPlayer` / `asModel` / `asHumanoid` / `asSound` / `asProximityPrompt` / `asHighlight` / `asAttachment` / `asPointLight` / `asSpotLight` / `asSurfaceLight` / `asParticleEmitter(h) -> Option<Class>`.
@@ -249,17 +245,24 @@ Available on ALL typed Engine handles (`Instance`, `Folder`, `AudioPlayer`, `Mod
 
 ---
 
-## 7. Standard Library (`std/`) API Summary
+## 7. Bundled standard library
 
-Add under `[dependencies]` in `pristine.toml` (e.g., `random = { path = "../../std/random" }`).
+Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold};`. Run `pristine resolve .`. See the [package guide](../std/README.md) or `pristine std NAME` for signatures and tests.
 
-### `std/random` (realm: `shared`, pure)
-- Type: `Random`.
-- Pure/inout ops: `seed(value: int) -> Random`, `state(Random) -> int`, `next(inout Random) -> int`, `unit(inout Random) -> number` (`[0, 1)`), `index(inout Random, count: int) -> int`, `next_bool(inout Random) -> bool`, `chance(inout Random, probability: number) -> bool`, `range_int(inout Random, min: int, max: int) -> int` (inclusive), `range_number(inout Random, min: number, max: number) -> number`, `weighted_index(inout Random, weights: Array<int>) -> Option<int>`, `fork(inout Random) -> Random`, `derive(Random, salt: int) -> Random`.
-
-### `std/replication` (realm: `shared`, pure)
-- Types: `Cursor`, `Decision`.
-- Ops: `cursor() -> Cursor`, `restart(inout Cursor) -> int`, `snapshot(inout Cursor, gen: int, rev: int) -> Decision`, `patch(inout Cursor, gen: int, rev: int) -> Decision`, `generation(Cursor) -> int`, `revision(Cursor) -> int`, `is_waiting(Cursor) -> bool`, `mark_stale(inout Cursor)`, `should_apply(Decision) -> bool`, `needs_snapshot(Decision) -> bool`, `is_ignored(Decision) -> bool`.
+- `arrays` — `map filter filter_map flatten flat_map fold any all count_where find find_index partition zip enumerate reverse take drop_first chunks lower_bound_by binary_search_by`
+- `collections` — `sorted_keys sorted_entries map_values merge_with frequencies index_by group_by distinct_by`
+- `csv` — `parse_delimited parse_csv write_delimited write_csv`
+- `format` — `group_digits grouped_int fixed_units compact_int`
+- `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
+- `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
+- `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`
+- `rate_limit` — `Bucket bucket available retry_after_ms try_take`
+- `replication` — `Cursor Decision cursor restart snapshot patch generation revision is_waiting mark_stale should_apply needs_snapshot is_ignored`
+- `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
+- `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
+- `stats` — `sum_int min_max sum mean variance sample_variance quantile median`
+- `text` — `char_count slice_chars reverse_chars strip_prefix strip_suffix split_once lines words collapse_whitespace pad_left pad_right parse_int`
+- `time` — `SECOND MINUTE HOUR DAY WEEK utc_day seconds_today until_midnight weekday period_index until_next elapsed split_seconds duration_text is_leap_year days_in_month from_ymd ymd iso_date parse_date`
 
 ---
 
@@ -298,20 +301,21 @@ Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `n
 
 ---
 
-## 10. Manifest (`pristine.toml`), Rojo Linking, CLI & Diagnostics
+## 10. Manifest, Rojo, CLI and diagnostics
 
 ### `pristine.toml`
 ```toml
 [crate]
 name = "my_game"
 version = "0.1.0"
-realm = "client"                          # "shared" (default) | "server" | "client" | "plugin"
-capabilities = ["reads", "writes"]        # subset of the 12 capabilities; omitted => ["fails"]
-verify = false                            # true => Z3 must prove all contracts on build
-release = false                           # Luau profile per realm root, CLI flags override
+realm = "client"  # "shared" (default) | "server" | "client" | "plugin"
+capabilities = ["reads", "writes"]  # default ["fails"]
+verify = false  # require proofs on build
+release = false  # root default, CLI flags override
 
 [dependencies]
-random = { path = "../../std/random" }
+random = { std = "random" }
+local = { path = "../local" }
 lib = { git = "https://...", tag = "v1.0.0" } # supports tag | branch | rev
 ```
 
@@ -332,12 +336,15 @@ pristine run PATH FN [ARG ...] [RUN]
 pristine test PATH [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--root-only] [--fail-empty] [RUN]
 pristine verify PATH [--json|--json=v1]
 pristine resolve PROJECT [--offline]
+pristine std [NAME]
+pristine lint PATH [--metrics-only] [--max-cc N] [--max-loc N] [--json=v1]
+pristine fuzz [PATH] [--seed U64] [--runs N] [--json=v1]
 pristine check-report PATH [--json]
 pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
 `PATH` accepts a file or project. `FLAGS` includes `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` includes `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 
-For automation use [`--json=v1`](cli-v1.md). Require exit zero and `outcome: ok`. Use `--root-only --fail-empty` to require root tests, `result.replay.argv` to rerun them. Test places with the [linked runner](linked-runner.md).
+Require exit zero and [`--json=v1`](cli-v1.md) outcome `ok`. Replay via `result.replay.argv`. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. See the [linked runner](linked-runner.md).
 
 ### Diagnostic Code Quick-Map
 - `E0001`–`E0002`: Lexer / syntax error.

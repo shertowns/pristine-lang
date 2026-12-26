@@ -19,12 +19,15 @@
 9. **Multi-file crates & grouped imports.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr` (duplicate private helpers in sibling submodules stay file-scoped); `use dep::item;` or `use dep::{a, b, c};` imports from `pristine.toml` dependencies.
 10. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json=v1`, and `pristine test PROJECT --filter SUBSTR --root-only --fail-empty --json=v1`. Parse structured errors and replay arguments with the [v1 CLI guide](docs/cli-v1.md).
 
-## Standard Library Sources
+## Standard library
 
-- [std/random/src/lib.pr](std/random/src/lib.pr): Deterministic MINSTD PRNG (`seed`, `next`, `unit`, `index`, `range_int`, `range_number`, `weighted_index`, `fork`, `derive`).
-- [std/replication/src/lib.pr](std/replication/src/lib.pr): Ordered client snapshot/patch stream cursor.
+- [Package guide](std/README.md) — run `pristine std` to list bundled packages or `pristine std NAME` to read a package. Add `seq = { std = "arrays" }` under `[dependencies]`, run `pristine resolve .` and import `use seq::{map, fold};`.
+- [Expense report](examples/expense-report/src/lib.pr) — arrays, string-keyed maps, CSV, text, integer formatting, checked sums, options and results.
+- [Daily rewards](examples/daily-rewards/README.md) — daily rewards, rate limiting, weighted sampling, retries and stream recovery.
 
 ## Supporting Files
+
+- [Lint and fuzz](docs/quality-tools.md) — source metrics, root properties, backend comparisons and replay.
 
 - [Linked runner](docs/linked-runner.md) — test linked places in Lune with two isolated clients.
 

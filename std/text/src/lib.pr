@@ -1,0 +1,134 @@
+// Character operations count Unicode scalar values. The underlying str_slice
+// builtin still uses byte offsets.
+pub fn char_count(s: string) -> int { str_split(s, "").len() }
+
+pub fn slice_chars(s: string, start: int, end: int) -> string {
+    let chars = str_split(s, "")
+    let a = clamp(start, 0, chars.len())
+    let b = clamp(end, a, chars.len())
+    str_join(chars.slice(a, b), "")
+}
+
+pub fn reverse_chars(s: string) -> string {
+    let chars = str_split(s, "")
+    var out: Array<string> = []
+    for i in range(0, chars.len()) {
+        out = out.push(chars[chars.len() - 1 - i] ?? "")
+    }
+    str_join(out, "")
+}
+
+pub fn strip_prefix(s: string, prefix: string) -> Option<string> {
+    if starts_with(s, prefix) { Some(str_slice(s, byte_len(prefix), byte_len(s))) } else { None }
+}
+
+pub fn strip_suffix(s: string, suffix: string) -> Option<string> {
+    if ends_with(s, suffix) { Some(str_slice(s, 0, byte_len(s) - byte_len(suffix))) } else { None }
+}
+
+// A literal delimiter. Missing or empty delimiters return None.
+pub fn split_once(s: string, delimiter: string) -> Option<(string, string)> {
+    if delimiter == "" { return None }
+    let parts = str_split(s, delimiter)
+    if parts.len() < 2 { return None }
+    let first = parts[0] ?? ""
+    Some((first, str_slice(s, byte_len(first) + byte_len(delimiter), byte_len(s))))
+}
+
+// Recognize LF, CRLF and CR. A final line ending terminates the last line.
+pub fn lines(s: string) -> Array<string> {
+    if s == "" { return [] }
+    let normalized = str_replace(str_replace(s, "\r\n", "\n"), "\r", "\n")
+    let parts = str_split(normalized, "\n")
+    if ends_with(normalized, "\n") { parts.slice(0, parts.len() - 1) } else { parts }
+}
+
+// Split on runs of ASCII whitespace, ignoring leading and trailing space.
+pub fn words(s: string) -> Array<string> {
+    var out: Array<string> = []
+    var start = 0
+    var i = 0
+    for ch in str_split(s, "") {
+        if str_trim(ch) == "" {
+            if i > start { out = out.push(str_slice(s, start, i)) }
+            start = i + byte_len(ch)
+        }
+        i = i + byte_len(ch)
+    }
+    if i > start { out = out.push(str_slice(s, start, i)) }
+    out
+}
+
+pub fn collapse_whitespace(s: string) -> string { str_join(words(s), " ") }
+
+pub fn pad_left(s: string, width: int, fill: string) -> Option<string> {
+    if char_count(fill) != 1 { return None }
+    let size = char_count(s)
+    if width <= size { return Some(s) }
+    if width - size > 16777216 { return None }
+    Some(concat(str_join(Array.repeat(fill, width - size), ""), s))
+}
+
+pub fn pad_right(s: string, width: int, fill: string) -> Option<string> {
+    if char_count(fill) != 1 { return None }
+    let size = char_count(s)
+    if width <= size { return Some(s) }
+    if width - size > 16777216 { return None }
+    Some(concat(s, str_join(Array.repeat(fill, width - size), "")))
+}
+
+// Parse a signed decimal integer exactly, without first rounding to binary64.
+// Trim explicitly at the call site when surrounding whitespace is permitted.
+pub fn parse_int(s: string) -> Option<int> {
+    let negative = starts_with(s, "-")
+    let offset = if negative || starts_with(s, "+") { 1 } else { 0 }
+    if byte_len(s) <= offset { return None }
+    var n = 0
+    for i in range(offset, byte_len(s)) {
+        // The only valid one-byte decimal literals are the ten ASCII digits.
+        if let d = trunc[parse_number[str_slice(s, i, i + 1)]] {
+            if n > 900719925474099 || (n == 900719925474099 && d > 1) { return None }
+            n = n * 10 + d
+        } else { return None }
+    }
+    Some(if negative { -n } else { n })
+}
+
+test "character boundaries and literal separators" {
+    let s = "雪π🌊"
+    assert char_count(s) == 3 && slice_chars(s, 1, 3) == "π🌊"
+    assert slice_chars(s, -1, 100) == s && slice_chars(s, 2, 1) == ""
+    assert reverse_chars(s) == "🌊π雪"
+    assert strip_prefix(s, "雪") == Some("π🌊")
+    assert strip_suffix(s, "🌊") == Some("雪π")
+    assert strip_prefix(s, "x") == None
+    assert split_once("α::β::γ", "::") == Some(("α", "β::γ"))
+    assert split_once("=v", "=") == Some(("", "v"))
+    assert split_once("a", "") == None && split_once("a", "=") == None
+}
+
+test "whitespace, lines and padding" {
+    assert lines("a\r\n\rb\n") == ["a", "", "b"] && lines("").len() == 0
+    assert words("\t  few\r\n words 雪  ") == ["few", "words", "雪"]
+    assert collapse_whitespace(" a  b ") == "a b"
+    assert pad_left("8", 3, "0") == Some("008")
+    assert pad_right("雪", 2, "🌊") == Some("雪🌊")
+    assert pad_left("abc", 1, " ") == Some("abc")
+    assert pad_right("hi", 4, "ab") == None
+    assert pad_left("", 9007199254740991, "x") == None
+    assert pad_right("", 16777217, "x") == None
+}
+
+test "exact integer parsing" {
+    for n in [-9007199254740991, -8, 0, 7, 9007199254740991] {
+        assert parse_int(int_text(n)) == Some(n)
+    }
+    assert parse_int("+0042") == Some(42) && parse_int("-0") == Some(0)
+    for invalid in ["", "+", "-", "5.0", "1e2", " 2", "1π", "9007199254740992", "-999999999999999999999"] {
+        assert parse_int(invalid) == None
+    }
+}
+
+property "exact decimal round trip" (n: int) {
+    assert parse_int(int_text(n)) == Some(n)
+}

@@ -1,0 +1,106 @@
+// String-keyed dictionaries and stable grouping. Explicit key functions keep
+// record identity in the caller's hands. Array outputs never rely on map order.
+pub fn sorted_keys<T>(entries: Map<string, T>) -> Array<string> {
+    var keys: Array<string> = []
+    for (key, value) in entries { keys = keys.push(key) }
+    keys.sort()
+}
+
+pub fn sorted_entries<T>(entries: Map<string, T>) -> Array<(string, T)> {
+    var out: Array<(string, T)> = []
+    for key in sorted_keys(entries) {
+        if let value = entries[key] { out = out.push((key, value)) }
+    }
+    out
+}
+
+pub fn map_values<T, U>(entries: Map<string, T>, transform: fn(T) -> U) -> Map<string, U> {
+    var out: Map<string, U> = Map.new()
+    for (key, value) in entries { out.set(key, transform(value)) }
+    out
+}
+
+// Resolve a duplicate with merge(old, incoming). Neither input is modified.
+pub fn merge_with<T>(base: Map<string, T>, updates: Map<string, T>, merge: fn(T, T) -> T) -> Map<string, T> {
+    var out = base
+    for (key, value) in updates {
+        if let old = base[key] { out.set(key, merge(old, value)) }
+        else { out.set(key, value) }
+    }
+    out
+}
+
+pub fn frequencies(labels: Array<string>) -> Map<string, int> {
+    var counts: Map<string, int> = Map.new()
+    for label in labels {
+        counts.set(label, (counts[label] ?? 0) + 1)
+    }
+    counts
+}
+
+// Report the first duplicate key instead of silently replacing its value.
+pub fn index_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Result<Map<string, T>, string> {
+    var out: Map<string, T> = Map.new()
+    for item in items {
+        let key = key_of(item)
+        if out.contains(key) { return Err(key) }
+        out.set(key, item)
+    }
+    Ok(out)
+}
+
+pub fn group_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Map<string, Array<T>> {
+    var groups: Map<string, Array<T>> = Map.new()
+    for item in items {
+        let key = key_of(item)
+        let group: Array<T> = groups[key] ?? []
+        groups.set(key, group.push(item))
+    }
+    groups
+}
+
+// Keep the first item for each key, in encounter order.
+pub fn distinct_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Array<T> {
+    var seen: Set<string> = Set.new()
+    var out: Array<T> = []
+    for item in items {
+        let key = key_of(item)
+        if !seen.contains(key) {
+            seen = seen.insert(key)
+            out = out.push(item)
+        }
+    }
+    out
+}
+
+test "stable listing and conflict resolution" {
+    let a = frequencies(["z", "a", "z"])
+    let b = frequencies(["z", "b"])
+    let both = merge_with(a, b, |old, value| old + value)
+    assert sorted_entries(both) == [("a", 1), ("b", 1), ("z", 3)]
+    assert sorted_keys(a) == ["a", "z"] && (a["z"] ?? 0) == 2
+    let strings = map_values(both, |n| int_text(n))
+    assert strings.get("z") == Some("3")
+}
+
+test "grouping and duplicate policy" {
+    let names = ["Ali", "Bo", "ali", "Xi"]
+    let by_length = group_by(names, |s| int_text(byte_len(s)))
+    assert by_length.get("3") == Some(["Ali", "ali"])
+    assert by_length.get("2") == Some(["Bo", "Xi"])
+    assert index_by(names, |s| ascii_lower(s)) == Err("ali")
+    let unique = distinct_by(names, |s| ascii_lower(s))
+    assert unique == ["Ali", "Bo", "Xi"]
+    assert match index_by(unique, |s| ascii_lower(s)) {
+        Ok(values) => values.get("ali") == Some("Ali"),
+        Err(_) => false,
+    }
+}
+
+test "present optional values survive sorting" {
+    var m: Map<string, Option<int>> = Map.new()
+    let missing: Option<int> = None
+    m.set("b", Some(3))
+    m.set("a", missing)
+    assert sorted_entries(m) == [("a", missing), ("b", Some(3))]
+}

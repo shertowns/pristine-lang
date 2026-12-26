@@ -1,0 +1,105 @@
+// Checked operations return None instead of trapping outside Pristine's int range.
+pub const INT_MAX: int = 9007199254740991
+pub const INT_MIN: int = -9007199254740991
+
+pub fn checked_add(a: int, b: int) -> Option<int> {
+    if (b > 0 && a > INT_MAX - b) || (b < 0 && a < INT_MIN - b) { None }
+    else { Some(a + b) }
+}
+
+pub fn checked_sub(a: int, b: int) -> Option<int> { checked_add(a, -b) }
+
+pub fn checked_product(a: int, b: int) -> Option<int> {
+    // All int operands are exact as binary64 and their product is finite.
+    if abs(to_number(a) * to_number(b)) > 9007199254740991.0 { None }
+    else { Some(a * b) }
+}
+
+pub fn saturating_add(a: int, b: int) -> int {
+    match checked_add(a, b) { Some(n) => n, None => if b < 0 { INT_MIN } else { INT_MAX } }
+}
+
+pub fn saturating_sub(a: int, b: int) -> int { saturating_add(a, -b) }
+
+pub fn ceil_div(a: int, b: int) -> Option<int> {
+    if let q = div_floor[-a, b] { Some(-q) } else { None }
+}
+
+// Euclid's algorithm. Consecutive Fibonacci numbers maximize the iteration
+// count. F(79) exceeds INT_MAX.
+pub fn gcd(a: int, b: int) -> int {
+    var x = abs(a)
+    var y = abs(b)
+    while y != 0 max(80) {
+        let r = mod[x, y] ?? 0
+        x = y
+        y = r
+    }
+    x
+}
+
+pub fn lcm(a: int, b: int) -> Option<int> {
+    if a == 0 || b == 0 { return Some(0) }
+    checked_product(div_floor[abs(a), gcd(a, b)] ?? 0, abs(b))
+}
+
+pub fn clamp01(x: number) -> number { clamp(x, 0.0, 1.0) }
+
+pub fn smoothstep(x: number) -> number {
+    let t = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Interpolate over the closed interval. Opposite signs can overflow b - a.
+pub fn mix(a: number, b: number, weight: number) -> number {
+    let t = clamp01(weight)
+    if t == 0.0 { return a }
+    if t == 1.0 { return b }
+    if (a < 0.0) != (b < 0.0) { a * (1.0 - t) + b * t }
+    else { a + (b - a) * t }
+}
+
+// Return the clamped position along either an ascending or descending span.
+pub fn progress(start: number, end: number, value: number) -> Option<number> {
+    if start == end { return None }
+    let within = clamp(value, min(start, end), max(start, end))
+    if within == start { return Some(0.0) }
+    if within == end { return Some(1.0) }
+    // Subtract close endpoints before dividing to retain the low bits.
+    if (start < 0.0) == (end < 0.0) {
+        let span = end - start
+        if span == 0.0 { return None }
+        return Some(clamp01((value - start) / span))
+    }
+    let scale: number = max(abs(start), abs(end))
+    if scale == 0.0 { return None }
+    let a = start / scale
+    let span = end / scale - a
+    if span == 0.0 { return None }
+    Some(clamp01((value / scale - a) / span))
+}
+
+test "checked boundaries" {
+    assert checked_add(INT_MAX, 1) == None && checked_sub(INT_MIN, 1) == None
+    assert checked_add(INT_MAX, INT_MIN) == Some(0)
+    assert checked_product(INT_MAX, 2) == None && checked_product(INT_MIN, -1) == Some(INT_MAX)
+    assert saturating_add(INT_MIN, -1) == INT_MIN && saturating_sub(INT_MAX, -1) == INT_MAX
+    assert ceil_div(11, 3) == Some(4) && ceil_div(11, -3) == Some(-3)
+    assert ceil_div(-11, 3) == Some(-3) && ceil_div(0, 0) == None
+    assert gcd(-54, 24) == 6 && gcd(0, 0) == 0
+    assert gcd(5527939700884757, 8944394323791464) == 1
+    assert lcm(-12, 9) == Some(36) && lcm(0, 0) == Some(0)
+    assert lcm(INT_MAX, 2) == None
+}
+
+test "bounded interpolation" {
+    assert smoothstep(-1.0) == 0.0 && smoothstep(0.5) == 0.5 && smoothstep(2.0) == 1.0
+    assert mix(20.0, 40.0, 0.25) == 25.0 && mix(5.0, 6.0, 2.0) == 6.0
+    assert mix(-1e308, 1e308, 0.5) == 0.0
+    assert progress(3.0, 3.0, 5.0) == None
+    assert progress(10.0, 0.0, 5.0) == Some(0.5)
+    assert progress(10.0, 0.0, 15.0) == Some(0.0)
+    assert progress(10.0, 0.0, -1.0) == Some(1.0)
+    assert progress(-1e308, 1e308, 0.0) == Some(0.5)
+    assert progress(1e16, 10000000000000004.0, 10000000000000002.0) == Some(0.5)
+}

@@ -9,12 +9,12 @@ impl Checker {
         hint: Option<Type>,
         scope: &Locals,
         span: Span,
-    ) -> Result<()> {
+    ) -> Result<Vec<Type>> {
         let count = sig.type_params as usize;
         if count == 0 {
             return match explicit {
                 Some((_, span)) => Err(error("E0201", span, "function takes no type argument")),
-                None => Ok(()),
+                None => Ok(Vec::new()),
             };
         }
         let mut bindings: Vec<Option<(Type, Span)>> = vec![None; count];
@@ -69,27 +69,35 @@ impl Checker {
                     let known: Vec<Option<Type>> =
                         bindings.iter().map(|b| b.map(|(t, _)| t)).collect();
                     let partial = generic::partial_substitute(*pattern, &known, &mut self.applied);
-                    let open = generic::open(partial, &self.applied);
-                    let closure_hint = if matches!(arg.kind, ExprKind::Closure(..)) && open {
-                        let candidate = match partial {
-                            Type::Param(i) => {
-                                sig.bounds.get(i as usize).copied().flatten().map(|b| {
-                                    generic::partial_substitute(b, &known, &mut self.applied)
-                                })
-                            }
-                            _ => Some(partial),
+                    let open = generic::unbound(*pattern, &self.applied, &known);
+                    let mut arg_hint = (!open).then_some(partial);
+                    let mut infer_return = false;
+                    if open && matches!(arg.kind, ExprKind::Closure(..)) {
+                        let candidate = match *pattern {
+                            Type::Param(i) => sig.bounds.get(i as usize).copied().flatten(),
+                            ty => Some(ty),
                         };
-                        candidate.filter(|t| {
-                            Callable::of(*t, &self.applied).is_some_and(|c| {
-                                c.params.iter().all(|p| !generic::open(*p, &self.applied))
-                            })
-                        })
-                    } else {
-                        None
-                    };
-                    let arg_hint = if !open { Some(partial) } else { closure_hint };
+                        if let Some((ty, callable)) =
+                            candidate.and_then(|t| Callable::of(t, &self.applied).map(|c| (t, c)))
+                        {
+                            if callable
+                                .params
+                                .iter()
+                                .all(|p| !generic::unbound(*p, &self.applied, &known))
+                            {
+                                infer_return =
+                                    generic::unbound(callable.result, &self.applied, &known);
+                                arg_hint = Some(generic::partial_substitute(
+                                    ty,
+                                    &known,
+                                    &mut self.applied,
+                                ));
+                            }
+                        }
+                    }
                     let actual = match arg.ty {
                         Some(t) => t,
+                        None if infer_return => self.infer_closure(arg, scope, arg_hint)?,
                         None => self.expr(arg, scope, arg_hint)?,
                     };
                     if open {
@@ -109,6 +117,13 @@ impl Checker {
             spans.push(s);
         }
         for i in 0..count {
+            if resource::is_affine(resolved[i], &self.applied, &self.declarations) {
+                return Err(error(
+                    "E0232",
+                    spans[i],
+                    "generic arguments must be copyable values",
+                ));
+            }
             if let Some(bound) = sig.bounds.get(i).copied().flatten() {
                 let bound = generic::substitute(bound, &resolved, &mut self.applied, spans[i])?;
                 let (_, actual) = self.callable_type(resolved[i]).ok_or_else(|| {
@@ -131,6 +146,6 @@ impl Checker {
             *t = generic::substitute(*t, &resolved, &mut self.applied, span)?;
         }
         sig.result = generic::substitute(sig.result, &resolved, &mut self.applied, span)?;
-        Ok(())
+        Ok(resolved)
     }
 }

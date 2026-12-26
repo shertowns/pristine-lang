@@ -1,0 +1,56 @@
+// Day -1 marks an unstarted voyage. A seven-claim week pays tokens on
+// odd days and 100 coins per voyage day on even days at XP level one.
+record Profile { owner: int, day: int, count: int, coins: int, tokens: int }
+
+fn fresh(owner: int) -> Profile {
+    Profile { owner: owner, day: -1, count: 0, coins: 0, tokens: 0 }
+}
+
+fn valid(p: Profile) -> bool {
+    p.owner > 0 && p.coins >= 0 && p.tokens >= 0 &&
+    ((p.count == 0 && p.day == -1) || (p.count >= 1 && p.count <= 7 && p.day >= 0))
+}
+
+// A proposed snapshot is separate from the player's confirmed balance.
+fn propose(saved: Profile, now: int) -> Result<Profile, string> {
+    if !valid(saved) { return Err("invalid profile") }
+    let today = utc_day(now)
+    if today <= saved.day { return Err("already claimed") }
+    let reset = saved.count == 7 || today - saved.day > 3
+    let n = if reset { 1 } else { saved.count + 1 }
+    let coin_day = (mod[n, 2] ?? 0) == 0
+    let coins = try ok_or(checked_add(saved.coins, if coin_day { n * 100 } else { 0 }), "coin limit")
+    let tokens = try ok_or(checked_add(saved.tokens, if coin_day { 0 } else { 1 }), "token limit")
+    Ok(Profile { owner: saved.owner, day: today, count: n, coins: coins, tokens: tokens })
+}
+
+test "midnight, repeated claims, clock rollback and grace dates" {
+    let initial = fresh(11)
+    let first = Profile { owner: 11, day: 1, count: 1, coins: 0, tokens: 1 }
+    assert propose(initial, DAY) == Ok(first)
+    assert propose(first, 2 * DAY - 1) == Err("already claimed")
+    assert propose(first, 0) == Err("already claimed")
+    assert propose(first, 4 * DAY) == Ok(Profile { owner: 11, day: 4, count: 2, coins: 200, tokens: 1 })
+    assert propose(first, 5 * DAY) == Ok(Profile { owner: 11, day: 5, count: 1, coins: 0, tokens: 2 })
+    assert initial == fresh(11)
+}
+
+test "week completion, invalid state and checked balances" {
+    let last = Profile { owner: 11, day: 6, count: 7, coins: 1200, tokens: 4 }
+    assert propose(last, 7 * DAY) == Ok(Profile { owner: 11, day: 7, count: 1, coins: 1200, tokens: 5 })
+    assert propose(fresh(0), 0) == Err("invalid profile")
+    let full = Profile { owner: 11, day: 0, count: 1, coins: 9007199254740991, tokens: 1 }
+    assert propose(full, DAY) == Err("coin limit")
+}
+
+property "a confirmed daily claim cannot be claimed again" (timestamp: int) {
+    let now = abs(timestamp)
+    match propose(fresh(11), now) {
+        Ok(saved) => {
+            assert valid(saved)
+            assert saved.tokens == 1
+            assert propose(saved, now) == Err("already claimed")
+        },
+        Err(_) => { assert false },
+    }
+}

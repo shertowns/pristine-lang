@@ -1,0 +1,75 @@
+# Linting and fuzzing Pristine
+
+Build the CLI from this checkout with `cargo build --locked --release -p pristine`. The commands below assume `target/release` is on your path. Linting and reference properties work without Lune. Install Lune to compare the generated Luau.
+
+Both tools respect existing Git pins and leave `pristine.lock` untouched. Local and bundled dependencies need no package cache. Git dependencies may populate the usual checkout cache. Use `pristine resolve PROJECT` to record a new dependency graph.
+
+## Inspect code size and complexity
+
+```sh
+pristine lint examples/daily-rewards
+pristine lint examples/expense-report --include-tests --metrics-only --json=v1
+pristine lint examples/daily-rewards --max-cc 8 --max-loc 40
+```
+
+The third command deliberately fails. The reward proposal has a cyclomatic complexity of 10. Run `pristine lint PATH --metrics-only` for an inventory before choosing limits for an existing project.
+
+The compiler checks the file or project first. Measurements cover the root source and its declared submodules. Dependency packages, unlinked files and synthesized accessors are excluded. Generic functions appear once under their source names, even if they have no callers.
+
+| Code | Option | Default | Measured quantity |
+| --- | --- | ---: | --- |
+| `L0001` | `--max-file-loc` | 500 | Lines of code in one source file |
+| `L0002` | `--max-loc` | 60 | Lines of code from the start of the declaration through the body |
+| `L0003` | `--max-cc` | 10 | Cyclomatic complexity of a routine |
+| `L0004` | `--max-nesting` | 4 | Maximum depth of nested branch and loop bodies |
+| `L0005` | `--max-params` | 6 | Declared value parameters, including `inout` |
+
+Limits are inclusive. Exceeding any limit returns a nonzero exit. `--metrics-only` disables the limits and cannot be combined with explicit limits. The defaults are starting points for review. They do not establish correctness or a runtime performance budget.
+
+- **LOC** counts physical lines with code, including braces and signatures. Blank and comment-only lines are reported separately. A trailing comment does not hide code. File totals always include the source of tests. Use `--include-tests` to apply routine checks to tests and properties too.
+- **CC** starts at one. Each `if`, `if let`, loop, short-circuit `&&`, `||`, `??` and propagating `try` adds one. A `match` with N arms adds N−1. Decisions in inline closures count in their enclosing routine. Contracts and assertions add no implicit decisions. Boolean operators in an assertion still count.
+- **Nesting** starts at zero. Each enclosing conditional, match arm or loop body adds one. Boolean operators and ordinary block expressions do not add nesting.
+
+In a [v1 report](cli-v1.md), read `result.summary` and `result.files[].functions[]`. Each routine has its name, kind, name span, start and end lines, LOC, CC, nesting and parameter count. Diagnostics contain `facts.metric`, `facts.actual` and `facts.limit`. Whole-file findings have a null span.
+
+## Fuzz your properties
+
+```sh
+pristine fuzz examples/daily-rewards --seed 42 --runs 20
+pristine fuzz examples/expense-report --backend both --release --runs 10 --json=v1
+pristine fuzz std/csv --filter quoted --seed 10 --runs 5
+```
+
+Declare a pure property in the root package. For example, this check exercises exact parsing across the signed integer range when the project imports `parse_int` from the bundled `text` package.
+
+```pristine
+property "exact decimal round trip" (n: int) {
+    assert parse_int(int_text(n)) == Some(n)
+}
+```
+
+Each run uses one consecutive unsigned 64-bit seed. The default is ten runs starting at 1. Each seed exercises boundary values, generated interior values and mixed inputs using the same generators as `pristine test`. Supported parameters are `()`, `bool`, `int`, `i32`, `u32`, finite or refined `number`, `string` and non-resource records made from these types. Use the property body to construct collections or domain values from scalar inputs.
+
+Only root properties run. Ordinary tests and dependencies still undergo checking. `--filter` matches a substring of the property name. An empty selection fails. The default backend is `reference`. Use `--backend lune` for Luau or `--backend both` to run the reference checks and then Luau for each seed. `--release` selects Lune when the backend is omitted. `--optimize 0|1|2` sets its optimization level.
+
+A failing seed stops the campaign. The property runner shrinks each input or record field within that seed’s generated values while preserving the failure. A smaller counterexample may exist outside that set. Inspect `result.stopped_seed`, `result.stopped_backend` and `result.tests[].inputs`. Test indices in this mode count only property declarations in graph order. The counters `completed` and `trials_per_backend` count fully successful seeds and exclude shrink attempts. For a deliberate failure, try
+
+```sh
+pristine fuzz crates/pristine/tests/fixtures/properties/seeded.pr --seed 42 --runs 1 --json=v1
+```
+
+The minimized value of `n` is `2646645908401725`. Execute `result.replay.argv` as an argument vector in the same working directory. Failure replays select the stopped seed and one run. The replay fingerprint covers the checked project, settings and replay range. Editing a source or dependency invalidates the replay. Use the original compiler and tool versions.
+
+## Compare the compiler backends
+
+```sh
+pristine fuzz --seed 20261204 --runs 1
+pristine fuzz --seed 20261204 --runs 500 --json=v1
+pristine fuzz --seed 20261204 --case 138
+```
+
+Omit the path to generate well-typed programs and compare their results or runtime error codes with the interpreter. The default is one run at seed 20261204. Each full seed generates 168 programs, each with 18 inputs, and checks development and release Luau at optimization levels 0, 1 and 2. That gives 18,144 comparisons. The generator covers arithmetic boundaries, conditional expressions, mutation order, short-circuiting, generic layouts, snapshots, maps and canonical JSON. It exercises a bounded subset of the language.
+
+`--case` selects one zero-based program index for each seed. A mismatch (`F0002`) includes the generated source, arguments, expected and actual results, profile and optimization level in the diagnostic facts. A generated program that fails to compile, emit or produce a supported reference outcome reports `F0001`. A missing runner, truncated batch or inconsistent comparison count fails the run. The replay command selects a single program when the failing case is known.
+
+Both modes and `lint` accept `--json` as shorthand for `--json=v1`. Require exit zero, `outcome == "ok"` and `result.completed == result.runs` in automation. All seeds are decimal strings in the report to preserve 64-bit precision.

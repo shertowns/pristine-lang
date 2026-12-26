@@ -81,6 +81,25 @@ impl Source {
 }
 
 impl Module {
+    /// Limit a checked snapshot to generated properties. The resulting test
+    /// indices refer to property order, including properties in dependencies.
+    pub fn into_property_suite(mut self) -> Self {
+        self.tests.retain(|test| test.params.is_some());
+        self
+    }
+
+    /// Number of generated rows before any failure or shrink attempts.
+    pub fn property_trials(&self, seed: u64, filter: Option<&str>, root_only: bool) -> usize {
+        self.selected_tests(filter, root_only)
+            .filter_map(|(_, test)| test.params.as_ref())
+            .map(|params| property::Cases::new(self, params, seed).trial_count())
+            .sum()
+    }
+
+    pub(super) fn root_source(&self) -> Option<&Arc<SourceFile>> {
+        self.test_sources.iter().find(|s| s.root).map(|s| &s.source)
+    }
+
     fn test_source(&self, t: &Test) -> Option<&Source> {
         let file = t.source.as_ref()?;
         self.test_sources

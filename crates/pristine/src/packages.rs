@@ -1,7 +1,10 @@
 //! Stage 1 package graph. Each dependency alias resolves relative to its declaring crate.
+mod standard;
 pub use crate::effects;
 use crate::effects::Effects;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+pub use standard::{standard_package, StandardPackage, STANDARD_LIBRARY};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -36,6 +39,7 @@ pub struct Package {
     pub release: bool,
     pub capabilities: Effects,
     pub dependencies: BTreeMap<String, PathBuf>,
+    pub(crate) embedded_source: Option<&'static str>,
 }
 
 impl Package {
@@ -76,6 +80,7 @@ struct Metadata {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dependency {
+    std: Option<String>,
     path: Option<String>,
     git: Option<String>,
     tag: Option<String>,
@@ -95,6 +100,8 @@ struct Lock {
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct LockedPackage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_sha256: Option<String>,
     name: String,
     version: String,
     dependencies: BTreeMap<String, String>,
@@ -109,8 +116,12 @@ fn canonical(path: &Path) -> Result<PathBuf> {
     fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-// Both paths are absolute. Keep sibling path dependencies relocatable with the project.
+// Filesystem packages are canonical absolute paths. Bundled packages use virtual
+// paths, independent of the current directory and of the project checkout.
 pub(super) fn location(root: &Path, path: &Path) -> Result<String> {
+    if let Ok(name) = path.strip_prefix("std") {
+        return Ok(format!("std:{}", name.display()));
+    }
     for base in root.ancestors() {
         if let Ok(tail) = path.strip_prefix(base) {
             let up = root.strip_prefix(base).unwrap().components().count();
@@ -122,10 +133,16 @@ pub(super) fn location(root: &Path, path: &Path) -> Result<String> {
             if relative.as_os_str().is_empty() {
                 return Ok(".".into());
             }
-            return relative
+            let location = relative
                 .to_str()
                 .map(|s| s.replace(std::path::MAIN_SEPARATOR, "/"))
-                .ok_or_else(|| format!("non-UTF-8 package path {}", path.display()));
+                .ok_or_else(|| format!("non-UTF-8 package path {}", path.display()))?;
+            // Unix filenames may literally begin with the reserved lock prefix.
+            return Ok(if location.starts_with("std:") {
+                format!("./{location}")
+            } else {
+                location
+            });
         }
     }
     Err(format!("{} is on a different volume", path.display()))
@@ -145,10 +162,25 @@ fn check_name(s: &str) -> Result<()> {
 /// Resolve pristine.toml and atomically publish pristine.lock after the graph validates.
 /// Offline replay requires an existing matching lock and cached Git checkouts.
 pub fn resolve(project: &Path, offline: bool) -> Result<Resolution> {
-    let root = canonical(project)?;
-    let cache = root.join(".pristine/packages");
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let cache = canonical(&cache)?;
+    let mode = if offline {
+        ResolveMode::Offline
+    } else {
+        ResolveMode::Update
+    };
+    resolve_graph(project, mode)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolveMode {
+    Update,
+    Offline,
+    // Honor existing pins but leave the project's lockfile untouched.
+    Inspect,
+}
+
+fn lock_cache(cache: &mut PathBuf) -> Result<File> {
+    fs::create_dir_all(&*cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    *cache = canonical(cache)?;
     let guard = File::options()
         .create(true)
         .truncate(false)
@@ -158,6 +190,20 @@ pub fn resolve(project: &Path, offline: bool) -> Result<Resolution> {
     guard
         .lock()
         .map_err(|e| format!("acquire resolver lock: {e}"))?;
+    Ok(guard)
+}
+
+pub(crate) fn resolve_graph(project: &Path, mode: ResolveMode) -> Result<Resolution> {
+    let root = canonical(project)?;
+    let mut cache = root.join(".pristine/packages");
+    let offline = mode == ResolveMode::Offline;
+    // A source inspection only needs a writable cache for Git checkouts.
+    // Writers still serialize reads and updates of the entire lockfile.
+    let guard = if mode == ResolveMode::Inspect {
+        None
+    } else {
+        Some(lock_cache(&mut cache)?)
+    };
     let lockfile = root.join("pristine.lock");
     let old: Lock = match fs::metadata(&lockfile) {
         Ok(_) => read(&lockfile)?,
@@ -173,6 +219,7 @@ pub fn resolve(project: &Path, offline: bool) -> Result<Resolution> {
     let mut resolver = Resolver {
         root: &root,
         cache,
+        guard,
         offline,
         old,
         lock: Lock {
@@ -186,7 +233,7 @@ pub fn resolve(project: &Path, offline: bool) -> Result<Resolution> {
         verified: BTreeSet::new(),
     };
     resolver.visit(&root, None)?;
-    if resolver.lock != resolver.old {
+    if mode != ResolveMode::Inspect && resolver.lock != resolver.old {
         let same_legacy_graph = resolver.old.format == 1
             && resolver.old.packages == resolver.lock.packages
             && resolver.old.git == resolver.legacy_git;
@@ -208,6 +255,7 @@ pub fn resolve(project: &Path, offline: bool) -> Result<Resolution> {
 struct Resolver<'a> {
     root: &'a Path,
     cache: PathBuf,
+    guard: Option<File>,
     offline: bool,
     old: Lock,
     lock: Lock,
@@ -231,13 +279,24 @@ impl Resolver<'_> {
         if self.packages.contains_key(dir) {
             return Ok(());
         }
+        self.add(dir, boundary, read(&manifest)?, None)
+    }
+
+    fn add(
+        &mut self,
+        dir: &Path,
+        boundary: Option<&Path>,
+        manifest: Manifest,
+        embedded_source: Option<&'static str>,
+    ) -> Result<()> {
         if !self.active.insert(dir.to_owned()) {
             return Err(format!("dependency cycle at {}", dir.display()));
         }
         let Manifest {
             metadata,
             dependencies,
-        } = read(&manifest)?;
+        } = manifest;
+        let manifest = dir.join("pristine.toml");
         let capabilities = effects::parse_capabilities(metadata.capabilities)
             .map_err(|why| format!("{}: {why}", manifest.display()))?;
         check_name(&metadata.name)?;
@@ -271,6 +330,8 @@ impl Resolver<'_> {
         self.lock.packages.insert(
             location(self.root, dir)?,
             LockedPackage {
+                source_sha256: embedded_source
+                    .map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))),
                 name: metadata.name.clone(),
                 version: metadata.version.clone(),
                 dependencies: locked_aliases,
@@ -284,6 +345,7 @@ impl Resolver<'_> {
                 name: metadata.name,
                 version: metadata.version,
                 dependencies: aliases,
+                embedded_source,
                 verify: metadata.verify,
                 release: metadata.release,
                 capabilities,
@@ -304,6 +366,24 @@ impl Resolver<'_> {
             .iter()
             .flatten()
             .count();
+        if let Some(name) = dep.std {
+            if dep.path.is_some() || dep.git.is_some() || selectors != 0 {
+                return Err("std dependency accepts only a bundled package name".into());
+            }
+            let package = standard_package(&name)?;
+            let child = Path::new("std").join(package.name);
+            if !self.packages.contains_key(&child) {
+                let manifest: Manifest = toml::from_str(package.manifest)
+                    .map_err(|e| format!("std/{name}/pristine.toml: {e}"))?;
+                if manifest.metadata.name != name
+                    || manifest.dependencies.values().any(|d| d.std.is_none())
+                {
+                    return Err(format!("invalid bundled manifest for std/{name}"));
+                }
+                self.add(&child, None, manifest, Some(package.source))?;
+            }
+            return Ok(child);
+        }
         if let Some(path) = dep.path {
             if path.is_empty() || dep.git.is_some() || selectors != 0 {
                 return Err("path dependency requires only a nonempty path".into());
@@ -312,7 +392,12 @@ impl Resolver<'_> {
             self.visit(&child, boundary)?;
             return Ok(child);
         }
-        let source = dep.git.ok_or("dependency requires a path or git source")?;
+        let source = dep
+            .git
+            .ok_or("dependency requires a path, git or std source")?;
+        if self.guard.is_none() {
+            self.guard = Some(lock_cache(&mut self.cache)?);
+        }
         if selectors > 1 {
             return Err("git dependency accepts only one of rev, tag or branch".into());
         }
@@ -652,6 +737,34 @@ mod tests {
         )
         .unwrap();
         git(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn inspection_can_cache_git_and_reuse_pins_without_publishing_a_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let repo = temp.path().join("origin");
+        package(&repo, "library", "");
+        git(&repo, &["init", "--quiet", "--template="]).unwrap();
+        let first = commit(&repo);
+        package(&project, "game", "dep = {git='../origin'}");
+
+        let checkout = || {
+            let graph = resolve_graph(&project, ResolveMode::Inspect).unwrap();
+            graph.packages[&graph.root].dependencies["dep"].clone()
+        };
+        let dir = checkout();
+        assert_eq!(dir.file_name().unwrap().to_str().unwrap(), first);
+        let lockfile = project.join("pristine.lock");
+        assert!(!lockfile.exists());
+        resolve(&project, false).unwrap();
+        let lock = fs::read(&lockfile).unwrap();
+        fs::write(repo.join("extra"), "new revision").unwrap();
+        assert_ne!(commit(&repo), first);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(checkout(), dir);
+        assert!(!dir.join("extra").exists());
+        assert_eq!(fs::read(lockfile).unwrap(), lock);
     }
 
     #[test]

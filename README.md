@@ -36,6 +36,30 @@ The call prints `0`. These commands work with the binary alone.
 
 With Lune installed, run `pristine test debit.pr --release` to test the optimized Luau output. For automation, use `pristine test debit.pr --json=v1 --root-only --fail-empty`. The [v1 CLI guide](docs/cli-v1.md) covers structured diagnostics, replay and proof outcomes. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
 
+## Standard library
+
+Build from this checkout for the [bundled standard library](std/README.md). The published 0.4.0 binary predates these packages and the evaluation-order and JSON fixes.
+
+```sh
+cargo build --locked --release -p pristine
+target/release/pristine std
+target/release/pristine std arrays
+target/release/pristine run examples/expense-report demo
+target/release/pristine test examples/daily-rewards --release
+```
+
+Add `seq = { std = "arrays" }` under `[dependencies]` in `pristine.toml`, run `pristine resolve .` and import `use seq::{filter, map};`. The [expense report](examples/expense-report/README.md) groups CSV and tab-separated amounts and checks totals. The [daily rewards](examples/daily-rewards/README.md) tests daily claims, request limits, retries and reconnects with injected times and saved snapshots.
+
+## Lint and fuzz
+
+The [quality tools](docs/quality-tools.md) in this checkout measure code size, cyclomatic complexity, nesting and parameter counts. Fuzz a project's pure properties or compare generated programs with development and release Luau. Failures include replay commands. Both tools support `--json=v1`.
+
+```sh
+target/release/pristine lint examples/daily-rewards
+target/release/pristine fuzz examples/expense-report --seed 42 --runs 10
+target/release/pristine fuzz --seed 20261204 --runs 1
+```
+
 ## Language and tools
 
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.

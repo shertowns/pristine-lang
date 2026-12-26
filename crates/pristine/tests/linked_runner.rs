@@ -62,6 +62,7 @@ fn linked_purchase_isolated_recipients_denial_and_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     prepare(root);
+    let mut baseline = None;
     for release in [false, true] {
         for level in ["0", "1", "2"] {
             let mut opts = vec!["-o", "shop.rbxlx", "--optimize", level];
@@ -93,6 +94,44 @@ fn linked_purchase_isolated_recipients_denial_and_shutdown() {
             }
             assert_eq!(events[16]["bytes"], 1);
             assert_eq!(events[17]["after_shutdown"], true);
+            assert!(report.get("schedule").is_none());
+
+            // Fresh processes must agree on every event, payload and recipient,
+            // even across compiler profiles. Keep the synchronous case above.
+            for _ in 0..2 {
+                let queued = run_linked_scenario(&place, level, &fixture().join("queued.luau"));
+                assert_eq!(queued["requests"], 4);
+                assert_eq!(queued["responses"], 4);
+                assert_eq!(
+                    queued["result"],
+                    json!({"balance":6,"purchased":1,"otherBalance":20})
+                );
+                let schedule = &queued["schedule"];
+                assert_eq!(schedule["pending"], 0);
+                assert_eq!(schedule["tick"], 12);
+                assert_eq!(schedule["digest"].as_str().unwrap().len(), 64);
+                let actions = schedule["actions"].as_array().unwrap();
+                let delivered = actions
+                    .iter()
+                    .filter(|a| a["action"] == "deliver")
+                    .map(|a| a["id"].as_u64().unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(delivered, [1, 4, 5, 2, 7, 8, 3, 9, 10, 11]);
+                assert!(actions
+                    .iter()
+                    .any(|a| a["action"] == "drop" && a["id"] == 6));
+                for (id, generation) in [(3, 1), (8, 2)] {
+                    let event = actions
+                        .iter()
+                        .find(|a| a["action"] == "queue" && a["id"] == id)
+                        .unwrap();
+                    assert_eq!(event["player"], 1);
+                    assert_eq!(event["generation"], generation);
+                    assert_eq!(event["remote"], "Receipt");
+                }
+                let expected = baseline.get_or_insert_with(|| schedule.clone());
+                assert_eq!(schedule, expected);
+            }
         }
     }
 }
@@ -185,5 +224,51 @@ fn partial_or_suspended_scenarios_cannot_pass() {
         assert_eq!(report["error"]["realm"], "client");
         assert_eq!(report["error"]["script"], "ReplicatedFirst.Shop");
         assert_eq!(report["error"]["player"], index);
+    }
+}
+
+#[test]
+fn queued_deliveries_reject_unknown_out_of_order_misrouted_and_unfinished_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    prepare(root);
+    assert_ok(link(root, "build", &["-o", "shop.rbxlx", "--release"]));
+    let scenario = root.join("bad_schedule.luau");
+    for (action, message) in [
+        ("q:drop(3)", "unknown or completed event"),
+        ("q:drop(1) q:drop(1)", "unknown or completed event"),
+        ("q:delay(1, -1)", "invalid delay"),
+        ("q:delay(1, 0.1)", "invalid delay"),
+        ("q:deliver(2, 'BuyItem', 2)", "event 1 is due before 2"),
+        ("q:deliver(1, 'BuyItem', 2)", "unexpected recipient"),
+        ("q:deliver(1, 'Receipt', 1)", "unexpected recipient"),
+        (
+            "q:drop(1) ctx:shutdown() return {done=true}",
+            "pending events",
+        ),
+        ("for i = 1, 513 do q:duplicate(1) end", "exceeds 512 steps"),
+    ] {
+        fs::write(
+            &scenario,
+            format!(
+                r#"
+return {{name="bad schedule", queued=true, run=function(ctx)
+    local q = ctx.queue
+    ctx.clients[1].submit(10, 5)
+    ctx.clients[2].submit(11, 6)
+    {action}
+end}}"#
+            ),
+        )
+        .unwrap();
+        let report = run_failure(&root.join("shop.rbxlx"), &scenario);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{action}: {report}"
+        );
+        assert!(report["schedule"]["pending"].as_u64().unwrap() > 0);
     }
 }

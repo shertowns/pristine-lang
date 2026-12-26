@@ -69,6 +69,103 @@ local function signal()
     return event
 end
 
+-- Opt-in deterministic delivery for linked tests. A tick is simulated time.
+-- Only the scenario can release work. The server and clients stay synchronous.
+local function newQueue()
+    local log = {tick = 0, pending = 0, actions = {}}
+    local pending = {}
+    report.schedule = log
+    local queue = {}
+    local entries, lastId = {}, 0
+
+    local function step(action, id, fields)
+        assert(#log.actions < 512, "delivery schedule exceeds 512 steps")
+        local record = fields or {}
+        record.action, record.id, record.tick = action, id, log.tick
+        table.insert(log.actions, record)
+    end
+
+    local function add(event, send, source)
+        lastId += 1
+        local id = lastId
+        entries[id] = {event = event, send = send, due = log.tick}
+        table.insert(pending, id)
+        log.pending = #pending
+        log.pending_ids = pending
+        local fields = table.clone(event)
+        fields.source = source
+        step(if source then "duplicate" else "queue", id, fields)
+        return id
+    end
+
+    local function get(id)
+        return assert(entries[id], "unknown or completed event " .. tostring(id))
+    end
+
+    local function remove(id)
+        local entry = get(id)
+        entries[id] = nil
+        table.remove(pending, table.find(pending, id))
+        log.pending = #pending
+        if #pending == 0 then log.pending_ids = nil end
+        return entry
+    end
+
+    local function enqueue(direction, remote, player, generation, data, deliver)
+        -- Freeze bytes at send time. Even duplicate deliveries get fresh buffers.
+        local bytes = buffer.tostring(data)
+        return add({
+            direction = direction, remote = remote, player = player.UserId,
+            generation = generation, payload_sha256 = serde.hash("sha256", bytes),
+        }, function() deliver(buffer.fromstring(bytes)) end)
+    end
+
+    -- Fixture-owned host completions (for example a confirmed saved snapshot).
+    function queue:completion(name, fn)
+        assert(type(name) == "string" and name ~= "" and type(fn) == "function", "invalid host completion")
+        return add({direction = "host", remote = name}, fn)
+    end
+
+    function queue:delay(id, ticks)
+        local entry = get(id)
+        assert(type(ticks) == "number" and ticks > 0 and ticks % 1 == 0
+            and ticks <= 9007199254740991 - entry.due, "invalid delay")
+        entry.due += ticks
+        step("delay", id, {due = entry.due})
+    end
+
+    function queue:duplicate(id)
+        local entry = get(id)
+        return add(entry.event, entry.send, id)
+    end
+
+    function queue:drop(id)
+        remove(id)
+        step("drop", id)
+    end
+
+    function queue:deliver(id, remote, userId)
+        local entry = get(id)
+        local event = entry.event
+        assert(event.remote == remote and event.player == userId, "unexpected recipient or event " .. tostring(id))
+        for _, other in pending do
+            local due = entries[other].due
+            assert(due > entry.due or (due == entry.due and other >= id),
+                "event " .. tostring(other) .. " is due before " .. tostring(id))
+        end
+        remove(id)
+        log.tick = entry.due
+        step("deliver", id)
+        entry.send()
+    end
+
+    local function finish()
+        assert(log.pending == 0, "scenario left pending events")
+        log.digest = serde.hash("sha256", serde.encode("json", log.actions))
+    end
+    return queue, enqueue, finish, step
+end
+
 local function run(tree, scenario, args)
     assert(type(scenario.name) == "string" and type(scenario.run) == "function", "invalid scenario")
     local limit = scenario.traceLimit or 64
@@ -76,25 +173,31 @@ local function run(tree, scenario, args)
     report.name = scenario.name
     report.players = scenario.players or {1, 2}
     local ctx = {players = {}, clients = {}, services = {}, globals = {}}
-    local objects, playerIndex = {}, {}
+    local objects, playerIndex, generations = {}, {}, {}
+    local enqueue, finish, step
+    if scenario.queued then
+        ctx.queue, enqueue, finish, step = newQueue()
+    end
     function ctx:instance(object)
         objects[object] = true
         return object
     end
     assert(#report.players == 2 and report.players[1] ~= report.players[2], "expected two distinct players")
-    for index = 1, 2 do
+    local function newPlayer(index)
         local id = report.players[index]
         assert(type(id) == "number" and id % 1 == 0 and math.abs(id) <= 9007199254740991, "invalid player ID")
         local player = ctx:instance({ClassName = "Player", UserId = id})
+        generations[player] = (generations[ctx.players[index]] or 0) + 1
         ctx.players[index] = player
         playerIndex[player] = index
     end
+    for index = 1, 2 do newPlayer(index) end
     if scenario.setup then scenario.setup(ctx) end
 
     local channels, events = {}, {}
     local function channel(name)
         if not channels[name] then
-            channels[name] = {inbound = signal(), outbound = {signal(), signal()}}
+            channels[name] = {inbound = signal(), outbound = {}}
         end
         return channels[name]
     end
@@ -109,12 +212,22 @@ local function run(tree, scenario, args)
             report.omitted += 1
         end
     end
-    function ctx:send(index, name, data)
-        local player = assert(self.players[index], "unknown sender")
+    local function dispatch(direction, name, player, data, deliver)
+        trace(direction, name, player, data)
+        if enqueue then
+            return enqueue(direction, name, player, generations[player], data, deliver)
+        end
+        deliver(data)
+    end
+    local function send(player, name, data)
         assert(typeof(data) == "buffer", "expected a request buffer")
         report.requests += 1
-        trace("to_server", name, player, data)
-        channel(name).inbound:fire(player, data)
+        return dispatch("to_server", name, player, data, function(payload)
+            channel(name).inbound:fire(player, payload)
+        end)
+    end
+    function ctx:send(index, name, data)
+        return send(assert(self.players[index], "unknown sender"), name, data)
     end
     local shutdown
     function ctx:shutdown()
@@ -128,6 +241,7 @@ local function run(tree, scenario, args)
 
     local function boot(index)
         local realm = if index then "client" else "server"
+        local session = if index then ctx.players[index] else nil
         local cache = {}
         local function wrap(inst)
             local proxy = {instance = inst}
@@ -151,16 +265,19 @@ local function run(tree, scenario, args)
                 local name = inst.Name
                 local pair = channel(name)
                 if index then
-                    proxy.OnClientEvent = pair.outbound[index]
-                    function proxy:FireServer(data) ctx:send(index, name, data) end
+                    if not pair.outbound[session] then pair.outbound[session] = signal() end
+                    proxy.OnClientEvent = pair.outbound[session]
+                    function proxy:FireServer(data) send(session, name, data) end
                 else
                     proxy.OnServerEvent = pair.inbound
                     function proxy:FireClient(player, data)
-                        local target = assert(playerIndex[player], "unknown recipient")
+                        assert(playerIndex[player], "unknown recipient")
                         assert(typeof(data) == "buffer", "expected a response buffer")
                         report.responses += 1
-                        trace("to_client", name, player, data)
-                        pair.outbound[target]:fire(data)
+                        dispatch("to_client", name, player, data, function(payload)
+                            local recipient = pair.outbound[player]
+                            if recipient then recipient:fire(payload) end
+                        end)
                     end
                 end
             end
@@ -202,12 +319,24 @@ local function run(tree, scenario, args)
         return assert(cache[entry], "bootstrap did not load a module")
     end
 
+    if enqueue then
+        function ctx:restart(index)
+            local old = assert(self.players[index], "unknown client")
+            assert(not report.shutdown, "cannot restart after shutdown")
+            for _, pair in channels do pair.outbound[old] = nil end
+            newPlayer(index)
+            step("restart", nil, {player = old.UserId, generation = generations[self.players[index]]})
+            self.clients[index] = boot(index)
+            return self.clients[index]
+        end
+    end
     report.outcome = "failed"
     ctx.server = boot(nil)
     ctx.clients[1] = boot(1)
     ctx.clients[2] = boot(2)
     local result = scenario.run(ctx, args)
     report.outcome = "incomplete"
+    if finish then finish() end
     assert(report.shutdown, "scenario skipped shutdown")
     assert(type(result) == "table" and next(result), "scenario returned no result")
     report.result = result

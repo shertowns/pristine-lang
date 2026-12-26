@@ -1,0 +1,69 @@
+// Each row has a category and signed integer cents. The default separator is a tab.
+// Preserve the logical row number so a bad import can be corrected at the source.
+use seq::{enumerate, map};
+use collections::{group_by, sorted_entries};
+use csv::parse_delimited;
+use format::fixed_units;
+use options::{ok_or};
+use results::{collect_results};
+use stats::{sum_int};
+use text::parse_int;
+
+record Expense { category: string, cents: int }
+
+fn parse_row(row: (int, Array<string>)) -> Result<Expense, string> {
+    let bad = concat("Invalid row ", int_text(row.0 + 1))
+    if row.1.len() != 2 { return Err(bad) }
+    let name = str_trim(row.1[0] ?? "")
+    if name == "" || str_contains(name, "\n") || str_contains(name, "\r") { return Err(bad) }
+    let cents = try ok_or(parse_int(str_trim(row.1[1] ?? "")), bad)
+    Ok(Expense { category: name, cents: cents })
+}
+
+// Either return the whole report in stable category order or one error.
+// Negative amounts are refunds. No floating-point money conversions.
+fn summarize(input: string, separator: string) -> Result<string, string> {
+    let rows = enumerate(try parse_delimited(input, separator))
+    let expenses = try collect_results(map(rows, parse_row))
+    let categories = group_by(expenses, |row| row.category)
+    var output: Array<string> = []
+    for entry in sorted_entries(categories) {
+        let amounts = map(entry.1, |row| row.cents)
+        let total = try ok_or(sum_int(amounts), concat("Total out of range for ", entry.0))
+        let price = try ok_or(fixed_units(total, 2), "Invalid scale")
+        output = output.push(str_join([entry.0, price], " "))
+    }
+    Ok(str_join(output, "\n"))
+}
+
+pub fn report(input: string) -> Result<string, string> { summarize(input, "\t") }
+
+pub fn csv_report(input: string) -> Result<string, string> { summarize(input, ",") }
+
+pub fn demo() -> string {
+    match report("Train\t1299\nLunch\t825\nTrain\t-300\n") {
+        Ok(text) => text,
+        Err(reason) => reason,
+    }
+}
+
+test "aggregate refunds, sort categories and keep cents exact" {
+    assert demo() == "Lunch 8.25\nTrain 9.99"
+    assert report(" 雪 \t 5\r\nTaxi\t-2\r\n") == Ok("Taxi -0.02\n雪 0.05")
+    assert report("") == Ok("")
+    assert csv_report("\"Lunch, team\",990\nTaxi,-50") == Ok("Lunch, team 9.90\nTaxi -0.50")
+    assert csv_report("A,1,2") == Err("Invalid row 1")
+}
+
+test "reject the first malformed line and any overflowing category" {
+    assert report("A\t1\nB\t3.5\nC") == Err("Invalid row 2")
+    assert report(" \t1") == Err("Invalid row 1")
+    assert report("Food\t9007199254740991\nFood\t1") == Err("Total out of range for Food")
+}
+
+property "an exact refund cancels its charge" (cents: int) {
+    match parse_row((0, ["Trip", int_text(cents)])) {
+        Ok(row) => { assert sum_int([row.cents, -cents]) == Some(0) },
+        Err(_) => { assert false },
+    }
+}

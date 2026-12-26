@@ -1,3 +1,7 @@
+#[path = "cli/fuzz/mod.rs"]
+mod fuzz;
+#[path = "cli/lint.rs"]
+mod lint;
 #[path = "cli/test_v1.rs"]
 mod test_v1;
 #[path = "cli/v1.rs"]
@@ -14,6 +18,7 @@ use std::process::{Command, ExitCode, Stdio};
 const HELP: &str = "pristine --version
 pristine init DIR [--realm shared|server|client|dual]
 pristine resolve PROJECT [--offline]
+pristine std [PACKAGE]
 pristine bindings generate
 pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 pristine bindings props [CLASS] [--json]
@@ -23,14 +28,26 @@ pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLA
 pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine verify FILE_OR_PROJECT [--json|--json=v1]
 pristine check-report FILE_OR_PROJECT [--json]
+pristine lint FILE_OR_PROJECT [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
+pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
+pristine fuzz FILE_OR_PROJECT [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--replay-fingerprint SHA256] [--json=v1]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|lune] [--release] [--optimize 0|1|2]
 
 test --json=v1 also accepts --root-only, --fail-empty and --replay-fingerprint SHA256.
+fuzz checks generated programs across backends or runs a project's root properties.
 run and test default to the reference interpreter. --release selects Lune.
 Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
+
+// A reader such as head may finish before a package listing or report does.
+fn write_text(text: std::fmt::Arguments<'_>) -> Result<(), String> {
+    match std::io::stdout().lock().write_fmt(text) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.map_err(|e| e.to_string()),
+    }
+}
 
 fn diagnostic_location<'a>(input: &'a Path, d: &'a Diagnostic) -> (&'a Path, usize, usize) {
     let (path, src) = d
@@ -270,6 +287,28 @@ fn execute(
     }
     if command == "--help" || command == "-h" {
         println!("{HELP}");
+        return Ok(());
+    }
+    if command == "lint" {
+        return lint::run(args, v1);
+    }
+    if command == "fuzz" {
+        return fuzz::run(args, v1);
+    }
+    if command == "std" {
+        if let Some(name) = args.next() {
+            if args.next().is_some() {
+                return Err("usage: pristine std [PACKAGE]".into());
+            }
+            write_text(format_args!(
+                "{}",
+                pristine::packages::standard_package(&name)?.source
+            ))?;
+        } else {
+            for package in pristine::packages::STANDARD_LIBRARY {
+                write_text(format_args!("{}\n", package.name))?;
+            }
+        }
         return Ok(());
     }
     if command == "bindings" {
@@ -799,7 +838,34 @@ fn execute(
     Ok(())
 }
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let command = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .unwrap_or_default();
+    if matches!(command, "std" | "lint" | "fuzz")
+        && args.len() == 2
+        && (args[1] == "--help" || args[1] == "-h")
+    {
+        let prefix = format!("pristine {command} ");
+        for line in HELP.lines().filter(|line| line.starts_with(&prefix)) {
+            println!("{line}");
+        }
+        match command {
+            "lint" => println!("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
+            "fuzz" => println!("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds."),
+            _ => println!("List bundled packages or print a package's source and tests."),
+        }
+        return ExitCode::SUCCESS;
+    }
+    // These commands have no unversioned legacy output.
+    if matches!(command, "lint" | "fuzz") {
+        for arg in &mut args {
+            if arg == "--json" {
+                *arg = "--json=v1".into();
+            }
+        }
+    }
     if args.iter().any(|arg| arg == "--json=v1") {
         return v1::invoke(args);
     }

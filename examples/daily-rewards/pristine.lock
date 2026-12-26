@@ -1,0 +1,81 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "daily_rewards"
+version = "0.1.0"
+
+[packages.".".dependencies]
+arithmetic = "std:math"
+format = "std:format"
+limits = "std:rate_limit"
+options = "std:options"
+random = "std:random"
+replication = "std:replication"
+retry = "std:retry"
+time = "std:time"
+
+[packages."std:format"]
+source_sha256 = "561a2b8c5d06b2a88c24f840b106a63239e9df0730d6a7fd16acded4dbb7983b"
+name = "format"
+version = "0.1.0"
+
+[packages."std:format".dependencies]
+
+[packages."std:math"]
+source_sha256 = "75d5b12521ec17566f2bc4dbad700b04f0f72ea35c6c1932fb90f2ccf1cb6acc"
+name = "math"
+version = "0.1.0"
+
+[packages."std:math".dependencies]
+
+[packages."std:options"]
+source_sha256 = "d6eeb4d658e86514a4b90edb26c255299e860c70f8647e059740aa81657b5ef9"
+name = "options"
+version = "0.1.0"
+
+[packages."std:options".dependencies]
+
+[packages."std:random"]
+source_sha256 = "ca7302d2a8a7929f047d6c0122aff28b242ba08a2cbb5de99cfac6bbc698fa95"
+name = "random"
+version = "1.1.0"
+
+[packages."std:random".dependencies]
+
+[packages."std:rate_limit"]
+source_sha256 = "999bfab4c98962168dbe519d0d415184144776d2d740f05073eac7db2e718219"
+name = "rate_limit"
+version = "0.1.0"
+
+[packages."std:rate_limit".dependencies]
+
+[packages."std:replication"]
+source_sha256 = "10675a11483f04736c8a1aaa72f6d539148c3df87a58cf7e0eb3cedf796b7413"
+name = "replication"
+version = "0.1.0"
+
+[packages."std:replication".dependencies]
+
+[packages."std:retry"]
+source_sha256 = "dc14c138193303bb269aaf534818558c1523e3e7189c34cbb1d1c2788cc6b354"
+name = "retry"
+version = "0.1.0"
+
+[packages."std:retry".dependencies]
+
+[packages."std:text"]
+source_sha256 = "f93eb10d7060420d2383a9ae42d57d2c4411c5ea4834024d85cd7dcf5d6bb999"
+name = "text"
+version = "0.1.0"
+
+[packages."std:text".dependencies]
+
+[packages."std:time"]
+source_sha256 = "389a8ee867ef7c9c100cb2a8ab90bbb104e5090f958e57acfe47f9855f7a3119"
+name = "time"
+version = "0.1.0"
+
+[packages."std:time".dependencies]
+text = "std:text"

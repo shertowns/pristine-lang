@@ -3,7 +3,6 @@ mod support;
 use pristine::project::{compile_input, InputError};
 use pristine::{compile, EmitTarget};
 use std::fs;
-use std::path::Path;
 use support::luau_analyze;
 
 const DOC: &str = include_str!("../../../docs/llm-reference.md");
@@ -89,23 +88,35 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
     );
     assert!(LLMS_TXT.contains("docs/llm-reference.md"));
 
-    // Every pub fn and pub type in std/* must be documented in docs/llm-reference.md.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for pkg in ["random", "replication"] {
-        let path = root.join(format!("std/{pkg}/src/lib.pr"));
-        let source = fs::read_to_string(&path).unwrap();
+    // Keep every bundled function, type and constant in the package index.
+    let index = DOC
+        .split_once("## 7. Bundled standard library")
+        .unwrap()
+        .1
+        .split_once("## 8.")
+        .unwrap()
+        .0;
+    for package in pristine::packages::STANDARD_LIBRARY {
+        let pkg = package.name;
+        let source = package.source;
+        let entry = index
+            .lines()
+            .find(|line| line.starts_with(&format!("- `{pkg}` ")))
+            .unwrap_or_else(|| panic!("missing std/{pkg}"));
         for line in source.lines() {
             let trimmed = line.trim();
             let symbol = if let Some(after) = trimmed.strip_prefix("pub fn ") {
                 after.split(['(', '<']).next()
             } else if let Some(after) = trimmed.strip_prefix("pub type ") {
                 after.split([' ', '=']).next()
+            } else if let Some(after) = trimmed.strip_prefix("pub const ") {
+                after.split(':').next()
             } else {
                 None
             };
             if let Some(sym) = symbol {
                 assert!(
-                    DOC.contains(sym),
+                    entry.split([' ', '`']).any(|token| token == sym),
                     "std/{pkg} export '{sym}' is missing from docs/llm-reference.md"
                 );
             }

@@ -430,7 +430,16 @@ impl Build<'_> {
         for dep in package.dependencies.values() {
             self.package(dep, root_id)?;
         }
-        let source = SourceFile::load_crate(directory.join("src/lib.pr"), "src/lib.pr")?;
+        let path = directory.join("src/lib.pr");
+        let source = match package.embedded_source {
+            Some(text) => Arc::new(SourceFile {
+                path,
+                text: text.into(),
+                segments: Vec::new(),
+                originals: Vec::new(),
+            }),
+            None => SourceFile::load_crate(path, "src/lib.pr")?,
+        };
         let route = &self.output.source_routes[&source.path];
         self.output.test_sources.push(
             test_runner::Source::package(
@@ -563,6 +572,7 @@ impl Build<'_> {
                     .then(|| Export::Function(check::Signature::imported(f))),
             );
             f.public &= root;
+            f.emit_on_use = package.embedded_source.is_some();
             f.source = Some(source.clone());
         }
         for constant in module.constants.drain(..) {
@@ -637,6 +647,15 @@ impl Build<'_> {
 
 /// A file is standalone. A directory explicitly selects its resolved graph.
 pub fn compile_input(path: &Path) -> BuildResult<Module> {
+    compile_with_mode(path, packages::ResolveMode::Update)
+}
+
+/// Check the same source graph for analysis without publishing a lockfile.
+pub fn inspect_input(path: &Path) -> BuildResult<Module> {
+    compile_with_mode(path, packages::ResolveMode::Inspect)
+}
+
+fn compile_with_mode(path: &Path, mode: packages::ResolveMode) -> BuildResult<Module> {
     if !path.is_dir() {
         let route = path
             .file_name()
@@ -645,7 +664,11 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
         let source = SourceFile::load_crate(path.to_owned(), route)?;
         let mut module = compile_source(&source.text, Some(&source))
             .map_err(|d| InputError::Source(d.at(&Some(source.clone()))))?;
-        for f in &mut module.functions {
+        for f in module
+            .functions
+            .iter_mut()
+            .chain(module.templates.iter_mut().map(|(_, f)| f))
+        {
             f.source = Some(source.clone());
         }
         for t in &mut module.tests {
@@ -656,7 +679,7 @@ pub fn compile_input(path: &Path) -> BuildResult<Module> {
             .push(test_runner::Source::standalone(source));
         return Ok(module);
     }
-    let graph = packages::resolve(path, false).map_err(InputError::Load)?;
+    let graph = packages::resolve_graph(path, mode).map_err(InputError::Load)?;
     Ok(compile_graph(&graph)?.0)
 }
 
@@ -702,6 +725,7 @@ pub(crate) fn compile_graph(
         &mut build.output.source_routes,
     );
     build.package(&graph.root, &root.logical_id())?;
+    specialize::lower(&mut build.output).map_err(InputError::Source)?;
     build.output.assets = contracts::Assets::resolve(&mut build.output, Some(&graph.root))
         .map_err(InputError::Source)?;
     build.output.release = root.release;

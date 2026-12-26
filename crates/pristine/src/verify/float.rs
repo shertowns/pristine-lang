@@ -77,7 +77,13 @@ pub(super) fn expression(
         ExprKind::Number(n) => literal(*n),
         ExprKind::Int(n) if ty.is_number() => literal(*n as f64),
         ExprKind::Neg(x) if ty.is_number() => {
-            format!("(fp.neg {})", enc.expr(x, env, path)?)
+            let value = enc.expr(x, env, path)?;
+            let neg = format!("(fp.neg {value})");
+            if let Some(integer) = enc.exact_integers.get(&value) {
+                enc.exact_integers
+                    .insert(neg.clone(), format!("(- {integer})"));
+            }
+            neg
         }
         ExprKind::Default(init, fallback) => {
             let (value, inside) = refinement(enc, init, env, path)?;
@@ -96,8 +102,13 @@ pub(super) fn expression(
             enc.bind(ty, format!("(ite {inside} {a} {b})"))?
         }
         ExprKind::NumericUnary(numeric::Unary::ToNumber, x) => {
-            let term = enc.expr(x, env, path)?;
-            enc.bind(ty, format!("((_ to_fp 11 53) RNE (to_real {term}))"))?
+            // Every legal Pristine int is exactly representable. Encode the
+            // argument first so its original path and overflow checks survive.
+            // Leave the cast inline so a comparison can avoid it altogether.
+            let integer = enc.expr(x, env, path)?;
+            let cast = format!("((_ to_fp 11 53) RNE (to_real {integer}))");
+            enc.exact_integers.insert(cast.clone(), integer);
+            cast
         }
         ExprKind::NumericUnary(numeric::Unary::Sin, x) => {
             let input = enc.expr(x, env, path)?;
@@ -121,6 +132,16 @@ pub(super) fn expression(
             let x = operand(enc, a, path)?;
             let mid = enc.active_path(path)?;
             let y = operand(enc, b, &mid)?;
+            // IEEE comparisons identify the two zeros. Restrict this rewrite
+            // to comparisons, since even two integral operands may round in
+            // an arithmetic operation or produce a signed zero.
+            if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                if let (Some(a), Some(b)) = (enc.exact_integers.get(&x), enc.exact_integers.get(&y))
+                {
+                    let op = smt_binop(*op).unwrap();
+                    return enc.bind(Type::Bool, format!("({op} {a} {b})")).map(Some);
+                }
+            }
             let symbol = match op {
                 Op::Eq | Op::Ne => "fp.eq",
                 Op::Lt => "fp.lt",
@@ -154,13 +175,16 @@ pub(super) fn expression(
         }
         _ => return Ok(None),
     };
-    if enc.interval_products {
-        let n = match e.kind {
-            ExprKind::Number(n) => Some(n),
-            ExprKind::Int(n) if ty.is_number() => Some(n as f64),
-            _ => None,
-        };
-        if let Some(n) = n {
+    let constant = match e.kind {
+        ExprKind::Number(n) => Some(n),
+        ExprKind::Int(n) if ty.is_number() => Some(n as f64),
+        _ => None,
+    };
+    if let Some(n) = constant {
+        if n.abs() <= MAX_INT as f64 && n.fract() == 0.0 {
+            enc.exact_integers.insert(term.clone(), smt_int(n as i64));
+        }
+        if enc.interval_products {
             enc.intervals.insert(term.clone(), (n, n));
         }
     }
@@ -216,4 +240,40 @@ pub(super) fn counterexample(
     Err(unknown(
         "sin counterexample did not reproduce after two model refinements",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comparison(postcondition: &str) -> String {
+        let source =
+            format!("fn convert(n: int) -> number ensures {postcondition} {{ to_number(n) }}");
+        let module = compile(&source).unwrap();
+        let f = &module.functions[0];
+        let mut enc = Encoding {
+            binary64: true,
+            ..Default::default()
+        };
+        let n = enc.declare_scalar("p0", Type::Int).unwrap();
+        let result = enc.function(f, std::slice::from_ref(&n), "true").unwrap();
+        enc.expr(&f.ensures[0], &bindings(f, &[n, result]), "true")
+            .unwrap();
+        enc.script
+    }
+
+    #[test]
+    fn exact_conversions_compare_without_mixing_smt_real_and_floating_point_theories() {
+        let script = comparison("result >= -100.0 && result <= 100.0 && result == to_number(n)");
+        assert!(!script.contains("to_real"), "{script}");
+        assert!(script.contains("(<= p0 100)"), "{script}");
+        // Fractional bounds and rounded arithmetic must still use binary64.
+        for post in ["result < 0.5", "result + 1.0 > result", "result == 1.0e40"] {
+            let script = comparison(post);
+            assert!(
+                script.contains("to_real") && script.contains("fp."),
+                "{script}"
+            );
+        }
+    }
 }

@@ -1,0 +1,213 @@
+// Ordered, zero-based array operations. Inputs remain valid snapshots.
+pub fn map<A, B>(items: Array<A>, transform: fn(A) -> B) -> Array<B> {
+    var out: Array<B> = []
+    for item in items { out = out.push(transform(item)) }
+    out
+}
+
+pub fn filter<T>(items: Array<T>, keep: fn(T) -> bool) -> Array<T> {
+    var out: Array<T> = []
+    for item in items {
+        if keep(item) { out = out.push(item) }
+    }
+    out
+}
+
+pub fn filter_map<A, B>(items: Array<A>, transform: fn(A) -> Option<B>) -> Array<B> {
+    var out: Array<B> = []
+    for item in items {
+        match transform(item) {
+            Some(value) => { out = out.push(value) },
+            None => {},
+        }
+    }
+    out
+}
+
+pub fn flatten<T>(groups: Array<Array<T>>) -> Array<T> {
+    var out: Array<T> = []
+    for group in groups {
+        for item in group { out = out.push(item) }
+    }
+    out
+}
+
+pub fn flat_map<A, B>(items: Array<A>, expand: fn(A) -> Array<B>) -> Array<B> {
+    var out: Array<B> = []
+    for item in items {
+        for value in expand(item) { out = out.push(value) }
+    }
+    out
+}
+
+pub fn fold<T, U>(items: Array<T>, initial: U, step: fn(U, T) -> U) -> U {
+    var value = initial
+    for item in items { value = step(value, item) }
+    value
+}
+
+pub fn any<T>(items: Array<T>, predicate: fn(T) -> bool) -> bool {
+    for item in items {
+        if predicate(item) { return true }
+    }
+    false
+}
+
+pub fn all<T>(items: Array<T>, predicate: fn(T) -> bool) -> bool {
+    for item in items {
+        if !predicate(item) { return false }
+    }
+    true
+}
+
+pub fn count_where<T>(items: Array<T>, predicate: fn(T) -> bool) -> int {
+    var n = 0
+    for item in items {
+        if predicate(item) { n = n + 1 }
+    }
+    n
+}
+
+pub fn find<T>(items: Array<T>, predicate: fn(T) -> bool) -> Option<T> {
+    for item in items {
+        if predicate(item) { return Some(item) }
+    }
+    None
+}
+
+pub fn find_index<T>(items: Array<T>, predicate: fn(T) -> bool) -> Option<int> {
+    var i = 0
+    for item in items {
+        if predicate(item) { return Some(i) }
+        i = i + 1
+    }
+    None
+}
+
+// The first result holds matches. Both halves keep source order.
+pub fn partition<T>(items: Array<T>, predicate: fn(T) -> bool) -> (Array<T>, Array<T>) {
+    var yes: Array<T> = []
+    var no: Array<T> = []
+    for item in items {
+        if predicate(item) { yes = yes.push(item) } else { no = no.push(item) }
+    }
+    (yes, no)
+}
+
+// Stop at the shorter input.
+pub fn zip<A, B>(left: Array<A>, right: Array<B>) -> Array<(A, B)> {
+    var out: Array<(A, B)> = []
+    for i in range(0, min(left.len(), right.len())) {
+        if let a = left[i] {
+            if let b = right[i] { out = out.push((a, b)) }
+        }
+    }
+    out
+}
+
+pub fn enumerate<T>(items: Array<T>) -> Array<(int, T)> {
+    var out: Array<(int, T)> = []
+    for item in items { out = out.push((out.len(), item)) }
+    out
+}
+
+pub fn reverse<T>(items: Array<T>) -> Array<T> {
+    var out: Array<T> = []
+    for i in range(0, items.len()) {
+        if let item = items[items.len() - 1 - i] { out = out.push(item) }
+    }
+    out
+}
+
+pub fn take<T>(items: Array<T>, count: int) -> Array<T> {
+    items.slice(0, clamp(count, 0, items.len()))
+}
+
+pub fn drop_first<T>(items: Array<T>, count: int) -> Array<T> {
+    items.slice(clamp(count, 0, items.len()), items.len())
+}
+
+// Invalid widths yield None. A final short chunk is kept.
+pub fn chunks<T>(items: Array<T>, width: int) -> Option<Array<Array<T>>> {
+    if width <= 0 { return None }
+    var out: Array<Array<T>> = []
+    var start = 0
+    while start < items.len() max(items.len()) {
+        let end = start + min(width, items.len() - start)
+        out = out.push(items.slice(start, end))
+        start = end
+    }
+    Some(out)
+}
+
+// Compare each sorted item with a captured target. Negative means before
+// the target. Find the first item at or after it, or len() if all are before.
+pub fn lower_bound_by<T>(items: Array<T>, compare: fn(T) -> int) -> int {
+    var lo = 0
+    var hi = items.len()
+    while lo < hi max(54) {
+        let mid = lo + (div_floor[hi - lo, 2] ?? 0)
+        if let item = items[mid] {
+            if compare(item) < 0 { lo = mid + 1 } else { hi = mid }
+        } else { assert false }
+    }
+    lo
+}
+
+// Return the first matching index, even with repeated keys.
+pub fn binary_search_by<T>(items: Array<T>, compare: fn(T) -> int) -> Option<int> {
+    let i = lower_bound_by(items, compare)
+    if let item = items[i] {
+        if compare(item) == 0 { Some(i) } else { None }
+    } else { None }
+}
+
+test "stable binary search and insertion point" {
+    let a = [1, 3, 3, 5]
+    let key = 3
+    assert lower_bound_by(a, |n| n - key) == 1
+    assert lower_bound_by(a, |n| n - 4) == 3
+    assert lower_bound_by(a, |n| n - 6) == a.len()
+    assert binary_search_by(a, |n| n - key) == Some(1)
+    assert binary_search_by(a, |n| n - 4) == None
+    let empty: Array<int> = []
+    assert binary_search_by(empty, |n| n) == None
+    let words = ["a", "hi", "dog"]
+    assert binary_search_by(words, |s| byte_len(s) - 2) == Some(1)
+}
+
+test "ordered transformations and folds" {
+    let a = [3, 1, 2, 1]
+    let threshold = 1
+    assert filter(a, |x| x > threshold) == [3, 2]
+    assert map(a, |x| int_text(x)) == ["3", "1", "2", "1"]
+    assert filter_map<int, int>(a, |x| if x == 1 { None } else { Some(x + 1) }) == [4, 3]
+    assert flat_map(a, |x| [x, x]) == [3, 3, 1, 1, 2, 2, 1, 1]
+    assert fold(a, 0, |acc, x| acc * 10 + x) == 3121
+    assert a == [3, 1, 2, 1]
+}
+
+test "search and partition" {
+    let a = [3, 1, 2, 1]
+    assert find(a, |x| x < 3) == Some(1)
+    assert find(a, |x| x == 0) == None
+    assert find_index(a, |x| x == 1) == Some(1)
+    assert count_where(a, |x| x == 1) == 2
+    let (large, small) = partition(a, |x| x > 1)
+    assert large == [3, 2] && small == [1, 1]
+    let empty: Array<int> = []
+    assert !any(empty, |x| x == 1) && all(empty, |x| x == 1)
+    assert fold(empty, 42, |acc, x| acc + x) == 42
+}
+
+test "slices, zip and chunks" {
+    let a = [3, 1, 2]
+    assert take(a, -2).len() == 0 && take(a, 9) == a
+    assert drop_first(a, 2) == [2] && drop_first(a, 9).len() == 0
+    assert reverse(a) == [2, 1, 3]
+    assert zip(a, ["a", "b"]) == [(3, "a"), (1, "b")]
+    assert enumerate(["x", "y"]) == [(0, "x"), (1, "y")]
+    assert chunks(a, 0) == None
+    assert chunks(a, 2) == Some([[3, 1], [2]])
+    assert flatten([[3, 1], [2]]) == a
+}

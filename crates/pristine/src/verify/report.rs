@@ -81,7 +81,13 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
     let mut attached = Vec::new();
     let mut model = Vec::new();
     let mut normal_return_assumptions = Vec::new();
-    let outcome = cache::declared(cache, module, f);
+    // A proof of one concrete instance cannot discharge a generic contract,
+    // including the case where no caller requested a concrete instance.
+    let outcome = if f.specialize {
+        Outcome::Unknown("generic functions require instantiation".into())
+    } else {
+        cache::declared(cache, module, f)
+    };
     let reason = match &outcome {
         Outcome::Proved => None,
         Outcome::Refuted { reason, .. } => Some(("counterexample", reason.clone())),
@@ -203,8 +209,7 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
 impl Module {
     pub fn verify_contracts(&self) -> Vec<Report> {
         let cache = std::cell::OnceCell::new();
-        self.functions
-            .iter()
+        self.source_functions()
             .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty())
             .map(|f| {
                 report(

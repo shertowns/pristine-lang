@@ -1,0 +1,132 @@
+// Literal separators, doubled quotes, LF/CRLF/CR records. Preserve whitespace,
+// empty fields and line endings inside quotes. Row numbers start at one.
+fn separator_ok(separator: string) -> bool {
+    separator != "\"" && separator != "\r" && separator != "\n" && str_split(separator, "").len() == 1
+}
+
+fn read_field(input: string, start: int, end: int, quoted: bool) -> string {
+    if quoted { str_replace(str_slice(input, start + 1, end - 1), "\"\"", "\"") }
+    else { str_slice(input, start, end) }
+}
+
+enum Field { Plain, Quoted, Closed }
+
+fn boundary(field: Field, ch: string, separator: string) -> bool {
+    field != Field.Quoted && (ch == separator || ch == "\n" || ch == "\r")
+}
+
+// The quote after a closing quote is the second half of a doubled pair.
+// Only the first character of an unquoted field can open a quoted field.
+fn advance(field: Field, ch: string, first: bool, row: int) -> Result<Field, string> {
+    if ch == "\"" {
+        if field == Field.Quoted { return Ok(Field.Closed) }
+        if first || field == Field.Closed { return Ok(Field.Quoted) }
+        return Err(concat("Unexpected quote in row ", int_text(row)))
+    }
+    if field == Field.Closed { return Err(concat("Unexpected text after quote in row ", int_text(row))) }
+    Ok(field)
+}
+
+fn parse_rows(input: string, separator: string) -> Result<Array<Array<string>>, string> {
+    var rows: Array<Array<string>> = []
+    var row: Array<string> = []
+    var start = 0
+    var pos = 0
+    var field = Field.Plain
+    var after_cr = false
+    for ch in str_split(input, "") {
+        let i = pos
+        pos = pos + byte_len(ch)
+        if after_cr {
+            after_cr = false
+            if ch == "\n" {
+                start = pos
+                continue
+            }
+        }
+        if boundary(field, ch, separator) {
+            row = row.push(read_field(input, start, i, field == Field.Closed))
+            start = pos
+            field = Field.Plain
+            if ch != separator {
+                rows = rows.push(row)
+                row = []
+                after_cr = ch == "\r"
+            }
+        } else {
+            field = try advance(field, ch, i == start, rows.len() + 1)
+        }
+    }
+    if field == Field.Quoted { return Err(concat("Unclosed quote in row ", int_text(rows.len() + 1))) }
+    if start < pos || row.len() > 0 {
+        rows = rows.push(row.push(read_field(input, start, pos, field == Field.Closed)))
+    }
+    Ok(rows)
+}
+
+pub fn parse_delimited(input: string, separator: string) -> Result<Array<Array<string>>, string> {
+    if !separator_ok(separator) { return Err("Invalid separator") }
+    parse_rows(input, separator)
+}
+
+pub fn parse_csv(input: string) -> Result<Array<Array<string>>, string> {
+    parse_rows(input, ",")
+}
+
+// Separate records with CRLF. Quote empty cells so a single empty cell is
+// distinguishable from no rows. A row must have at least one column.
+pub fn write_delimited(rows: Array<Array<string>>, separator: string) -> Result<string, string> {
+    if !separator_ok(separator) { return Err("Invalid separator") }
+    var out: Array<string> = []
+    for row in rows {
+        if row.len() == 0 { return Err(concat("No columns in row ", int_text(out.len() + 1))) }
+        var encoded: Array<string> = []
+        for field in row {
+            if field == "" || str_contains(field, separator) || str_contains(field, "\"") ||
+               str_contains(field, "\n") || str_contains(field, "\r") {
+                let escaped = str_replace(field, "\"", "\"\"")
+                encoded = encoded.push(concat("\"", concat(escaped, "\"")))
+            } else { encoded = encoded.push(field) }
+        }
+        out = out.push(str_join(encoded, separator))
+    }
+    Ok(str_join(out, "\r\n"))
+}
+
+pub fn write_csv(rows: Array<Array<string>>) -> Result<string, string> {
+    write_delimited(rows, ",")
+}
+
+test "quoted delimiters, newlines, Unicode and literal quotes" {
+    let text = "name,note\r\n\"雪, π\",\"a\"\"b\r\nc\""
+    let rows = [["name", "note"], ["雪, π", "a\"b\r\nc"]]
+    assert parse_csv(text) == Ok(rows)
+    assert write_csv(rows) == Ok(text)
+    assert parse_delimited("π雪\"雪\"雪3", "雪") == Ok([["π", "雪", "3"]])
+    assert write_delimited([["π", "雪", "3"]], "雪") == Ok("π雪\"雪\"雪3")
+}
+
+test "empty input, empty fields and trailing newlines" {
+    let none: Array<Array<string>> = []
+    assert parse_csv("") == Ok(none) && write_csv(none) == Ok("")
+    assert parse_csv(",x,\r\n\r,\n") == Ok([["", "x", ""], [""], ["", ""]])
+    assert parse_csv("\"\"") == Ok([[""]]) && write_csv([[""]]) == Ok("\"\"")
+    assert parse_csv("a,b,") == Ok([["a", "b", ""]])
+    assert write_csv([[]]) == Err("No columns in row 1")
+}
+
+test "malformed records keep a logical row number" {
+    assert parse_csv("a\"b") == Err("Unexpected quote in row 1")
+    assert parse_csv("x\n\"y") == Err("Unclosed quote in row 2")
+    assert parse_csv("\"a\nb\"\n\"x\"z") == Err("Unexpected text after quote in row 2")
+    assert parse_delimited("x", "||") == Err("Invalid separator")
+    assert write_delimited([["x"]], "\n") == Err("Invalid separator")
+}
+
+property "quoted fields preserve arbitrary text" (s: string) {
+    let rows = [[s, concat("\"", s)], [concat(s, ",\r\n")]]
+    match write_csv(rows) {
+        Ok(encoded) => { assert parse_csv(encoded) == Ok(rows) },
+        Err(_) => { assert false },
+    }
+}

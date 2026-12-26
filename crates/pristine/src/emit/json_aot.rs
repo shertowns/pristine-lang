@@ -198,12 +198,9 @@ impl<'a> JsonAotGen<'a> {
                 &format!("_j_ints[{val}] or _j_int_str({val})"),
                 prefix,
             ),
-            Type::Number | Type::Refined(_) => emit_enc_prim(
-                out,
-                indent,
-                &format!("if {val} == 0 then \"0\" else string.format(\"%.17g\", {val})"),
-                prefix,
-            ),
+            Type::Number | Type::Refined(_) => {
+                emit_enc_prim(out, indent, &format!("json_number({val})"), prefix)
+            }
             Type::String => {
                 let open = match prefix {
                     Some(pre) => luau_str(&format!("{pre}\"")),
@@ -342,8 +339,8 @@ impl<'a> JsonAotGen<'a> {
                         emitln!(out, "  n += 1; out[n] = \"{{}}\"");
                     } else {
                         emitln!(out, "  local _f: any");
-                        for (i, (fname, fty)) in
-                            json_codec::sorted_record_fields(fields).iter().enumerate()
+                        for (i, (_, (fname, fty))) in
+                            json_codec::sorted_fields(fields).into_iter().enumerate()
                         {
                             let pre = format!(
                                 "{}{}:",
@@ -366,17 +363,16 @@ impl<'a> JsonAotGen<'a> {
                             emitln!(out, "    n += 1; out[n] = {}", luau_str(&lit));
                         } else {
                             emitln!(out, "    local _f: any");
-                            for (fi, (fname, fty)) in vfields.iter().enumerate() {
-                                let head = if fi == 0 {
-                                    format!("{{\"tag\":{},\"fields\":{{", json_key_str(&vname.text))
-                                } else {
-                                    ",".into()
-                                };
+                            for (i, (fi, (fname, fty))) in
+                                json_codec::sorted_fields(vfields).into_iter().enumerate()
+                            {
+                                let head = if i == 0 { "{\"fields\":{" } else { "," };
                                 let pre = format!("{head}{}:", json_key_str(&fname.text));
                                 emitln!(out, "    _f = val.p_{fi}");
                                 self.emit_enc_value(out, "    ", *fty, "_f", Some(&pre));
                             }
-                            emitln!(out, "    n += 1; out[n] = \"}}}}\"");
+                            let tail = format!("}},\"tag\":{}}}", json_key_str(&vname.text));
+                            emitln!(out, "    n += 1; out[n] = {}", luau_str(&tail));
                         }
                     }
                     if !variants.is_empty() {
@@ -502,7 +498,7 @@ impl<'a> JsonAotGen<'a> {
         for i in 0..fields.len() {
             emitln!(out, "{indent}local _f{i}: any = nil");
         }
-        for (i, (fname, fty)) in fields.iter().enumerate() {
+        for (i, (slot, (fname, fty))) in json_codec::sorted_fields(fields).into_iter().enumerate() {
             let pre = format!(
                 "{}{}:",
                 if i > 0 { "," } else { "" },
@@ -521,7 +517,7 @@ impl<'a> JsonAotGen<'a> {
                 out,
                 &inner,
                 *fty,
-                &format!("_f{i}"),
+                &format!("_f{slot}"),
                 next_delim,
                 child_depth,
             );
@@ -670,8 +666,7 @@ impl<'a> JsonAotGen<'a> {
                     // Speculative canonical-order fast path (zero key allocations, zero hash lookups!).
                     if !fields.is_empty() && fields.len() <= 24 {
                         emitln!(out, "  if depth < 64 then\n    local _p = pos + 1\n    local _ok = true");
-                        let fields = json_codec::sorted_record_fields(fields);
-                        self.emit_fast_fields(out, "    ", &fields, "depth + 1");
+                        self.emit_fast_fields(out, "    ", fields, "depth + 1");
                         let ctor = format!(
                             "{{{}}}",
                             fields
@@ -786,14 +781,26 @@ impl<'a> JsonAotGen<'a> {
                     emitln!(out, "  return true, {}, pos", self.wrap_nominal(id, &ctor));
                 }
                 Shape::Enum(variants) => {
-                    // Fast canonical-order match for `{"tag":"V"}` and `{"tag":"V","fields":{...}}`;
-                    // any reordered / non-canonical enum falls back cleanly to `json_codec.decode`.
+                    // In canonical JSON, "fields" precedes the discriminator. Locate its
+                    // end without materializing a raw object, then decode the selected
+                    // payload into original slots. Legacy tag-first input falls back to
+                    // the order-independent schema decoder.
+                    let fields_header = b"\"fields\":{";
+                    let fields_cond = emit_buf_match(fields_header, "_p");
                     let tag_key = b"\"tag\":";
                     let tag_cond = emit_buf_match(tag_key, "_p");
                     emitln!(
                         out,
                         "  if depth >= 64 or buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end\n\
                            local _p = pos + 1\n\
+                           local first, last = 0, 0\n\
+                           if {fields_cond} then\n\
+                             first = _p + {header_len}\n\
+                             local ok, after = _j_skip_val(src, buf, len, first - 1, depth + 1)\n\
+                             if not ok or after >= len or buffer.readu8(buf, after) ~= 44 then return false, nil, pos end\n\
+                             last = after - 1\n\
+                             _p = after + 1\n\
+                           end\n\
                            if not ({tag_cond}) then return false, nil, pos end\n\
                            _p += {}\n\
                            if _p >= len or buffer.readu8(buf, _p) ~= 34 then return false, nil, pos end\n\
@@ -801,7 +808,7 @@ impl<'a> JsonAotGen<'a> {
                            if _tq == nil or buffer.readu8(buf, _tq - 1) ~= 34 then return false, nil, pos end\n\
                            local tag = string.sub(src, _p + 2, _tq - 1)\n\
                            _p = _tq",
-                        tag_key.len()
+                        tag_key.len(), header_len = fields_header.len()
                     );
                     for (vi, (vname, vfields)) in variants.iter().enumerate() {
                         let kw = if vi == 0 { "if" } else { "elseif" };
@@ -810,18 +817,16 @@ impl<'a> JsonAotGen<'a> {
                             let lit = format!("{{tag = {}}}", luau_str(&vname.text));
                             emitln!(
                                 out,
-                                "    if _p < len and buffer.readu8(buf, _p) == 125 then return true, {}, _p + 1 end",
+                                "    if first == 0 and _p < len and buffer.readu8(buf, _p) == 125 then return true, {}, _p + 1 end",
                                 self.wrap_nominal(id, &lit)
                             );
                         } else if depth_safe_enum_fields(vfields.len()) {
-                            let fields_hdr = b",\"fields\":{";
-                            let fhdr_cond = emit_buf_match(fields_hdr, "_p");
                             emitln!(
                                 out,
-                                "    if depth + 1 < 64 and {fhdr_cond} then\n\
-                                       _p += {}\n\
-                                       local _ok = true",
-                                fields_hdr.len()
+                                "    if first > 0 and depth + 1 < 64 and _p < len and buffer.readu8(buf, _p) == 125 then\n\
+                                       local finish = _p + 1\n\
+                                       _p = first\n\
+                                       local _ok = true"
                             );
                             self.emit_fast_fields(out, "      ", vfields, "depth + 2");
                             let mut ctor_fields = vec![format!("tag = {}", luau_str(&vname.text))];
@@ -831,7 +836,7 @@ impl<'a> JsonAotGen<'a> {
                             let ctor = format!("{{{}}}", ctor_fields.join(", "));
                             emitln!(
                                 out,
-                                "      if _ok and _p + 1 < len and buffer.readu8(buf, _p) == 125 and buffer.readu8(buf, _p + 1) == 125 then return true, {}, _p + 2 end\n\
+                                "      if _ok and _p == last then return true, {}, finish end\n\
                                      end",
                                 self.wrap_nominal(id, &ctor)
                             );

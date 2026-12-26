@@ -606,6 +606,27 @@ impl Module {
             _ => None,
         };
         let include_tests = target.is_tests();
+        // A bundled helper or generic instance may only be used by a test.
+        // Ship only those reachable from the application.
+        // Use the entire graph even when emitting a single linked module.
+        let mut required = HashSet::new();
+        if !include_tests && self.functions.iter().any(|f| f.emit_on_use) {
+            let mut pending: Vec<_> = self
+                .functions
+                .iter()
+                .filter(|f| !f.emit_on_use || f.public)
+                .map(|f| f.name.text.as_str())
+                .chain(self.initializers.values().map(String::as_str))
+                .chain(external_entry)
+                .collect();
+            while let Some(name) = pending.pop() {
+                if required.insert(name) {
+                    if let Some(callees) = fn_callees.get(name) {
+                        pending.extend(callees.iter().map(String::as_str));
+                    }
+                }
+            }
+        }
         let mut int_proofs =
             release_checks::Proofs::for_module(self, external_entry, include_tests);
         let parallel_worker_prefix = part
@@ -674,10 +695,18 @@ impl Module {
             .collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
+            if f.emit_on_use && !include_tests && !required.contains(f.name.text.as_str()) {
+                continue;
+            }
             if part.is_some_and(|p| f.source.as_ref().is_none_or(|s| s.path != p.source)) {
                 continue;
             }
+            // Luau limits a chunk to 200 locals. Leave room for the runtime,
+            // codecs and the test harness. Additional functions use the same
+            // table dispatch as linked modules, including for inout calls.
+            const MAX_LOCAL_FUNCTIONS: usize = 64;
             let emit_local = part.is_none()
+                && emitter.local_fns.len() < MAX_LOCAL_FUNCTIONS
                 && !table_only.contains("$profile_scope")
                 && !forward_called.contains(&f.name.text)
                 && !f.checked_entry
@@ -1709,6 +1738,13 @@ impl Module {
                 include_str!("../json_codec.luau")
             );
             insert_rt(&mut out, mutation_offset, &json_luau);
+        }
+        if emitter.need_json_codec || !emitter.json_enc_order.is_empty() {
+            insert_rt(
+                &mut out,
+                mutation_offset,
+                include_str!("../json_number.luau"),
+            );
         }
         if emitter.need_array_snapshot_1 {
             out.insert_str(

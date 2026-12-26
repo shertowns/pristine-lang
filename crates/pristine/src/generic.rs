@@ -16,6 +16,13 @@ pub(super) fn element(_ty: Type, _types: &[Applied], _span: Span) -> Result<()> 
 }
 
 pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
+    unbound(ty, types, &[])
+}
+
+// Test the callee's parameter slots before substitution. A binding can itself
+// contain a caller's type parameter, which is known in the caller's scope.
+pub(super) fn unbound(ty: Type, types: &[Applied], bindings: &[Option<Type>]) -> bool {
+    let unresolved = |t| unbound(t, types, bindings);
     match Applied::of(ty, types) {
         Some(
             Applied::Completion(t)
@@ -26,11 +33,13 @@ pub(super) fn open(ty: Type, types: &[Applied]) -> bool {
             | Applied::Endpoint(_, t, _)
             | Applied::Array(t)
             | Applied::Option(t),
-        ) => open(t, types),
-        Some(Applied::Tuple(items)) => items.iter().any(|t| open(*t, types)),
-        Some(Applied::Map(a, b) | Applied::Result(a, b)) => open(a, types) || open(b, types),
-        Some(Applied::Callable(c)) => c.params.iter().chain([&c.result]).any(|t| open(*t, types)),
-        None => matches!(ty, Type::Param(_)),
+        ) => unresolved(t),
+        Some(Applied::Tuple(items)) => items.iter().any(|t| unresolved(*t)),
+        Some(Applied::Map(a, b) | Applied::Result(a, b)) => unresolved(a) || unresolved(b),
+        Some(Applied::Callable(c)) => c.params.iter().chain([&c.result]).any(|t| unresolved(*t)),
+        None => {
+            matches!(ty, Type::Param(i) if bindings.get(i as usize).copied().flatten().is_none())
+        }
     }
 }
 
@@ -270,11 +279,14 @@ impl Type {
     }
 }
 
-// The shared body needs no runtime representation descriptor for T, nested
-// native arrays, or open callables. Open sum, tuple and map construction requires a descriptor.
+// Shared bodies can use native arrays and callables directly. Other supported
+// open values are lowered to concrete representations by specialize::lower.
 pub(super) fn supported(ty: Type, types: &[Applied]) -> bool {
     match Applied::of(ty, types) {
-        Some(Applied::Array(t)) => supported(t, types),
+        Some(Applied::Array(t) | Applied::Option(t)) => supported(t, types),
+        Some(Applied::Map(k, v)) => !open(k, types) && supported(v, types),
+        Some(Applied::Result(a, b)) => supported(a, types) && supported(b, types),
+        Some(Applied::Tuple(items)) => items.iter().all(|t| supported(*t, types)),
         Some(Applied::Callable(c)) => {
             c.params.iter().all(|p| supported(*p, types)) && supported(c.result, types)
         }

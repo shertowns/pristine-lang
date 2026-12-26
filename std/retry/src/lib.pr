@@ -1,0 +1,119 @@
+// One bounded retry schedule per operation. The host supplies monotonic
+// milliseconds and owns the work itself. Tickets are local to this schedule.
+enum Phase { Ready, Running, Done, Exhausted, Cancelled }
+record Schedule {
+    limit: int, timeout: int, delay: int, cap: int,
+    attempt: int, at: int, observed: int, phase: Phase
+}
+pub type Retry = Schedule
+
+pub fn retry(max_attempts: int, timeout_ms: int, initial_delay_ms: int, max_delay_ms: int) -> Option<Retry> {
+    if max_attempts < 1 || timeout_ms < 1 || initial_delay_ms < 0 || max_delay_ms < initial_delay_ms {
+        return None
+    }
+    Some(Schedule {
+        limit: max_attempts, timeout: timeout_ms, delay: initial_delay_ms, cap: max_delay_ms,
+        attempt: 0, at: 0, observed: 0, phase: Phase.Ready
+    })
+}
+
+pub fn attempts(r: Retry) -> int { r.attempt }
+pub fn succeeded(r: Retry) -> bool { r.phase == Phase.Done }
+pub fn exhausted(r: Retry) -> bool { r.phase == Phase.Exhausted }
+pub fn finished(r: Retry) -> bool { r.phase != Phase.Ready && r.phase != Phase.Running }
+
+// The next eligible start or the current attempt's exclusive deadline.
+pub fn next_action_ms(r: Retry) -> Option<int> {
+    if finished(r) { None } else { Some(r.at) }
+}
+
+fn failed(r: inout Retry, at: int) {
+    if r.attempt == r.limit || at > 9007199254740991 - r.delay {
+        r.phase = Phase.Exhausted
+        return
+    }
+    r.phase = Phase.Ready
+    r.at = at + r.delay
+    r.delay = r.delay + min(r.delay, r.cap - r.delay)
+}
+
+// Polling after a timeout uses the original deadline as the backoff origin.
+// Each call starts at most one attempt. Repeated polls never duplicate work.
+pub fn start_attempt(r: inout Retry, now_ms: int) -> Option<int> {
+    if finished(r) || now_ms < r.observed { return None }
+    r.observed = now_ms
+    if r.phase == Phase.Running && now_ms >= r.at {
+        let deadline = r.at
+        failed(inout r, deadline)
+    }
+    if r.phase != Phase.Ready || now_ms < r.at { return None }
+    if now_ms > 9007199254740991 - r.timeout {
+        r.phase = Phase.Exhausted
+        return None
+    }
+    r.attempt = r.attempt + 1
+    r.phase = Phase.Running
+    r.at = now_ms + r.timeout
+    Some(r.attempt)
+}
+
+// False means the completion was stale, late, duplicated or already cancelled.
+pub fn finish_attempt(r: inout Retry, ticket: int, success: bool, now_ms: int) -> bool {
+    if r.phase != Phase.Running || ticket != r.attempt || now_ms < r.observed { return false }
+    r.observed = now_ms
+    if now_ms >= r.at {
+        let deadline = r.at
+        failed(inout r, deadline)
+        return false
+    }
+    if success { r.phase = Phase.Done } else { failed(inout r, now_ms) }
+    true
+}
+
+pub fn cancel(r: inout Retry) {
+    if !finished(r) { r.phase = Phase.Cancelled }
+}
+
+test "timeouts, stale completions and duplicate acknowledgements" {
+    if let plan = retry(3, 50, 10, 15)[] {
+        var r = plan
+        assert start_attempt(inout r, 100) == Some(1)
+        assert start_attempt(inout r, 149) == None
+        assert !finish_attempt(inout r, 1, true, 150)
+        assert next_action_ms(r) == Some(160)
+        assert start_attempt(inout r, 160) == Some(2)
+        assert !finish_attempt(inout r, 1, true, 500)
+        assert finish_attempt(inout r, 2, false, 161)
+        assert next_action_ms(r) == Some(176)
+        assert start_attempt(inout r, 176) == Some(3)
+        assert finish_attempt(inout r, 3, true, 178)
+        assert !finish_attempt(inout r, 3, true, 179)
+        assert succeeded(r) && attempts(r) == 3 && next_action_ms(r) == None
+        assert !finished(plan)
+    } else { assert false }
+}
+
+test "poll without reply, exhaust budget and cancel" {
+    if let plan = retry(2, 5, 1, 10)[] {
+        var r = plan
+        assert start_attempt(inout r, 7) == Some(1)
+        assert start_attempt(inout r, 13) == Some(2)
+        assert start_attempt(inout r, 18) == None
+        assert exhausted(r) && !succeeded(r)
+        var cancelled = plan
+        assert start_attempt(inout cancelled, 0) == Some(1)
+        cancel(inout cancelled)
+        assert !finish_attempt(inout cancelled, 1, true, 1)
+        assert finished(cancelled) && !succeeded(cancelled)
+        assert start_attempt(inout cancelled, 100) == None
+    } else { assert false }
+}
+
+test "invalid settings and deadlines beyond the clock range" {
+    assert retry(0, 1, 0, 0) == None && retry(1, 0, 0, 0) == None
+    assert retry(1, 1, 2, 1) == None
+    if let plan = retry(1, 1, 0, 0)[] {
+        var r = plan
+        assert start_attempt(inout r, 9007199254740991) == None && exhausted(r)
+    } else { assert false }
+}

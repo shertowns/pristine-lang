@@ -1225,7 +1225,11 @@ impl Emitter<'_> {
                 Applied::Callable(_) => format!("{} ~= nil", self.callable_body(v, id)),
                 Applied::Array(t) => {
                     self.need_valid_array = true;
-                    if array_uses_sentinel(t, self.applied) {
+                    // A shared generic body has no concrete element guard.
+                    // Validate the array shape without decoding unused values.
+                    if matches!(t, Type::Param(_)) {
+                        format!("valid_array({v}, function(_: any): boolean return true end)")
+                    } else if array_uses_sentinel(t, self.applied) {
                         format!(
                             "valid_array({v}, function(item: any): boolean local dec = if item == present_none then nil else item; return {} end)",
                             self.guard(t, "dec")

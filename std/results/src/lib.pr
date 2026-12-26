@@ -1,0 +1,73 @@
+// Preserve the untouched side of a Result without erasing its error type.
+pub fn map_ok<T, E, U>(value: Result<T, E>, transform: fn(T) -> U) -> Result<U, E> {
+    match value { Ok(x) => Ok(transform(x)), Err(e) => Err(e) }
+}
+
+pub fn map_err<T, E, F>(value: Result<T, E>, transform: fn(E) -> F) -> Result<T, F> {
+    match value { Ok(x) => Ok(x), Err(e) => Err(transform(e)) }
+}
+
+pub fn and_then<T, E, U>(value: Result<T, E>, step: fn(T) -> Result<U, E>) -> Result<U, E> {
+    match value { Ok(x) => step(x), Err(e) => Err(e) }
+}
+
+pub fn recover<T, E>(value: Result<T, E>, fallback: fn(E) -> T) -> T {
+    match value { Ok(x) => x, Err(e) => fallback(e) }
+}
+
+pub fn ok_value<T, E>(value: Result<T, E>) -> Option<T> {
+    match value { Ok(x) => Some(x), Err(_) => None }
+}
+
+pub fn err_value<T, E>(value: Result<T, E>) -> Option<E> {
+    match value { Ok(_) => None, Err(e) => Some(e) }
+}
+
+// Fail fast with the first error in input order.
+pub fn collect_results<T, E>(items: Array<Result<T, E>>) -> Result<Array<T>, E> {
+    var values: Array<T> = []
+    for item in items {
+        match item {
+            Ok(x) => { values = values.push(x) },
+            Err(e) => { return Err(e) },
+        }
+    }
+    Ok(values)
+}
+
+pub fn partition_results<T, E>(items: Array<Result<T, E>>) -> (Array<T>, Array<E>) {
+    var values: Array<T> = []
+    var errors: Array<E> = []
+    for item in items {
+        match item {
+            Ok(x) => { values = values.push(x) },
+            Err(e) => { errors = errors.push(e) },
+        }
+    }
+    (values, errors)
+}
+
+fn nonnegative(x: int) -> Result<int, string> {
+    if x < 0 { Err("negative") } else { Ok(x) }
+}
+
+test "typed success and failure paths" {
+    let valid = nonnegative(0)
+    let invalid = nonnegative(-1)
+    assert map_ok(valid, |n| int_text(n)) == Ok("0")
+    assert map_ok(invalid, |n| int_text(n)) == Err("negative")
+    assert map_err(invalid, |e| byte_len(e)) == Err(8)
+    assert and_then(valid, nonnegative) == valid
+    assert and_then(invalid, nonnegative) == invalid
+    assert recover(invalid, |e| -1) == -1
+    assert ok_value(valid) == Some(0) && err_value(invalid) == Some("negative")
+}
+
+test "collect returns the first error and partition retains all" {
+    let items: Array<Result<int, string>> = [Ok(2), Err("first"), Ok(1), Err("last")]
+    assert collect_results(items) == Err("first")
+    let (values, errors) = partition_results(items)
+    assert values == [2, 1] && errors == ["first", "last"]
+    let empty: Array<Result<string, int>> = []
+    assert collect_results(empty) == Ok([])
+}

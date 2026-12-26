@@ -358,6 +358,7 @@ pub(super) struct Signature {
     acquires: bool,
     bounds: Vec<Option<Type>>,
     type_params: u8,
+    specialize: bool,
     dense: u8,
     symbol: String,
     effects: EffectContract,
@@ -629,6 +630,7 @@ impl Checker {
         if result.is_some() || !block_always_returns(&f.body) {
             matches_type(result.unwrap_or(Type::Unit), f.result, span)?;
         }
+        f.specialize = specialize::needs_instance(f, &self.applied);
         f.references = std::mem::take(&mut self.references);
         f.propagates = std::mem::take(&mut self.propagates);
         f.early_returns = std::mem::take(&mut self.early_returns);
@@ -921,6 +923,7 @@ impl Signature {
             acquires: f.acquires,
             bounds: f.bounds.clone(),
             type_params: f.type_params,
+            specialize: f.specialize,
             dense: f.dense,
             inout: f.inout.clone(),
             effects: f.effects.clone(),

@@ -70,7 +70,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 end
             elseif k == "number" or k == "refined" then
                 n += 1
-                out[n] = if val == 0 then "0" else string.format("%.17g", val)
+                out[n] = json_number(val)
             elseif k == "string" then
                 n += 1; out[n] = escapeString(val)
             elseif k == "arr" then
@@ -114,9 +114,9 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     n += 1; out[n] = '{"tag":' .. escapeString(tag) .. '}'
                     return
                 end
-                n += 1; out[n] = '{"tag":' .. escapeString(tag) .. ',"fields":{'
+                n += 1; out[n] = '{"fields":{'
                 encodeFields(variant, val, true)
-                n += 1; out[n] = "}}"
+                n += 1; out[n] = '},"tag":' .. escapeString(tag) .. '}'
             else
                 error("unsupported JSON schema kind", 0)
             end

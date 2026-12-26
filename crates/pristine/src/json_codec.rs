@@ -103,11 +103,10 @@ fn schema_field(
     format!("{{name={name:?},{slot_kv},schema=({schema} :: any),opt={opt}}}")
 }
 
-// Match the reference codec's sorted JSON object keys without changing the
-// declaration layout. Enum payload slots are positional and stay in source order.
-pub(crate) fn sorted_record_fields(fields: &[(Name, Type)]) -> Vec<(Name, Type)> {
-    let mut sorted = fields.to_vec();
-    sorted.sort_unstable_by(|a, b| a.0.text.cmp(&b.0.text));
+// Preserve the physical slot when sorting enum payload keys for the wire.
+pub(crate) fn sorted_fields(fields: &[(Name, Type)]) -> Vec<(usize, &(Name, Type))> {
+    let mut sorted: Vec<_> = fields.iter().enumerate().collect();
+    sorted.sort_unstable_by_key(|(_, (name, _))| &name.text);
     sorted
 }
 
@@ -142,9 +141,9 @@ pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declara
         },
         Type::Nominal(id) => match &declarations.get(id).expect("nominal declaration").shape {
             Shape::Record(fields) => {
-                let entries: Vec<_> = sorted_record_fields(fields)
-                    .iter()
-                    .map(|(n, fty)| {
+                let entries: Vec<_> = sorted_fields(fields)
+                    .into_iter()
+                    .map(|(_, (n, fty))| {
                         schema_field(
                             &n.text,
                             &format!("key='f_{}'", n.text),
@@ -160,9 +159,8 @@ pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declara
                 let entries: Vec<_> = variants
                     .iter()
                     .map(|(vname, fields)| {
-                        let fitems: Vec<_> = fields
-                            .iter()
-                            .enumerate()
+                        let fitems: Vec<_> = sorted_fields(fields)
+                            .into_iter()
                             .map(|(i, (fnm, fty))| {
                                 schema_field(
                                     &fnm.text,

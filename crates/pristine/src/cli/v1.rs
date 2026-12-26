@@ -6,6 +6,7 @@ use pristine::{verify, Diagnostic, Module};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,26 +15,28 @@ pub(super) struct Envelope {
     schema_version: u8,
     compiler_version: &'static str,
     command: String,
-    inputs: Value,
+    pub(super) inputs: Value,
     pub outcome: &'static str,
     pub diagnostics: Vec<Value>,
     pub result: Value,
 }
 
+impl Envelope {
+    pub(super) fn new(command: &str) -> Self {
+        Self {
+            schema_version: 1,
+            compiler_version: env!("CARGO_PKG_VERSION"),
+            command: command.into(),
+            inputs: json!({}),
+            outcome: "ok",
+            diagnostics: vec![],
+            result: json!({}),
+        }
+    }
+}
+
 pub(super) fn invoke(args: Vec<OsString>) -> ExitCode {
-    let mut response = Envelope {
-        schema_version: 1,
-        compiler_version: env!("CARGO_PKG_VERSION"),
-        command: args
-            .first()
-            .and_then(|v| v.to_str())
-            .unwrap_or_default()
-            .into(),
-        inputs: json!({}),
-        outcome: "ok",
-        diagnostics: vec![],
-        result: json!({}),
-    };
+    let mut response = Envelope::new(args.first().and_then(|v| v.to_str()).unwrap_or_default());
     if let Err(message) = response.dispatch(args) {
         response.error(
             "invalid_input",
@@ -45,7 +48,11 @@ pub(super) fn invoke(args: Vec<OsString>) -> ExitCode {
         );
     }
     match serde_json::to_string(&response) {
-        Ok(json) => println!("{json}"),
+        Ok(json) => {
+            if writeln!(std::io::stdout().lock(), "{json}").is_err() {
+                return ExitCode::FAILURE;
+            }
+        }
         Err(_) => unreachable!("v1 responses only contain JSON values and strings"),
     }
     if response.outcome == "ok" {
@@ -94,8 +101,29 @@ pub(super) fn relative(input: &Path, file: &Path) -> String {
     }
 }
 
+pub(super) fn source_path(input: &Path, file: &Path) -> String {
+    // Filesystem sources in a project graph are absolute. An embedded source
+    // has a virtual path that must never be resolved against the process cwd.
+    if input.is_dir() {
+        if let Ok(route) = file.strip_prefix("std") {
+            return format!(
+                "std:{}",
+                route
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+            );
+        }
+    }
+    let path = relative(input, file);
+    if path.starts_with("std:") {
+        format!("./{path}")
+    } else {
+        path
+    }
+}
+
 pub(super) fn diagnostic(input: &Path, d: &Diagnostic) -> Value {
-    let file = d.source.as_ref().map(|file| relative(input, &file.path));
+    let file = d.source.as_ref().map(|file| source_path(input, &file.path));
     let span = d.source.as_ref().and_then(|file| {
         let text = &file.text;
         if d.span.end == 0 || text.get(d.span.start..d.span.end).is_none() {
@@ -162,8 +190,13 @@ fn witness_argv(module: &Module, path: &Path, report: &verify::Report) -> Option
 
 impl Envelope {
     fn dispatch(&mut self, args: Vec<OsString>) -> Result<(), String> {
-        if !matches!(self.command.as_str(), "check" | "verify" | "build" | "test") {
-            return Err("expected check, verify, build or test before --json=v1".into());
+        if !matches!(
+            self.command.as_str(),
+            "check" | "verify" | "build" | "test" | "lint" | "fuzz"
+        ) {
+            return Err(
+                "expected check, verify, build, test, lint or fuzz before --json=v1".into(),
+            );
         }
         if args.iter().filter(|arg| *arg == "--json=v1").count() != 1
             || args.iter().any(|arg| arg == "--json")
@@ -175,6 +208,9 @@ impl Envelope {
             .filter(|arg| arg != "--json=v1")
             .map(|s| s.into_string().map_err(|_| "arguments must be UTF-8"))
             .collect::<Result<Vec<_>, _>>()?;
+        if self.command == "fuzz" {
+            return super::execute(args.into_iter(), Some(self));
+        }
         let path = Path::new(
             args.get(1)
                 .filter(|s| !s.starts_with('-') && !s.is_empty())
@@ -184,7 +220,7 @@ impl Envelope {
         super::execute(args.into_iter(), Some(self))
     }
 
-    fn error(&mut self, outcome: &'static str, code: &str, message: &str, facts: Value) {
+    pub(super) fn error(&mut self, outcome: &'static str, code: &str, message: &str, facts: Value) {
         self.outcome = outcome;
         self.diagnostics.push(json!({"code":code,"message":message,"file":null,"span":null,"precision":"unavailable","facts":facts}));
     }
@@ -272,8 +308,10 @@ impl Envelope {
             let mut d = diagnostic(base, &r.diagnostic);
             if let Some(Value::String(message)) = d.get_mut("message") {
                 for a in &r.normal_return_assumptions {
-                    *message = message
-                        .replace(a.file.to_string_lossy().as_ref(), &relative(base, &a.file));
+                    *message = message.replace(
+                        a.file.to_string_lossy().as_ref(),
+                        &source_path(base, &a.file),
+                    );
                 }
             }
             if r.status != "proved" {
@@ -290,7 +328,7 @@ impl Envelope {
                 .iter()
                 .map(|a| {
                     json!({
-                        "callee":a.callee,"file":relative(base,&a.file),"checks":a.checks
+                        "callee":a.callee,"file":source_path(base,&a.file),"checks":a.checks
                     })
                 })
                 .collect();

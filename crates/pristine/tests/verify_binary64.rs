@@ -101,3 +101,44 @@ fn optimized_luau_matches_reference_on_witnesses() {
         }
     }
 }
+
+#[test]
+fn exact_integer_conversions_preserve_limits_refutations_and_overflow_obligations() {
+    let source = r#"
+        fn ordered(x:int, y:int) -> number
+            ensures (result < to_number(y)) == (x < y)
+            ensures (result >= to_number(y)) == (x >= y)
+            ensures (result != to_number(y)) == (x != y)
+            ensures (result == -0.0) == (x == 0)
+            ensures result >= -9007199254740991.0 && result <= 9007199254740991.0
+        { to_number(x) }
+        fn wrong(n:int) -> number
+            requires n >= 0 && n <= 100
+            ensures result < 100.0
+        { to_number(n) }
+        fn overflow(n:int) -> number
+            requires n == 9007199254740991
+            ensures result > 0.0
+        { to_number(n + 1) }
+        fn contradiction(n:int) -> number
+            requires to_number(n) > 9007199254740991.0
+            ensures result == 0.0
+        { to_number(n) }
+    "#;
+    let reports = pristine::compile(source).unwrap().verify_contracts();
+    assert_eq!(reports.len(), 4);
+    assert_eq!(
+        reports[0].status, "proved",
+        "{}",
+        reports[0].diagnostic.message
+    );
+    assert_eq!(reports[1].status, "refuted");
+    assert_eq!(reports[1].model[0].1, pristine::Value::Int(100));
+    assert_eq!(reports[2].status, "refuted");
+    assert!(reports[2].diagnostic.message.contains("R0001"));
+    assert_eq!(reports[3].status, "unknown");
+    assert!(reports[3]
+        .diagnostic
+        .message
+        .contains("unsatisfiable preconditions"));
+}

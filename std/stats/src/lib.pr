@@ -1,0 +1,142 @@
+// Batch statistics for finite binary64 samples. Empty or unrepresentable
+// results return None. Sorting operates on a snapshot.
+use arithmetic::{checked_add, mix};
+
+pub fn sum_int(values: Array<int>) -> Option<int> {
+    var total = 0
+    for x in values {
+        match checked_add(total, x) {
+            Some(next) => { total = next },
+            None => { return None },
+        }
+    }
+    Some(total)
+}
+
+pub fn min_max(values: Array<number>) -> Option<(number, number)> {
+    if let first = values[0] {
+        var lo = first
+        var hi = first
+        for x in values {
+            lo = min(lo, x)
+            hi = max(hi, x)
+        }
+        Some((lo, hi))
+    } else { None }
+}
+
+// Reserve headroom for the largest possible partial sum. Reduce by powers
+// of two only when necessary so distant exponents can still cancel exactly.
+fn sum_scale(lo: number, hi: number, count: int) -> number {
+    let limit = 8.988465674311579e307 / max(1.0, to_number(count))
+    var peak: number = max(abs(lo), abs(hi))
+    var scale = 1.0
+    while peak > limit max(55) {
+        peak = peak * 0.5
+        scale = scale * 2.0
+    }
+    scale
+}
+
+// Compensate for low-order terms lost when adding unequal magnitudes.
+fn normalized_sum(values: Array<number>, origin: number, scale: number) -> number {
+    if scale == 0.0 { return 0.0 }
+    var total = 0.0
+    var correction = 0.0
+    for x in values {
+        let term = (x - origin) / scale
+        let next = total + term
+        let remainder = if abs(total) >= abs(term) { (total - next) + term }
+            else { (term - next) + total }
+        correction = correction + remainder
+        total = next
+    }
+    total + correction
+}
+
+pub fn sum(values: Array<number>) -> Option<number> {
+    let (lo, hi) = min_max(values)[] ?? (0.0, 0.0)
+    let scale = sum_scale(lo, hi, values.len())
+    option { checked_mul[scale, normalized_sum(values, 0.0, scale)] }
+}
+
+pub fn mean(values: Array<number>) -> Option<number> {
+    if values.len() == 0 { return None }
+    let (lo, hi) = min_max(values)[] ?? (0.0, 0.0)
+    if lo == hi { return Some(lo) }
+    let scale = max(1.0, sum_scale(lo, hi, values.len()))
+    let ratio = normalized_sum(values, 0.0, scale) / max(1.0, to_number(values.len()))
+    Some(scale * clamp(ratio, lo / scale, hi / scale))
+}
+
+fn spread(values: Array<number>, correction: int) -> Option<number> {
+    if values.len() <= correction { return None }
+    // Subtract a common offset before scaling. With mixed signs use zero
+    // so the subtraction itself cannot overflow.
+    let (lo, hi) = min_max(values)[] ?? (0.0, 0.0)
+    let origin = clamp(0.0, lo, hi)
+    let scale = max(hi - origin, origin - lo)
+    if scale == 0.0 { return Some(0.0) }
+    let center = normalized_sum(values, origin, scale) / max(1.0, to_number(values.len()))
+    var squared = 0.0
+    for x in values {
+        let delta = (x - origin) / scale - center
+        squared = squared + delta * delta
+    }
+    let normalized = squared / max(1.0, to_number(values.len() - correction))
+    option { checked_mul[checked_mul[normalized, scale], scale] }
+}
+
+pub fn variance(values: Array<number>) -> Option<number> { spread(values, 0) }
+pub fn sample_variance(values: Array<number>) -> Option<number> { spread(values, 1) }
+
+// Linear interpolation at rank p * (n - 1), including both endpoints.
+pub fn quantile(values: Array<number>, p: number) -> Option<number> {
+    if values.len() == 0 || p < 0.0 || p > 1.0 { return None }
+    let ordered = values.sort()
+    let rank = p * to_number(ordered.len() - 1)
+    let i = floor[rank] ?? 0
+    let j = min(i + 1, ordered.len() - 1)
+    option { mix(ordered[i], ordered[j], rank - to_number(i)) }
+}
+
+pub fn median(values: Array<number>) -> Option<number> { quantile(values, 0.5) }
+
+test "empty, singleton and overflow policies" {
+    let empty: Array<number> = []
+    assert mean(empty) == None && min_max(empty) == None && median(empty) == None
+    assert sum(empty) == Some(0.0) && sum_int([]) == Some(0)
+    assert sum_int([9007199254740991, 1]) == None
+    assert variance([12.0]) == Some(0.0) && sample_variance([12.0]) == None
+    assert sum([1e308, 1e308]) == None && mean([1e308, 1e308]) == Some(1e308)
+    assert variance([-1e308, 1e308]) == None && mean([-1e308, 1e308]) == Some(0.0)
+}
+
+test "sample statistics and order" {
+    let xs = [4.0, 1.0, 2.0, 3.0]
+    assert sum_int([1, 5, -2]) == Some(4)
+    assert min_max(xs) == Some((1.0, 4.0))
+    assert mean(xs) == Some(2.5) && variance(xs) == Some(1.25)
+    assert sample_variance([1.0, 3.0]) == Some(2.0)
+    assert median(xs) == Some(2.5) && quantile(xs, 0.25) == Some(1.75)
+    assert quantile(xs, 0.0) == Some(1.0) && quantile(xs, 1.0) == Some(4.0)
+    assert quantile(xs, -0.5) == None && quantile(xs, 1.5) == None
+    assert xs == [4.0, 1.0, 2.0, 3.0]
+}
+
+test "nearby readings keep their spread even with a large shared offset" {
+    let xs = [1e16, 10000000000000002.0]
+    assert variance(xs) == Some(1.0)
+    assert sample_variance(xs) == Some(2.0)
+    assert variance([-10000000000000004.0, -1e16]) == Some(4.0)
+    assert variance([1e308, 1e308]) == Some(0.0)
+}
+
+test "cancelling large readings preserve a small residual" {
+    let xs = [1e308, 1e-100, -1e308]
+    assert sum(xs) == Some(1e-100)
+    assert mean(xs) == Some(1e-100 / 3.0)
+    let huge = 1.7976931348623157e308
+    assert mean([huge, huge, huge, huge, huge]) == Some(huge)
+    assert sum([huge, huge, -huge, -huge]) == Some(0.0)
+}
