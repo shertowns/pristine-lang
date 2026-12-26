@@ -107,6 +107,7 @@ fn matching_and_closing_a_displaced_resource_emits_strict_unit() {
 fn string_literals_do_not_select_runtime_helpers() {
     for (prefix, literal) in [
         ("", "callable_body("),
+        ("", "signal_emit( signal_connect( readRobloxProp( writeRobloxProp("),
         (
             "type Numbers = Map<int, int>",
             "seal( nominal_types( snapshot( shallow_snapshot( chk_i( chk_f( map_sizes( present_none( callable_bounds(",
@@ -136,6 +137,53 @@ fn string_literals_do_not_select_runtime_helpers() {
                 .unwrap();
             assert_eq!(actual, expected.replace(&control, literal));
             luau_analyze::check("literal-helpers", &actual);
+        }
+    }
+}
+
+#[test]
+fn map_loops_decode_only_referenced_values_including_optional_payloads() {
+    let m = compile(
+        r#"
+pub fn keys(xs:Map<string,Option<int>>) -> int {
+    var count=0
+    for (key,value) in xs {
+        if key != "v_value" { count=count+1 }
+    }
+    count
+}
+pub fn total(xs:Map<string,Option<int>>) -> int {
+    var sum=0
+    for (key,value) in xs {
+        if key != "" { sum=sum+(value[] ?? 10) }
+    }
+    sum
+}
+pub fn run() -> int {
+    var entries:Map<string,Option<int>> = Map.new()
+    entries.set("a",Some(3))
+    entries.set("b",None)
+    entries.set("v_value",Some(0))
+    keys(entries)*100+total(entries)
+}
+test "both loops" { assert run() == 213 }
+"#,
+    )
+    .unwrap();
+    m.run_tests().unwrap();
+    for mode in modes() {
+        let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        let (ok, diagnostics) = luau_analyze::analyze("value-reads", &output);
+        assert!(ok && diagnostics.is_empty(), "{diagnostics}");
+        assert_eq!(
+            output
+                .matches("if stored == present_none then nil else stored")
+                .count(),
+            1
+        );
+        let host = format!("local api = (function()\n{output}\nend)()\nprint(api.run())");
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&host, level).trim(), "213");
         }
     }
 }

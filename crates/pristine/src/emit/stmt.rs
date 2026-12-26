@@ -457,14 +457,22 @@ impl Emitter<'_> {
                     } else {
                         emitln!(out, "{indent}for v_{}, stored in {source} do", key.text);
                     }
-                    emitln!(
-                        out,
-                        "{indent}    local v_{} = if stored == present_none then nil else stored",
-                        item.text
-                    );
                     let iter = self.with_vec3_shadow(&[&key.text, &item.text], |this| {
                         this.iteration(body, indent)
                     });
+                    // A key-only traversal never needs to decode the
+                    // stored value, even when the value type is nullable.
+                    let name = format!("v_{}", item.text);
+                    let mut reads_value = false;
+                    visit_identifiers(&iter, |s| {
+                        reads_value |= !s.after_dot_or_colon && iter[s.start..s.end] == name;
+                    });
+                    if reads_value {
+                        emitln!(
+                            out,
+                            "{indent}    local {name} = if stored == present_none then nil else stored"
+                        );
+                    }
                     out.push_str(&iter);
                 }
                 Statement::ForArray(n, source, body) => {

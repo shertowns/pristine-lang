@@ -119,7 +119,7 @@ class Qualification:
                 and data["command"] == name and data["outcome"] == outcome, (name, args, data))
         return data
 
-    def analyze(self, label, code, *, linked=False, library=False):
+    def analyze(self, label, code, *, linked=False):
         require(label not in self.analysis, ("duplicate source", label))
         directives = []
         for line in code.splitlines():
@@ -134,8 +134,7 @@ class Qualification:
         except RuntimeError as err:
             raise RuntimeError(f"strict analysis failed for {label}") from err
         diagnostics = (proc.stdout + proc.stderr).replace(str(module), label).splitlines()
-        if library:
-            require(not diagnostics, (label, diagnostics))
+        require(not diagnostics, (label, diagnostics))
         self.analysis[label] = diagnostics
 
     def package(self, path, *, library=False):
@@ -151,7 +150,7 @@ class Qualification:
         require(all(row == rows[0] for row in rows), (path, rows))
         for flags in PROFILES:
             label = str(path) + ("/release" if flags else "/dev")
-            self.analyze(label, self.command("emit", path, *flags), library=library)
+            self.analyze(label, self.command("emit", path, *flags))
         self.tests[str(path)] = len(rows[0])
         count = sum(t["kind"] == "property" for t in rows[0])
         if count:

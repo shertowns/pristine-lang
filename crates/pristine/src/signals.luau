@@ -1,5 +1,7 @@
+--@helper signals
 -- The registry holds live callbacks in registration order. IDs stay private.
 local signals: {[string]: {next_id: number, firing: boolean, handlers: {[number]: any}}} = {}
+--@helper signal_connect signals
 local function signal_connect(name: string, handler: any): () -> ()
     local signal = signals[name]
     if not signal then
@@ -12,6 +14,7 @@ local function signal_connect(name: string, handler: any): () -> ()
     signal.handlers[id] = handler
     return function() signal.handlers[id] = nil end
 end
+--@helper signal_emit signals
 local function signal_emit(name: string, ...: any): true
     local signal = signals[name]
     if signal then

@@ -18,7 +18,7 @@ fn accept(player: Player, report: Trail.Request, hull: Model, size: Vector3) use
         if !within_bounds(sample.x, sample.z) { break }
         let target = Engine.toWorld(start, Engine.pose(Engine.vector(sample.x, 0, sample.z), 0, sample.yaw, 0))
         let displacement = Engine.delta(Engine.position(target), Engine.position(position))
-        match Engine.blockcast(position, size, displacement, hull) { Some(hit) => break, None => {} };
+        match Engine.blockcast(position, size, displacement, hull) { Some(_) => break, None => {} };
         position = target
         accepted = accepted + 1
     }

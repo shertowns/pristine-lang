@@ -1,3 +1,4 @@
+--@helper readRobloxProp
 local function finiteRobloxProp(value: any, label: string): number
     assert(type(value) == "number" and value > -math.huge and value < math.huge, "nonfinite " .. label)
     return value
@@ -54,6 +55,7 @@ local function readRobloxProp(raw: any, name: string, kind: string, isEnum: bool
     end
     error("unsupported property type " .. kind, 0)
 end
+--@helper writeRobloxProp
 local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, value: any, spatial: any): true
     local out: any = value
     if kind == "string" then

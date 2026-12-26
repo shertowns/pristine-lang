@@ -30,5 +30,5 @@ pub fn current(latest: atom<Option<Correction.Request>>) -> Option<Correction.Re
 }
 
 fn init(app: AppScope) uses writes, io(remotes) {
-    let latest = track(app)
+    let _ = track(app)
 }

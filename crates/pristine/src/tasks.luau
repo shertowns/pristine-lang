@@ -140,10 +140,10 @@ local function protected(body: () -> any, cleanup: Step): any
 		if ok and type(value) == "table" and payloadDrops[value] then
 			local release = payloadDrops[value]
 			payloadDrops[value] = nil
-			local current = active[coroutine.running()]
-			local previous = current and current.mask(true)
+			local releasing = active[coroutine.running()]
+			local previous = releasing and releasing.mask(true)
 			local done, why = xpcall(function() release(); return true end, capture)
-			if current then current.mask(previous == true) end
+			if releasing then releasing.mask(previous == true) end
 			if not done then
 				local primary = capture(fault)
 				table.insert(primary.attached, why)

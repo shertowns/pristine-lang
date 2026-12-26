@@ -141,8 +141,14 @@ fn reference_scene_observes_reparenting() {
 fn emits_typed_luau_and_resolves_mounted_rojo_instances() {
     let f = Fixture::new();
     let source = support::assert_ok(f.cli(&["emit", "."]));
-    luau_analyze::check("content_contracts", &source);
+    let (ok, diagnostics) = luau_analyze::analyze("content_contracts", &source);
+    assert!(ok && diagnostics.is_empty(), "{diagnostics}");
     assert!(source.contains("type ImageAsset = \"rbxassetid://101\""));
+    assert!(source.contains("local function validImageAsset("));
+    assert!(source.contains("local function readRobloxProp("));
+    assert!(!source.contains("local function validSoundAsset("));
+    assert!(!source.contains("local function validMeshAsset("));
+    assert!(!source.contains("local function writeRobloxProp("));
     let mount = f.0.path().join("lobby.model.json");
     fs::write(&mount, r#"{"className":"Folder"}"#).unwrap();
     f.edit(

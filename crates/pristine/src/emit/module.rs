@@ -280,10 +280,8 @@ impl Module {
                 _ => (),
             }
         }
-        if self.has_scopes || self.has_engine {
-            if part.is_some() {
-                out.push_str("local task_state = state.task_state\n");
-            } else if self.has_client_engine && matches!(target, Target::Module) {
+        if part.is_none() && (self.has_scopes || self.has_engine) {
+            if self.has_client_engine && matches!(target, Target::Module) {
                 if self.has_scheduler || self.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
                 } else {
@@ -298,7 +296,7 @@ impl Module {
         }
         if self.has_engine {
             if part.is_some_and(|p| !p.root) {
-                out.push_str("type EngineHandle = typeof(newproxy(false))\nlocal engine: any = state.engine\n");
+                out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
                 engine::emit_runtime(
                     &mut out,
@@ -465,17 +463,15 @@ impl Module {
                 part.is_some(),
                 !matches!(target, Target::Module),
             );
-        } else if !self.remotes.is_empty() {
-            out.push_str("local wire_senders: {[string]: (any) -> true} = state.wireSenders\nlocal wire_transport: {[string]: any} = state.wireTransport\n");
         }
         if self
             .applied
             .iter()
             .any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_)))
         {
-            if part.is_some() {
+            if part.is_some_and(|p| !p.root) {
                 out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
-            } else if !self.has_ui {
+            } else if part.is_none() && !self.has_ui {
                 out.push_str(include_str!("../atom_state.luau"));
                 out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             }
@@ -1669,9 +1665,6 @@ impl Module {
         if emitter.mutation_runtime {
             insert_rt(&mut out, mutation_offset, include_str!("../mutation.luau"));
         }
-        if emitter.need_signal {
-            insert_rt(&mut out, mutation_offset, include_str!("../signals.luau"));
-        }
         let (valid_array_luau, array_snapshot_luau) = include_str!("../array.luau")
             .split_once("-- Snapshot")
             .unwrap();
@@ -1884,9 +1877,6 @@ impl Module {
                 },
             );
         }
-        if emitter.property_runtime {
-            insert_rt(&mut out, header_len, include_str!("../roblox_props.luau"));
-        }
         if emitter.string_runtime {
             insert_rt(&mut out, header_len, include_str!("../string_ops.luau"));
         }
@@ -1909,7 +1899,12 @@ impl Module {
             || emitter.need_try_result
             || emitter.need_early_return;
         let task_host = self.has_scopes || self.has_engine;
-        let bindings = emitter.runtime_bindings(&out[header_len..], part, &callable_bounds);
+        let bindings = emitter.runtime_bindings(
+            &out[header_len..],
+            part,
+            &callable_bounds,
+            self.has_asset_types.then_some(&self.assets),
+        );
         insert_rt(&mut out, header_len, &bindings);
         out.insert_str(header_len, &emitter.runtime());
         insert_rt(
@@ -1917,9 +1912,6 @@ impl Module {
             header_len,
             &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control),
         );
-        if self.has_asset_types {
-            insert_rt(&mut out, header_len, &self.assets.luau());
-        }
         let map = if collect_map {
             let shift = out.len() - pre_insert_len;
             sourcemap::SourceMap::from_raw(&out, shift, raw_map)

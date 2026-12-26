@@ -128,7 +128,6 @@ struct Emitter<'a> {
     need_attempt: bool,
     need_try_result: bool,
     need_early_return: bool,
-    need_signal: bool,
     need_valid_array: bool,
     need_array_snapshot: bool,
     need_array_snapshot_1: bool,
@@ -187,7 +186,6 @@ struct Emitter<'a> {
     loop_runtime: bool,
     string_runtime: bool,
     byte_runtime: bool,
-    property_runtime: bool,
     source: Option<&'a project::GeneratedSource>,
     checked_caller: bool,
     checked_returns: HashSet<String>,
@@ -804,24 +802,39 @@ impl Emitter<'_> {
         body: &str,
         part: Option<&placement::Part<'_>>,
         callable_bounds: &str,
+        assets: Option<&contracts::Assets>,
     ) -> String {
         let mut used = HashSet::new();
+        let mut helpers = HashSet::new();
         visit_identifiers(body, |span| {
+            if span.after_dot_or_colon {
+                return;
+            }
             let token = &body[span.start..span.end];
-            if !span.after_dot_or_colon
-                && matches!(
-                    token,
-                    "functions"
-                        | "callable_bounds"
-                        | "seal"
-                        | "nominal_types"
-                        | "map_sizes"
-                        | "present_none"
-                        | "snapshot"
-                        | "shallow_snapshot"
-                        | "chk_i"
-                        | "chk_f"
-                )
+            if matches!(
+                token,
+                "readRobloxProp" | "writeRobloxProp" | "signal_connect" | "signal_emit"
+            ) {
+                helpers.insert(token.to_owned());
+            } else if matches!(
+                token,
+                "functions"
+                    | "callable_bounds"
+                    | "seal"
+                    | "nominal_types"
+                    | "map_sizes"
+                    | "present_none"
+                    | "snapshot"
+                    | "shallow_snapshot"
+                    | "chk_i"
+                    | "chk_f"
+                    | "engine"
+                    | "task_state"
+                    | "wire_senders"
+                    | "wire_transport"
+            ) || (assets.is_some()
+                && token.starts_with("valid")
+                && token.ends_with("Asset"))
             {
                 used.insert(token);
             }
@@ -832,6 +845,37 @@ impl Emitter<'_> {
             }
         }
         let mut out = String::new();
+        if let Some(assets) = assets {
+            out.push_str(&assets.luau(|guard| used.contains(guard)));
+        }
+        if part.is_some_and(|p| !p.root) {
+            for (name, binding) in [
+                ("task_state", "local task_state = state.task_state\n"),
+                ("engine", "local engine: any = state.engine\n"),
+                (
+                    "wire_senders",
+                    "local wire_senders: {[string]: (any) -> true} = state.wireSenders\n",
+                ),
+                (
+                    "wire_transport",
+                    "local wire_transport: {[string]: any} = state.wireTransport\n",
+                ),
+            ] {
+                if used.contains(name) {
+                    out.push_str(binding);
+                }
+            }
+        }
+        if !helpers.is_empty() {
+            for source in [
+                include_str!("signals.luau"),
+                include_str!("roblox_props.luau"),
+            ] {
+                for section in runtime_helpers(source, &mut helpers) {
+                    out.push_str(section);
+                }
+            }
+        }
         // The linked root already defined its copy of each state table
         // before passing them to the shared realm.
         if part.is_none_or(|p| !p.root) {
@@ -1774,7 +1818,7 @@ pub(super) fn mangle_luau_chunk(
             // A discarded Pristine argument can still be read by the
             // generated guard or forwarding wrapper. Never emit a bare _.
             let mapped = local_map.entry(tok).or_insert_with(|| {
-                if tok.starts_with("v__") {
+                if tok.starts_with("v__") || tok.starts_with("_v3") {
                     loop {
                         let cand = format!("_{}", next_short_name(&mut counter, &forbidden));
                         if !forbidden.contains(cand.as_str()) {

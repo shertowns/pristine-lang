@@ -161,7 +161,7 @@ impl Assets {
         self.0.values().any(|(k, u)| *k == kind && u == uri)
     }
 
-    pub fn luau(&self) -> String {
+    pub fn luau(&self, needs_guard: impl Fn(&str) -> bool) -> String {
         use std::fmt::Write;
         let mut prelude = String::new();
         for kind in AssetKind::ALL {
@@ -179,6 +179,9 @@ impl Assets {
                 literals.join(" | ")
             };
             writeln!(prelude, "type {name} = {ty}").unwrap();
+            if !needs_guard(&format!("valid{name}")) {
+                continue;
+            }
             let entries = literals
                 .iter()
                 .map(|v| format!("[{v}] = true"))

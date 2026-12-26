@@ -465,7 +465,6 @@ impl Emitter<'_> {
         prop: bindings::properties::PropertyId,
         write_val: Option<&Expr>,
     ) -> String {
-        self.property_runtime = true;
         let spec = bindings::properties::get(prop);
         let is_enum = spec.ty.is_enum();
         let spatial = if spec.ty.needs_spatial() {
@@ -730,13 +729,13 @@ impl Emitter<'_> {
     // order. Keep the bindings inside this expression, including in lazy arms.
     fn emit_bound_args(&mut self, args: &[(&str, &Expr)], body: &str) -> String {
         self.with_nested_fn(|this| {
-            let mut out = String::from("(function() ");
+            let mut out = String::from("(function()\n");
             for &(name, arg) in args {
                 let ty = arg.ty.unwrap().annotation(this.applied);
                 let value = this.expr(arg);
-                write!(out, "local {name}: {ty} = {value}; ").unwrap();
+                emitln!(out, "  local {name}: {ty} = {value}");
             }
-            write!(out, "return {body} end)()").unwrap();
+            write!(out, "  return {body}\nend)()").unwrap();
             out
         })
     }
@@ -1279,7 +1278,6 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::Signal(name, op, _, args) => {
-                self.need_signal = true;
                 let name = &name.text;
                 match op {
                     SignalOp::Connect => {

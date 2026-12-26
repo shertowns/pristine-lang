@@ -238,8 +238,17 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         writeln!(out, "wire_types[{}] = {{{body}}}", types.len()).unwrap();
         types.len()
     }
-    out.push_str("local wire_senders: {[string]: (any) -> true} = {}\n");
-    out.push_str("local wire_transport: {[string]: any} = {}\n");
+    if linked || model || m.transport_realm == Some(packages::Realm::Client) {
+        out.push_str("local wire_senders: {[string]: (any) -> true} = {}\n");
+    }
+    if linked
+        || matches!(
+            m.transport_realm,
+            Some(packages::Realm::Server | packages::Realm::Client)
+        )
+    {
+        out.push_str("local wire_transport: {[string]: any} = {}\n");
+    }
     if linked {
         out.push_str("state.wireSenders = wire_senders\nstate.wireTransport = wire_transport\n");
     }

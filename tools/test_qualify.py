@@ -1,6 +1,7 @@
 """Negative controls for release evidence. No external executables are needed."""
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -50,6 +51,18 @@ class QualificationTests(unittest.TestCase):
                                        *map(result, qualify.TEST_PROFILES)])
         with self.assertRaises(RuntimeError):
             run.package(Path("example"))
+
+    def test_analyzer_warnings_fail_even_with_exit_zero(self):
+        run = object.__new__(qualify.Qualification)
+        run.analyzer = "luau-analyze"
+        run.analysis = {}
+        with tempfile.TemporaryDirectory() as work:
+            run.work = run.linked_dir = Path(work)
+            run.external = Mock(return_value=Mock(returncode=0, stdout="", stderr="LocalUnused: unused"))
+            for linked in (True, False):
+                with self.subTest(linked=linked), self.assertRaises(RuntimeError):
+                    run.analyze("fixture", "--!strict\nlocal x = 1", linked=linked)
+        self.assertFalse(run.analysis)
 
     def test_runner_requires_matching_cli_reports_under_both_exit_codes(self):
         run = object.__new__(qualify.Qualification)
