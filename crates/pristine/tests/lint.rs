@@ -281,6 +281,15 @@ fn branch(n:int) -> int {
     if n == 1 { x = 1 } else { if n == 2 { x = 2 } }
     x
 }
+fn unbraced(r:Result<int,int>, ok:bool) -> int {
+    match r { Ok(x) => if ok { x } else { 0 }, Err(e) => e }
+}
+fn identifiers(r:Result<int,int>) -> int {
+    match r { Ok(if_a) => if_a, Err(if_b) => if_b }
+}
+fn braced(r:Result<int,int>, ok:bool) -> int {
+    match r { Ok(x) => { if ok { x } else { 0 } }, Err(e) => e }
+}
 "#,
     )
     .unwrap();
@@ -288,10 +297,11 @@ fn branch(n:int) -> int {
     let routines = report["result"]["files"][0]["functions"]
         .as_array()
         .unwrap();
-    assert_eq!(routines.len(), 4);
-    for (routine, (cc, nesting)) in routines.iter().zip([(6, 1), (4, 1), (3, 2), (3, 2)]) {
+    let expected = [(6, 1), (4, 1), (3, 2), (3, 2), (3, 2), (2, 1), (3, 2)];
+    assert_eq!(routines.len(), expected.len());
+    for (routine, (cc, nesting)) in routines.iter().zip(expected) {
         assert_eq!(routine["cc"], cc, "{routine}");
         assert_eq!(routine["nesting"], nesting, "{routine}");
     }
-    assert_eq!(report["result"]["summary"]["issues"], 2);
+    assert_eq!(report["result"]["summary"]["issues"], 4);
 }

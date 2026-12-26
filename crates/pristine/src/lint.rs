@@ -89,10 +89,13 @@ impl Complexity<'_> {
         self.nesting = self.nesting.max(depth);
         for statement in &block.statements {
             use Statement::*;
+            if let If(_, condition, yes, no) = statement {
+                self.conditional(condition, yes, no, depth);
+                continue;
+            }
             let branch = matches!(
                 statement,
-                If(..)
-                    | ForArray(..)
+                ForArray(..)
                     | ForSet(..)
                     | ForMap(..)
                     | ForRange(..)
@@ -112,7 +115,7 @@ impl Complexity<'_> {
     fn expr(&mut self, expr: &Expr, depth: usize) {
         use ExprKind::*;
         let (decisions, branch) = match &expr.kind {
-            If(..) | IfLet(..) => (1, true),
+            If(c, yes, no) | IfLet(_, c, yes, no) => return self.conditional(c, yes, no, depth),
             Match(_, arms) => (arms.len().saturating_sub(1), true),
             Bin(Op::And | Op::Or, ..) | Default(..) | Try(_) => (1, false),
             _ => (0, false),
@@ -121,18 +124,25 @@ impl Complexity<'_> {
         expr.for_each_child(|child| self.child(child, depth, branch));
     }
 
+    fn conditional(&mut self, condition: &Expr, yes: &Block, no: &Block, depth: usize) {
+        self.decisions += 1;
+        self.expr(condition, depth);
+        self.block(yes, depth + 1);
+        // Only parse_if's synthetic else block represents a flat chain.
+        // Statement lowering preserves its span but discards the tail value.
+        let nested_if = match (no.statements.as_slice(), no.value.as_deref()) {
+            ([Statement::If(..)], None) => true,
+            ([], Some(e)) => matches!(e.kind, ExprKind::If(..) | ExprKind::IfLet(..)),
+            _ => false,
+        };
+        let chain = nested_if && self.source.as_bytes().get(no.span.start) == Some(&b'i');
+        self.block(no, depth + usize::from(!chain));
+    }
+
     fn child(&mut self, child: AstChild<'_>, depth: usize, branch: bool) {
         match child {
             AstChild::Expr(e) => self.expr(e, depth),
-            AstChild::Block(b) => {
-                // parse_if represents an else-if as a block spanning the
-                // nested if. A braced else, even with one if, is deeper.
-                let chain = self
-                    .source
-                    .get(b.span.start..b.span.end)
-                    .is_some_and(|s| s.starts_with("if"));
-                self.block(b, depth + usize::from(branch && !chain));
-            }
+            AstChild::Block(b) => self.block(b, depth + usize::from(branch)),
         }
     }
 }
