@@ -8,6 +8,7 @@ macro_rules! emitln {
 mod expr;
 mod json_aot;
 mod module;
+mod outline;
 mod spatial_sroa;
 mod stmt;
 use super::*;
@@ -101,25 +102,6 @@ struct IfBranch<'a> {
     no: &'a Block,
 }
 
-const MAX_OUTLINE_INPUTS: usize = 32;
-
-#[derive(Default)]
-struct Outlines {
-    // Reserve a slot before rendering the body, which may outline more
-    // functions. Definitions are then appended in dependency order.
-    locals: usize,
-    // Work in this helper only. A balanced tree can capture hundreds of
-    // distinct inputs without reaching the register-depth limit.
-    nodes: usize,
-    // Read-only locals at an outlined call site. Their declarations
-    // stay in the block or callback that binds them.
-    bindings: Vec<(String, Type)>,
-    definitions: String,
-    // At high capture counts, sibling closures are arguments to the
-    // wrapper. They share this table of callable dependencies.
-    siblings: Option<String>,
-}
-
 #[derive(Default)]
 struct Emitter<'a> {
     applied: &'a [Applied],
@@ -159,8 +141,7 @@ struct Emitter<'a> {
     inline_proofs: HashMap<String, release_checks::Proofs>,
     param_subst: HashMap<String, String>,
     inline_depth: usize,
-    expr_depth: usize,
-    outlined: Outlines,
+    outlined: outline::Outlines,
     used_local_fns: HashSet<String>,
     sealed_nominals: HashSet<usize>,
     sealed_applied: HashSet<usize>,

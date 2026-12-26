@@ -830,7 +830,7 @@ impl Emitter<'_> {
         // calling convention but box its result on that path.
         if (self.checked_caller && self.checked_returns.contains(&name.text))
             || self.direct_inout_fns.contains_key(&name.text)
-            || self.call_weight(name, args.len()) > expr::EXPR_CHUNK
+            || self.call_weight(name, args.len()) > outline::EXPR_CHUNK
         {
             return None;
         }
