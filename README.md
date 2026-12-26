@@ -1,15 +1,14 @@
 # Pristine
 
-Pristine is an experimental, statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
+Pristine is a statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
 
 ## Try it
 
-Build the source for tag `0.4.0` with Rust and a C toolchain. Run the following in the repository root.
+Build 0.5.0 from this checkout with Rust and a C toolchain. The CLI includes 40 [standard packages](std/README.md), a [linter and fuzzer](docs/quality-tools.md), and four project templates. The [older 0.4.0 binary](../../releases/tag/0.4.0) predates these library and compiler changes.
 
 ```sh
 cargo build --locked --release -p pristine
-export PATH="$PWD/target/release:$PATH"
-pristine --version
+target/release/pristine --version
 ```
 
 Save this program as `debit.pr`. The last expression of each branch is its return value. The inline test checks that an exact balance pays the price and an insufficient balance is declined.
@@ -26,22 +25,21 @@ test "affordability" {
 ```
 
 ```sh
-pristine check debit.pr
-pristine test debit.pr
-pristine run debit.pr debit 10 10
-pristine emit debit.pr -o debit.luau
+target/release/pristine check debit.pr
+target/release/pristine test debit.pr
+target/release/pristine run debit.pr debit 10 10
+target/release/pristine emit debit.pr -o debit.luau
 ```
 
 The call prints `0`. These commands work with the binary alone.
 
-With Lune installed, run `pristine test debit.pr --release` to test the optimized Luau output. For automation, use `pristine test debit.pr --json=v1 --root-only --fail-empty`. The [v1 CLI guide](docs/cli-v1.md) covers structured diagnostics, replay and proof outcomes. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
+With Lune installed, run `target/release/pristine test debit.pr --release` to test the optimized Luau output. For automation, use `pristine test debit.pr --json=v1 --root-only --fail-empty`. The [v1 CLI guide](docs/cli-v1.md) covers structured diagnostics, replay and proof outcomes. See the [complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
 
 ## Standard library
 
-Build from this checkout for the [bundled standard library](std/README.md). The published 0.4.0 binary predates these packages and the evaluation-order and JSON fixes.
+List the [bundled packages](std/README.md), inspect a package's source and run the examples.
 
 ```sh
-cargo build --locked --release -p pristine
 target/release/pristine std
 target/release/pristine std arrays
 target/release/pristine run examples/expense-report demo
@@ -68,7 +66,6 @@ target/release/pristine fuzz --seed 20261204 --runs 1
 
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
 - [0.4.0 validation](docs/results-0.4.0.md) — release checks, evaluation controls and measured snapshot costs.
-
 - [Complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — single context-window-sized specification covering all syntax, types, effects, builtins, `std/` libraries, unified Roblox Engine/Client/UI APIs, remotes, Rojo linking, contracts, CLI commands, and diagnostic codes.
 - [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `UiCore`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.
 - [Keyed client scoreboard](examples/keyed-ui/README.md) — keyed reactive reconciliation on `UiCore` with retryable mount handling.

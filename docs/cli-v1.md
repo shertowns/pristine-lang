@@ -1,11 +1,13 @@
 # Machine-readable CLI reports
 
-Pristine 0.4.0 supports `--json=v1` on `check`, `verify`, `test` and linked `build`. Builds from this checkout also support [lint and fuzz reports](quality-tools.md). Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
+Pristine 0.5.0 supports `--json=v1` on `check`, `verify`, `test`, linked `build`, [`lint` and `fuzz`](quality-tools.md). Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
 
 ```sh
 pristine check main.pr --json=v1
 pristine test app --root-only --fail-empty --seed 42 --release --json=v1
 pristine verify main.pr --json=v1
+pristine lint examples/daily-rewards --json=v1
+pristine fuzz examples/expense-report --seed 42 --runs 10 --json=v1
 pristine build server --client client --rojo game.project.json -o game.rbxlx --release --json=v1
 ```
 
@@ -16,7 +18,7 @@ Read one JSON object from stdout even on a nonzero exit. Send logs to stderr. Re
 ```json
 {
   "schema_version": 1,
-  "compiler_version": "0.4.0",
+  "compiler_version": "0.5.0",
   "command": "check",
   "inputs": {"path": "main.pr"},
   "outcome": "ok",
