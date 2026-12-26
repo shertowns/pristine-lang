@@ -281,6 +281,8 @@ let c = Move.onServer(|player, req| { ... })          // Connection, receives (P
 ```
 Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `number`, `string`, `bytes`, `()`), Roblox datatypes (`Vector3`, `CFrame`, `Color3`, `Vector2`, `UDim`, `UDim2`, all 18 `Enum.*` families), `Option`, `Result`, `Array`, tuples, `Map<string|bytes|int|i32|u32|bool, V>`, and non-recursive plain records/enums (handles and `SpatialHit` are rejected).
 
+Linked clients wait during root module loading for the used events in `ReplicatedStorage.Remotes`. All waits share a 30-second budget. Missing or mistyped events fail startup before any initializer runs. Sending and subscribing stay non-yielding.
+
 ### Content Contracts & Standalone Host Helpers
 - `scene lobby: Folder = "Workspace/Lobby";` → `lobby() -> Option<Folder> uses reads` (any concrete ordinary class: `Folder`, `AudioPlayer`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, lights, `ParticleEmitter`).
 - `asset icon: ImageAsset = "logo";` → `icon() -> ImageAsset` (resolved via `assets.json`; `ImageAsset | SoundAsset | MeshAsset`).

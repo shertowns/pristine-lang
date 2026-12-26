@@ -2,6 +2,12 @@
 
 Use [the linked runner](../tools/linked-runner.luau) to exercise a trusted local place in a fresh Lune process. It loads the actual server and client boot scripts, the root modules they require, and their dependencies. Each client has its own environment, module cache and player identity. RemoteEvents use the emitted wire codecs. Delivery is immediate by default. A scenario can explicitly queue and release messages.
 
+## Replication at startup
+
+[ReplicatedFirst](https://create.roblox.com/docs/reference/engine/classes/ReplicatedFirst) can start the client before its events arrive. A linked client waits for the `ReplicatedStorage.Remotes` folder and the RemoteEvents used by the compiled client. The root module checks their classes before running application initializers. Already present objects require no wait. Missing objects share one 30-second [WaitForChild](https://create.roblox.com/docs/reference/engine/classes/Instance#WaitForChild) budget. An exhausted budget or wrong class fails startup. Unused remote declarations need no instance. After startup, send and subscribe operations still work in `no_yield` code.
+
+The linked runner supplies the instance tree immediately. A separate [replication fixture](../crates/pristine/tests/fixtures/remotes/place.luau) suspends module loading for each object and checks ready, late, missing, expired and wrong-class paths across six configurations.
+
 ## Run the steering scenario
 
 From the repository root with Rojo 7 and [Lune 0.11.2](../tools/setup-lune.sh) installed, build the release place and run the [steering assertions](../crates/pristine/tests/fixtures/steering/place.luau).

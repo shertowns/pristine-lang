@@ -257,6 +257,19 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             out.push_str(include_str!("remote_sender.luau"));
             if linked {
                 out.push_str(include_str!("remote_lookup.luau"));
+                // Use the exact endpoint set validated by the place linker.
+                // Shared schemas can declare other, unplaced events.
+                if !m.remote_uses.is_empty() {
+                    let names = m
+                        .remote_uses
+                        .iter()
+                        .map(|name| strings::luau_literal(name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str("do\n");
+                    out.push_str(include_str!("remote_client_ready.luau"));
+                    writeln!(out, "wire_ready({{{names}}})\nend").unwrap();
+                }
             }
         }
         Some(packages::Realm::Server) => {

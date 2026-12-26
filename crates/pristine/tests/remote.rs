@@ -206,13 +206,32 @@ fn reference_limits_and_emitted_codec_agree() {
 fn linked_client_sends_from_source_at_startup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("game");
-    package(&root.join("schema"), "shared", "", "", SCHEMA);
-    package(&root, "client", "'remotes'", "[dependencies]\nschema={path='schema'}",
-        "use schema::BuyItem; pub fn start() uses io(remotes) { BuyItem.send(BuyItem.Request {item:7, request_id:-1}) }");
+    // Batch is declared by the same schema, but unused and absent in the place.
+    let schema = format!("{SCHEMA}\nremote Receipt {{ request: {{ id:int }} limits: {{ depth: 1, elements: 1, bytes: 8, rate: 1 per 1 s }} }}");
+    package(&root.join("schema"), "shared", "", "", &schema);
+    package(
+        &root,
+        "client",
+        "'remotes','writes'",
+        "[dependencies]\nschema={path='schema'}",
+        r#"
+        use schema::{BuyItem, Receipt};
+        pub fn start() uses io(remotes) in no_yield {
+            BuyItem.send(BuyItem.Request {item:7, request_id:-1})
+        }
+        pub fn listen(app:AppScope) uses writes,io(remotes) in no_yield {
+            let handler = Receipt.onClient(|req| { assert req.id > 0 })
+            app.own(handler)
+        }
+    "#,
+    );
     let mut place: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/placement/custom.project.json")).unwrap();
-    place["tree"]["ReplicatedStorage"]["Remotes"] =
-        serde_json::json!({"$className":"Folder","BuyItem":{"$className":"RemoteEvent"}});
+    place["tree"]["ReplicatedStorage"]["Remotes"] = serde_json::json!({
+        "$className":"Folder",
+        "BuyItem":{"$className":"RemoteEvent"},
+        "Receipt":{"$className":"RemoteEvent"}
+    });
     fs::create_dir(root.join("slots")).unwrap();
     fs::write(root.join("slots/math.luau"), "-- pristine:module schema\n").unwrap();
     fs::write(root.join("slots/app.luau"), "-- pristine:module game\n").unwrap();
@@ -222,24 +241,28 @@ fn linked_client_sends_from_source_at_startup() {
     )
     .unwrap();
     fs::write(root.join("place.project.json"), place.to_string()).unwrap();
-    support::assert_ok(support::cli_in(
-        &root,
-        &[
+    fs::write(
+        root.join("place.luau"),
+        include_str!("fixtures/remotes/place.luau"),
+    )
+    .unwrap();
+    for release in [false, true] {
+        let mut args = vec![
             "build",
             ".",
             "--rojo",
             "place.project.json",
             "-o",
             "client.rbxlx",
-        ],
-    ));
-    assert!(luau_analyze::check_rbxlx("linked_remote", &root.join("client.rbxlx")) > 0);
-    fs::write(
-        root.join("place.luau"),
-        include_str!("fixtures/remotes/place.luau"),
-    )
-    .unwrap();
-    support::run_lune_in(&root, "place.luau", &[]);
+        ];
+        if release {
+            args.push("--release");
+        }
+        support::assert_ok(support::cli_in(&root, &args));
+        assert!(luau_analyze::check_rbxlx("linked_remote", &root.join("client.rbxlx")) > 0);
+        let output = support::run_lune_in(&root, "place.luau", &[]);
+        assert_eq!(output.trim(), "verified startup");
+    }
 }
 
 #[test]
