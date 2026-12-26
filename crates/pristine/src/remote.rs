@@ -281,6 +281,7 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         Some(packages::Realm::Server) => {
             out.push_str(include_str!("remote_receiver.luau"));
             if events {
+                out.push('\n');
                 out.push_str(include_str!("remote_server_events.luau"));
             }
             if linked && events {

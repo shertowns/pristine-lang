@@ -754,14 +754,11 @@ impl<'a> JsonAotGen<'a> {
                             luau_str(&fname.text)
                         );
                     }
-                    emitln!(
-                        out,
-                        "      else\n\
-                               local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)\n\
-                               if not okS then return false, nil, pos end\n\
-                               pos = np\n\
-                             end"
-                    );
+                    emitln!(out, "      else");
+                    emitln!(out, "        local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)");
+                    emitln!(out, "        if not okS then return false, nil, pos end");
+                    emitln!(out, "        pos = np");
+                    emitln!(out, "      end");
                     emitln!(
                         out,
                         "      if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\
