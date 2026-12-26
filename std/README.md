@@ -94,6 +94,11 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [loot](loot/src/lib.pr) validates unique IDs and integer weights totaling 1 through 2,147,483,646. A zero weight disables a row. `draw` uses the caller’s random stream. `draw_pity` guarantees an enabled ID by the Nth draw without consuming a random word for a forced result. Persist the miss count with the stream.
 - [progression](progression/src/lib.pr) uses strictly increasing cumulative XP thresholds starting at zero. `earn` caps the grant and returns the applied amount and number of levels gained. Levels start at one.
 
+### Persistence decisions
+
+- [leases](leases/src/lib.pr) issues an increasing generation when a lease is acquired. Check `holds` with the owner, generation and authoritative time before a write. Expiry is exclusive. Release preserves the generation. Store the lease with the data it protects and check ownership inside the same conditional update. A local clock alone cannot coordinate servers.
+- [receipts](receipts/src/lib.pr) binds each operation ID to its canonical input and original reply. Use one log per account and operation domain. `grant_credit` is a compact alternative for positive integer credits. Retain the receipt with the grant, confirm the matching saved value on retry and handle capacity explicitly. No old entries are silently discarded.
+
 ## Runnable projects
 
 [Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.

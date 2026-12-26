@@ -3,3 +3,6 @@ name = "recovery"
 version = "1.0.0"
 realm = "server"
 capabilities = ["yields", "datastore"]
+
+[dependencies]
+receipts = { std = "receipts" }

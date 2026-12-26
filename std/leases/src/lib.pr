@@ -1,0 +1,95 @@
+// One durable lease per job or profile. Supply authoritative times in
+// milliseconds. Apply decisions against the latest state of that same key.
+record Grant { owner: string, generation: int, observed: int, until_ms: int }
+pub type Lease = Grant
+
+pub fn vacant() -> Lease {
+    Grant { owner: "", generation: 0, observed: 0, until_ms: 0 }
+}
+
+// Validate state loaded from storage. Preserve the generation after release
+// so a former owner can never regain authority using its old ticket.
+pub fn restore_lease(raw: string) -> Option<Lease> {
+    match json_decode<Grant>(raw) {
+        Ok(g) => {
+            if g.observed < 0 || g.generation < 0 { return None }
+            if g.owner == "" {
+                if g.until_ms != 0 { return None }
+            } else if g.generation == 0 || g.until_ms <= g.observed { return None }
+            Some(g)
+        },
+        Err(_) => None,
+    }
+}
+
+pub fn holds(g: Lease, owner: string, ticket: int, now_ms: int) -> bool {
+    now_ms >= g.observed && now_ms < g.until_ms && owner != ""
+        && owner == g.owner && ticket == g.generation
+}
+
+fn valid_duration(now_ms: int, ttl_ms: int) -> bool {
+    now_ms >= 0 && ttl_ms > 0 && ttl_ms <= 9007199254740991 - now_ms
+}
+
+// The validity interval is half open. Reacquiring, even as the same owner,
+// requires expiry or release. Exhaustion never wraps the fencing token.
+pub fn acquire(g: inout Lease, owner: string, now_ms: int, ttl_ms: int) -> Option<int> {
+    if !valid_duration(now_ms,ttl_ms) || owner == "" || now_ms < g.observed { return None }
+    if now_ms < g.until_ms || g.generation == 9007199254740991 { return None }
+    let generation = g.generation + 1
+    g = Grant { owner, generation, observed: now_ms, until_ms: now_ms + ttl_ms }
+    Some(generation)
+}
+
+pub fn renew(g: inout Lease, owner: string, ticket: int, now_ms: int, ttl_ms: int) -> bool {
+    if !holds(g,owner,ticket,now_ms) || !valid_duration(now_ms,ttl_ms) { return false }
+    g.until_ms = max(g.until_ms, now_ms + ttl_ms)
+    g.observed = now_ms
+    true
+}
+
+pub fn release_lease(g: inout Lease, owner: string, ticket: int, now_ms: int) -> bool {
+    if !holds(g,owner,ticket,now_ms) { return false }
+    g = Grant { owner: "", generation: g.generation, observed: now_ms, until_ms: 0 }
+    true
+}
+
+test "renewal, deadline, takeover, release and fencing after reload" {
+    var g = vacant()
+    assert acquire(inout g,"a",10,10) == Some(1)
+    assert !holds(g,"a",1,9) && holds(g,"a",1,19)
+    assert renew(inout g,"a",1,15,20) && renew(inout g,"a",1,17,1)
+    assert !renew(inout g,"a",1,16,1000)
+    assert acquire(inout g,"b",34,10) == None
+    assert !renew(inout g,"a",1,35,100)
+    assert acquire(inout g,"b",35,10) == Some(2)
+    assert !release_lease(inout g,"a",1,36) && !release_lease(inout g,"b",1,36)
+    assert release_lease(inout g,"b",2,36) && !release_lease(inout g,"b",2,36)
+    if let saved = restore_lease(json_encode(g))[] {
+        var next = saved
+        assert acquire(inout next,"b",35,1) == None && acquire(inout next,"b",36,1) == Some(3)
+        assert !holds(next,"b",2,36) && holds(next,"b",3,36)
+        assert restore_lease(json_encode(next)) == Some(next)
+    } else { assert false }
+}
+
+test "invalid input, overflow and serial exhaustion leave the state intact" {
+    var g = vacant()
+    assert acquire(inout g,"x",9007199254740991,1) == None && g == vacant()
+    assert acquire(inout g,"",0,10) == None && acquire(inout g,"x",0,0) == None
+    assert restore_lease("{}") == None
+    let invalid = Grant { owner: "x", generation: 1, observed: 2, until_ms: 2 }
+    assert restore_lease(json_encode(invalid)) == None
+    var full = Grant { ..g, generation: 9007199254740991 }
+    assert acquire(inout full,"x",0,1) == None
+}
+
+property "stale workers cannot renew after a takeover" (duration: int) {
+    var g = vacant()
+    let ttl = clamp(duration,1,9007199254740990)
+    assert acquire(inout g,"worker",0,ttl) == Some(1)
+    assert acquire(inout g,"worker",ttl,1) == Some(2)
+    let fresh = g
+    assert !renew(inout g,"worker",1,ttl,1) && !release_lease(inout g,"worker",1,ttl)
+    assert fresh == g && holds(g,"worker",2,ttl)
+}

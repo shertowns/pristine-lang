@@ -7,3 +7,11 @@ name = "recovery"
 version = "1.0.0"
 
 [packages.".".dependencies]
+receipts = "std:receipts"
+
+[packages."std:receipts"]
+source_sha256 = "f7b97a26bacc0f7d0809d36bc06824e322400670cf455b2d5eb1ad4d5fe153ca"
+name = "receipts"
+version = "0.1.0"
+
+[packages."std:receipts".dependencies]

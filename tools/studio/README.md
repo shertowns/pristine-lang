@@ -1,6 +1,6 @@
 # Recovery across two server module instances
 
-The [server fixture](recovery/src/lib.pr) writes the coin balance and the receipt in a single transform. Duplicate and conflicting attempts cancel. An acknowledgment is possible only after a fresh read finds the matching amount. This small, synthetic profile deliberately has no receipt compaction or schema migration policy.
+The [server fixture](recovery/src/lib.pr) writes the coin balance and the receipt in a single transform. Duplicate and conflicting attempts cancel. An acknowledgment is possible only after a fresh read finds the matching amount. The synthetic credit-only profile uses [std/receipts](../../std/receipts/src/lib.pr), rejects inconsistent amounts and stops admitting new entries at 4,096 receipts. It has no compaction or schema migration policy.
 
 Run the offline suite from the repository root.
 

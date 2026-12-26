@@ -110,7 +110,7 @@ test "transform overflow" {
             .arg("test")
             .arg(dir.path())
             .args(flags)
-            .arg("--json=v1")
+            .args(["--json=v1", "--root-only", "--fail-empty"])
             .env("PRISTINE_LUNE", lune_bin())
             .output()
             .unwrap();

@@ -1,0 +1,89 @@
+// One log per account and operation domain. Bind an ID to the canonical
+// request AND its original reply. Publish the log with the state it changed.
+// No automatic eviction: dropping an old entry could re-enable a duplicate.
+record Receipt { request: string, reply: string }
+pub type Log = Map<string, Receipt>
+pub type Credits = Map<string, int>
+
+pub fn receipts() -> Log { Map.new() }
+
+// Ok(None) is a new request. An ID replayed with different data is an error.
+pub fn lookup(log: Log, id: string, request: string) -> Result<Option<string>,string> {
+    if id == "" || request == "" { return Err("invalid") }
+    if let prior = log[id] {
+        if prior.request != request { return Err("conflict") }
+        Ok(Some(prior.reply))
+    } else { Ok(None) }
+}
+
+pub fn remember(log: inout Log, id: string, request: string, reply: string, limit: int)
+    -> Result<bool,string>
+{
+    let existing = try lookup(log,id,request)
+    if let previous = existing[] {
+        if previous == reply { return Ok(false) }
+        return Err("conflict")
+    }
+    if log.len() >= limit { return Err("capacity") }
+    log.set(id, Receipt { request, reply })
+    Ok(true)
+}
+
+// A compact specialization for a positive currency grant. The caller must
+// persist these fields together and check a durable read before delivery.
+pub fn credited(entries: Credits, id: string, amount: int) -> bool {
+    id != "" && amount > 0 && entries.get(id) == Some(amount)
+}
+
+pub fn grant_credit(balance: inout int, entries: inout Credits, id: string, amount: int, limit: int)
+    -> Result<bool,string>
+{
+    if balance < 0 || id == "" || amount <= 0 { return Err("invalid") }
+    if let previous = entries[id] {
+        if previous != amount { return Err("conflict") }
+        return Ok(false)
+    }
+    if entries.len() >= limit { return Err("capacity") }
+    if amount > 9007199254740991 - balance { return Err("overflow") }
+    entries.set(id,amount)
+    balance = balance + amount
+    Ok(true)
+}
+
+test "persisted decisions reject conflicts even at capacity" {
+    var log = receipts()
+    let request = "chest/a"
+    assert lookup(log,"1",request) == Ok(None)
+    assert remember(inout log,"1",request,"pearl",1) == Ok(true)
+    let before = log
+    assert remember(inout log,"1",request,"pearl",1) == Ok(false)
+    assert remember(inout log,"1",request,"new",1) == Err("conflict")
+    assert remember(inout log,"2",request,"next",1) == Err("capacity")
+    assert lookup(log,"1","chest/b") == Err("conflict") && log == before
+    let restored = json_decode<Log>(json_encode(log))
+    assert match restored { Ok(saved) => lookup(saved,"1",request) == Ok(Some("pearl")), Err(_) => false }
+}
+
+test "a repeated credit never consumes additional balance or space" {
+    var balance = 2
+    var entries: Credits = Map.new()
+    assert grant_credit(inout balance,inout entries,"r",7,1) == Ok(true)
+    assert credited(entries,"r",7) && !credited(entries,"r",8)
+    assert grant_credit(inout balance,inout entries,"r",7,1) == Ok(false)
+    assert grant_credit(inout balance,inout entries,"r",9,1) == Err("conflict")
+    assert grant_credit(inout balance,inout entries,"s",7,1) == Err("capacity")
+    assert grant_credit(inout balance,inout entries,"s",9007199254740991,2) == Err("overflow")
+    assert grant_credit(inout balance,inout entries,"",1,2) == Err("invalid")
+    assert balance == 9 && entries.len() == 1
+}
+
+property "ambiguous retries credit exactly once" (qty: int, repeats: int) {
+    var balance = 0
+    var entries: Credits = Map.new()
+    let amount = max(1,abs(qty))
+    for i in range(0, 1 + (mod[repeats,12] ?? 0)) {
+        let added = grant_credit(inout balance,inout entries,"order",amount,1)
+        assert added == Ok(i == 0)
+    }
+    assert balance == amount && credited(entries,"order",amount)
+}

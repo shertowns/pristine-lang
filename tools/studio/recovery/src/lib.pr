@@ -1,15 +1,24 @@
 // A synthetic profile in a dedicated integration-test store. No startup writes.
 // Persist each decision atomically with the balance it changes.
-record Save { schema: int, coins: int, receipts: Map<string, int> }
+use receipts::{Credits, credited, grant_credit};
+record Save { schema: int, coins: int, receipts: Credits }
+
+// This profile is credit-only. Never add to or acknowledge inconsistent data.
+fn valid(s: Save) -> bool {
+    if s.schema != 1 || s.coins < 0 || s.receipts.len() > 4096 { return false }
+    var remaining = s.coins
+    for (id, amount) in s.receipts {
+        if id == "" || amount <= 0 || amount > remaining { return false }
+        remaining = remaining - amount
+    }
+    true
+}
 
 fn grant(saved: Save, id: string, amount: int) -> Option<string> {
-    if saved.schema != 1 || saved.coins < 0 || amount <= 0 || id == "" { return None }
-    if saved.receipts.contains(id) { return None }
-    if saved.coins > 9007199254740991 - amount { return None }
+    if !valid(saved) { return None }
     var next = saved
-    next.coins = saved.coins + amount
-    next.receipts.set(id, amount)
-    Some(json_encode(next))
+    let decision = grant_credit(inout next.coins, inout next.receipts, id, amount, 4096)
+    if decision == Ok(true) { Some(json_encode(next)) } else { None }
 }
 
 fn propose(current: Option<string>, id: string, amount: int) -> Option<string> {
@@ -38,8 +47,7 @@ pub fn confirm(key: string, id: string, amount: int) -> Result<int, string>
         None => Err("absent"),
         Some(text) => {
             let saved = try json_decode<Save>(text)
-            if saved.schema == 1 && saved.coins >= amount && amount > 0 && id != ""
-                && saved.receipts.get(id) == Some(amount) {
+            if valid(saved) && credited(saved.receipts,id,amount) {
                 Ok(saved.coins)
             } else { Err("unconfirmed") }
         },
@@ -65,9 +73,14 @@ test "damaged data, newer schema and overflow cancel instead of replacing data" 
     let k = "invalid"
     let unknown = json_encode(Save { schema: 2, coins: 0, receipts: Map.new() })
     let full = json_encode(Save { schema: 1, coins: 9007199254740991, receipts: Map.new() })
-    for raw in ["bad", unknown, full] {
+    var invalid: Credits = Map.new()
+    invalid.set("x",4)
+    invalid.set("other",4)
+    let corrupt = json_encode(Save { schema: 1, coins: 7, receipts: invalid })
+    for raw in ["bad", unknown, full, corrupt] {
         assert Engine.datastoreSet("PristineReadiness_v1", k, raw) == Ok(())
         assert attempt(k, "a", 3) == Ok(None)
+        assert match confirm(k,"x",4) { Err(_) => true, Ok(_) => false }
         assert Engine.datastoreGetFresh("PristineReadiness_v1", k) == Ok(Some(raw))
     }
     assert Engine.datastoreRemove("PristineReadiness_v1", k) == Ok(())

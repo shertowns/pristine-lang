@@ -50,22 +50,18 @@ pub fn f<A, B>(a: A, b: inout int, g: fn(A) -> B) -> B uses reads, writes in no_
 }
 
 test "unit test" { assert 1 + 1 == 2 }
-property "commutativity" (a: int, b: int) { assert a + b == b + a } // pure only; generated cases
+property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // pure only; generated cases
 ```
 
 ### Statements & Expressions
-- **Bindings**: `let x = e`, `let x: T = e`, `var x = e`, `var x: T = e`, `let _ = e` (discard non-affine result), `let (a, _, b) = tuple_expr` (tuple destructuring with `_` discard), `let Rec { a, b: alias } = owned_rec` (unpack `resource record`).
-- **Assignment**: `x = e`, `rec.field = e`, `m[k] = v`, `arr[i] = v` (only on `var` or `inout` places; `arr[i] = v` traps `R0001` if out of bounds).
-- **Conditionals**:
-  - Expression: `if cond { a } else if cond2 { b } else { c }` (all branches same type; `else` required in value position).
-  - Statement: `if cond { ... }` or `if cond { ... } else if cond2 { ... }` (trailing `else` optional in statement position).
-  - Failure guard: `if let v = failable[x] { use(v) } else { fallback }`.
-- **Early return**: `return expr` / `return` exits the enclosing function or closure after `defer`/affine cleanup and `inout` write-back; guard clauses (`if d == 0 { return 0 }`) narrow `d != 0`.
-- **Match**: `match val { E.A(x) => expr, _ => { stmts; expr } }` (comma optional after `{ ... }` arms; multiple `_` binders like `E.Hit(_, _)`; last-arm `_ =>` allowed if uncovered variants hold no affine payloads; statement-only arms evaluate to `()`).
-- **Inline closures**: `|x| expr`, `|a, b| { ... }`, `|| expr` at any expected `fn(...)` site (`arr.sort_by`, generic HOFs, `Parallel.*`, callbacks).
-- **Record construction & spread**: `Point { x: 1, y }`, `Point { ..base, x: 2 }`, `Point { x: 2, ..base }`.
-- **Enum / Tuple / Array**: `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `(a, b)` (≥2 elems; `t.0`, `let (a, b) = t`), `[a, b, c]`.
-- **Loops**: `for x in arr`, `for x in set`, `for i in range(start, end)`, `while cond max(bound) { ... }`, `for (k, v) in map`, `for item in rx` (`yields`), `for (k, item) in owner_map.drain()`. Supports `break`, `continue`, `return`.
+- Bind with `let x = e` or `var x: T = e`. Either can omit the type. Discard a non-affine result with `let _ = e`. Unpack tuples with `let (a, _, b) = t` and owned records with `let Rec { a, b: alias } = r`.
+- Assign to `var` or `inout` places with `x = e`, `rec.field = e`, `m[k] = v`, `arr[i] = v`. An invalid array write traps `R0001`.
+- `if cond { a } else if cond2 { b } else { c }` requires equally typed arms. Only statements can omit `else`. A guard such as `if d == 0 { return 0 }` narrows `d != 0`. Use `if let v = failable[x] { ... }` for failure.
+- `match val { E.A(x) => expr, _ => { stmts; expr } }`. Commas after block arms are optional. A block without a value returns `()`. Ignore payloads with `E.Hit(_, _)`.
+- Closures at `fn(...)` sites include `|x| expr`, `|a, b| { ... }`, `|| expr`.
+- Records and spread use `Point { x: 1, y }`, `Point { ..base, x: 2 }`, `Point { x: 2, ..base }`.
+- Other values include `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`, tuples of 2+ values `(a, b)` with projection `t.0`, arrays `[a, b, c]`.
+- Loop with `for x in arr` or a set, `for i in range(start, end)`, `while cond max(bound)`, `for (k, v) in map`, `for item in rx` (`yields`) or `for (k, item) in owner_map.drain()`. Use `break`, `continue`, `return`.
 - **Operator precedence** (lowest → highest, left-associative):
   1. `??` (fallback for `fails` expression, min prec only)
   2. `||`
@@ -253,6 +249,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `grid` — `MAX_CELLS Grid grid cell coords walkable set_blocked paint neighbors flow_field path`
 - `input` — `digital stick Action action held held_ms press release consume_press clear_action`
 - `inventory` — `Bundle Bag restore_bag bag contents quantity free_slots add take exchange trade`
+- `leases` — `Lease vacant restore_lease holds acquire renew release_lease`
 - `loot` — `LootTable loot_table total_weight select_ticket draw draw_pity`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
 - `motion` — `Spring Keyframe spring_step damp angle_delta turn_toward sine_in_out cubic_out cubic_in_out sample_track`
@@ -260,6 +257,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `progression` — `Track track level total_xp capped remaining_xp level_fraction earn`
 - `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`
 - `rate_limit` — `Bucket bucket available retry_after_ms try_take`
+- `receipts` — `Log Credits receipts lookup remember credited grant_credit`
 - `replication` — `Cursor Decision cursor restart snapshot patch generation revision is_waiting mark_stale should_apply needs_snapshot is_ignored`
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
