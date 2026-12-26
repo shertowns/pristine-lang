@@ -49,24 +49,42 @@ pub fn index_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Result<Map<strin
     Ok(out)
 }
 
+// Link indices in encounter order. Each bucket is built privately, then
+// published once. Updating a bucket already in a map would copy it each time.
 pub fn group_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Map<string, Array<T>> {
-    var groups: Map<string, Array<T>> = Map.new()
+    var first: Map<string, int> = Map.new()
+    var last: Map<string, int> = Map.new()
+    var links = Array.repeat(-1, items.len())
+    var i = 0
     for item in items {
         let key = key_of(item)
-        let group: Array<T> = groups[key] ?? []
-        groups.set(key, group.push(item))
+        let prior = last[key] ?? -1
+        if prior < 0 { first.set(key, i) } else { links[prior] = i }
+        last.set(key, i)
+        i = i + 1
+    }
+    var groups: Map<string, Array<T>> = Map.new()
+    for (key, head) in first {
+        var group: Array<T> = []
+        var at = head
+        for step in range(0, items.len()) {
+            if at < 0 { break }
+            if let item = items[at] { group = group.push(item) }
+            at = links[at] ?? -1
+        }
+        groups.set(key, group)
     }
     groups
 }
 
 // Keep the first item for each key, in encounter order.
 pub fn distinct_by<T>(items: Array<T>, key_of: fn(T) -> string) -> Array<T> {
-    var seen: Set<string> = Set.new()
+    var seen: Map<string, bool> = Map.new()
     var out: Array<T> = []
     for item in items {
         let key = key_of(item)
         if !seen.contains(key) {
-            seen = seen.insert(key)
+            seen.set(key, true)
             out = out.push(item)
         }
     }
@@ -103,4 +121,16 @@ test "present optional values survive sorting" {
     m.set("b", Some(3))
     m.set("a", missing)
     assert sorted_entries(m) == [("a", missing), ("b", Some(3))]
+}
+
+test "interleaved groups preserve present None, empty keys and encounter order" {
+    let missing: Option<int> = None
+    let values = [missing, Some(4), Some(1), missing, Some(5)]
+    let result = group_by(values, |v| if v == missing { "" } else { "雪" })
+    assert result.get("") == Some([missing, missing])
+    assert result.get("雪") == Some([Some(4), Some(1), Some(5)])
+    assert distinct_by(values, |v| if v == missing { "" } else { "雪" }) == [missing, Some(4)]
+    let empty: Array<int> = []
+    assert group_by(empty, |n| "x").len() == 0
+    assert distinct_by(empty, |n| "x") == empty
 }

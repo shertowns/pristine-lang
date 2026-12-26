@@ -479,3 +479,29 @@ fn init(app: AppScope) {
         );
     }
 }
+
+#[test]
+fn grouping_builds_each_bucket_once_and_distinct_uses_a_private_index() {
+    let source = r#"
+use buckets::{group_by, distinct_by};
+fn key(n:int) -> string { int_text(n) }
+pub fn probe(n:int) -> bool {
+    var values: Array<int> = []
+    for i in range(0,n) { values = values.push(i) }
+    let one = group_by(values, |v| "same")
+    one.get("same") == Some(values) && distinct_by(values, key) == values
+}
+test "large populations" { assert probe(4096) }
+"#;
+    let project = temp_project(
+        &format!("{MANIFEST}buckets={{std='collections'}}\n"),
+        source,
+    );
+    let code = assert_ok(cli("emit", project.path(), &["--release", "--no-mangle"]));
+    assert!(code.contains("table.insert(v_group,"));
+    assert!(code.contains("map_set_local(v_seen,"));
+    assert!(!code.contains("array_ops.push(v_group,"));
+    for flags in [vec![], vec!["--release"]] {
+        assert_eq!(report(project.path(), &flags)["failed"], 0);
+    }
+}

@@ -24,7 +24,7 @@ version = "0.1.0"
 [packages."std:arrays".dependencies]
 
 [packages."std:collections"]
-source_sha256 = "9a518580ecdf478fe6d217c2c75c36b10d730ced033a75dc4e470ce73e76bed7"
+source_sha256 = "4d5232232d8757a829230b5d0fa4c1e777dad060aefd83a54386450728412c0c"
 name = "collections"
 version = "0.1.0"
 
