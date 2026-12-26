@@ -39,6 +39,52 @@ fn link(root: &Path, command: &str, options: &[&str]) -> Output {
         .unwrap()
 }
 
+#[test]
+fn local_studio_play_fixture_builds_without_studio_or_published_data() {
+    let dir = tempfile::tempdir().unwrap();
+    for dev in [false, true] {
+        let place = dir.path().join(if dev {
+            "dev place.rbxlx"
+        } else {
+            "release place.rbxlx"
+        });
+        let mut build = Command::new("python3");
+        build
+            .arg(repo().join("tools/studio/prepare-play.py"))
+            .arg(env!("CARGO_BIN_EXE_pristine"))
+            .arg("-o")
+            .arg(&place)
+            .current_dir(dir.path());
+        if dev {
+            build.arg("--dev");
+        }
+        assert_ok(build.output().unwrap());
+        let original = fs::read(&place).unwrap();
+        assert!(!build.output().unwrap().status.success());
+        assert_eq!(fs::read(&place).unwrap(), original);
+        assert_eq!(luau_analyze::check_rbxlx("play", &place), 8);
+        let sources = luau_analyze::rbxlx_sources(&place);
+        for side in ["client", "server"] {
+            let host =
+                fs::read_to_string(repo().join(format!("tools/studio/play/Host.{side}.luau")))
+                    .unwrap();
+            assert!(
+                host.contains(":IsStudio()")
+                    && host.contains("game.GameId ~= 0")
+                    && host.contains("game.PlaceId ~= 0")
+            );
+            assert!(sources.iter().any(|s| s.trim() == host.trim()));
+        }
+        for level in ["0", "1", "2"] {
+            let report = run_linked_scenario(&place, level, &fixture().join("place.luau"));
+            assert_eq!(
+                report["result"],
+                json!({"balance": 2, "purchased": 2, "otherBalance": 20})
+            );
+        }
+    }
+}
+
 fn run_failure(place: &Path, scenario: &Path) -> Value {
     let output = Command::new(support::lune_bin())
         .arg("run")

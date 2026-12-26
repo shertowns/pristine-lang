@@ -1,0 +1,28 @@
+// The local play harness initializes one synthetic balance per player.
+pub fn admit(account: atom<Shop>, buyer: int) uses reads, writes {
+    var draft = account.get()
+    draft.coins.set(buyer, 10)
+    draft.inventory.remove((buyer, 10))
+    account.set(draft)
+}
+
+pub fn settled(account: atom<Shop>, buyer: int) -> bool uses reads {
+    let saved = account.get()
+    (saved.coins[buyer] ?? 0) == 2 && (saved.inventory[(buyer,10)] ?? 0) == 2 &&
+        saved.receipts.contains((buyer,501)) && saved.receipts.contains((buyer,502)) &&
+        !saved.receipts.contains((buyer,503)) && !saved.receipts.contains((buyer,504))
+}
+
+test "local studio identities start with isolated balances" {
+    let account = open_shop()
+    for id in [-1, -2, 1, 2] {
+        admit(account, id)
+        assert !settled(account, id)
+        assert buy(account, id, 10, 501) == Ok(true)
+        assert buy(account, id, 10, 501) == Err(Deny.Duplicate)
+        assert buy(account, id, 10, 502) == Ok(true)
+        assert buy(account, id, 10, 503) == Err(Deny.CannotAfford)
+        assert buy(account, id, 99, 504) == Err(Deny.UnknownItem)
+        assert settled(account, id)
+    }
+}
