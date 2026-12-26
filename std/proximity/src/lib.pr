@@ -1,0 +1,127 @@
+// A snapshot of planar points indexed by square cells. A returned ID is an
+// index into the input array. Rebuild once after a batch of movement.
+use geometry::{Vec2, distance};
+record Buckets { span:number, points:Array<Vec2>, heads:Map<string,int>, links:Array<int> }
+pub type PointIndex = Buckets
+pub const MAX_POINTS: int = 65536
+pub const MAX_BUCKETS: int = 4096
+
+// Coordinate and scale limits keep every floor, span and loop bound in
+// the exact integer range, including the corners of a radius query.
+fn valid(p: Vec2) -> bool { abs(p.0) <= 1e12 && abs(p.1) <= 1e12 }
+fn cell(x: number, span: number) -> int { floor[x / max(0.001,span)] ?? 0 }
+fn key(x: int, y: int) -> string { concat(int_text(x),concat(",",int_text(y))) }
+
+// A flat head map and private links avoid rebuilding a bucket array for
+// each point in dense clusters. Duplicate positions retain separate IDs.
+pub fn point_index(points: Array<Vec2>, cell_size: number) -> Option<PointIndex> {
+    if cell_size < 0.001 || cell_size > 1e12 || points.len() > MAX_POINTS { return None }
+    var heads: Map<string,int> = Map.new()
+    var links: Array<int> = []
+    for p in points {
+        if !valid(p) { return None }
+        let name = key(cell(p.0,cell_size),cell(p.1,cell_size))
+        let id = links.len()
+        links = links.push(heads[name] ?? -1)
+        heads.set(name,id)
+    }
+    Some(Buckets { span:cell_size, points, heads, links })
+}
+
+pub fn point_at_id(index: PointIndex, id: int) -> Option<Vec2> { index.points.get(id) }
+
+record Region { x:int, y:int, width:int, height:int }
+fn region(index: PointIndex, p: Vec2, r: number) -> Result<Region,string> {
+    if !valid(p) || r < 0.0 || r > 1e12 { return Err("invalid query") }
+    let x = cell(p.0-r,index.span)
+    let y = cell(p.1-r,index.span)
+    let width = cell(p.0+r,index.span) - x + 1
+    let height = cell(p.1+r,index.span) - y + 1
+    if width > MAX_BUCKETS || height > (div_floor[MAX_BUCKETS,width] ?? 0) { return Err("budget") }
+    Ok(Region { x, y, width, height })
+}
+
+fn head(index: PointIndex, x: int, y: int) -> int {
+    index.heads[key(x,y)] ?? -1
+}
+
+fn separation(index: PointIndex, id: int, p: Vec2) -> number {
+    if let point = index.points[id] { distance(point,p)[] ?? 1e15 } else { 1e15 }
+}
+
+// Count one visit per bucket and one per candidate. Sorting the result
+// by input ID is additional work. Never publish an incomplete answer.
+pub fn within(index: PointIndex, center: Vec2, radius: number, budget: int)
+    -> Result<Array<int>,string> {
+    let area = try region(index,center,radius)
+    let cells = area.width * area.height
+    if budget < cells { return Err("budget") }
+    var remaining = budget - cells
+    var found: Array<int> = []
+    for y in range(area.y,area.y+area.height) {
+        for x in range(area.x,area.x+area.width) {
+            var id = head(index,x,y)
+            while id >= 0 max(index.links.len()) {
+                if remaining == 0 { return Err("budget") }
+                remaining = remaining - 1
+                if separation(index,id,center) <= radius { found = found.push(id) }
+                id = index.links[id] ?? -1
+            }
+        }
+    }
+    Ok(found.sort())
+}
+
+pub fn closest(index: PointIndex, center: Vec2, radius: number, budget: int)
+    -> Result<Option<int>,string> {
+    let hits = try within(index,center,radius,budget)
+    var limit = radius
+    var chosen: Option<int> = None
+    for id in hits {
+        let d = separation(index,id,center)
+        if chosen == None || d < limit {
+            chosen = Some(id)
+            limit = d
+        }
+    }
+    Ok(chosen)
+}
+
+test "negative cells, exact edges, duplicate points and budget errors" {
+    let origin = (0.0,0.0)
+    let points = [(-3.0,4.0),(3.0,4.0),(0.0,-5.0),(-3.0,4.0),(4.0,4.0)]
+    assert point_index(points,0.0) == None && point_index([(1e308,0.0)],1.0) == None
+    if let index = point_index(points,5.0)[] {
+        assert point_at_id(index,0) == Some((-3.0,4.0)) && point_at_id(index,5) == None
+        assert within(index,origin,5.0,14) == Ok([0,1,2,3])
+        assert within(index,origin,5.0,13) == Err("budget")
+        assert closest(index,origin,5.0,14) == Ok(Some(0))
+        assert closest(index,origin,4.0,30) == Ok(None)
+        assert within(index,(-3.0,4.0),0.0,3) == Ok([0,3])
+        assert within(index,origin,-1.0,1) == Err("invalid query")
+        assert within(index,origin,1e12,9007199254740991) == Err("budget")
+    } else { assert false }
+}
+
+test "empty regions and exact integer coordinates near the world limit" {
+    let point = (-1e12,1e12)
+    if let index = point_index([point],0.001)[] {
+        assert within(index,point,0.0,1) == Err("budget")
+        assert within(index,point,0.0,2) == Ok([0])
+        assert within(index,(0.0,0.0),0.0,1) == Ok([])
+        assert within(index,(1e13,1e13),0.0,1) == Err("invalid query")
+    } else { assert false }
+}
+
+property "cell width never changes the answer" (x: int, y: int, r: int) {
+    let target = (to_number(mod[x,31] ?? 0)-15.0,to_number(mod[y,31] ?? 0)-15.0)
+    let radius = to_number(mod[r,19] ?? 0)
+    let points = [(-3.0,-7.0),(0.0,0.0),(5.0,8.0),(-1.0,1.0),(10.0,10.0)]
+    if let a = point_index(points,1.0)[] {
+        if let b = point_index(points,40.0)[] {
+            let hits = within(a,target,radius,2000)
+            assert hits == within(b,target,radius,2000)
+            assert match hits { Ok(_) => true, Err(_) => false }
+        } else { assert false }
+    } else { assert false }
+}

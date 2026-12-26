@@ -240,6 +240,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `progression` — `Track track level total_xp capped remaining_xp level_fraction earn`
 - `projectiles` — `trajectory intercept sweep_spheres bounce`
+- `proximity` — `PointIndex MAX_POINTS MAX_BUCKETS point_index point_at_id within closest`
 - `random` — `Random seed state next unit index next_bool chance range_int range_number weighted_index choose shuffled weighted_index_real fork derive`
 - `rate_limit` — `Bucket bucket available retry_after_ms try_take`
 - `receipts` — `Log Credits receipts lookup remember credited grant_credit`
@@ -251,6 +252,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `text` — `char_count slice_chars reverse_chars strip_prefix strip_suffix split_once lines words collapse_whitespace pad_left pad_right parse_int`
 - `time` — `SECOND MINUTE HOUR DAY WEEK utc_day seconds_today until_midnight weekday period_index until_next elapsed split_seconds duration_text is_leap_year days_in_month from_ymd ymd iso_date parse_date`
 - `timers` — `Alarm Timers timers pending next_due_ms schedule after cancel_timer drain_due`
+- `worldgen` — `Cell Terrain MAX_CHUNK_CELLS cell_value chunk_address terrain height_at heightmap scatter`
 
 ---
 

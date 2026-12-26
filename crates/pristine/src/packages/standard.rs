@@ -39,6 +39,7 @@ packages!(
     "options",
     "progression",
     "projectiles",
+    "proximity",
     "random",
     "rate_limit",
     "receipts",
@@ -50,6 +51,7 @@ packages!(
     "text",
     "time",
     "timers",
+    "worldgen",
 );
 
 pub fn standard_package(name: &str) -> Result<&'static StandardPackage, String> {

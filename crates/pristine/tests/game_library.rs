@@ -367,3 +367,64 @@ test "every delivery order followed by one retry" {
         &source,
     );
 }
+
+#[test]
+fn streamed_prop_chunks_match_the_whole_map_and_radius_queries_match_linear_search() {
+    let source = r#"
+use terrain::{Cell, scatter, terrain, heightmap};
+use nearby::{PointIndex, point_index, within, closest};
+use geo::{Vec2, nearest};
+fn positions(points:Array<Cell>) -> Array<Vec2> {
+    var out:Array<Vec2> = []
+    for p in points { out = out.push((to_number(p.0),to_number(p.1))) }
+    out
+}
+pub fn check(p: PointIndex, points: Array<Vec2>, at: Vec2, radius: number) -> bool {
+    var want:Array<int> = []
+    var i = 0
+    for v in points {
+        let x = v.0 - at.0
+        let y = v.1 - at.1
+        if x*x+y*y <= radius*radius { want = want.push(i) }
+        i = i+1
+    }
+    within(p,at,radius,1000) == Ok(want) && closest(p,at,radius,1000) == Ok(nearest(at,points,radius))
+}
+pub fn generated(seed:u32) -> bool {
+    let east = scatter(seed,(0,-8),(8,16),0.7)[] ?? []
+    let west = scatter(seed,(-8,-8),(8,16),0.7)[] ?? []
+    let all = scatter(seed,(-8,-8),(16,16),0.7)[] ?? []
+    if west.len() == 0 || east.len() == 0 || west.len() + east.len() != all.len() {return false}
+    var expected:Set<Cell> = Set.new()
+    for cell in all {expected=expected.insert(cell)}
+    for cell in east.concat(west) {
+        if !expected.contains(cell) { return false }
+        expected = expected.remove(cell)
+    }
+    let coords = positions(all)
+    for size in [1.0,2.5,50.0] {
+        if let index = point_index(coords,size)[] {
+            for center in [(0.0,0.0),(-2.0,1.0),(2.5,1.5)] {
+                for radius in [0.0,2.5,5.0,10.0] {
+                    if !check(index,coords,center,radius) {return false}
+                }
+            }
+        } else { return false }
+    }
+    expected.len() == 0
+}
+test "seams at zero, opposite generation order and three cell widths" {
+    assert generated(7) && generated(0xffffffff)
+    if let w = terrain(7,8,4)[] {
+        let top = heightmap(w,(-2,-2),(4,2))[] ?? []
+        let bottom = heightmap(w,(-2,0),(4,2))[] ?? []
+        assert heightmap(w,(-2,-2),(4,4)) == Some(top.concat(bottom))
+    } else { assert false }
+}
+"#;
+    exercise(
+        "prop_chunks",
+        "terrain={std='worldgen'}\nnearby={std='proximity'}\ngeo={std='geometry'}",
+        source,
+    );
+}
