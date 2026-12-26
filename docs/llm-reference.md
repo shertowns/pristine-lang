@@ -2,19 +2,13 @@
 
 ## 1. Rules and common pitfalls
 
-| Rule | Do This | Never Do This |
-| --- | --- | --- |
-| Early `return` | A trailing expression returns its value. `return expr` / `return` runs cleanup and `inout` write-back. Forbidden in speculative blocks and for affine results. | Returning with open `TaskScope` |
-| Bounded loops only | Finite loops: `for x in arr`/`set`/`map`/`rx`, `for i in range(a, b)`, `for (k, v) in om.drain()`, and `while cond max(bound) { ... }`. No recursion. | Unbounded `while`, recursion |
-| No `%` operator | `mod[a, b] ?? 0`, `div_floor[a, b] ?? 0` (bracket calls handle `fails`). | `a % b` |
-| No implicit numeric casts | `int` (±(2⁵³−1)), `u32`, `i32`, `number` (finite f64) never coerce. Use `to_number(n)` (`in frame`, Z3-verified) or `floor[x]`/`round[x]`/`trunc[x]`. | Passing `int` to `number` |
-| Explicit `inout` | `fn inc(x: inout int)` called as `inc(inout count)` on a `var` binding. Binary operands evaluate left to right. `&&` and `||` short-circuit. | `inc(count)` |
-| Roblox property writes | `h.Prop` to read (`uses reads`), `h.setProp(v)` to write (`uses writes`). | `h.Prop = v` |
-| Non-escaping inline closures | `\|x\| expr`, `\|a, b\| { ... }`, `\|\| expr` need an expected `fn(...)` type. Capture immutable `let`s only. | Untyped closure |
-| Affine resources | `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, `resource`, `resource record` must be consumed once (`dispose`, `close`, `join`, `scope.own`, `parent_to`, `move`). | Ignoring/copying or `let _ = conn` |
-| Exhaustive `match` + `_ =>` | Match `Option`, `Result`, `Outcome`, or local `enum`. Last-arm `_ =>` wildcard allowed if uncovered variants hold no affine payloads (`_` also binds payloads like `Ok(_)`). | `_ =>` not last / dropping affine |
-| Snapshot values | Records, arrays, maps, sets have snapshot semantics (never alias later mutations). Use `atom<T>` for shared mutable state. | Assuming shared refs |
-| Trailing semicolons | Optional after statements and `const`. Required after `use`, `mod`, `type`, `signal`, `scene`, `asset`. | Missing `;` on `use`/`mod`/`type` |
+- A trailing expression returns its value. `return expr` and bare `return` run cleanup and `inout` writeback. No early return in speculative code or for affine results.
+- Loops require bounded iteration or `while cond max(bound)`. Recursion is forbidden.
+- Use `mod[a,b] ?? 0` for remainder. Convert numbers explicitly with `to_number(n)`, `floor[x]`, `round[x]` or `trunc[x]`.
+- Pass a mutable place to `fn inc(x: inout int)` as `inc(inout count)`. Evaluation is left to right with short-circuit `&&`, `||`.
+- Read `h.Prop`, write `h.setProp(v)`. Closures need an expected callable type and immutable captures.
+- Consume each affine value once. Drain task scopes before exit. A final `_ =>` covers remaining match arms only if they have no affine payloads.
+- Records and collections are snapshots. Use `atom<T>` for shared state. See §2 for declaration terminators.
 
 ---
 
@@ -251,6 +245,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 
 - `arrays` — `map filter filter_map flatten flat_map fold any all count_where find find_index partition zip enumerate reverse take drop_first chunks lower_bound_by binary_search_by`
 - `collections` — `sorted_keys sorted_entries map_values merge_with frequencies index_by group_by distinct_by`
+- `cooldown` — `Charges charges available wait_ms spend refill`
 - `csv` — `parse_delimited parse_csv write_delimited write_csv`
 - `format` — `group_digits grouped_int fixed_units compact_int`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
@@ -260,9 +255,11 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `replication` — `Cursor Decision cursor restart snapshot patch generation revision is_waiting mark_stale should_apply needs_snapshot is_ignored`
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
+- `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `stats` — `sum_int min_max sum mean variance sample_variance quantile median`
 - `text` — `char_count slice_chars reverse_chars strip_prefix strip_suffix split_once lines words collapse_whitespace pad_left pad_right parse_int`
 - `time` — `SECOND MINUTE HOUR DAY WEEK utc_day seconds_today until_midnight weekday period_index until_next elapsed split_seconds duration_text is_leap_year days_in_month from_ymd ymd iso_date parse_date`
+- `timers` — `Alarm Timers timers pending next_due_ms schedule after cancel_timer drain_due`
 
 ---
 
@@ -321,7 +318,7 @@ lib = { git = "https://...", tag = "v1.0.0" } # supports tag | branch | rev
 
 ### Rojo Place Markers
 In any Rojo `.project.json` script or mapped `.luau` file:
-- `-- pristine:module <crate_name>` (or `-- pristine:module server/<crate>` / `client/<crate>` in two-realm builds) — replaced with that crate's linked `ModuleScript`.
+- `-- pristine:module <crate_name>` (or `-- pristine:module server/<crate>` / `client/<crate>` in two-realm builds) — one per authored package. Bundled helpers embed in the root. Optional slots use `std/name`.
 - `-- pristine:bootstrap` (or `-- pristine:bootstrap server` / `client` in two-realm builds) — replaced with the realm startup script (runs each package's optional `fn init(app: AppScope)` in dependency order, then root's optional `pub fn start()`). Server packages cannot be placed under `ReplicatedStorage`/`ReplicatedFirst`.
 
 ### CLI Commands

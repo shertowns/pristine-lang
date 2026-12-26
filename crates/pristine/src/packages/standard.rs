@@ -20,6 +20,7 @@ macro_rules! packages {
 packages!(
     "arrays",
     "collections",
+    "cooldown",
     "csv",
     "format",
     "math",
@@ -29,9 +30,11 @@ packages!(
     "replication",
     "results",
     "retry",
+    "simulation",
     "stats",
     "text",
     "time",
+    "timers",
 );
 
 pub fn standard_package(name: &str) -> Result<&'static StandardPackage, String> {

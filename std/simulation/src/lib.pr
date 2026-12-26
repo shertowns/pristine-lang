@@ -1,0 +1,79 @@
+// Fixed timestep with an explicit catch-up budget. Supply elapsed integer
+// milliseconds. No engine heartbeat or wall clock is read here.
+record Stepper { step_ms: int, max_steps: int, carried: int }
+record Batch { steps: int, skipped: int, remainder_ms: int, alpha: number }
+pub type Clock = Stepper
+pub type TickBatch = Batch
+
+pub fn fixed_clock(step_ms: int, max_steps: int) -> Option<Clock> {
+    if step_ms < 1 || max_steps < 1 { return None }
+    Some(Stepper { step_ms, max_steps, carried: 0 })
+}
+
+pub fn steps(batch: TickBatch) -> int { batch.steps }
+pub fn skipped(batch: TickBatch) -> int { batch.skipped }
+pub fn alpha(batch: TickBatch) -> number { batch.alpha }
+
+pub fn remainder_ms(clock: Clock) -> int { clock.carried }
+
+pub fn reset_clock(clock: inout Clock) { clock.carried = 0 }
+
+// Discard excess whole steps, keep the fractional step for interpolation.
+// Split the delta first so even an INT_MAX delta plus a carry is safe.
+pub fn advance(clock: inout Clock, elapsed_ms: int) -> Option<TickBatch> {
+    if elapsed_ms < 0 { return None }
+    let step = clock.step_ms
+    let tail = mod[elapsed_ms, step] ?? 0
+    var due = div_floor[elapsed_ms, step] ?? 0
+    let room = step - clock.carried
+    if tail >= room {
+        due = due + 1
+        clock.carried = tail - room
+    } else { clock.carried = clock.carried + tail }
+    let steps = min(due, clock.max_steps)
+    Some(Batch {
+        steps, skipped: due - steps, remainder_ms: clock.carried,
+        alpha: clock.carried / max(step, 1),
+    })
+}
+
+test "fixed update handoff preserves remainder across long frames" {
+    assert fixed_clock(0, 4) == None && fixed_clock(16, 0) == None
+    if let start = fixed_clock(16, 4)[] {
+        var clock = start
+        let first = advance(inout clock, 7)
+        assert first == Some(Batch { steps: 0, skipped: 0, remainder_ms: 7, alpha: 0.4375 })
+        let second = advance(inout clock, 97)
+        assert second == Some(Batch { steps: 4, skipped: 2, remainder_ms: 8, alpha: 0.5 })
+        assert advance(inout clock, -1) == None && remainder_ms(clock) == 8
+        assert match second { Some(f) => steps(f) == 4 && skipped(f) == 2 && alpha(f) == 0.5, None => false }
+        assert remainder_ms(start) == 0
+        reset_clock(inout clock)
+        assert clock == start
+    } else { assert false }
+}
+
+test "duration and carry never form an overflowing sum" {
+    let high = 9007199254740991
+    var clock = Stepper { step_ms: high, max_steps: 1, carried: high - 1 }
+    let actual = advance(inout clock, high)
+    assert match actual { Some(f) => f.steps == 1 && f.remainder_ms == high - 1, None => false }
+    var fast = Stepper { step_ms: 1, max_steps: 2, carried: 0 }
+    let full = advance(inout fast, high)
+    assert full == Some(Batch { steps: 2, skipped: high - 2, remainder_ms: 0, alpha: 0.0 })
+}
+
+property "every elapsed millisecond is accounted for" (delta: int, size: int) {
+    let step = clamp(size, 1, 100000)
+    let elapsed = abs(delta)
+    var clock = Stepper { step_ms: step, max_steps: 5, carried: 0 }
+    let result_frame = advance(inout clock, elapsed)
+    match result_frame {
+        Some(f) => {
+            assert f.steps >= 0 && f.steps <= 5 && f.skipped >= 0
+            assert f.alpha >= 0.0 && f.alpha < 1.0 && f.remainder_ms < step
+            assert (f.steps + f.skipped) * step + f.remainder_ms == elapsed
+        },
+        None => { assert false },
+    }
+}

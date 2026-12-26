@@ -1,0 +1,107 @@
+// A bounded deterministic timer queue for small sets of gameplay deadlines.
+// Each event is (ticket, scheduled_ms, caller_tag). Equal times are FIFO.
+pub type Alarm = (int, int, int)
+record Calendar { capacity: int, now: int, last: int, items: Array<Alarm> }
+pub type Timers = Calendar
+
+pub fn timers(capacity: int, now_ms: int) -> Option<Timers> {
+    if capacity < 1 || now_ms < 0 { None }
+    else { Some(Calendar { capacity, now: now_ms, last: 0, items: [] }) }
+}
+
+pub fn pending(q: Timers) -> int { q.items.len() }
+
+pub fn next_due_ms(q: Timers) -> Option<int> {
+    if let event = q.items[0] { Some(event.1) } else { None }
+}
+
+// Insert after all ties. One new snapshot per insertion, no per-item sort.
+fn insert(items: Array<Alarm>, event: Alarm) -> Array<Alarm> {
+    var low = 0
+    var high = items.len()
+    while low < high max(54) {
+        let mid = low + (div_floor[high - low, 2] ?? 0)
+        if let prior = items[mid] {
+            if prior.1 <= event.1 { low = mid + 1 } else { high = mid }
+        } else { assert false }
+    }
+    items.slice(0, low).push(event).concat(items.slice(low, items.len()))
+}
+
+pub fn schedule(q: inout Timers, due_ms: int, tag: int) -> Option<int> {
+    if due_ms < q.now || pending(q) >= q.capacity || q.last == 9007199254740991 { return None }
+    let id = q.last + 1
+    q.items = insert(q.items, (id, due_ms, tag))
+    q.last = id
+    Some(id)
+}
+
+pub fn after(q: inout Timers, delay_ms: int, tag: int) -> Option<int> {
+    if delay_ms < 0 || delay_ms > 9007199254740991 - q.now { return None }
+    let due = q.now + delay_ms
+    schedule(inout q, due, tag)
+}
+
+pub fn cancel_timer(q: inout Timers, ticket: int) -> bool {
+    var i = 0
+    let events = q.items
+    for event in events {
+        if event.0 == ticket {
+            q.items = events.slice(0, i).concat(events.slice(i + 1, events.len()))
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// A zero budget still advances time. Overdue events retain their original
+// deadline and order. Invalid calls leave both the queue and clock untouched.
+pub fn drain_due(q: inout Timers, now_ms: int, budget: int) -> Option<Array<Alarm>> {
+    if now_ms < q.now || budget < 0 { return None }
+    q.now = now_ms
+    var count = 0
+    for i in range(0, min(pending(q), budget)) {
+        if let event = q.items[i] {
+            if event.1 > now_ms { break }
+            count = count + 1
+        }
+    }
+    if count == 0 { return Some([]) }
+    let result_batch = q.items.slice(0, count)
+    q.items = q.items.slice(count, q.items.len())
+    Some(result_batch)
+}
+
+test "ties, cancellation, saturation, bounded drains and rollback" {
+    if let empty = timers(4, 10)[] {
+        var q = empty
+        assert schedule(inout q, 9, 0) == None && next_due_ms(q) == None
+        assert after(inout q, 10, 4) == Some(1)
+        assert schedule(inout q, 15, 7) == Some(2)
+        assert schedule(inout q, 15, 8) == Some(3)
+        assert schedule(inout q, 10, 5) == Some(4)
+        assert schedule(inout q, 20, 6) == None && pending(q) == 4
+        assert cancel_timer(inout q, 4) && !cancel_timer(inout q, 4)
+        assert after(inout q, 5, 9) == Some(5) && next_due_ms(q) == Some(15)
+        assert drain_due(inout q, 14, 4) == Some([])
+        let before = q
+        assert drain_due(inout q, 13, 1) == None && drain_due(inout q, 20, -1) == None
+        assert before == q && drain_due(inout q, 20, 0) == Some([])
+        assert drain_due(inout q, 20, 2) == Some([(2,15,7), (3,15,8)])
+        assert next_due_ms(q) == Some(15) && pending(before) == 4
+        assert drain_due(inout q, 21, 100) == Some([(5,15,9), (1,20,4)])
+        assert pending(q) == 0 && after(inout q, 9007199254740991, 0) == None
+    } else { assert false }
+}
+
+property "every accepted timer is delivered once in deadline order" (a: int, b: int) {
+    var q = Calendar { capacity: 2, now: 0, last: 0, items: [] }
+    let x = abs(a)
+    let y = abs(b)
+    assert schedule(inout q, x, 0) == Some(1)
+    assert schedule(inout q, y, 0) == Some(2)
+    let batch = drain_due(inout q, max(x, y), 2)
+    let want = if x <= y { [(1,x,0),(2,y,0)] } else { [(2,y,0),(1,x,0)] }
+    assert batch == Some(want) && pending(q) == 0
+}

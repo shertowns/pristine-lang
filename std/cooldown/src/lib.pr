@@ -1,0 +1,79 @@
+// Charges refill one at a time. A full pool banks no extra time. Use one
+// monotonic millisecond clock for the lifetime of a pool.
+record Pool { limit: int, period: int, count: int, anchor: int, observed: int }
+pub type Charges = Pool
+
+pub fn charges(limit: int, refill_ms: int, now_ms: int) -> Option<Charges> {
+    if limit <= 0 || refill_ms <= 0 || now_ms < 0 { return None }
+    Some(Pool { limit, period: refill_ms, count: limit, anchor: now_ms, observed: now_ms })
+}
+
+// Avoid deadline arithmetic near the largest representable timestamp.
+fn at_time(pool: Charges, now_ms: int) -> Charges {
+    let elapsed = now_ms - pool.anchor
+    let extra = div_floor[elapsed, pool.period] ?? 0
+    let room = pool.limit - pool.count
+    let anchor = if extra >= room { now_ms } else { now_ms - (mod[elapsed, pool.period] ?? 0) }
+    Pool { ..pool, anchor, observed: now_ms, count: pool.count + min(room, extra) }
+}
+
+pub fn available(pool: Charges, now_ms: int) -> Option<int> {
+    if now_ms < pool.observed { None } else { Some(at_time(pool, now_ms).count) }
+}
+
+// Time to the next use. None indicates a clock rollback.
+pub fn wait_ms(pool: Charges, now_ms: int) -> Option<int> {
+    if now_ms < pool.observed { return None }
+    let fresh = at_time(pool, now_ms)
+    if fresh.count > 0 { Some(0) } else { Some(pool.period - (now_ms - fresh.anchor)) }
+}
+
+// Record valid observations even on denial. A stale input cannot spend.
+pub fn spend(pool: inout Charges, now_ms: int) -> bool {
+    if now_ms < pool.observed { return false }
+    pool = at_time(pool, now_ms)
+    if pool.count == 0 { return false }
+    pool.count = pool.count - 1
+    true
+}
+
+pub fn refill(pool: inout Charges, now_ms: int) -> bool {
+    if now_ms < pool.observed { return false }
+    pool = Pool { ..pool, count: pool.limit, anchor: now_ms, observed: now_ms }
+    true
+}
+
+test "charges retain partial progress until full" {
+    if let start = charges(2, 100, 50)[] {
+        var pool = start
+        assert spend(inout pool, 50) && spend(inout pool, 75)
+        assert !spend(inout pool, 149) && wait_ms(pool, 149) == Some(1)
+        assert spend(inout pool, 150) && !spend(inout pool, 150)
+        assert available(pool, 249) == Some(0) && available(pool, 250) == Some(1)
+        assert !spend(inout pool, 0) && !refill(inout pool, 0)
+        assert available(pool, 149) == None && wait_ms(pool, 149) == None
+        assert available(start, 50) == Some(2)
+        assert spend(inout pool, 1001) && spend(inout pool, 1001)
+        assert wait_ms(pool, 1001) == Some(100)
+        assert refill(inout pool, 1002) && wait_ms(pool, 1002) == Some(0)
+    } else { assert false }
+}
+
+test "limits and extreme timestamps" {
+    assert charges(0, 100, 0) == None && charges(1, 0, 0) == None && charges(1, 5, -1) == None
+    let high = 9007199254740991
+    if let initial = charges(1, high, 0)[] {
+        var pool = initial
+        assert spend(inout pool, 0) && wait_ms(pool, high - 1) == Some(1)
+        assert spend(inout pool, high) && wait_ms(pool, high) == Some(high)
+    } else { assert false }
+}
+
+property "one charge recovers exactly at its boundary" (ms: int, delta: int) {
+    let period = max(1, abs(ms))
+    let now = abs(delta)
+    var pool = Pool { count: 0, limit: 1, period, observed: 0, anchor: 0 }
+    assert wait_ms(pool, now) == Some(max(0, period - now))
+    assert spend(inout pool, now) == (now >= period)
+    assert !spend(inout pool, now)
+}

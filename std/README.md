@@ -71,6 +71,12 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [retry](retry/src/lib.pr) models one operation per `Retry`. The host supplies nonnegative monotonic milliseconds and performs the work. `start_attempt` returns a local ticket. `finish_attempt` accepts that ticket once before the deadline. Failure backs off exponentially up to the cap. `next_action_ms` gives the next start or deadline. `cancel` is terminal. Use `succeeded` and `exhausted` to distinguish outcomes. A timeout alone cannot tell you whether an external write took effect.
 - [replication](replication/src/lib.pr) tracks one `Cursor` per owner stream. `restart` advances its generation. `snapshot` and `patch` classify updates with `should_apply`, `is_ignored` and `needs_snapshot`. A revision gap requires a fresh snapshot.
 
+### Simulation and gameplay clocks
+
+- [simulation](simulation/src/lib.pr) turns an integer millisecond delta into a bounded batch of fixed steps. Run `steps(batch)` updates, record `skipped(batch)` as dropped work and interpolate with `alpha(batch)`. The fractional remainder carries across frames.
+- [cooldown](cooldown/src/lib.pr) holds one or more ability charges. Time is monotonic milliseconds. `spend` consumes at most one charge. A full pool banks no time. `available` and `wait_ms` are read-only queries.
+- [timers](timers/src/lib.pr) is a capacity-limited calendar for small gameplay queues. Schedule a deadline with `schedule` or a relative delay with `after`. Cancel by ticket. `drain_due` advances the clock and returns up to its budget of `(ticket, deadline_ms, tag)` tuples in deadline and insertion order. Each queue edit copies at most one queue's worth of entries per slice. Handlers run in your code after draining.
+
 ## Runnable projects
 
 The [expense report](../examples/expense-report/README.md) combines parsing, grouping, exact arithmetic and error handling. The [daily rewards](../examples/daily-rewards/README.md) combines a UTC calendar, weighted sampling, request budgets, retries and replica recovery. Both run locally from this checkout.
