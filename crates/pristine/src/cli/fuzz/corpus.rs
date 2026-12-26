@@ -213,5 +213,147 @@ pub fn probe(x:int,y:int,flag:bool)->int {
     saved.get(x) == Some(v) && m.get(x) == None
 }"#,
     ].map(str::to_owned));
+    // Append cases so all original seeds and program indices remain replayable.
+    g.interactions(&mut programs);
     programs
+}
+
+impl Generator {
+    fn interactions(&mut self, out: &mut Vec<String>) {
+        // The divisor is statically nonzero but computing it mutates the
+        // dividend. Include both call writeback and a block assignment.
+        for op in ["div_floor", "mod"] {
+            for loan in [true, false] {
+                let d = 2 + self.index(113);
+                let delta = 1 + self.index(997);
+                let write = if loan {
+                    format!("clamp(step(inout n, {delta}), {d}, {d})")
+                } else {
+                    format!("{{ n = n + {delta}; {d} }}")
+                };
+                out.push(format!(
+                    r#"
+fn step(n:inout int, delta:int) -> int {{ n = n + delta; n }}
+fn compute(v:int) -> int uses fails {{
+    var n = clamp(v, -1000000, 1000000)
+    let r = {op}[n, {write}]
+    r * 2 + n
+}}
+pub fn probe(x:int,y:int,flag:bool)->int {{ compute[if flag {{ x }} else {{ y }}] ?? -1 }}"#
+                ));
+            }
+        }
+        for word in ["i32", "u32"] {
+            for op in ["+", "-", "*"] {
+                let mask = self.next() as u32;
+                let shift = self.index(32);
+                let direction = self.pick(&["<<", ">>"]);
+                let combine = self.pick(&["^", "&", "|"]);
+                out.push(format!(
+                    r#"
+pub fn probe(x:int,y:int,flag:bool)->int {{
+    let a = low_{word}(x)
+    let b = low_{word}(y)
+    let c = (a {op} b) {combine} low_{word}({mask})
+    {word}_to_int(if flag {{ c {direction} {shift} }} else {{ ~c }})
+}}"#
+                ));
+            }
+        }
+        for op in ["+", "-", "*", "/"] {
+            let weight = self.pick(&["0.1", "0.5", "1.125", "0.000001", "127.5", "1.0e120"]);
+            let limit = self.index(1000) + 1;
+            out.push(format!(
+                r#"
+type Bounded = number where -{limit} <= self && self <= {limit};
+pub fn probe(x:int,y:int,flag:bool)->string {{
+    let a = to_number(if flag {{ x }} else {{ y }})
+    let b = max(0.25, abs(to_number(y)) * {weight})
+    let n = a {op} b
+    if let small = Bounded[n] {{ json_encode(small) }} else {{ json_encode(-n) }}
+}}"#
+            ));
+        }
+        for _ in 0..4 {
+            let skip = self.index(4);
+            let stop = 5 + self.index(4);
+            let exit = self.index(8);
+            let check = self.pick(&["value < 0", "value == 0", "value > 0"]);
+            let update = self.pick(&["+", "-", "*"]);
+            out.push(format!(
+                r#"
+fn read(value:int) -> Result<int,int> {{ if {check} {{ Err(value) }} else {{ Ok(value) }} }}
+fn run(x:int,y:int,flag:bool) -> Result<int,int> {{
+    var sum = 1
+    for i in range(0, 10) {{
+        if i == {skip} {{ continue }}
+        if i == {stop} {{ break }}
+        if flag && i == {exit} {{ return Ok(i) }}
+        let value = try read(if i < 3 {{ x }} else {{ y }})
+        sum = sum {update} value
+    }}
+    Ok(sum)
+}}
+pub fn probe(x:int,y:int,flag:bool)->int {{
+    match run(x,y,flag) {{ Ok(v) => v, Err(e) => -e }}
+}}"#
+            ));
+        }
+        for index in 0..6 {
+            let count = self.index(7) + 1;
+            let position = self.index(count + 1);
+            let key = self.index(13);
+            let (ty, present, absent) = match index % 3 {
+                0 => ("Option<int>", "Some(x)", "None"),
+                1 => ("Result<Option<int>,int>", "Ok(Some(y))", "Err(x)"),
+                _ => ("(Option<int>,int)", "(Some(y),x)", "(None,y)"),
+            };
+            let mut source = format!(
+                r#"
+fn wrap<T>(item:T)->Option<T> {{ Some(item) }}
+fn first<T>(items:Array<T>, fallback:T)->T {{ items[0] ?? fallback }}
+fn replicate<T>(v:T)->Array<T> {{ Array.repeat(v, {count}) }}
+fn store<T>(key:int, value:T)->Map<int,T> {{
+    var m:Map<int,T> = Map.new()
+    m.set(key, value)
+    m
+}}
+pub fn probe(x:int,y:int,flag:bool)->bool {{
+    let a:{ty} = if flag {{ {present} }} else {{ {absent} }}
+    let values = replicate(a)
+    let m = store({key}, first(values, a))
+    let copy = [wrap(a), wrap(a)]
+    m.get({key}) == Some(a) && copy.get(1) == Some(Some(a))
+        && values.get({position}) == Some(a)
+}}"#
+            );
+            if index >= 3 {
+                // Reach the dispatch path used by linked, multi-package games.
+                use std::fmt::Write;
+                for i in 0..(65 + self.index(16)) {
+                    write!(source, "\nfn helper_{i}(v:int)->int {{ v }}").unwrap();
+                }
+            }
+            out.push(source);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn seeded_interactions_change_and_all_case_numbers_are_stable() {
+        let first = programs(20261204);
+        let other = programs(u64::MAX);
+        assert_eq!(first, programs(20261204));
+        assert_eq!((first.len(), other.len()), (192, 192));
+        assert!(first[138].contains("n + step(inout n,"));
+        assert!(first[167].contains("m.remove(x)"));
+        for (index, (a, b)) in first.iter().zip(&other).enumerate().skip(168) {
+            assert_ne!(a, b, "static interaction at {index}");
+            pristine::compile(a).unwrap_or_else(|e| panic!("case {index}: {e:?}\n{a}"));
+            pristine::compile(b).unwrap_or_else(|e| panic!("case {index}: {e:?}\n{b}"));
+        }
+    }
 }

@@ -141,7 +141,7 @@ fn compiler_case_replays_exactly_and_bad_options_do_not_run() {
         &["--runs", "0"][..],
         &["--seed", "-1"],
         &["--runs", "x"],
-        &["--case", "168"],
+        &["--case", "192"],
         &["--seed", "18446744073709551615", "--runs", "2"],
         &["--case", "1", "--case", "3"],
         &["--release"],
