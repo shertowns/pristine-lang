@@ -37,14 +37,20 @@ python3 -m unittest discover -s tools
 python3 -m unittest discover -s tools/pilot
 candidate=target/release/pristine
 out=$(mktemp -d)
-python3 tools/qualify.py "$candidate" --compiler-runs 500 --property-runs 25 > "$out/installed.json"
+host=$(rustc -vV | awk '/^host:/ {print $2}')
+archive=$(python3 tools/release_archive.py "$candidate" "$out/dist" --target "$host")
+python3 tools/qualify.py "$archive" --compiler-runs 500 --property-runs 25 > "$out/installed.json"
 python3 tools/benchmarks/field.py "$BASELINE" "$out/tag" --baseline
 python3 tools/benchmarks/field.py "$candidate" "$out/field"
 python3 tools/benchmarks/delivery.py "$candidate" "$out/delivery"
 python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate "$candidate" > "$out/policies.json"
 ```
 
-[The installation check](../tools/qualify.py) copies the executable to a temporary path with spaces. It checks every bundled source, all four project templates, each example and the recovery server. After removing the temporary standard library sources it resolves every example and recovery lock from scratch and compares the bytes. Each package must pass lint and have at least one root test. The test identities must agree across the interpreter, development Lune at optimization level 0 and release Lune at level 2. Property campaigns run the same seeds twice, once against each Lune profile with the interpreter as the reference. The report counts trials per backend in one campaign.
+[The packaging tool](../tools/release_archive.py) creates a new directory containing a single-executable archive and `SHA256SUMS`. It uses the target you supply. The example assumes a native host build. Use trusted local builds only. The adjacent checksum detects mismatched bytes and does not authenticate the publisher.
+
+[The installation check](../tools/qualify.py) verifies the archive checksum, file name, member count and executable mode, then installs into a temporary path with spaces. You can also pass a bare executable for a development run. In that case the report's `archive_sha256` is null.
+
+It checks every bundled source, all four project templates, each example and the recovery server. After removing the temporary standard library sources it resolves every example and recovery lock from scratch and compares the bytes. Each package must pass lint and have at least one root test. The test identities must agree across the interpreter, development Lune at optimization level 0 and release Lune at level 2. Property campaigns run the same seeds twice, once against each Lune profile with the interpreter as the reference. The report counts trials per backend in one campaign.
 
 The check requires zero strict Luau diagnostics, including lint warnings, for every standalone module and every script in the linked places in both profiles. Its linked analyzer declares Roblox global names and leaves engine types to the engine tests. It also compiles each script to bytecode with `luau-compile` at levels 0, 1 and 2, including code a playtest might never load. A separate control must fail compilation at level 0 when a function exceeds the Luau local limit.
 

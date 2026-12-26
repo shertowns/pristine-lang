@@ -1,15 +1,16 @@
 """Exercise a copied compiler offline, without relying on the source checkout as its working directory."""
 import argparse
 from collections import Counter
-import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 from xml.etree import ElementTree
+
+import release_archive
+from release_archive import sha
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/pristine/tests/fixtures"
@@ -45,10 +46,6 @@ def require(ok, detail):
         raise RuntimeError(detail)
 
 
-def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def completed_tests(data, backend, profile, optimize):
     count = data["selected"]
     require(data["backend"] == backend and data["profile"] == profile and data["optimize"] == optimize
@@ -80,7 +77,11 @@ class Qualification:
         self.work = work
         self.cli = work / "bin/pristine"
         self.cli.parent.mkdir()
-        shutil.copy2(args.compiler, self.cli)
+        self.archive = None
+        if args.compiler.name.endswith(".tar.gz"):
+            self.archive = release_archive.install(args.compiler, self.cli)
+        else:
+            shutil.copy2(args.compiler, self.cli)
         self.lune = ROOT / "tools/.bin/lune"
         self.analyzer = ROOT / "tools/.bin/luau-analyze"
         self.compiler = ROOT / "tools/.bin/luau-compile"
@@ -93,8 +94,7 @@ class Qualification:
         self.environment.update(PRISTINE_API_DUMP_OFFLINE="1", PRISTINE_LUNE=str(self.lune),
                                 PRISTINE_ROJO=rojo, PRISTINE_PROOF_CACHE="off", HOME=str(work))
         self.commands = Counter()
-        source = (ROOT / "crates/pristine/Cargo.toml").read_text()
-        self.version = re.search(r'^version = "([^"]+)"$', source, re.M)[1]
+        self.version = release_archive.version()
         reported = self.command("--version").strip()
         require(reported == "pristine " + self.version, ("wrong compiler", reported, self.version))
         self.tests = {}
@@ -323,7 +323,8 @@ class Qualification:
                   "strict_sources": len(self.analysis), "luau_lints": sum(map(len, self.analysis.values())),
                   "bytecode_compilations": len(self.analysis) * len(OPTIMIZATIONS),
                   "fuzzed_projects": len(self.properties), "trials_per_backend": sum(self.properties.values())}
-        return {"version": self.version, "sha256": hashes, "totals": totals, "commands": dict(self.commands),
+        return {"version": self.version, "sha256": hashes, "archive_sha256": self.archive,
+                "totals": totals, "commands": dict(self.commands),
                 "libraries": names, "linked": self.scenarios, "tests_per_backend": self.tests,
                 "test_profiles": [p for _, p, _, _ in TEST_PROFILES],
                 "luau_lints": {k: v for k, v in self.analysis.items() if v},
@@ -336,7 +337,7 @@ class Qualification:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("compiler", type=Path)
+    parser.add_argument("compiler", type=Path, help="trusted executable or release .tar.gz beside SHA256SUMS")
     parser.add_argument("--seed", default="20261204")
     parser.add_argument("--compiler-runs", default=1, type=int)
     parser.add_argument("--property-runs", default=1, type=int)
