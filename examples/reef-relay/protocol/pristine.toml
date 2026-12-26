@@ -1,0 +1,4 @@
+[crate]
+name = "relay-protocol"
+version = "0.1.0"
+realm = "shared"

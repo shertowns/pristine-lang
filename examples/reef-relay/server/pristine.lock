@@ -1,0 +1,32 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "relay-server"
+version = "0.1.0"
+
+[packages.".".dependencies]
+net = "std:netcode"
+protocol = "../protocol"
+ranks = "std:leaderboard"
+
+[packages."../protocol"]
+name = "relay-protocol"
+version = "0.1.0"
+
+[packages."../protocol".dependencies]
+
+[packages."std:leaderboard"]
+source_sha256 = "a23ef343a0b057a6adfbaac526b9671e0b10fe703f923bf129fd5e5c5d0df562"
+name = "leaderboard"
+version = "0.1.0"
+
+[packages."std:leaderboard".dependencies]
+
+[packages."std:netcode"]
+source_sha256 = "15dd47190faa2869de0b07dd65a29e3094acdad1e10d0ff2d038e39f8b41fe9b"
+name = "netcode"
+version = "0.1.0"
+
+[packages."std:netcode".dependencies]

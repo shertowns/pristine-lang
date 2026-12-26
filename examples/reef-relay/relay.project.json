@@ -1,0 +1,19 @@
+{
+  "name": "Relay",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Remotes": {"$className": "Folder", "Paddle": {"$className": "RemoteEvent"}, "Position": {"$className": "RemoteEvent"}}
+    },
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap server"}},
+      "Relay": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/relay-server"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module server/relay-protocol"}}
+    },
+    "ReplicatedFirst": {
+      "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap client"}},
+      "Relay": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/relay-client"}},
+      "Protocol": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module client/relay-protocol"}}
+    }
+  }
+}

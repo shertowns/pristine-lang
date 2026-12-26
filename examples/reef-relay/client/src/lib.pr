@@ -1,0 +1,77 @@
+use protocol::{Paddle, Position, TURNS, FINISH, swim};
+use net::{Prediction, prediction, reconcile, enqueue, resend, unconfirmed};
+
+record View { generation: int, through: int, inputs: Prediction<int>, cell: int }
+type Display = atom<Option<View>>
+
+fn fresh(generation: int) -> Option<View> {
+    if let inputs = prediction<int>(generation,4)[] {
+        Some(View { generation, through:0, inputs, cell:0 })
+    } else { None }
+}
+
+fn corrected(old: Option<View>, reply: Position.Request) -> Option<View> {
+    if reply.cell < 0 || reply.cell > FINISH { return old }
+    if let prior = old[] {
+        if reply.generation != prior.generation { return old }
+        var inputs = prior.inputs
+        let stamp = (reply.generation,reply.through,reply.through)
+        let answer = reconcile(inout inputs,stamp,reply.cell,swim)
+        if let cell = answer[] {
+            return Some(View { ..prior, inputs, through:reply.through, cell })
+        }
+    } else if reply.through == 0 && reply.cell == 0 { return fresh(reply.generation) }
+    old
+}
+
+pub fn watch(app: AppScope) -> Display uses reads, writes, io(remotes) {
+    let display: Display = atom(None)
+    let sub = Position.onClient(|reply| {
+        let old = display.get()
+        let next = corrected(old,reply)
+        if old != next { display.set(next) }
+    })
+    app.own(sub)
+    display
+}
+
+pub fn position(display: Display) -> Option<int> uses reads {
+    if let v = display.get()[] { Some(v.cell) } else { None }
+}
+
+pub fn pending(display: Display) -> int uses reads {
+    if let v = display.get()[] { unconfirmed(v.inputs) } else { 0 }
+}
+
+// Publish prediction before sending. A synchronous host can deliver a
+// correction before send returns. Refuse extra input if the window is full.
+pub fn paddle(display: Display, strength: int) -> bool uses reads, writes, io(remotes) in no_yield {
+    if strength < 1 || strength > 2 { return false }
+    if let v = display.get()[] {
+        if v.through + unconfirmed(v.inputs) >= TURNS { return false }
+        var inputs = v.inputs
+        let assigned = enqueue(inout inputs,strength)
+        if let id = assigned[] {
+            display.set(Some(View { ..v, inputs, cell:swim(v.cell,strength) }))
+            Paddle.send(Paddle.Request { generation:v.generation, id, strength })
+            return true
+        }
+    }
+    false
+}
+
+pub fn retry(display: Display) uses reads, io(remotes) in no_yield {
+    if let v = display.get()[] {
+        for entry in resend(v.inputs,4) {
+            Paddle.send(Paddle.Request { generation:v.generation, id:entry.0, strength:entry.1 })
+        }
+    }
+}
+
+test "unknown and inconsistent corrections cannot create predictions" {
+    let missing: Option<View> = None
+    assert corrected(missing,Position.Request {generation:1,through:1,cell:1}) == None
+    let start = fresh(7)
+    assert corrected(start,Position.Request {generation:6,through:0,cell:0}) == start
+    assert corrected(start,Position.Request {generation:7,through:1,cell:2}) == start
+}

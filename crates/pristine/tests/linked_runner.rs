@@ -426,3 +426,58 @@ end}"#;
     assert_eq!(timeout["outcome"], "incomplete");
     assert_eq!(timeout["error"]["issue"], "timeout");
 }
+
+#[test]
+fn relay_corrects_predictions_and_rejects_old_sessions_in_all_linked_profiles() {
+    let source = repo().join("examples/reef-relay");
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().join("relay.rbxlx");
+    let mut baseline = None;
+    for package in ["protocol", "client", "server"] {
+        let path = source.join(package);
+        assert_ok(support::cli("resolve", &path, &["--offline"]));
+        assert_ok(support::cli("lint", &path, &[]));
+        for mode in [vec![], vec!["--release"]] {
+            assert_ok(support::cli("test", &path, &mode));
+        }
+    }
+    for release in [false, true] {
+        for level in ["0", "1", "2"] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
+            cmd.current_dir(&source)
+                .args([
+                    "build",
+                    "server",
+                    "--client",
+                    "client",
+                    "--rojo",
+                    "relay.project.json",
+                    "--optimize",
+                    level,
+                    "-o",
+                ])
+                .arg(&place);
+            if release {
+                cmd.arg("--release");
+            }
+            assert_ok(cmd.output().unwrap());
+            assert_eq!(luau_analyze::check_rbxlx("relay", &place), 6);
+            let immediate = run_linked_scenario(&place, level, &source.join("immediate.luau"));
+            assert_eq!(immediate["result"], json!({"best":12,"rank":1}));
+            assert_eq!(immediate["requests"], 8);
+            assert_eq!(immediate["responses"], 9);
+            let delayed = run_linked_scenario(&place, level, &source.join("play.luau"));
+            assert_eq!(delayed["name"], "reef_relay");
+            assert_eq!(delayed["requests"], 10);
+            assert_eq!(delayed["responses"], 12);
+            assert_eq!(delayed["omitted"], 0);
+            assert_eq!(
+                delayed["result"],
+                json!({"corrected":4,"savedBest":6,"afterRestart":1,"other":2})
+            );
+            let schedule = &delayed["schedule"];
+            assert_eq!(schedule["pending"], 0);
+            assert_eq!(schedule, baseline.get_or_insert_with(|| schedule.clone()));
+        }
+    }
+}

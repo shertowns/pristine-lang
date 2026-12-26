@@ -1,0 +1,10 @@
+[crate]
+name = "relay-server"
+version = "0.1.0"
+realm = "server"
+capabilities = ["reads", "writes", "remotes"]
+
+[dependencies]
+protocol = { path = "../protocol" }
+net = { std = "netcode" }
+ranks = { std = "leaderboard" }

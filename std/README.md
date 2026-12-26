@@ -114,6 +114,8 @@ All array indices start at zero. Array and map operations preserve input snapsho
 
 ## Runnable projects
 
+[Reef relay](../examples/reef-relay/README.md) runs two linked clients through a prediction error, out-of-order inputs, missed replies and a reconnect. The server keeps a top-eight board.
+
 [Reef patrol](../examples/reef-patrol/README.md) combines the entity registry, a shared route field and a capped fixed-step clock.
 
 [Treasure haul](../examples/treasure-haul/README.md) replays a bounded chest history. A full bag rolls back the random draw, rare-item streak, XP and receipt. Retrying a confirmed request returns its original award.

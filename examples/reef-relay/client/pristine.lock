@@ -1,0 +1,24 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "relay-client"
+version = "0.1.0"
+
+[packages.".".dependencies]
+net = "std:netcode"
+protocol = "../protocol"
+
+[packages."../protocol"]
+name = "relay-protocol"
+version = "0.1.0"
+
+[packages."../protocol".dependencies]
+
+[packages."std:netcode"]
+source_sha256 = "15dd47190faa2869de0b07dd65a29e3094acdad1e10d0ff2d038e39f8b41fe9b"
+name = "netcode"
+version = "0.1.0"
+
+[packages."std:netcode".dependencies]

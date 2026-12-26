@@ -1,0 +1,24 @@
+remote Paddle {
+    request: { generation: int, id: int, strength: int }
+    limits: { depth: 1, elements: 3, bytes: 24, rate: 32 per 1 s }
+}
+remote Position {
+    request: { generation: int, through: int, cell: int }
+    limits: { depth: 1, elements: 3, bytes: 24, rate: 32 per 1 s }
+}
+
+pub const TURNS: int = 8
+pub const FINISH: int = 12
+
+// A command describes the chosen paddle strength. Never accept a client
+// position. Invalid choices waste a turn without doing arithmetic on them.
+pub fn swim(cell: int, strength: int) -> int {
+    if strength < 1 || strength > 2 { return cell }
+    let start = clamp(cell,0,FINISH)
+    min(FINISH,start + strength)
+}
+
+test "extreme choices do not move a swimmer" {
+    assert swim(2,9007199254740991) == 2 && swim(2,-1) == 2
+    assert swim(11,2) == FINISH && swim(5,1) == 6
+}

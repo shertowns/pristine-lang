@@ -1,0 +1,9 @@
+[crate]
+name = "relay-client"
+version = "0.1.0"
+realm = "client"
+capabilities = ["reads", "writes", "remotes"]
+
+[dependencies]
+protocol = { path = "../protocol" }
+net = { std = "netcode" }

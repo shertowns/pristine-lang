@@ -1,0 +1,108 @@
+use protocol::{Paddle, Position, TURNS, swim};
+use net::{Inbox, inbox, acknowledged, receive_command};
+use ranks::{Board, leaderboard, submit_score, rank_of, score_of};
+
+record Lane { owner: Player, generation: int, inputs: Inbox, cell: int }
+record Contest { last: int, lanes: Map<int,Lane>, best: Board }
+
+pub fn open_contest() -> Option<atom<Contest>> uses writes {
+    if let best = leaderboard(8,false)[] {
+        Some(atom(Contest { last:0, lanes:Map.new(), best }))
+    } else { None }
+}
+
+pub fn rank(contest: atom<Contest>, uid: int) -> Option<int> uses reads {
+    rank_of(contest.get().best,int_text(uid))
+}
+
+pub fn best_cell(contest: atom<Contest>, uid: int) -> Option<int> uses reads {
+    score_of(contest.get().best,int_text(uid))
+}
+
+pub fn position(contest: atom<Contest>, uid: int) -> Option<int> uses reads {
+    let c = contest.get()
+    if let lane = c.lanes[uid] { Some(lane.cell) } else { None }
+}
+
+fn report(lane: Lane) uses io(remotes) in no_yield {
+    Position.sendTo(lane.owner,Position.Request {
+        generation:lane.generation, through:acknowledged(lane.inputs), cell:lane.cell
+    })
+}
+
+// Repeat a lost confirmation without admitting a new competitor.
+pub fn resync(contest: atom<Contest>, player: Player) -> bool uses reads, io(remotes) in no_yield {
+    let c = contest.get()
+    if let lane = c.lanes[Engine.userId(player)] {
+        if lane.owner != player { return false }
+        report(lane)
+        return true
+    }
+    false
+}
+
+// Trusted host admission after the client subscribes. An old Player and a
+// new Player with the same account ID must never share command authority.
+pub fn admit(contest: atom<Contest>, player: Player) -> bool uses reads, writes, io(remotes) in no_yield {
+    var c = contest.get()
+    let uid = Engine.userId(player)
+    if c.lanes.contains(uid) || c.last == 9007199254740991 { return false }
+    let generation = c.last + 1
+    if let inputs = inbox(generation)[] {
+        let lane = Lane { owner:player, generation, inputs, cell:0 }
+        c.last = generation
+        c.lanes.set(uid,lane)
+        contest.set(c)
+        report(lane)
+        true
+    } else { false }
+}
+
+pub fn leave(contest: atom<Contest>, player: Player) -> bool uses reads, writes in no_yield {
+    var c = contest.get()
+    let uid = Engine.userId(player)
+    if let lane = c.lanes[uid] {
+        if lane.owner != player { return false }
+        c.lanes.remove(uid)
+        contest.set(c)
+        return true
+    }
+    false
+}
+
+// Only the server knows about the strong current at cell two. A double
+// stroke there advances one cell, producing a visible client correction.
+fn current(cell: int, strength: int) -> int {
+    if cell == 2 && strength == 2 { 3 } else { swim(cell,strength) }
+}
+
+fn paddle(contest: atom<Contest>, player: Player, request: Paddle.Request)
+    uses reads, writes, io(remotes) in no_yield {
+    let uid = Engine.userId(player)
+    var c = contest.get()
+    if let lane = c.lanes[uid] {
+        if lane.owner != player || lane.generation != request.generation { return }
+        if acknowledged(lane.inputs) >= TURNS { report(lane); return }
+        var inputs = lane.inputs
+        let decision = receive_command(inout inputs,request.generation,request.id,lane.cell,request.strength,current)
+        match decision {
+            Ok(cell) => {
+                let next = Lane { ..lane, inputs, cell }
+                let _ = submit_score(inout c.best,int_text(uid),cell)
+                c.lanes.set(uid,next)
+                contest.set(c)
+                report(next)
+            },
+            Err(_) => report(lane),
+        }
+    }
+}
+
+pub fn attach(app: AppScope, contest: atom<Contest>) uses reads, writes, io(remotes) {
+    let sub = Paddle.onServer(|player,request| { paddle(contest,player,request) })
+    app.own(sub)
+}
+
+test "one concealed patch of current and invalid input" {
+    assert current(2,2) == 3 && current(3,2) == 5 && current(2,9007199254740991) == 2
+}
