@@ -218,6 +218,99 @@ test "mixed vector and scalar values" {
 }
 
 #[test]
+fn scalarized_calls_budget_expanded_arguments_and_vector_temporaries() {
+    let mut source = String::new();
+    let mut checks = String::new();
+    let mut host = String::new();
+    // Keep every caller local live across the call. A release-only signature
+    // change turns 33 vectors into 99 Luau arguments. Direct vector results
+    // and inout writebacks use different emission paths.
+    for (name, width, count, depth, arg, result) in [
+        ("single", 33, 160, 1, "v", "acc"),
+        ("vector", 33, 160, 1, "v", "Engine.vector(acc,0,0)"),
+        ("nested", 15, 120, 3, "v", "acc+z"),
+        ("mixed", 15, 120, 3, "v", "acc+z"),
+        (
+            "spills",
+            15,
+            185,
+            3,
+            "Engine.delta(Engine.vector(4,0,0),v)",
+            "acc+z",
+        ),
+        (
+            "writeback",
+            25,
+            173,
+            1,
+            "Engine.delta(Engine.vector(4,0,0),v)",
+            "acc",
+        ),
+    ] {
+        let parameters = (0..width)
+            .map(|i| format!("p{i}:Vector3"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut args = vec![arg; width];
+        if name == "mixed" {
+            args[0] = "Engine.delta(Engine.vector(4,0,0),v)";
+        }
+        let args = args.join(",");
+        let vector = name == "vector";
+        let writeback = name == "writeback";
+        let ret = if vector { "Vector3" } else { "number" };
+        let last = width - 1;
+        let extra = if writeback {
+            ",n:inout int"
+        } else if depth > 1 {
+            ",z:number"
+        } else {
+            ""
+        };
+        let bump = if writeback { "n=n+1;" } else { "" };
+        writeln!(
+            source,
+            r#"
+fn take_{name}({parameters}{extra}) -> {ret} {{
+    {bump}
+    var acc = Engine.x(p0) + Engine.x(p{last})
+    for i in range(0,2) {{ acc = acc+to_number(i) }}
+    {result}
+}}
+pub fn {name}(k:int) -> number {{
+    let v = Engine.vector(2,0,0)"#
+        )
+        .unwrap();
+        let mut call = format!("take_{name}({args}");
+        if writeback {
+            source.push_str("var n = 0\n");
+            call.push_str(",inout n)");
+        } else if depth > 1 {
+            call = format!("{}1.0{}", (call + ",").repeat(depth), ")".repeat(depth));
+        } else {
+            call.push(')');
+        }
+        let mut sum = String::new();
+        for i in 0..count {
+            writeln!(source, "let x{i} = k+{i}").unwrap();
+            write!(sum, "+x{i}").unwrap();
+        }
+        let value = if vector { "Engine.x(r)" } else { "r" };
+        let changed = if writeback { "n" } else { "0" };
+        writeln!(
+            source,
+            "let r = {call}; {value}+to_number({changed}{sum}) }}"
+        )
+        .unwrap();
+        let expected = count * (count + 3) / 2 + 5 * depth + usize::from(depth > 1 || writeback);
+        writeln!(checks, "assert {name}(2) == {expected}").unwrap();
+        writeln!(host, "assert(api.{name}(2) == {expected})").unwrap();
+    }
+    writeln!(source, "test \"vector calls\" {{ {checks} }}").unwrap();
+    run_all(&source, &host);
+}
+
+#[test]
 fn nested_calls_preserve_earlier_effects_and_limit_vector_temporaries() {
     let pairs = 220;
     let scales = 145;

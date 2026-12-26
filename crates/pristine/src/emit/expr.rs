@@ -782,6 +782,19 @@ impl Emitter<'_> {
         value
     }
 
+    // Scalarized Vector3 parameters consume three Luau arguments. Charge
+    // the actual signature even when the call can bypass expression emission
+    // via a direct return or writeback.
+    pub(super) fn call_weight(&self, name: &Name, arity: usize) -> usize {
+        let vectors = self.scalar_vec3_fns.get(&name.text).map_or(0, |sig| {
+            sig.param_vec3
+                .iter()
+                .filter(|&&is_vector| is_vector)
+                .count()
+        });
+        (arity + 2 * vectors).div_ceil(2).max(1)
+    }
+
     // A chain of Luau calls keeps each pending call and its earlier
     // arguments in registers. Split deep expressions into sibling local
     // functions with explicit result types. This also keeps each syntax
@@ -832,8 +845,8 @@ impl Emitter<'_> {
         // A wide root also needs its own frame when the caller has many
         // live locals. Table constructors flush their fields in batches.
         let weight = match &e.kind {
-            ExprKind::Call(_, args)
-            | ExprKind::Bracket(_, args)
+            ExprKind::Call(name, args) => self.call_weight(name, args.len()),
+            ExprKind::Bracket(_, args)
             | ExprKind::Invoke(_, args)
             | ExprKind::Method(_, _, args) => args.len().div_ceil(2).max(1),
             _ => 1,

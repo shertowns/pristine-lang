@@ -623,24 +623,31 @@ impl Emitter<'_> {
     // Scalarizing a single long expression can leave hundreds of temporary
     // coordinates live even if the source declares only one local. Fall back
     // to boxed operations (which use the normal expression budget) first.
-    fn large_vector_tree(&self, e: &Expr) -> bool {
+    pub(super) fn large_vector_tree(&self, exprs: &[Expr]) -> bool {
         use std::ops::ControlFlow;
         let mut budget = self
             .vec3_local_budget()
             .saturating_sub(self.vec3_locals.len())
             .min(12);
-        e.try_walk(|node| {
-            if let AstNode::Expr(value) = node {
-                if is_vec3_ty(value.ty) && !matches!(value.kind, ExprKind::Name(_)) {
-                    if budget == 0 {
+        exprs.iter().any(|e| {
+            e.try_walk(|node| {
+                if let AstNode::Expr(value) = node {
+                    // Scalar operands with their own prelude start a new
+                    // expression scope but still share the caller's frame.
+                    let cost = match &value.kind {
+                        ExprKind::Call(n, args) => self.call_weight(n, args.len()),
+                        ExprKind::Name(_) => 0,
+                        _ => usize::from(is_vec3_ty(value.ty)),
+                    };
+                    if cost > budget {
                         return ControlFlow::Break(());
                     }
-                    budget -= 1;
+                    budget -= cost;
                 }
-            }
-            ControlFlow::Continue(())
+                ControlFlow::Continue(())
+            })
+            .is_break()
         })
-        .is_break()
     }
 
     /// Decomposes a `Vector3` expression into 3 scalar Luau expressions, appending
@@ -656,7 +663,7 @@ impl Emitter<'_> {
         if let Some(inline) = self.emit_vec3_inline(e) {
             return Some(inline);
         }
-        if self.large_vector_tree(e) {
+        if self.large_vector_tree(std::slice::from_ref(e)) {
             return None;
         }
         use spatial::Op as S;
@@ -797,7 +804,7 @@ impl Emitter<'_> {
                     return Some(xyz);
                 }
                 // 2. Scalarized `return_vec3` local function call.
-                if let Some(sig) = self.return_vec3_sig(&n.text) {
+                if let Some(sig) = self.return_vec3_sig(n, args) {
                     let flat_args = self.emit_scalar_vec3_args(stmts, indent, args, &sig);
                     self.used_local_fns.insert(n.text.clone());
                     let out = self.alloc_vec3_names();
@@ -818,14 +825,17 @@ impl Emitter<'_> {
         }
     }
 
-    fn return_vec3_sig(&self, name: &str) -> Option<ScalarVec3Sig> {
-        if (self.checked_caller && self.checked_returns.contains(name))
-            || self.direct_inout_fns.contains_key(name)
+    fn return_vec3_sig(&self, name: &Name, args: &[Expr]) -> Option<ScalarVec3Sig> {
+        // A wide call needs bounded_expr's own frame. Keep the scalar
+        // calling convention but box its result on that path.
+        if (self.checked_caller && self.checked_returns.contains(&name.text))
+            || self.direct_inout_fns.contains_key(&name.text)
+            || self.call_weight(name, args.len()) > expr::EXPR_CHUNK
         {
             return None;
         }
-        let sig = self.scalar_vec3_fns.get(name)?;
-        sig.return_vec3.then(|| sig.clone())
+        let sig = self.scalar_vec3_fns.get(&name.text)?;
+        (sig.return_vec3 && !self.large_vector_tree(args)).then(|| sig.clone())
     }
 
     fn emit_vec3_pair_lhs(
@@ -959,6 +969,29 @@ impl Emitter<'_> {
         }
     }
 
+    // At most one temporary per original parameter, in source order. The
+    // scalar calling convention caps the expanded argument count at 100.
+    // This leaves room for both the temporaries and the full argument range
+    // in the call's own frame, even when every operand is a vector tree.
+    pub(super) fn push_boxed_arg(
+        &mut self,
+        stmts: &mut String,
+        indent: &str,
+        arg: &Expr,
+        vector: bool,
+        flat: &mut Vec<String>,
+    ) {
+        let value = self.expr_no_pre(arg);
+        let tmp = self.fresh_tmp();
+        let ty = arg.ty.unwrap().annotation(self.applied);
+        emitln!(stmts, "{indent}local {tmp}: {ty} = {value}");
+        if vector {
+            flat.extend((1..=3).map(|i| format!("{tmp}[{i}]")));
+        } else {
+            flat.push(tmp);
+        }
+    }
+
     pub(super) fn emit_scalar_vec3_args(
         &mut self,
         stmts: &mut String,
@@ -968,7 +1001,12 @@ impl Emitter<'_> {
     ) -> Vec<String> {
         let mut flat = Vec::with_capacity(args.len() + 6);
         let mut unspilled_impure = Vec::new();
+        let boxed = self.large_vector_tree(args);
         for (i, (arg, &is_v3)) in args.iter().zip(&sig.param_vec3).enumerate() {
+            if boxed {
+                self.push_boxed_arg(stmts, indent, arg, is_v3, &mut flat);
+                continue;
+            }
             let later_has_inout = args[i + 1..].iter().any(expr_has_inout);
             if is_v3 {
                 self.push_vec3_arg(
@@ -1128,7 +1166,7 @@ impl Emitter<'_> {
             indent.to_owned()
         };
         let ret_expr = if let ExprKind::Call(n, args) = &e.kind {
-            if let Some(sig) = self.return_vec3_sig(&n.text) {
+            if let Some(sig) = self.return_vec3_sig(n, args) {
                 let flat_args = self.emit_scalar_vec3_args(&mut pre, &ret_indent, args, &sig);
                 self.used_local_fns.insert(n.text.clone());
                 format!("f_{}({})", n.text, flat_args.join(", "))
@@ -1187,7 +1225,8 @@ impl Emitter<'_> {
                 }
             }
             (flat, None)
-        } else if let Some((indent, mut pre_buf)) = self.vec3_pre.take() {
+        } else if self.vec3_pre.is_some() && !self.large_vector_tree(args) {
+            let (indent, mut pre_buf) = self.vec3_pre.take().unwrap();
             let flat = self.emit_scalar_vec3_args(&mut pre_buf, &indent, args, &sig);
             self.vec3_pre = Some((indent, pre_buf));
             (flat, None)

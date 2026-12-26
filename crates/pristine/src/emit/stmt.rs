@@ -2359,7 +2359,10 @@ impl Emitter<'_> {
         // Direct writeback may need one local per place plus the result.
         // Leave wide calls and argument spills in the expression's own
         // frame, even when the call occurs in a let, branch or discard.
-        if self.spare_locals == 0 || args.len().div_ceil(2) > expr::EXPR_CHUNK {
+        if self.spare_locals == 0
+            || self.call_weight(name, args.len()) > expr::EXPR_CHUNK
+            || (self.scalar_vec3_fns.contains_key(&name.text) && self.large_vector_tree(args))
+        {
             return None;
         }
         let (_, flags) = self.direct_inout_fns.get(&name.text)?;
@@ -2393,6 +2396,7 @@ impl Emitter<'_> {
             return None;
         }
         let scalar_sig = self.scalar_vec3_fns.get(&name.text).cloned();
+        let boxed = scalar_sig.is_some() && self.large_vector_tree(args);
         let mut pre = String::new();
         let mut arg_vals = Vec::with_capacity(args.len() + 6);
         let mut io_places = Vec::new();
@@ -2408,6 +2412,9 @@ impl Emitter<'_> {
                 };
                 arg_vals.push(self.raw(place));
                 io_places.push(place);
+            } else if boxed {
+                let vector = scalar_sig.as_ref().unwrap().param_vec3[i];
+                self.push_boxed_arg(&mut pre, indent, arg, vector, &mut arg_vals);
             } else if scalar_sig.as_ref().is_some_and(|s| s.param_vec3[i]) {
                 self.push_vec3_arg(
                     &mut pre,
