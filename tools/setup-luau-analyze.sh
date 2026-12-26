@@ -21,7 +21,10 @@ else
     digest=$(shasum -a 256 < "$archive")
 fi
 [ "${digest%% *}" = "$sha" ] || { echo "Luau archive SHA-256 mismatch" >&2; exit 1; }
-unzip -p "$archive" luau-analyze > "$work/luau-analyze"
-chmod +x "$work/luau-analyze"
-"$work/luau-analyze" --help >/dev/null
+for tool in luau-analyze luau-compile; do
+    unzip -p "$archive" "$tool" > "$work/$tool"
+    chmod +x "$work/$tool"
+    "$work/$tool" --help >/dev/null
+done
 mv -f "$work/luau-analyze" "$dest/luau-analyze"
+mv -f "$work/luau-compile" "$dest/luau-compile"

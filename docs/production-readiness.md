@@ -23,7 +23,7 @@ The synthetic examples cover purchases delivered before profile loading, saves w
 
 ## Reproduce the local checks
 
-Prepare the dependencies before going offline. Build with Rust and a C toolchain, install the pinned analyzer and Lune with [the setup scripts](../tools), and place Rojo 7 and Z3 on `PATH`. Use Python 3.10 or later. Set `BASELINE` to the compiler built from tag `0.4.0`. For each run, use a fresh evidence directory.
+Prepare the dependencies before going offline. Build with Rust and a C toolchain. Install [Lune](../tools/setup-lune.sh) and [the Luau analyzer and bytecode compiler](../tools/setup-luau-analyze.sh). Run the Luau setup again if an earlier installation contains only the analyzer. Place Rojo 7 and Z3 on `PATH`. Use Python 3.10 or later. Set `BASELINE` to the compiler built from tag `0.4.0`. For each run, use a fresh evidence directory.
 
 ```sh
 export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true
@@ -46,6 +46,8 @@ python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate "$candi
 
 [The installation check](../tools/qualify.py) copies the executable to a temporary path with spaces. It checks every bundled source, all four project templates, each example and the recovery server. After removing the temporary standard library sources it resolves every example and recovery lock from scratch and compares the bytes. Each package must pass lint and have at least one root test. The test identities must agree across the interpreter, development Lune at optimization level 0 and release Lune at level 2. Property campaigns run the same seeds twice, once against each Lune profile with the interpreter as the reference. The report counts trials per backend in one campaign.
 
-The check requires zero strict Luau diagnostics, including lint warnings, for every standalone module and every script in the linked places in both profiles. Its linked analyzer declares Roblox global names and leaves engine types to the engine tests. The runner exercises the steering and relay examples, complexity rejection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
+The check requires zero strict Luau diagnostics, including lint warnings, for every standalone module and every script in the linked places in both profiles. Its linked analyzer declares Roblox global names and leaves engine types to the engine tests. It also compiles each script to bytecode with `luau-compile` at levels 0, 1 and 2, including code a playtest might never load. A separate control must fail compilation at level 0 when a function exceeds the Luau local limit.
+
+The runner exercises the steering and relay examples, complexity rejection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
 
 [Publication measurements](../tools/benchmarks/README.md#paired-publication-measurement) require a matched pair of builds. Keep them separate from concurrent tests. The commands above never open Studio or access a DataStore. [Local Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) exercises real RemoteEvents in an unpublished file. [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) requires a separate disposable published experience.

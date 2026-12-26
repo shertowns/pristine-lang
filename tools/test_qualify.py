@@ -33,7 +33,9 @@ class QualificationTests(unittest.TestCase):
                         place.replace("return 1", "return getfenv()")):
             with self.subTest(xml=invalid), self.assertRaises(RuntimeError):
                 qualify.place_sources(invalid, 2)
-        for code in ("", "--!nonstrict\nreturn 1", "local x = 1\n--!strict\nreturn x"):
+        for code in ("", "--!nonstrict\nreturn 1", "local x = 1\n--!strict\nreturn x",
+                     "--!strict\n--!nocheck\nreturn 1", "--!nolint\n--!strict\nreturn 1",
+                     "--!strict\n--!nonstrict\nreturn 1"):
             with self.subTest(source=code), self.assertRaises(RuntimeError):
                 run.analyze("missing-directive", code)
 
@@ -63,6 +65,31 @@ class QualificationTests(unittest.TestCase):
                 with self.subTest(linked=linked), self.assertRaises(RuntimeError):
                     run.analyze("fixture", "--!strict\nlocal x = 1", linked=linked)
         self.assertFalse(run.analysis)
+
+    def test_strict_source_must_compile_at_every_optimization_level(self):
+        run = object.__new__(qualify.Qualification)
+        run.analyzer, run.compiler = "luau-analyze", "luau-compile"
+        run.analysis = {}
+        src = "--!strict\nreturn 1"
+        clean = Mock(stdout="", stderr="")
+        bytecode = Mock(stdout=b"\x09bytecode", stderr=b"")
+        with tempfile.TemporaryDirectory() as work:
+            run.work = run.linked_dir = Path(work)
+            for bad in (Mock(stdout=b"", stderr=b""), Mock(stdout=b"\x00error", stderr=b""),
+                        Mock(stdout=b"\x09", stderr=b"diagnostic"), RuntimeError("CompileError")):
+                run.external = Mock(side_effect=[clean, bytecode, bytecode, bad])
+                with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                    run.analyze("fixture", src)
+                self.assertFalse(run.analysis)
+            run.external = Mock(side_effect=[clean, bytecode, bytecode, bytecode])
+            run.analyze("fixture", src, linked=True)
+            calls = run.external.call_args_list[1:]
+            self.assertEqual([c.args[2] for c in calls], ["-O0", "-O1", "-O2"])
+            for call in calls:
+                self.assertEqual(call.args[:2], ("luau-compile", "--binary"))
+                self.assertTrue(call.kwargs["binary"])
+                self.assertEqual(call.args[-1].read_text(), src)
+        self.assertEqual(run.analysis, {"fixture": []})
 
     def test_property_campaigns_require_equal_coverage_for_identical_seeds(self):
         run = object.__new__(qualify.Qualification)

@@ -28,6 +28,7 @@ PLACES = {
     "reef-relay": ("relay", None),
 }
 PROFILES = ((), ("--release",))
+OPTIMIZATIONS = (0, 1, 2)
 TEST_PROFILES = (
     ("reference", "reference", None, ("--backend", "reference")),
     ("lune", "dev", 0, ("--backend", "lune", "--optimize", "0")),
@@ -82,9 +83,12 @@ class Qualification:
         shutil.copy2(args.compiler, self.cli)
         self.lune = ROOT / "tools/.bin/lune"
         self.analyzer = ROOT / "tools/.bin/luau-analyze"
+        self.compiler = ROOT / "tools/.bin/luau-compile"
+        require(self.compiler.is_file() and self.analyzer.is_file(), "run tools/setup-luau-analyze.sh")
         rojo = shutil.which("rojo")
         require(rojo, "Rojo must be on PATH")
-        self.tools = {"pristine": self.cli, "lune": self.lune, "luau-analyze": self.analyzer, "rojo": Path(rojo)}
+        self.tools = {"pristine": self.cli, "lune": self.lune, "luau-analyze": self.analyzer,
+                      "luau-compile": self.compiler, "rojo": Path(rojo)}
         self.environment = {k: v for k, v in os.environ.items() if not k.startswith("PRISTINE_")}
         self.environment.update(PRISTINE_API_DUMP_OFFLINE="1", PRISTINE_LUNE=str(self.lune),
                                 PRISTINE_ROJO=rojo, PRISTINE_PROOF_CACHE="off", HOME=str(work))
@@ -101,9 +105,9 @@ class Qualification:
         self.linked_dir.mkdir()
         (self.linked_dir / ".luaurc").write_text(json.dumps({"globals": ROBLOX_GLOBALS}))
 
-    def external(self, *args, outcome="ok", timeout=60):
+    def external(self, *args, outcome="ok", timeout=60, binary=False):
         proc = subprocess.run(args, cwd=self.work, env=self.environment, capture_output=True,
-                              timeout=timeout, text=True)
+                              timeout=timeout, text=not binary)
         require(proc.returncode >= 0 and (proc.returncode == 0) == (outcome == "ok"),
                 (args, proc.returncode, proc.stderr[-1000:], proc.stdout[-2000:]))
         return proc
@@ -126,7 +130,9 @@ class Qualification:
             if not line.startswith("--!"):
                 break
             directives.append(line)
-        require("--!strict" in directives, ("missing strict mode", label))
+        require("--!strict" in directives and not any(
+            d.startswith(("--!nocheck", "--!nonstrict", "--!nolint")) for d in directives
+        ), ("missing strict mode or suppressed diagnostics", label))
         module = (self.linked_dir if linked else self.work) / "module.luau"
         module.write_text(code, encoding="utf-8")
         try:
@@ -135,6 +141,15 @@ class Qualification:
             raise RuntimeError(f"strict analysis failed for {label}") from err
         diagnostics = (proc.stdout + proc.stderr).replace(str(module), label).splitlines()
         require(not diagnostics, (label, diagnostics))
+        # Analysis alone cannot detect register and upvalue exhaustion. Compile
+        # the exact script, including entry points not reached by a scenario.
+        for level in OPTIMIZATIONS:
+            try:
+                obj = self.external(self.compiler, "--binary", f"-O{level}", module, binary=True)
+            except RuntimeError as err:
+                raise RuntimeError(f"Luau compilation failed for {label} at -O{level}") from err
+            require(obj.stdout and not obj.stdout.startswith(b"\x00") and not obj.stderr,
+                    ("invalid Luau bytecode result", label, level, obj.stderr[:300]))
         self.analysis[label] = diagnostics
 
     def package(self, path, *, library=False):
@@ -270,6 +285,10 @@ class Qualification:
         return names
 
     def negative_controls(self):
+        overflow = self.work / "excess-locals.luau"
+        overflow.write_text("".join(f"local v{i} = {i}\n" for i in range(201)))
+        rejected = self.external(self.compiler, "--binary", "-O0", overflow, binary=True, outcome="failed")
+        require(b"CompileError" in rejected.stderr and not rejected.stdout, "Luau local limit control")
         lint = self.report("lint", "examples/daily-rewards", "--max-cc", "8", outcome="failed")
         require(any(d["code"] == "L0003" and d["facts"]["actual"] == 10 for d in lint["diagnostics"]), lint)
         path = self.work / "seeded.pr"
@@ -294,13 +313,15 @@ class Qualification:
         n = self.args.compiler_runs
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
                              timeout=max(120, n * 10))["result"]
-        require(result["mode"] == "compiler" and result["completed"] == result["runs"] == n
+        require(result["mode"] == "compiler" and int(result["seed"]) == int(self.args.seed)
+                and result["completed"] == result["runs"] == n
                 and result["programs"] == n * 216 and result["comparisons"] == n * 216 * 18 * 6
-                and result["profiles"] == ["dev", "release"] and result["optimize"] == [0, 1, 2], result)
+                and result["profiles"] == ["dev", "release"] and result["optimize"] == list(OPTIMIZATIONS), result)
         require(hashes == {name: sha(path) for name, path in self.tools.items()}, "tool changed during run")
         totals = {"commands": sum(self.commands.values()), "libraries": len(names), "projects": len(self.tests),
                   "tests_per_backend": sum(self.tests.values()), "linked": len(self.scenarios),
                   "strict_sources": len(self.analysis), "luau_lints": sum(map(len, self.analysis.values())),
+                  "bytecode_compilations": len(self.analysis) * len(OPTIMIZATIONS),
                   "fuzzed_projects": len(self.properties), "trials_per_backend": sum(self.properties.values())}
         return {"version": self.version, "sha256": hashes, "totals": totals, "commands": dict(self.commands),
                 "libraries": names, "linked": self.scenarios, "tests_per_backend": self.tests,
@@ -308,7 +329,8 @@ class Qualification:
                 "luau_lints": {k: v for k, v in self.analysis.items() if v},
                 "property_runs": self.args.property_runs, "trials_per_backend": self.properties,
                 "property_profiles": ["reference vs dev", "reference vs release"],
-                "negative_controls": ["lint_cc", "shrunk_failure", "replay", "stale_replay"],
+                "bytecode_optimizations": list(OPTIMIZATIONS),
+                "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
                 "differential": result}
 
 
