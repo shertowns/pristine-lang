@@ -106,6 +106,9 @@ struct Outlines {
     // Reserve a slot before rendering the body, which may outline more
     // functions. Definitions are then appended in dependency order.
     locals: usize,
+    // Work in this helper only. A balanced tree can capture hundreds of
+    // distinct inputs without reaching the register-depth limit.
+    nodes: usize,
     definitions: String,
     // At high capture counts, sibling closures are arguments to the
     // wrapper. They share this table of callable dependencies.

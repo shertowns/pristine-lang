@@ -949,6 +949,47 @@ pub fn lookup(k:int) -> int {
 }
 
 #[test]
+fn wide_balanced_subtrees_keep_separate_captures_after_many_siblings() {
+    fn sum(terms: &[String]) -> String {
+        if terms.len() == 1 {
+            return terms[0].clone();
+        }
+        let (a, b) = terms.split_at(terms.len() / 2);
+        format!("({} + {})", sum(a), sum(b))
+    }
+
+    let mut source = String::new();
+    let mut terms = Vec::new();
+    for i in 0..20 {
+        writeln!(
+            source,
+            "fn h{i}(k:int) -> int {{ var a=k; for j in range(0,2) {{ a=a+j }}; a }}"
+        )
+        .unwrap();
+        terms.push(format!("h{i}(k)"));
+    }
+    source.push_str("pub fn f(k:int) -> int {\n");
+    for i in 0..193 {
+        writeln!(source, "var v{i} = k+{i}").unwrap();
+        terms.push(format!("v{i}"));
+    }
+    // The left operand fills more than 32 helper slots. On the right
+    // a shallow tree alone captures more than 200 variables and functions.
+    let chains = vec![format!("(k{})", "+k".repeat(39)); 40];
+    writeln!(
+        source,
+        "{} + {}{}{} }}",
+        sum(&chains),
+        "(k+".repeat(35),
+        sum(&terms),
+        ")".repeat(35)
+    )
+    .unwrap();
+    source.push_str(r#"test "all terms" { assert f(2)==22244 && f(0)==18548 }"#);
+    run_all(&source, "assert(api.f(2)==22244 and api.f(0)==18548)");
+}
+
+#[test]
 fn nested_match_bindings_stay_in_the_checked_frame() {
     let arms = |empty: &str, leaf: &str| {
         format!(

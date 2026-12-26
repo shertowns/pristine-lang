@@ -801,10 +801,14 @@ impl Emitter<'_> {
     // move. Calls still execute after earlier arguments and in lazy arms.
     fn bounded_expr(&mut self, e: &Expr, render: impl FnOnce(&mut Self) -> String) -> String {
         const MAX_HELPERS: usize = 32;
+        // Even a scalarized input takes at most three captures. Reserve
+        // room for the group and the arithmetic/collection helpers.
+        const MAX_CAPTURE_NODES: usize = 48;
         let depth = self.expr_depth;
         if !matches!(
             e.kind,
-            ExprKind::Bin(..)
+            ExprKind::Name(..)
+                | ExprKind::Bin(..)
                 | ExprKind::Call(..)
                 | ExprKind::Bracket(..)
                 | ExprKind::Invoke(..)
@@ -844,17 +848,23 @@ impl Emitter<'_> {
         // A wide root also needs its own frame when the caller has many
         // live locals. Table constructors flush their fields in batches.
         let weight = match &e.kind {
+            ExprKind::Name(_) => 0,
             ExprKind::Call(name, args) => self.call_weight(name, args.len()),
             ExprKind::Bracket(_, args)
             | ExprKind::Invoke(_, args)
             | ExprKind::Method(_, _, args) => args.len().div_ceil(2).max(1),
             _ => 1,
         };
-        let split = depth > 0 && depth + weight > EXPR_CHUNK;
+        let high_capture =
+            self.spare_locals <= self.local_fns.len() + 2 * self.vec3_locals.len() + 16;
+        let split = depth > 0
+            && (depth + weight > EXPR_CHUNK
+                || high_capture && self.outlined.nodes >= MAX_CAPTURE_NODES);
         let wide = depth == 0 && weight > EXPR_CHUNK;
-        if split && self.outlined.locals >= MAX_HELPERS {
+        if split && self.outlined.siblings.is_none() && self.outlined.locals >= MAX_HELPERS {
             // Many deep siblings can otherwise overflow Luau's local
-            // limit even though no individual path needs many registers.
+            // limit. Indexed siblings do not consume additional locals,
+            // and a wrapper around them would capture all their inputs.
             let ty = e.ty.unwrap().annotation(self.applied);
             let body = self.with_expression_scope(|this| {
                 this.with_nested_fn(|nested| nested.bounded_expr(e, render))
@@ -867,15 +877,15 @@ impl Emitter<'_> {
             // of their upvalues. Near Luau's 200-upvalue limit, build each
             // closure in the caller instead. Only calls cross this boundary,
             // so mutable reads, errors and short circuiting stay in order.
-            if self.outlined.locals == 0
-                && self.spare_locals <= self.local_fns.len() + 2 * self.vec3_locals.len() + 16
-            {
+            if self.outlined.locals == 0 && high_capture {
                 self.outlined.siblings = Some(self.fresh_tmp());
             }
             self.outlined.locals += 1;
             let slot = self.outlined.locals;
             let ty = e.ty.unwrap().annotation(self.applied);
+            let outer_nodes = std::mem::replace(&mut self.outlined.nodes, 1);
             let expression = self.with_nested_fn(render);
+            self.outlined.nodes = outer_nodes;
             if let Some(group) = &self.outlined.siblings {
                 emitln!(
                     self.outlined.definitions,
@@ -890,12 +900,18 @@ impl Emitter<'_> {
                 );
                 format!("{temp}()")
             }
-        } else if wide {
-            self.with_nested_fn(render)
         } else {
-            render(self)
+            self.outlined.nodes += 1;
+            if wide {
+                self.with_nested_fn(render)
+            } else {
+                render(self)
+            }
         };
         self.expr_depth = depth;
+        if depth == 0 {
+            self.outlined.nodes = 0;
+        }
         if depth == 0 && (wide || self.outlined.locals != 0) {
             let outlines = std::mem::take(&mut self.outlined);
             let definitions = outlines.definitions;
