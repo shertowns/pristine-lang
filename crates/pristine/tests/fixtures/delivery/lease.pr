@@ -1,0 +1,35 @@
+// Independent lease control. A previous holder can reacquire the job later,
+// so a worker id alone cannot distinguish the two attempts.
+record Lease { worker: int, epoch: int, done: bool, value: int }
+
+fn finish(job: inout Lease, worker: int, epoch: int, value: int) -> bool
+    ensures result == (worker == old(job.worker) && epoch == old(job.epoch) && !old(job.done))
+    ensures job.done == (old(job.done) || result)
+    ensures job.value == (if result { value } else { old(job.value) })
+    ensures job.worker == old(job.worker) && job.epoch == old(job.epoch)
+{
+    let accept = worker == job.worker && epoch == job.epoch && !job.done
+    job.value = if accept { value } else { job.value }
+    job.done = job.done || accept
+    accept
+}
+
+test "lease expires, stale then current" {
+    var job = Lease { worker: 1, epoch: 1, done: false, value: 0 }
+    job.worker = 2
+    job.epoch = 2
+    assert !finish(inout job, 1, 1, 99)
+    assert !finish(inout job, 2, 1, 98)
+    assert finish(inout job, 2, 2, 42)
+    assert !finish(inout job, 2, 2, 43)
+    assert job.done && job.value == 42
+}
+
+test "current then stale, worker identity recycled" {
+    var job = Lease { worker: 1, epoch: 3, done: false, value: 0 }
+    assert !finish(inout job, 1, 1, 99)
+    assert finish(inout job, 1, 3, 42)
+    assert !finish(inout job, 2, 2, 41)
+    assert !finish(inout job, 1, 3, 44)
+    assert job.done && job.value == 42
+}

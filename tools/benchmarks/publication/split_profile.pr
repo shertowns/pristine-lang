@@ -1,0 +1,15 @@
+record Item { total: int, reserved: int }
+record Data { balance: atom<int>, inventory: atom<Map<string, Item>> }
+record View { balance: int, inventory: Map<string, Item> }
+
+pub fn setup(n: int) -> Data uses writes {
+    var inventory: Map<string, Item> = Map.new()
+    for i in range(0, n) { inventory.set(int_text(i), Item { total: i, reserved: 0 }) }
+    Data { balance: atom(0), inventory: atom(inventory) }
+}
+pub fn bump(data: Data) uses reads, writes {
+    data.balance.set(data.balance.get() + 1)
+}
+pub fn read(data: Data) -> View uses reads {
+    View { balance: data.balance.get(), inventory: data.inventory.get() }
+}

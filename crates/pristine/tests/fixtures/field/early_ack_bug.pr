@@ -1,0 +1,21 @@
+record State { local_seen: bool, persisted: bool, credits: int }
+fn deliver(s: inout State, n: int) -> bool
+    requires !s.persisted || s.local_seen
+    requires n > 0 && s.credits >= 0 && s.credits <= 9007199254740991 - n
+    ensures result == old(s.persisted)
+    ensures s.persisted == old(s.persisted) && s.local_seen
+    ensures s.credits == (if old(s.local_seen) { old(s.credits) } else { old(s.credits) + n })
+{
+    s.credits = if s.local_seen { s.credits } else { s.credits + n }
+    s.local_seen = true
+    s.local_seen
+}
+test "retry then reload" {
+    var s = State { local_seen: false, persisted: false, credits: 5 }
+    assert !deliver(inout s, 2)
+    assert !deliver(inout s, 2) && s.credits == 7
+    s.persisted = true
+    assert deliver(inout s, 2) && s.credits == 7
+    var reload = State { local_seen: s.persisted, persisted: s.persisted, credits: s.credits }
+    assert deliver(inout reload, 2) && reload.credits == 7
+}

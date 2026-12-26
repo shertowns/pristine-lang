@@ -1,0 +1,17 @@
+record Entry { generation: int, enabled: bool }
+fn complete(e: inout Entry, ticket: int, value: bool) -> bool
+    ensures result == (ticket == old(e.generation))
+    ensures e.generation == old(e.generation)
+    ensures e.enabled == (if ticket == old(e.generation) { value } else { old(e.enabled) })
+{
+    let current = ticket == e.generation
+    e.enabled = value
+    current
+}
+test "late completion" {
+    var e = Entry { generation: 1, enabled: false }
+    e.generation = 2
+    assert complete(inout e, 2, true)
+    assert !complete(inout e, 1, false)
+    assert e.enabled
+}

@@ -1,0 +1,30 @@
+record Item { total: int, reserved: int }
+fn take(item: inout Item) -> bool
+    requires item.total >= item.reserved && item.reserved >= 0
+    ensures result == (old(item.total) > old(item.reserved))
+    ensures item.reserved == old(item.reserved)
+    ensures item.total >= item.reserved
+    ensures item.total == (if result { old(item.total) - 1 } else { old(item.total) })
+{
+    let can = item.total > item.reserved
+    item.total = if can { item.total - 1 } else { item.total }
+    can
+}
+fn withdraw(stock: inout Map<int, Item>, key: int) -> bool
+    requires if let item = stock[key] { item.total >= item.reserved && item.reserved >= 0 } else { false }
+    ensures if let after = stock[key] { after.total >= after.reserved } else { false }
+{
+    if let current = stock[key] {
+        var item = current
+        let changed = take(inout item)
+        stock.set(key, item)
+        changed
+    } else { false }
+}
+test "reserve survives" {
+    var stock: Map<int, Item> = Map.new()
+    stock.set(1, Item { total: 2, reserved: 1 })
+    assert withdraw(inout stock, 1)
+    assert !withdraw(inout stock, 1)
+    assert stock.get(1) == Some(Item { total: 1, reserved: 1 })
+}

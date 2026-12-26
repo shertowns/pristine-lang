@@ -12,3 +12,18 @@ Use `--full` for larger histories, verification with empty, populated and disabl
 `purchase/N/D` seeds N prior buyers with D receipts each, then times 64 successful requests alternating between two current players. Server state setup, module loading, duplicate rejection, rollback and shutdown sit outside the timed interval. The timer includes both directions of simulated transport and checking each response. The steering case measures a two-realm build including Rojo. Compiler invocations use wall time. Transaction samples use Lune's `os.clock()`. JSON includes raw samples, medians, nearest-rank p95, units, compiler hashes, emitted script sizes and tool versions.
 
 For purchase timings, compare `purchase/100/1` across at least two sessions. Check `purchase/0/1`, `purchase/1/100` and the steering build for regressions. These are local observations with simulated services.
+
+## Frozen transition corpus
+
+Use the release executable built from tag `0.4.0` and a candidate executable on the same host.
+
+```sh
+python3 tools/benchmarks/field.py "$BASELINE" target/evidence/tag --baseline
+python3 tools/benchmarks/field.py "$CANDIDATE" target/evidence/candidate
+```
+
+[The case manifest](../../crates/pristine/tests/fixtures/field/cases.json) pins the sources, test identities and expected verdict for each named function. Both runs require 10 passing controls and 6 assertion failures on the reference runtime and on release Luau. Each saves the exact v1 reports and tool fingerprints. Only an unsupported construct counts toward the expected unknowns. A missing tool, timeout or incomplete test run fails the comparison.
+
+The separate [lease fixture](../../crates/pristine/tests/fixtures/delivery/lease.pr) exercises expired work, duplicate completions and reuse of the same worker identity. [Delivery cases](../../crates/pristine/tests/fixtures/delivery/schedules.json) pin the order, event IDs, expected values and first failing checkpoints for injected defects. These stay outside the 18-function count.
+
+For the initial publication traversal count, emit each file in [publication](publication) with `--release` and pass the emitted file to `tools/.bin/lune run tools/benchmarks/publication/inspect.luau FILE`. The two invocations of each program use separate instances for instrumentation and timings. The split publication is a comparison only. It cannot provide an atomic update across both fields.

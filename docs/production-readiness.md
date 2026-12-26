@@ -1,0 +1,22 @@
+# Production readiness
+
+Pristine targets game logic that can be run in a reference interpreter, emitted to strict Luau and linked into a Roblox place. A release decision needs evidence at all three boundaries.
+
+## Acceptance criteria
+
+1. Preserve the [frozen transition corpus](../tools/benchmarks/README.md#frozen-transition-corpus) from 0.4.0. In the baseline 6 functions proved, 4 refuted and 8 were unsupported. The target is 10, 6 and 2 respectively. Record-valued map wrappers stay explicit unknowns. Require a reproduced violation for every refutation and reject contradictory preconditions.
+2. Run the independent lease case and two-client schedules with a deadline, checked inputs, replayable ordered observations, explicit shutdown and negative controls. Check development and release at optimization levels 0, 1 and 2. A wrong recipient, duplicate mutation or incomplete execution blocks release.
+3. Ship offline, importable game packages with typed state, caller-supplied time and deterministic seeds. Check boundary cases, sequences of operations and cross-package examples on both runtimes. Keep external effects in realm-specific adapters.
+4. Check recovery after a failed or ambiguous save, repeat delivery and reload. Keep simulated service outcomes separate from tested Studio behavior. Only use temporary, unique keys in a disposable, approved experience with Studio API access. Bypass read caches when checking a write and cleanup.
+5. Require isolation of mutable descendants, observer order, rollback and old snapshots before admitting a publication optimization. Compare matched builds with reversed starting order, 101 samples per session and separate traversal counters. Require at least 5x at 2,000 entries and 10% at 100 in a linked workload, with no repeatable p95 regression over 5% in controls. Keep machine-specific performance out of CI.
+6. Run locked workspace tests including ignored cases in both profiles, Clippy, formatting, strict Luau analysis, deterministic differential and property fuzzing, offline controls and independent review. Publish the exact scope, outstanding failures and untested behavior with the decision.
+
+## Library design references
+
+The synthetic examples cover purchases delivered before profile loading, saves with lost replies and callbacks that outlive a session.
+
+- [RbxUtil](https://github.com/Sleitnick/RbxUtil) and [Ripple](https://github.com/littensy/ripple) motivate lifecycle, signals, interpolation and spring behavior. Use existing scoped connections for native callbacks.
+- [Jecs](https://github.com/Ukendio/jecs) motivates entity identity, component storage and deterministic iteration. Keep handles valid across slot reuse.
+- [Zap](https://github.com/red-blox/zap) and [Charm](https://github.com/littensy/charm) motivate typed wire boundaries and observable state. Keep transport scheduling outside the pure update functions.
+- [ProfileStore](https://github.com/MadStudioRoblox/ProfileStore) motivates session ownership. Follow Roblox's [DataStore update](https://create.roblox.com/docs/cloud-services/data-stores) and [verification read](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#disable-caching) guidance.
+- [run-in-roblox](https://github.com/rojo-rbx/run-in-roblox) illustrates a command-line handoff into Studio. Keep local builds reproducible and make entry into a cloud-backed integration test explicit.

@@ -1,0 +1,72 @@
+{
+  "late": {
+    "mutants": {"accept_old": "latest"},
+    "steps": [
+      ["request", 1, 1, 10], ["deliver", 1, "Request", 1], ["delay", 2, 7],
+      ["request", 1, 2, 20], ["deliver", 3, "Request", 1], ["deliver", 4, "Reply", 1],
+      ["expect", "new", 20, 0], ["deliver", 2, "Reply", 1],
+      ["expect", "latest", 20, 0], ["shutdown"]
+    ]
+  },
+  "burst": {
+    "mutants": {"keep_first": "deadline", "reuse_session": "reconnect"},
+    "steps": [
+      ["request", 1, 1, 10], ["request", 1, 2, 20], ["request", 1, 3, 30],
+      ["deliver", 1, "Request", 1], ["deliver", 2, "Request", 1], ["deliver", 3, "Request", 1],
+      ["host", "ready"], ["delay", 4, 8], ["expect", "waiting", 0, 0],
+      ["deliver", 4, "ready"], ["duplicate", 5], ["delay", 6, 8],
+      ["deliver", 5, "Reply", 1], ["expect", "deadline", 30, 0], ["restart", 1],
+      ["deliver", 6, "Reply", 1], ["expect", "reconnect", 0, 0], ["shutdown"]
+    ]
+  },
+  "save": {
+    "mutants": {"ack_local": "pending", "double_credit": "retry"},
+    "steps": [
+      ["request", 1, 7, 5], ["duplicate", 1], ["delay", 2, 3],
+      ["deliver", 1, "Request", 1], ["check", "pending", 5, true, false],
+      ["host", "failed"], ["deliver", 3, "failed"], ["check", "failed", 5, true, false],
+      ["deliver", 2, "Request", 1], ["check", "retry", 5, true, false],
+      ["host", "confirmed"], ["delay", 4, 5], ["deliver", 4, "confirmed"],
+      ["deliver", 5, "Reply", 1], ["expect", "durable", 5, 0],
+      ["reload"], ["request", 1, 7, 5], ["deliver", 6, "Request", 1],
+      ["deliver", 7, "Reply", 1], ["check", "restored", 5, false, true], ["shutdown"]
+    ]
+  },
+  "drop": {
+    "mutants": {"last_caller": "recipient"},
+    "steps": [
+      ["request", 1, 9, 4], ["deliver", 1, "Request", 1], ["drop", 2],
+      ["request", 2, 9, 6], ["deliver", 3, "Request", 2], ["deliver", 4, "Reply", 2],
+      ["request", 1, 9, 4], ["deliver", 5, "Request", 1],
+      ["deliver", 6, "Reply", 1, "recipient"], ["expect", "recorded", 4, 6],
+      ["totals", "once", 4, 6], ["shutdown"]
+    ]
+  },
+  "teardown": {
+    "mutants": {"leak": "shutdown"},
+    "steps": [
+      ["request", 1, 1, 5], ["duplicate", 1], ["drop", 2], ["delay", 1, 2],
+      ["shutdown"], ["deliver", 1, "Request", 1], ["totals", "closed", 0, 0],
+      ["expect", "quiet", 0, 0]
+    ]
+  },
+  "lease_stale_first": {
+    "mutants": {"ignore_epoch": "stale"},
+    "steps": [
+      ["lease", 1, 1], ["request", 1, 1, 99], ["delay", 1, 2], ["lease", 2, 2],
+      ["request", 2, 1, 98], ["deliver", 2, "Request", 2], ["job", "stale", false, 0],
+      ["deliver", 1, "Request", 1], ["job", "expired", false, 0],
+      ["request", 2, 2, 42], ["duplicate", 3], ["deliver", 3, "Request", 2],
+      ["deliver", 4, "Request", 2], ["job", "complete", true, 42], ["shutdown"]
+    ]
+  },
+  "lease_current_first": {
+    "mutants": {},
+    "steps": [
+      ["lease", 1, 1], ["request", 1, 1, 99], ["delay", 1, 9], ["lease", 2, 2],
+      ["request", 2, 2, 42], ["deliver", 2, "Request", 2],
+      ["request", 2, 2, 43], ["deliver", 3, "Request", 2], ["deliver", 1, "Request", 1],
+      ["job", "complete", true, 42], ["shutdown"]
+    ]
+  }
+}
