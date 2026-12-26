@@ -47,6 +47,46 @@ fn transitively_linked_packages_and_visibility() {
 }
 
 #[test]
+fn standalone_modules_skip_unreferenced_dependency_exports_and_keep_their_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    package(
+        &root.join("library"),
+        "library",
+        "",
+        r#"
+fn hidden(a:int) -> int { if a < 0 { -1 } else { a } }
+pub fn unused_export(a:int) -> int { let x = hidden(a); x+5 }
+pub fn increment(a:int) -> int { a+1 }
+test "dependency" { assert unused_export(4) == 9 }
+"#,
+    );
+    package(
+        root,
+        "consumer",
+        "lib={path='library'}",
+        r#"
+use lib::increment;
+fn apply(f: fn(int) -> int, n:int) -> int { f(n) }
+pub fn result() -> int { apply(increment, 41) }
+test "application" { assert result() == 42 }
+"#,
+    );
+    for flags in [&[][..], &["--release", "--no-mangle"][..]] {
+        let module = success(cli(root, "emit", flags));
+        assert!(module.contains("_increment"));
+        assert!(!module.contains("_hidden") && !module.contains("_unused_export"));
+        let (ok, diagnostics) = luau_analyze::analyze("standalone", &module);
+        assert!(ok && diagnostics.is_empty(), "{diagnostics}");
+        let code = format!("local app = (function()\n{module}\nend)()\nprint(app.result())");
+        assert_eq!(support::run_lune(&code).trim(), "42");
+    }
+    for flags in [&[][..], &["--release"][..]] {
+        assert_eq!(success(cli(root, "test", flags)), "2 tests passed\n");
+    }
+}
+
+#[test]
 fn generated_locations_survive_relocation_and_distinguish_dependency_routes() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();

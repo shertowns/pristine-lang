@@ -103,7 +103,7 @@ pub(super) fn lower(module: &mut Module) -> Result<()> {
             // Concrete instances are internal typed calls. They cannot be
             // exported or taken as function values under the current rules.
             f.guard_arguments = false;
-            f.emit_on_use = true;
+            f.emission = Emission::OnUse;
             f.specialize = false;
             f.type_params = 0;
             f.bounds.clear();

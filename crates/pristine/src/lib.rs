@@ -822,12 +822,20 @@ impl Block {
         });
     }
 }
+#[derive(Debug, Clone, Copy)]
+enum Emission {
+    // Standalone source files retain their private entry points.
+    Always,
+    // Authored dependency exports are also entry points in linked modules.
+    Linked,
+    // Private package helpers, bundled functions and generated instances.
+    OnUse,
+}
+
 #[derive(Debug, Clone)]
 struct Function {
     references: Vec<(Span, String)>,
-    // Private package helpers, bundled functions and generated instances
-    // are emitted only for callers.
-    emit_on_use: bool,
+    emission: Emission,
     deinit: bool,
     acquires: bool,
     explicit_authority: bool,
@@ -855,7 +863,7 @@ impl Function {
     fn new(name: Name, body: Block) -> Self {
         Self {
             references: Vec::new(),
-            emit_on_use: false,
+            emission: Emission::Always,
             deinit: false,
             acquires: false,
             explicit_authority: false,

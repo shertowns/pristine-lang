@@ -600,15 +600,24 @@ impl Module {
             _ => None,
         };
         let include_tests = target.is_tests();
-        // A private helper or generic instance may only be used by a test.
-        // Ship only those reachable from the application.
-        // Use the entire graph even when emitting a single linked module.
+        // A path dependency may export helpers unreachable from the
+        // application. A standalone module only exposes root exports. A
+        // linked build also needs exports on each authored module. Walk
+        // the entire graph even when emitting just one linked module.
+        let is_root = |f: &Function| {
+            f.public
+                || match f.emission {
+                    Emission::Always => true,
+                    Emission::Linked => part.is_some(),
+                    Emission::OnUse => false,
+                }
+        };
         let mut required = HashSet::new();
-        if !include_tests && self.functions.iter().any(|f| f.emit_on_use) {
+        if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
             let mut pending: Vec<_> = self
                 .functions
                 .iter()
-                .filter(|f| !f.emit_on_use || f.public)
+                .filter(|f| is_root(f))
                 .map(|f| f.name.text.as_str())
                 .chain(self.initializers.values().map(String::as_str))
                 .chain(external_entry)
@@ -691,7 +700,7 @@ impl Module {
             .collect();
         for &idx in &self.order {
             let f = &self.functions[idx];
-            if f.emit_on_use && !include_tests && !required.contains(f.name.text.as_str()) {
+            if !include_tests && !is_root(f) && !required.contains(f.name.text.as_str()) {
                 continue;
             }
             if part.is_some_and(|p| {
