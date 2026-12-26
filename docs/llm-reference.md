@@ -228,6 +228,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `effects` — `Effects Effect effects stacks remaining_ms apply_effect dispel active_effects advance_effects`
 - `format` — `group_digits grouped_int fixed_units compact_int`
 - `geometry` — `Vec2 Rect magnitude direction distance point_at rect contains_point overlaps closest_point circle_overlaps segment_rect nearest`
+- `graph` — `Edge Graph MAX_VERTICES MAX_EDGES MAX_COST graph vertex_count edge_count full_budget distances route`
 - `grid` — `MAX_CELLS Grid grid cell coords walkable set_blocked paint neighbors flow_field path`
 - `input` — `digital stick Action action held held_ms press release consume_press clear_action`
 - `inventory` — `Bundle Bag restore_bag bag contents quantity free_slots add take exchange trade`
@@ -240,6 +241,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `netcode` — `Prediction<C> Inbox Correction prediction enqueue unconfirmed resend reconcile inbox acknowledged receive_command History<T> history insert_sample sample_at`
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `palette` — `RGB rgb8 channels color3 to_hex from_hex hsv to_hsv blend_rgb luminance contrast contrasting_text`
+- `priority_queue` — `Job PriorityQueue MAX_CAPACITY priority_queue queue_size peek_min enqueue pop_min`
 - `progression` — `Track track level total_xp capped remaining_xp level_fraction earn`
 - `projectiles` — `trajectory intercept sweep_spheres bounce`
 - `proximity` — `PointIndex MAX_POINTS MAX_BUCKETS point_index point_at_id within closest`

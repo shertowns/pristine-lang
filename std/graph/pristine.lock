@@ -1,0 +1,25 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "graph"
+version = "0.1.0"
+
+[packages.".".dependencies]
+arrays = "std:arrays"
+priority_queue = "std:priority_queue"
+
+[packages."std:arrays"]
+source_sha256 = "460714a32dec8bc0fd657c24ed6e99db949cc14a82d4a5042901f39882d21f99"
+name = "arrays"
+version = "0.1.0"
+
+[packages."std:arrays".dependencies]
+
+[packages."std:priority_queue"]
+source_sha256 = "353733cb0291020df3e2573aeedd8e3943496bd21aa175456fa4d7b18b6c74f8"
+name = "priority_queue"
+version = "0.1.0"
+
+[packages."std:priority_queue".dependencies]

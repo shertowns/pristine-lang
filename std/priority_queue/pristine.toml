@@ -1,0 +1,5 @@
+[crate]
+name = "priority_queue"
+version = "0.1.0"
+realm = "shared"
+capabilities = []

@@ -1,0 +1,159 @@
+// Directed graph for weighted waypoint routes, roads and portals. Vertices
+// are dense IDs starting at zero. Each edge is (from, to, nonnegative cost).
+use priority_queue::{PriorityQueue,priority_queue,enqueue,pop_min,Job};
+use arrays::reverse;
+pub type Edge = (int,int,int)
+record Network { heads:Array<int>, edges:Array<Edge>, links:Array<int> }
+pub type Graph = Network
+pub const MAX_VERTICES: int = 65536
+pub const MAX_EDGES: int = 262144
+pub const MAX_COST: int = 2147483647
+
+fn valid(id: int, n: int) -> bool { id >= 0 && id < n }
+fn endpoints(a: int, b: int, n: int) -> bool { valid(a,n) && valid(b,n) }
+
+// Build adjacency lists in input order without allocating a row per edge.
+// Even MAX_VERTICES * MAX_COST fits in an exact Pristine integer.
+pub fn graph(vertices: int, edges: Array<Edge>) -> Option<Graph> {
+    if vertices <= 0 || vertices > MAX_VERTICES || edges.len() > MAX_EDGES { return None }
+    var heads = Array.repeat(-1,vertices)
+    var links = Array.repeat(-1,edges.len())
+    for step in range(0,edges.len()) {
+        let i = edges.len()-step-1
+        let e = edges[i] ?? (-1,-1,-1)
+        if !endpoints(e.0,e.1,vertices) || e.2 < 0 || e.2 > MAX_COST { return None }
+        links[i] = heads[e.0] ?? -1
+        heads[e.0] = i
+    }
+    Some(Network { heads, edges, links })
+}
+
+pub fn vertex_count(g: Graph) -> int { g.heads.len() }
+pub fn edge_count(g: Graph) -> int { g.edges.len() }
+
+// Charge one unit per removed job and one per traversed edge. A complete
+// search removes each seed and at most one new job per edge.
+pub fn full_budget(g: Graph) -> int { g.heads.len() + 2*g.edges.len() }
+
+record Work { queue:PriorityQueue, costs:Array<int>, parent:Array<int>, left:int }
+
+fn begin(g: Graph, starts: Array<int>, budget: int) -> Result<Work,string> {
+    if budget < 0 { return Err("budget") }
+    let n = g.heads.len()
+    if starts.len() == 0 || starts.len() > MAX_VERTICES { return Err("invalid endpoint") }
+    if let empty = priority_queue(n+g.edges.len())[] {
+        var queue = empty
+        var costs = Array.repeat(-1,n)
+        var parent = Array.repeat(-1,n)
+        for id in starts {
+            if !valid(id,n) { return Err("invalid endpoint") }
+            if (costs[id] ?? -1) == 0 { continue }
+            assert enqueue(inout queue,0,id)
+            costs[id] = 0
+            parent[id] = id
+        }
+        Ok(Work { queue, costs, parent, left:budget })
+    } else { Err("invalid graph") }
+}
+
+// Strict improvements only, including on zero-cost cycles. Ties keep the
+// first predecessor found using input order and a stable priority queue.
+fn visit(g: Graph, current: Job, w: inout Work) -> bool {
+    var i = g.heads[current.1] ?? -1
+    while i >= 0 max(g.edges.len()) {
+        if w.left == 0 { return false }
+        w.left = w.left-1
+        let edge = g.edges[i] ?? (0,0,0)
+        let cost = current.0+edge.2
+        let prior = w.costs[edge.1] ?? -1
+        if prior < 0 || cost < prior {
+            w.costs[edge.1] = cost
+            w.parent[edge.1] = current.1
+            assert enqueue(inout w.queue,cost,edge.1)
+        }
+        i = g.links[i] ?? -1
+    }
+    true
+}
+
+fn search(g: Graph, starts: Array<int>, stop: int, budget: int)
+    -> Result<(Array<int>,Array<int>),string> {
+    var w = try begin(g,starts,budget)
+    for i in range(0,g.heads.len()+g.edges.len()) {
+        let next = pop_min(inout w.queue)
+        if let job = next[] {
+            if w.left == 0 { return Err("budget") }
+            w.left = w.left-1
+            if (w.costs[job.1] ?? -1) != job.0 { continue }
+            if job.1 == stop { break }
+            if !visit(g,job,inout w) { return Err("budget") }
+        } else { break }
+    }
+    Ok((w.costs,w.parent))
+}
+
+// Minimum cost from any start. An unreachable vertex has cost -1.
+pub fn distances(g: Graph, starts: Array<int>, budget: int) -> Result<Array<int>,string> {
+    let found = try search(g,starts,-1,budget)
+    Ok(found.0)
+}
+
+// Return (total cost, path including both endpoints). An exhausted budget
+// is distinct from a disconnected graph. No partial paths are published.
+pub fn route(g: Graph, start: int, goal: int, budget: int) -> Result<(int,Array<int>),string> {
+    if !endpoints(start,goal,g.heads.len()) { return Err("invalid endpoint") }
+    if budget < 0 { return Err("budget") }
+    if start == goal { return Ok((0,[start])) }
+    let found = try search(g,[start],goal,budget)
+    let cost = found.0[goal] ?? -1
+    if cost < 0 { return Err("unreachable") }
+    var path: Array<int> = []
+    var current = goal
+    for i in range(0,g.heads.len()) {
+        path = path.push(current)
+        if current == start { return Ok((cost,reverse(path))) }
+        current = found.1[current] ?? -1
+    }
+    Err("unreachable")
+}
+
+test "parallel edges, free cycles, stable ties and isolated vertices" {
+    let edges = [(0,2,9),(0,2,1),(0,1,1),(1,3,2),(2,3,2),(2,4,0),(4,2,0),(4,4,0)]
+    if let g = graph(6,edges)[] {
+        assert vertex_count(g) == 6 && edge_count(g) == 8
+        let all = full_budget(g)
+        assert route(g,0,3,all) == Ok((3,[0,2,3]))
+        assert route(g,3,0,all) == Err("unreachable")
+        assert route(g,5,5,0) == Ok((0,[5]))
+        assert route(g,0,5,all) == Err("unreachable")
+        assert distances(g,[0],all) == Ok([0,1,1,3,1,-1])
+        assert distances(g,[1,5,1],all) == Ok([-1,0,-1,2,-1,0])
+        assert distances(g,[0,3],all) == Ok([0,1,1,0,1,-1])
+        assert distances(g,[0,6],all) == Err("invalid endpoint")
+        assert distances(g,[],all) == Err("invalid endpoint")
+        assert distances(g,[0],0) == Err("budget")
+    } else { assert false }
+}
+
+test "limits and exact budget boundary on directed routes" {
+    assert graph(0,[]) == None && graph(MAX_VERTICES+1,[]) == None
+    assert graph(1,[(-1,0,1)]) == None && graph(2,[(1,2,1)]) == None
+    assert graph(2,[(0,1,-1)]) == None && graph(2,[(0,1,MAX_COST+1)]) == None
+    if let g = graph(3,[(0,1,MAX_COST),(1,2,MAX_COST)])[] {
+        assert route(g,0,2,5) == Ok((4294967294,[0,1,2]))
+        assert route(g,0,2,4) == Err("budget")
+        assert route(g,0,0,-1) == Err("budget")
+        assert route(g,0,3,5) == Err("invalid endpoint")
+        assert route(g,-1,1,5) == Err("invalid endpoint")
+    } else { assert false }
+}
+
+property "cheaper direct or indirect route wins" (a:int,b:int,c:int) {
+    let x = mod[a,100] ?? 0
+    let y = mod[b,100] ?? 0
+    let z = mod[c,100] ?? 0
+    if let g = graph(3,[(0,2,z),(0,1,x),(1,2,y)])[] {
+        let expected = if x+y < z { [0,1,2] } else { [0,2] }
+        assert route(g,0,2,full_budget(g)) == Ok((min(x+y,z),expected))
+    } else { assert false }
+}

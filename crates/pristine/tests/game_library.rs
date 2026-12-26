@@ -536,3 +536,93 @@ test "hit testing agrees with independent rasterization" {
         &source,
     );
 }
+
+#[test]
+fn weighted_routes_agree_with_all_pairs_costs_and_only_use_actual_edges() {
+    let mut source = String::from(
+        r#"
+use roads::{Graph,Edge,graph,distances,route,full_budget};
+
+fn cost_of(edges:Array<Edge>, nodes:Array<int>) -> int {
+    var total = 0
+    var prev = -1
+    var seen:Set<int> = Set.new()
+    for node in nodes {
+        if seen.contains(node) { return -1 }
+        seen = seen.insert(node)
+        if prev >= 0 {
+            var step = -1
+            for edge in edges {
+                if edge.0 == prev && edge.1 == node && (step < 0 || step > edge.2) {
+                    step = edge.2
+                }
+            }
+            if step < 0 { return -1 }
+            total = total+step
+        }
+        prev = node
+    }
+    total
+}
+
+fn valid_path(g:Graph, edges:Array<Edge>, a:int, b:int, cost:int) -> bool {
+    match route(g,a,b,full_budget(g)) {
+        Err(why) => cost == -1 && why == "unreachable",
+        Ok(pair) => {
+            let path = pair.1
+            cost >= 0 && pair.0 == cost && path.get(0) == Some(a) &&
+                path.get(path.len()-1) == Some(b) && cost_of(edges,path) == cost
+        },
+    }
+}
+
+pub fn agrees(edges:Array<Edge>, expected:Array<Array<int>>) -> bool {
+    if let g = graph(expected.len(),edges)[] {
+        for a in range(0,expected.len()) {
+            let row = expected[a] ?? []
+            if distances(g,[a],full_budget(g)) != Ok(row) { return false }
+            for b in range(0,row.len()) {
+                if !valid_path(g,edges,a,b,row[b] ?? -2) { return false }
+            }
+        }
+        true
+    } else { false }
+}
+
+test "all ordered routes in directed multigraphs" {
+"#,
+    );
+    // Floyd-Warshall on a matrix, independent of the queue, adjacency
+    // representation and parent links used by the package.
+    let mut random = 0x7d69_ace4_u32;
+    let mut next = || {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        random >> 12
+    };
+    for count in 0..48 {
+        const N: usize = 5;
+        let mut costs = [[1000; N]; N];
+        for (i, row) in costs.iter_mut().enumerate() {
+            row[i] = 0;
+        }
+        let mut edges = Vec::new();
+        for _ in 0..count % 24 {
+            let a = next() as usize % N;
+            let b = next() as usize % N;
+            let cost = next() as i32 % 8;
+            edges.push((a, b, cost));
+            costs[a][b] = costs[a][b].min(cost);
+        }
+        for k in 0..N {
+            for i in 0..N {
+                for j in 0..N {
+                    costs[i][j] = costs[i][j].min(costs[i][k] + costs[k][j]);
+                }
+            }
+        }
+        let expected = costs.map(|row| row.map(|d| if d == 1000 { -1 } else { d }));
+        writeln!(source, "  assert agrees({edges:?},{expected:?})").unwrap();
+    }
+    source.push_str("}\n");
+    exercise("weighted_routes", "roads={std='graph'}", &source);
+}
