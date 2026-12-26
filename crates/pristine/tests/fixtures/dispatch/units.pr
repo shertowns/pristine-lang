@@ -1,0 +1,22 @@
+enum E { U(x:()), B(y:bool), S(s:string), T(z:(),k:()) }
+record Keys { state: (), ready: bool, code: string }
+pub fn make() -> E { E.U(()) }
+pub fn yes() -> E { E.B(true) }
+pub fn word() -> E { E.S("yes") }
+pub fn unit() -> () { () }
+pub fn pair() -> ((),int) { ((),42) }
+pub fn token() -> Keys { Keys { state: (), ready: true, code: "ok" } }
+pub fn from_arg(u: ()) -> Keys { Keys { state:u, ready:false, code:"no" } }
+pub fn replace(k: Keys) -> Keys { Keys { ..k, state: () } }
+pub fn from_fn() -> E { E.T(unit(),()) }
+pub fn batch() -> Array<()> { [(),()] }
+pub fn present() -> Option<()> { Some(()) }
+pub fn nothing() -> Option<()> { None }
+pub fn late(x:bool) -> E { let u = if x {() } else { unit() }; E.U(u) }
+test "unit keeps its singleton type inside ordinary values" {
+    assert make() == late(true) && late(false) == make()
+    assert replace(token()) == token() && from_arg(()).state == ()
+    assert pair().0 == () && batch() == [(),()]
+    assert present() == Some(()) && nothing() == None
+    assert match from_fn() { E.T(a,b) => a == b, _ => false }
+}

@@ -1362,7 +1362,12 @@ impl Emitter<'_> {
                 emitln!(out, "{indent}do");
                 for (i, (_, arg)) in args.iter().enumerate() {
                     let arg_s = self.expr(arg);
-                    emitln!(out, "{inner}local _e{i} = {arg_s}");
+                    let ty = if arg.ty == Some(Type::Unit) {
+                        ": true"
+                    } else {
+                        ""
+                    };
+                    emitln!(out, "{inner}local _e{i}{ty} = {arg_s}");
                 }
                 let base_s = self.expr(base);
                 emitln!(out, "{inner}local _v = table.clone({base_s})");

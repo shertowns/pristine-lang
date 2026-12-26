@@ -8,6 +8,40 @@ fn modes() -> [EmitOptions; 2] {
 }
 
 #[test]
+fn unit_fields_keep_their_singleton_type_across_construction_and_spread() {
+    let m = compile(include_str!("fixtures/dispatch/units.pr")).unwrap();
+    m.run_tests().unwrap();
+    let value = m.run("token", &[]).unwrap();
+    for mode in modes() {
+        let output = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check("unit-fields", &output);
+        let call = m
+            .emit_with_options(
+                EmitTarget::Call("replace", std::slice::from_ref(&value)),
+                mode,
+            )
+            .unwrap();
+        luau_analyze::check("unit-call", &call);
+        let host = format!(
+            r#"
+            local api = (function()
+            {output}
+            end)()
+            assert(api.make().p_0 and api.yes().p_0 and api.word().p_0 == "yes")
+            assert(api.pair().f_0 and api.replace(api.token()).f_state)
+            assert(api.from_fn().p_1 and api.late(true).p_0)
+            assert(api.batch()[2] and api.present() and api.nothing() == nil)
+            assert(not pcall(api.from_arg, false))
+            print("ok")
+            "#
+        );
+        for level in 0..=2 {
+            assert_eq!(run_lune_opt(&host, level).trim(), "ok");
+        }
+    }
+}
+
+#[test]
 fn result_with_a_unit_arm_widens_literal_and_optional_payloads() {
     let m = compile(
         r#"

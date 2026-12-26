@@ -212,7 +212,7 @@ impl Value {
     pub(super) fn luau_literal(&self, types: &[Applied]) -> String {
         match self {
             Self::Spatial(value) => value.luau_literal(),
-            Self::Unit => "true".into(),
+            Self::Unit => "(true :: true)".into(),
             Self::Callable(v) => {
                 let Type::Applied(id) = v.ty else {
                     unreachable!()

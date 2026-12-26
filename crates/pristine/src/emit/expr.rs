@@ -942,7 +942,9 @@ impl Emitter<'_> {
                 format!("early_return({val})")
             }
             ExprKind::UiBuilder => "ui_runtime.builder".into(),
-            ExprKind::Unit => "true".into(),
+            // A plain literal widens to boolean in inferred table fields
+            // and in the local temporaries used for record updates.
+            ExprKind::Unit => "(true :: true)".into(),
             ExprKind::FunctionValue(n) => {
                 let Type::Applied(id) = e.ty.unwrap() else {
                     unreachable!()
