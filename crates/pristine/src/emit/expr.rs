@@ -949,24 +949,12 @@ impl Emitter<'_> {
                 let Type::Applied(id) = e.ty.unwrap() else {
                     unreachable!()
                 };
-                let value = format!(
-                    "seal(-{}, {{invoke = functions.f_{}, identity = {:?}}})",
+                format!(
+                    "seal(-{}, {{invoke = functions.entry_{}, identity = {:?}}})",
                     id + 1,
                     n.text,
                     n.text
-                );
-                // A function can reach the host inside an array or a sealed
-                // record, bypassing the outer export's return adapter.
-                if self.has_spatial {
-                    if let Some(kind) = module::spatial_wrap_kind(
-                        Type::Applied(id),
-                        self.applied,
-                        self.declarations,
-                    ) {
-                        return module::wrap_spatial_value(&value, kind);
-                    }
-                }
-                value
+                )
             }
             ExprKind::Rebind(base) => {
                 let Type::Applied(from) = base.ty.unwrap() else {

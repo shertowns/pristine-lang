@@ -707,6 +707,8 @@ impl Module {
         let mut next_fn_id = 0usize;
         let mut raw_map: Vec<sourcemap::RawEntry> = Vec::new();
         let mut inlinable_local_ranges: Vec<(String, usize, usize)> = Vec::new();
+        let mut host_entries = HashSet::new();
+        let mut register_named_callables = false;
         emitter.checked_returns = self
             .functions
             .iter()
@@ -894,6 +896,14 @@ impl Module {
             } else {
                 String::new()
             };
+            // Typed calls may pass values such as Panic that a native caller
+            // cannot construct. Keep the table ABI available to typed callers
+            // across package boundaries and after the local-function limit.
+            // Preconditions and shutdown restrictions apply to both entries.
+            let host_guards = (f.guard_arguments
+                && called_internally.contains(&f.name.text)
+                && (!emit_local || dual_inout || table_only.contains(&f.name.text)))
+            .then(|| std::mem::take(&mut guards));
             if f.effects.invocation.contains(&Effect::Awaits) && part.is_some() {
                 let msg = err_msg(
                     options.release,
@@ -1063,7 +1073,7 @@ impl Module {
                 );
                 let body_offset = fn_header.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{body}end\n");
-                let sp_wrap = if self.has_spatial && f.public {
+                let sp_wrap = if self.has_spatial && f.public && host_guards.is_none() {
                     spatial_wrap_kind(f.result, &self.applied, &self.declarations)
                 } else {
                     None
@@ -1183,6 +1193,37 @@ impl Module {
             }
             if let Some(wrapper) = public_wrapper {
                 out.push_str(&maybe_mangle(wrapper));
+            }
+            if let Some(guards) = host_guards {
+                let name = &f.name.text;
+                host_entries.insert(name.as_str());
+                let args = f
+                    .params
+                    .iter()
+                    .map(|(n, _)| format!("v_{}", n.text))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let kind = self
+                    .has_spatial
+                    .then(|| spatial_wrap_kind(f.result, &self.applied, &self.declarations))
+                    .flatten();
+                let ret = spatial_ret_stmts(
+                    &format!("functions.f_{name}({args})"),
+                    kind,
+                    f.effects.invocation.contains(&Effect::Fails),
+                    "\n",
+                    "    ",
+                );
+                out.push_str(&maybe_mangle(format!(
+                    "function functions.entry_{name}{type_params}({params}): {result}\n{guards}{ret}\nend\n"
+                )));
+                if has_callables && table_only.contains(name) {
+                    register_named_callables = true;
+                    emitln!(
+                        out,
+                        "callable_impl[functions.entry_{name}] = functions.f_{name}"
+                    );
+                }
             }
             if collect_map {
                 let (file, pr_line, pr_col) =
@@ -1388,6 +1429,10 @@ impl Module {
                 }
                 for f in &self.functions {
                     if f.public {
+                        if host_entries.contains(f.name.text.as_str()) {
+                            emitln!(out, "    [\"{0}\"] = functions.entry_{0},", f.name.text);
+                            continue;
+                        }
                         let need_export_freeze =
                             self.has_spatial && !emitter.local_fns.contains(&f.name.text);
                         let wrap_kind = if need_export_freeze {
@@ -1558,7 +1603,9 @@ impl Module {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let callee = if !f.public && emitter.local_fns.contains(name) {
+                let callee = if f.public && host_entries.contains(name) {
+                    format!("functions.entry_{name}")
+                } else if !f.public && emitter.local_fns.contains(name) {
                     if let Some(mangled) = local_fn_map.get(name) {
                         mangled.clone()
                     } else {
@@ -1721,7 +1768,7 @@ impl Module {
         if emitter.need_seal_closure {
             insert_rt(&mut out, mutation_offset, include_str!("../closure.luau"));
         }
-        if emitter.need_seal_closure || emitter.need_callable_body {
+        if emitter.need_seal_closure || emitter.need_callable_body || register_named_callables {
             out.insert_str(
                 mutation_offset,
                 if part.is_some() {
@@ -2219,7 +2266,6 @@ pub(super) enum SpatialWrap {
     Direct,
     Deep,
     Completion,
-    Callable { direct: bool, fails: bool },
 }
 
 pub(super) fn spatial_wrap_kind(
@@ -2239,14 +2285,10 @@ pub(super) fn spatial_wrap_kind(
                 return spatial_freeze_kind(*t, applied, declarations)
                     .map(|_| SpatialWrap::Completion);
             }
-            Applied::Callable(c) => {
-                return spatial_freeze_kind(c.result, applied, declarations).map(|direct| {
-                    SpatialWrap::Callable {
-                        direct,
-                        fails: c.effects.invocation.contains(&Effect::Fails),
-                    }
-                });
-            }
+            // Both named and inline callables freeze returns at construction,
+            // including when nested in a collection. Rewrapping an exported
+            // callable would lose its private typed implementation.
+            Applied::Callable(_) => return None,
             _ => {}
         }
     }
@@ -2266,17 +2308,6 @@ pub(super) fn wrap_spatial_value(expr: &str, kind: SpatialWrap) -> String {
         SpatialWrap::Completion => format!(
             "(function(_c: any): any if type(_c) ~= 'table' or type(_c.await) ~= 'function' then return _c end; local _aw = _c.await; local _w = table.freeze({{await = function(): any return engine.spatial.freezeDeep(_aw()) end}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
         ),
-        SpatialWrap::Callable { direct, fails } => {
-            let fr = if direct { "freeze" } else { "freezeDeep" };
-            let body = if fails {
-                format!("function(...: any): (boolean, any) local _ok, _v = _fn(...); if _ok then _v = engine.spatial.{fr}(_v) end; return _ok, _v end")
-            } else {
-                format!("function(...: any): any return engine.spatial.{fr}(_fn(...)) end")
-            };
-            format!(
-                "(function(_c: any): any if type(_c) ~= 'table' or type(_c.invoke) ~= 'function' then return _c end; local _fn = _c.invoke; local _w = table.freeze({{invoke = {body}, identity = _c.identity}}); nominal_types[_w] = nominal_types[_c]; return _w end)({expr})"
-            )
-        }
     }
 }
 

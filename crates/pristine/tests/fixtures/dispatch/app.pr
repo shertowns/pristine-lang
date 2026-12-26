@@ -14,7 +14,8 @@ pub fn register(app: AppScope, status: atom<int>) uses writes {
         Ok(done) => {
             let bound = game.bind_to_close(|| {
                 let out = done.await()
-                let copied = map_option(Some(out), |current| current)
+                let id = identity_fn(out, |current| current)
+                let copied = map_option(Some(out), id)
                 let selected = value_or(copied, out)
                 match selected { Done(n) => status.set(n), Cancelled => status.set(-1), Panicked(_) => status.set(-2) }
             })
@@ -28,3 +29,35 @@ pub fn vec_ok() -> bool {
     value_or(Some(v),v) == v
 }
 pub fn boundary(n:int) -> int { n }
+
+// An opaque value may cross typed calls and callbacks. Lua callers must
+// never be able to supply a simulated Panic to the same entry points.
+fn keep_panic(p: Panic) -> int { 17 }
+pub fn named_panic() -> fn(Panic) -> int { keep_panic }
+pub fn direct_panic(p: Panic) -> int { 19 }
+pub fn make_vector() -> fn(Panic) -> Vector3 { |_| Engine.vector(1.0,2.0,3.0) }
+fn identity_fn<T>(seed: T, f: fn(T) -> T) -> fn(T) -> T { f }
+fn run_checks(p: Panic, cb: fn(Panic) -> Vector3) -> int {
+    let identity = identity_fn(p, |x| x)
+    let maker: fn() -> fn(Panic) -> Vector3 = make_vector
+    let made = maker()
+    assert cb(p) == made(p) && cb(p) == Engine.vector(1.0,2.0,3.0)
+    let code = map_option(Some(identity(p)),keep_panic)
+    assert code == Some(17) && keep_panic(p) == 17
+    direct_panic(p) + value_or(code,0)
+}
+pub fn register_fault(app: AppScope, status: atom<int>, cb: fn(Panic) -> Vector3) uses writes {
+    match detach(app) { assert false; let answer: int = 17; answer } {
+        Ok(done) => {
+            let handler = game.bind_to_close(|| {
+                match done.await() {
+                    Panicked(p) => status.set(run_checks(p,cb)),
+                    Done(_) => status.set(-1),
+                    Cancelled => status.set(-2),
+                }
+            })
+            assert match handler { Ok(_) => true, Err(_) => false }
+        },
+        Err(work) => dispose(work),
+    };
+}
