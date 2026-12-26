@@ -10,13 +10,46 @@ import qualify
 class QualificationTests(unittest.TestCase):
     def test_partial_duplicate_empty_or_wrong_backend_cannot_pass(self):
         rows = [dict(index=i, status="passed", root=True) for i in (0, 3)]
-        data = dict(backend="lune", completed=2, passed=2, selected=2, root_selected=2, failed=0, tests=rows)
-        self.assertEqual(qualify.completed_tests(data, "lune"), rows)
+        data = dict(backend="lune", profile="dev", optimize=0, root_only=True, fail_empty=True,
+                    completed=2, passed=2, selected=2, root_selected=2, failed=0, tests=rows)
+        self.assertEqual(qualify.completed_tests(data, "lune", "dev", 0), rows)
         for edit in (dict(completed=1), dict(backend="reference"), dict(failed=1), dict(root_selected=1),
+                     dict(profile="release"), dict(optimize=2), dict(root_only=False), dict(fail_empty=False),
                      dict(tests=[rows[0], rows[0]]), dict(tests=[rows[0], dict(rows[1], status="failed")]),
                      dict(completed=0, passed=0, selected=0, root_selected=0, tests=[])):
             with self.subTest(edit=edit), self.assertRaises(RuntimeError):
-                qualify.completed_tests(dict(data, **edit), "lune")
+                qualify.completed_tests(dict(data, **edit), "lune", "dev", 0)
+
+    def test_strict_check_requires_every_linked_script_and_real_directives(self):
+        run = object.__new__(qualify.Qualification)
+        run.analysis = {}
+        src = '<ProtectedString name="Source">--!strict\nreturn 1</ProtectedString>'
+        one = '<Item class="ModuleScript"><Properties>' + src + '</Properties></Item>'
+        other = one.replace("ModuleScript", "LocalScript")
+        place = "<roblox>" + one + other + "</roblox>"
+        self.assertEqual(qualify.place_sources(place, 2), ["--!strict\nreturn 1"] * 2)
+        for invalid in (place.replace(one, ""), place.replace(src, ""), place.replace(src, src + src),
+                        place.replace("return 1", "return getfenv()")):
+            with self.subTest(xml=invalid), self.assertRaises(RuntimeError):
+                qualify.place_sources(invalid, 2)
+        for code in ("", "--!nonstrict\nreturn 1", "local x = 1\n--!strict\nreturn x"):
+            with self.subTest(source=code), self.assertRaises(RuntimeError):
+                run.analyze("missing-directive", code)
+
+    def test_dev_backend_cannot_silently_run_different_tests(self):
+        run = object.__new__(qualify.Qualification)
+        run.tests = {}
+        def result(profile):
+            backend, mode, level, _ = profile
+            row = dict(index=1, name="different" if mode == "dev" else "charge", status="passed",
+                       root=True, kind="test")
+            return {"result": dict(backend=backend, profile=mode, optimize=level, root_only=True,
+                                   fail_empty=True, selected=1, root_selected=1, completed=1, passed=1,
+                                   failed=0, tests=[row])}
+        run.report = Mock(side_effect=[{}, {"result": {"summary": {"issues": 0, "loc": 1}}},
+                                       *map(result, qualify.TEST_PROFILES)])
+        with self.assertRaises(RuntimeError):
+            run.package(Path("example"))
 
     def test_runner_requires_matching_cli_reports_under_both_exit_codes(self):
         run = object.__new__(qualify.Qualification)

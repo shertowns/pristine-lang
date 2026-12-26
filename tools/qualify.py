@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/pristine/tests/fixtures"
@@ -27,6 +28,15 @@ PLACES = {
     "reef-relay": ("relay", None),
 }
 PROFILES = ((), ("--release",))
+TEST_PROFILES = (
+    ("reference", "reference", None, ("--backend", "reference")),
+    ("lune", "dev", 0, ("--backend", "lune", "--optimize", "0")),
+    ("lune", "release", 2, ("--release",)),
+)
+ROBLOX_GLOBALS = [
+    "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo",
+    "Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font", "NumberSequence", "NumberSequenceKeypoint",
+]
 
 
 def require(ok, detail):
@@ -38,13 +48,29 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def completed_tests(data, backend):
+def completed_tests(data, backend, profile, optimize):
     count = data["selected"]
-    require(data["backend"] == backend and data["completed"] == data["passed"] == len(data["tests"]) == count > 0
+    require(data["backend"] == backend and data["profile"] == profile and data["optimize"] == optimize
+            and data["root_only"] is True and data["fail_empty"] is True
+            and data["completed"] == data["passed"] == len(data["tests"]) == count > 0
             and data["failed"] == 0 and data["root_selected"] == count
             and len({t["index"] for t in data["tests"]}) == count
             and all(t["root"] is True and t["status"] == "passed" for t in data["tests"]), data)
     return data["tests"]
+
+
+def place_sources(xml, expected):
+    scripts = [item for item in ElementTree.fromstring(xml).iter("Item")
+               if item.get("class") in {"Script", "LocalScript", "ModuleScript"}]
+    require(len(scripts) == expected, ("unexpected script count", len(scripts), expected))
+    sources = []
+    for item in scripts:
+        nodes = item.findall("./Properties/*[@name='Source']")
+        require(len(nodes) == 1 and nodes[0].text, ("missing or duplicate script source", item.attrib))
+        code = nodes[0].text
+        require("getfenv" not in code, "linked script uses getfenv")
+        sources.append(code)
+    return sources
 
 
 class Qualification:
@@ -70,6 +96,10 @@ class Qualification:
         self.tests = {}
         self.properties = {}
         self.scenarios = []
+        self.analysis = {}
+        self.linked_dir = work / "linked"
+        self.linked_dir.mkdir()
+        (self.linked_dir / ".luaurc").write_text(json.dumps({"globals": ROBLOX_GLOBALS}))
 
     def external(self, *args, outcome="ok", timeout=60):
         proc = subprocess.run(args, cwd=self.work, env=self.environment, capture_output=True,
@@ -89,23 +119,39 @@ class Qualification:
                 and data["command"] == name and data["outcome"] == outcome, (name, args, data))
         return data
 
+    def analyze(self, label, code, *, linked=False, library=False):
+        require(label not in self.analysis, ("duplicate source", label))
+        directives = []
+        for line in code.splitlines():
+            if not line.startswith("--!"):
+                break
+            directives.append(line)
+        require("--!strict" in directives, ("missing strict mode", label))
+        module = (self.linked_dir if linked else self.work) / "module.luau"
+        module.write_text(code, encoding="utf-8")
+        try:
+            proc = self.external(self.analyzer, "-j1", "--mode=strict", module)
+        except RuntimeError as err:
+            raise RuntimeError(f"strict analysis failed for {label}") from err
+        diagnostics = (proc.stdout + proc.stderr).replace(str(module), label).splitlines()
+        if library:
+            require(not diagnostics, (label, diagnostics))
+        self.analysis[label] = diagnostics
+
     def package(self, path, *, library=False):
+        require(str(path) not in self.tests, ("duplicate project", path))
         self.report("check", path)
-        options = () if library else ("--metrics-only", "--include-tests")
+        options = () if library else ("--include-tests",)
         metrics = self.report("lint", path, *options)["result"]["summary"]
         require(metrics["issues"] == 0 and metrics["loc"] > 0, (path, metrics))
         rows = []
-        for flags, backend in zip(PROFILES, ("reference", "lune")):
+        for backend, profile, optimize, flags in TEST_PROFILES:
             report = self.report("test", path, "--root-only", "--fail-empty", *flags)
-            rows.append(completed_tests(report["result"], backend))
-            if library:
-                code = self.command("emit", path, *flags)
-                require("--!strict" in code.splitlines()[:3], (path, flags))
-                module = self.work / "module.luau"
-                module.write_text(code)
-                process = self.external(self.analyzer, module)
-                require(not (process.stderr or process.stdout), (path, process.stderr, process.stdout))
-        require(rows[0] == rows[1], (path, rows))
+            rows.append(completed_tests(report["result"], backend, profile, optimize))
+        require(all(row == rows[0] for row in rows), (path, rows))
+        for flags in PROFILES:
+            label = str(path) + ("/release" if flags else "/dev")
+            self.analyze(label, self.command("emit", path, *flags), library=library)
         self.tests[str(path)] = len(rows[0])
         count = sum(t["kind"] == "property" for t in rows[0])
         if count:
@@ -123,6 +169,21 @@ class Qualification:
         require(data["linked"] and len(data["profiles"]) == (2 if dual else 1)
                 and all(p["release"] == bool(flags) for p in data["profiles"])
                 and (self.work / output).stat().st_size > 0, (root, data))
+        if dual:
+            require({p["realm"] for p in data["profiles"]} == {"client", "server"}, data)
+        sources = place_sources((self.work / output).read_bytes(), 6 if dual else 2)
+        for index, code in enumerate(sources):
+            self.analyze(f"{output}/{index}", code, linked=True)
+
+    def locked_package(self, root):
+        lock = self.work / root / "pristine.lock"
+        old = lock.read_bytes()
+        self.command("resolve", root, "--offline")
+        lock.unlink()
+        self.command("resolve", root)
+        require(lock.read_bytes() == old, ("changed lock", root))
+        self.command("resolve", root, "--offline")
+        self.package(root)
 
     def linked(self, place, path, name, checks):
         raw = self.external(self.lune, "run", ROOT / "tools/linked-runner.luau",
@@ -144,7 +205,11 @@ class Qualification:
             root = Path("templates", realm)
             self.command("init", root, "--realm", realm)
             if realm == "dual":
-                self.build(root, "default.project.json", "dual.rbxlx", ("--release",), True)
+                for part in ("shared", "server", "client"):
+                    self.package(root / part)
+                for flags in PROFILES:
+                    place = "dual-release.rbxlx" if flags else "dual-dev.rbxlx"
+                    self.build(root, "default.project.json", place, flags, True)
             else:
                 self.package(root)
 
@@ -168,21 +233,17 @@ class Qualification:
         require(dirs == DEMONSTRATIONS.keys() | PLACES.keys(), ("example coverage", dirs))
         for name, output in DEMONSTRATIONS.items():
             root = Path("examples", name)
-            lock = self.work / root / "pristine.lock"
-            old = lock.read_bytes()
-            self.command("resolve", root, "--offline")
-            lock.unlink()
-            self.command("resolve", root)
-            require(lock.read_bytes() == old, ("changed lock", root))
-            self.command("resolve", root, "--offline")
-            self.package(root)
+            self.locked_package(root)
             for flags in PROFILES:
                 require(self.command("run", root, "demo", *flags).strip() == output, (root, flags))
         for name, (layout, demo) in PLACES.items():
             root = Path("examples", name)
+            dual = (self.work / root / "server").is_dir()
+            for package in (["protocol", "client", "server"] if dual else ["."]):
+                self.locked_package(root / package)
             for flags in PROFILES:
                 place = name + ("-release" if flags else "-dev") + ".rbxlx"
-                self.build(root, layout + ".project.json", place, flags, (self.work / root / "server").is_dir())
+                self.build(root, layout + ".project.json", place, flags, dual)
                 if demo:
                     self.command("run", root, demo, "--backend", "lune", *flags)
                 if name == "dive-steering":
@@ -191,6 +252,16 @@ class Qualification:
                     self.linked(place, self.work / root / "immediate.luau", "reef_immediate", {"best": 12, "rank": 1})
                     self.linked(place, self.work / root / "play.luau", "reef_relay",
                                 {"corrected": 4, "savedBest": 6, "afterRestart": 1, "other": 2})
+        recovery = Path("tools/studio/recovery")
+        shutil.copytree(ROOT / recovery, self.work / recovery, ignore=ignore)
+        self.locked_package(recovery)
+        for flags in PROFILES:
+            place = "recovery-release.rbxlx" if flags else "recovery-dev.rbxlx"
+            self.build(recovery, "recovery.project.json", place, flags, False)
+        for tree in ("templates", "examples", "tools"):
+            for manifest in (self.work / tree).rglob("pristine.toml"):
+                relative = manifest.parent.relative_to(self.work)
+                require(str(relative) in self.tests, ("untested package", relative))
         return names
 
     def negative_controls(self):
@@ -224,9 +295,12 @@ class Qualification:
         require(hashes == {name: sha(path) for name, path in self.tools.items()}, "tool changed during run")
         totals = {"commands": sum(self.commands.values()), "libraries": len(names), "projects": len(self.tests),
                   "tests_per_backend": sum(self.tests.values()), "linked": len(self.scenarios),
+                  "strict_sources": len(self.analysis), "luau_lints": sum(map(len, self.analysis.values())),
                   "fuzzed_projects": len(self.properties), "trials_per_backend": sum(self.properties.values())}
         return {"version": self.version, "sha256": hashes, "totals": totals, "commands": dict(self.commands),
                 "libraries": names, "linked": self.scenarios, "tests_per_backend": self.tests,
+                "test_profiles": [p for _, p, _, _ in TEST_PROFILES],
+                "luau_lints": {k: v for k, v in self.analysis.items() if v},
                 "property_runs": self.args.property_runs, "trials_per_backend": self.properties,
                 "negative_controls": ["lint_cc", "shrunk_failure", "replay", "stale_replay"],
                 "differential": result}
