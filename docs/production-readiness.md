@@ -20,3 +20,30 @@ The synthetic examples cover purchases delivered before profile loading, saves w
 - [Zap](https://github.com/red-blox/zap) and [Charm](https://github.com/littensy/charm) motivate typed wire boundaries and observable state. Keep transport scheduling outside the pure update functions.
 - [ProfileStore](https://github.com/MadStudioRoblox/ProfileStore) motivates session ownership. Follow Roblox's [DataStore update](https://create.roblox.com/docs/cloud-services/data-stores) and [verification read](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#disable-caching) guidance.
 - [run-in-roblox](https://github.com/rojo-rbx/run-in-roblox) illustrates a command-line handoff into Studio. Keep local builds reproducible and make entry into a cloud-backed integration test explicit.
+
+## Reproduce the local checks
+
+Prepare the dependencies before going offline. Build with Rust and a C toolchain, install the pinned analyzer and Lune with [the setup scripts](../tools), and place Rojo 7 and Z3 on `PATH`. Use Python 3.10 or later. Set `BASELINE` to the compiler built from tag `0.4.0`. For each run, use a fresh evidence directory.
+
+```sh
+export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true
+export PATH="$PWD/tools/.bin:$PATH"
+cargo fmt --all -- --check
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo test --locked --offline --workspace --no-fail-fast -- --include-ignored
+cargo test --locked --offline --workspace --no-fail-fast --release -- --include-ignored
+cargo build --locked --offline --release -p pristine
+python3 -m unittest discover -s tools
+python3 -m unittest discover -s tools/pilot
+candidate=target/release/pristine
+out=$(mktemp -d)
+python3 tools/qualify.py "$candidate" --compiler-runs 500 --property-runs 25 > "$out/installed.json"
+python3 tools/benchmarks/field.py "$BASELINE" "$out/tag" --baseline
+python3 tools/benchmarks/field.py "$candidate" "$out/field"
+python3 tools/benchmarks/delivery.py "$candidate" "$out/delivery"
+python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate "$candidate" > "$out/policies.json"
+```
+
+[The installation check](../tools/qualify.py) copies the executable to a temporary path with spaces. It checks every bundled source, both emitted profiles, all four project templates, and each example. It removes its temporary standard library sources before resolving fresh example locks. It compares test identities across the interpreter and Lune, runs the linked steering and relay examples, and checks complexity rejection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
+
+[Publication measurements](../tools/benchmarks/README.md#paired-publication-measurement) require a matched pair of builds. Keep them separate from concurrent tests. The [Studio recovery procedure](../tools/studio/README.md) is a separate, opt-in integration check. Local validation never opens a place or accesses a DataStore.
