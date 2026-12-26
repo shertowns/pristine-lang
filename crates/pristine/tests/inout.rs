@@ -59,8 +59,12 @@ for level=0,2 do
     local record=m.initial()
     local cell={{get=function() return record end, set=function(x) record=x end}}
     m.reset_count(cell)
-    local unique=record
-    assert(m.bump(cell)==1 and rawequal(record, unique))
+    -- The host setter can retain every value it receives. Even the fresh
+    -- record from reset is observable and must survive the next write.
+    local reset=record
+    assert(table.isfrozen(reset) and reset.f_n==0)
+    assert(not pcall(function() reset.f_n=999 end))
+    assert(m.bump(cell)==1 and reset.f_n==0 and not rawequal(record, reset))
     local old=m.retain_count(cell)
     assert(table.isfrozen(old))
     assert(m.bump(cell)==2 and old.f_n==1 and not rawequal(old,record))
