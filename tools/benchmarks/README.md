@@ -15,6 +15,8 @@ For purchase timings, compare `purchase/100/1` across at least two sessions. Che
 
 ## Frozen transition corpus
 
+The [0.5.0 results](../../docs/results-0.5.0.md#contracts-delivery-and-state) include [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.5.0.json).
+
 Use the release executable built from tag `0.4.0` and a candidate executable on the same host.
 
 ```sh

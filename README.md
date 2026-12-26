@@ -2,6 +2,8 @@
 
 Pristine is a statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
 
+[0.5.0 validation and limits](docs/results-0.5.0.md) covers the compiler checks, real Studio checks and what still needs staging before a live rollout.
+
 ## Try it
 
 Build 0.5.0 from this checkout with Rust and a C toolchain. The CLI includes 40 [standard packages](std/README.md), a [linter and fuzzer](docs/quality-tools.md), and four project templates. The [older 0.4.0 binary](../../releases/tag/0.4.0) predates these library and compiler changes.
@@ -65,6 +67,7 @@ target/release/pristine fuzz --seed 20261204 --runs 1
 ## Language and tools
 
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
+- [Release checks](docs/production-readiness.md) — reproduce the offline checks and run the Studio fixtures.
 - [0.4.0 validation](docs/results-0.4.0.md) — release checks, evaluation controls and measured snapshot costs.
 - [Complete language & API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — single context-window-sized specification covering all syntax, types, effects, builtins, `std/` libraries, unified Roblox Engine/Client/UI APIs, remotes, Rojo linking, contracts, CLI commands, and diagnostic codes.
 - [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `UiCore`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.

@@ -1,6 +1,6 @@
 # Production readiness
 
-Pristine targets game logic that can be run in a reference interpreter, emitted to strict Luau and linked into a Roblox place. A release decision needs evidence at all three boundaries.
+Pristine targets game logic that can be run in a reference interpreter, emitted to strict Luau and linked into a Roblox place. See the [0.5.0 decision and evidence](results-0.5.0.md) for the qualified workflows and remaining limits.
 
 ## Acceptance criteria
 
