@@ -30,6 +30,7 @@ def main():
     cli = args.compiler.resolve()
     out = args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    check(not any(out.iterdir()), f"use an empty evidence directory: {out}")
     env = dict(os.environ, PRISTINE_PROOF_CACHE="off", PRISTINE_API_DUMP_OFFLINE="1",
                PRISTINE_LUNE=str(ROOT / "tools/.bin/lune"))
     os.chdir(ROOT)
@@ -52,6 +53,7 @@ def main():
         check(proc.returncode >= 0 and proc.stdout, (argv, proc.returncode, proc.stderr))
         report = json.loads(proc.stdout)
         check(report["schema_version"] == 1 and report["command"] == command and
+              "pristine " + report["compiler_version"] == manifest["pristine"]["version"] and
               (proc.returncode == 0) == (expected == "ok") and report["outcome"] == expected,
               (argv, proc.returncode, proc.stderr, report))
         return report
@@ -63,12 +65,16 @@ def main():
         path = FIXTURES / (case + ".pr")
         check(sha(path) == spec["sha256"], f"{path} changed")
         bug = spec["runtime"] == "failed"
-        for backend, flags in [("reference", []), ("lune", ["--release"])]:
+        for backend, profile, level, flags in [("reference", "reference", None, []),
+                                               ("lune", "release", 2, ["--release"])]:
             data = run("test", path, backend, "failed" if bug else "ok",
                        "--root-only", "--fail-empty", *flags)
             res = data["result"]
-            check(res["backend"] == backend and res["completed"] == res["selected"] == 1
+            check((res["backend"], res["profile"], res["optimize"]) == (backend, profile, level)
+                  and res["root_only"] is True and res["fail_empty"] is True
+                  and res["completed"] == res["selected"] == res["root_selected"] == len(res["tests"]) == 1
                   and res["failed"] == int(bug) and res["passed"] == int(not bug)
+                  and res["tests"][0]["root"] is True and res["tests"][0]["kind"] == "test"
                   and res["tests"][0]["name"] == spec["test"]
                   and res["tests"][0]["status"] == spec["runtime"]
                   and (not bug or data["diagnostics"][0]["code"] == "R0002"), (case, data))
@@ -76,14 +82,20 @@ def main():
         outcome = ("failed" if "refuted" in verdict.values() else
                    "inconclusive" if "unknown" in verdict.values() else "ok")
         rows = run("verify", path, "verify", outcome)["result"]["proofs"]
-        check(len(rows) == len(verdict) and
-              {r["function"]: r["status"] for r in rows} == verdict, (case, rows, verdict))
+        observed = {r["function"]: r["status"] for r in rows}
+        check(len(rows) == len(verdict) and observed == verdict, (case, rows, verdict))
         for row in rows:
+            check(row["normal_return_assumptions"] == []
+                  and row["runtime_checks"] == {"preconditions": False, "postconditions_for_verified_callers": False}
+                  and row["rerun"]["argv"] == ["pristine", "verify", str(path), "--json=v1"], (case, row))
             if row["status"] == "refuted":
-                check(row["model"] and row["reason"]["kind"] == "counterexample", (case, row))
+                check(row["model"] and row["reason"]["kind"] == "counterexample"
+                      and row["diagnostic"]["code"] == "V0001"
+                      and row["replay"]["supported"] is False and row["replay"]["argv"] is None, (case, row))
             if row["status"] == "unknown":
                 check(row["reason"]["kind"] == "unsupported", row)
-        summary[case] = verdict
+        summary[case] = observed
+    check(all(sha(path) == manifest[k]["sha256"] for k, path in tools.items()), "a tool changed during the run")
     (out / "results.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Checked {len(summary)} cases on both backends and {sum(map(len, summary.values()))} proofs")
 

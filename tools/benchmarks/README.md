@@ -22,7 +22,9 @@ python3 tools/benchmarks/field.py "$BASELINE" target/evidence/tag --baseline
 python3 tools/benchmarks/field.py "$CANDIDATE" target/evidence/candidate
 ```
 
-[The case manifest](../../crates/pristine/tests/fixtures/field/cases.json) pins the sources, test identities and expected verdict for each named function. Both runs require 10 passing controls and 6 assertion failures on the reference runtime and on release Luau. Each saves the exact v1 reports and tool fingerprints. Only an unsupported construct counts toward the expected unknowns. A missing tool, timeout or incomplete test run fails the comparison.
+[The case manifest](../../crates/pristine/tests/fixtures/field/cases.json) pins the sources, test identities and expected verdict for each named function. Use a fresh directory per run. Both runs require 10 passing controls and 6 assertion failures on the reference runtime and on release Luau at level 2. Each saves the exact v1 reports and checks that tool fingerprints are unchanged at the end.
+
+The harness checks the compiler version, root test selection, profile and completion counts. It requires the same advisory contract settings and normal-return assumptions in both builds. A refutation must include a counterexample and a postcondition failure. These aggregate inputs have no direct CLI invocation, so each report offers a solver rerun and marks execution by `run` as unsupported. Only an unsupported construct counts toward the expected unknowns. A missing tool, timeout or incomplete test run fails the comparison.
 
 The separate [lease fixture](../../crates/pristine/tests/fixtures/delivery/lease.pr) exercises expired work, duplicate completions and reuse of the same worker identity. [Delivery cases](../../crates/pristine/tests/fixtures/delivery/schedules.json) pin the order, event IDs, expected values and first failing checkpoints for injected defects. These stay outside the 18-function count.
 
