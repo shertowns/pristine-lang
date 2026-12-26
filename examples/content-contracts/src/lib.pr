@@ -11,3 +11,8 @@ pub fn lobbyName() -> string uses reads {
     if let folder = found[] { folder.Name } else { "unavailable" }
 }
 pub fn keepPin(image: ImageAsset) -> ImageAsset { image }
+
+test "map configuration keeps the typed pin and search radius" {
+    assert mapRadius() == 24.0
+    assert keepPin(mapImage()) == pin()
+}

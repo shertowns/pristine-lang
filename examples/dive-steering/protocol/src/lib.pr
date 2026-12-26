@@ -2,6 +2,11 @@
 record Sample { x: number, z: number, yaw: number }
 pub type PoseSample = Sample
 pub fn pose_sample(x: number, z: number, yaw: number) -> Sample { Sample { x, z, yaw } }
+
+test "a zero offset can change orientation" {
+    assert pose_sample(0.0, 0.0, 1.5) == Sample { x: 0.0, z: 0.0, yaw: 1.5 }
+}
+
 remote Trail {
     request: { revision: u32, samples: Array<Sample> }
     limits: { depth: 3, elements: 34, bytes: 200, rate: 10 per 1 s }

@@ -144,6 +144,16 @@ pub fn reopen(state: atom<HudState>) uses reads, writes {
     state.update(|cur| HudState { ..cur, open: true })
 }
 
+test "reopening the HUD preserves selection and quest progress" {
+    let state = make_state()
+    let before = state.get()
+    state.update(|cur| HudState { ..cur, selected_id: 2, open: false })
+    assert !is_open(state)
+    reopen(state)
+    assert is_open(state) && selected_id(state) == 2
+    assert before.selected_id == 1 && state.get().quests == before.quests
+}
+
 pub fn scoped_demo() uses reads, writes {
     let scope = Scope.new()
     let surface = make_surface()

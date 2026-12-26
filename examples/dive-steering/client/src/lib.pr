@@ -8,6 +8,11 @@ pub fn sample(x: number, z: number, yaw: number) -> PoseSample {
     pose_sample(x, z, yaw)
 }
 
+test "batched poses preserve signed offsets and yaw" {
+    let pose = sample(-3.5, 6.0, -0.75)
+    assert pose.x == -3.5 && pose.z == 6.0 && pose.yaw == -0.75
+}
+
 pub fn submit(revision: u32, samples: Array<PoseSample>) uses io(remotes) {
     Trail.send(Trail.Request { revision, samples })
 }

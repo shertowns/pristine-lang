@@ -80,7 +80,7 @@ impl Fixture {
     fn edit_project(&self) {
         let file = self.path("server/src/lib.pr");
         let before = fs::read_to_string(&file).unwrap();
-        let after = before.replace("sample.x > 32", "sample.x > 31");
+        let after = before.replace("x <= 32", "x <= 31");
         assert_ne!(before, after);
         fs::write(file, after).unwrap();
     }

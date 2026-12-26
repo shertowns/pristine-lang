@@ -1,12 +1,21 @@
 use protocol::Trail;
 use protocol::Correction;
 
+fn within_bounds(x: number, z: number) -> bool {
+    x >= -32 && x <= 32 && z >= -32 && z <= 32
+}
+
+test "the trail includes its edges and excludes the next offset" {
+    assert within_bounds(-32, 32) && within_bounds(32, -32)
+    assert !within_bounds(-32.01, 0) && !within_bounds(0, 32.01)
+}
+
 fn accept(player: Player, report: Trail.Request, hull: Model, size: Vector3) uses reads, writes, io(remotes) in no_yield {
     let start = Engine.pivot(hull)
     var accepted = 0
     var position = start
     for sample in report.samples {
-        if sample.x < -32 || sample.x > 32 || sample.z < -32 || sample.z > 32 { break }
+        if !within_bounds(sample.x, sample.z) { break }
         let target = Engine.toWorld(start, Engine.pose(Engine.vector(sample.x, 0, sample.z), 0, sample.yaw, 0))
         let displacement = Engine.delta(Engine.position(target), Engine.position(position))
         match Engine.blockcast(position, size, displacement, hull) { Some(hit) => break, None => {} };
@@ -21,21 +30,14 @@ fn accept(player: Player, report: Trail.Request, hull: Model, size: Vector3) use
 // The game server supplies each character's DiveSession folder, its HullX/Y/Z
 // attributes, and its Vehicle model. Resolve all three on each report.
 fn steer(player: Player, report: Trail.Request) uses reads, writes, io(remotes) in no_yield {
-    if let avatar = Engine.character(player)[] {
-        if let session = Engine.findChild(avatar, "DiveSession")[] {
-            if let child = Engine.findChild(session, "Vehicle")[] {
-                if let hull = Engine.asModel(child)[] {
-                    if let sx = Engine.getAttrNumber(session, "HullX")[] {
-                        if let sy = Engine.getAttrNumber(session, "HullY")[] {
-                            if let sz = Engine.getAttrNumber(session, "HullZ")[] {
-                                accept(player, report, hull, Engine.vector(sx, sy, sz));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let avatar = Engine.character(player)[] ?? return
+    let session = Engine.findChild(avatar, "DiveSession")[] ?? return
+    let child = Engine.findChild(session, "Vehicle")[] ?? return
+    let hull = Engine.asModel(child)[] ?? return
+    let sx = Engine.getAttrNumber(session, "HullX")[] ?? return
+    let sy = Engine.getAttrNumber(session, "HullY")[] ?? return
+    let sz = Engine.getAttrNumber(session, "HullZ")[] ?? return
+    accept(player, report, hull, Engine.vector(sx, sy, sz));
 }
 
 fn init(app: AppScope) uses reads, writes, io(remotes) {

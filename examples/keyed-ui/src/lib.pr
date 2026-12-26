@@ -12,14 +12,27 @@ fn board(scores: Array<Score>) -> UiView in no_yield authority(writes) {
     UiCore.column().padding(8).child(UiCore.text("Scores")).keyed_rows(scores, |score| score.id, |score| score_row(score))
 }
 
+fn standings(lin_points: int) -> Array<Score> {
+    let ada = Score { id: 8, name: "Ada", points: "5" }
+    let lin = Score { id: 9, name: "Lin", points: int_text(lin_points) }
+    if lin_points > 5 { [lin, ada] } else { [ada, lin] }
+}
+
+test "scores reorder without changing keys and ties keep the original order" {
+    let before = standings(3)
+    let tied = standings(5)
+    let after = standings(7)
+    assert before.get(0) == tied.get(0) && tied.get(0) == after.get(1)
+    assert before.get(1) == Some(Score { id: 9, name: "Lin", points: "3" })
+    assert after.get(0) == Some(Score { id: 9, name: "Lin", points: "7" })
+}
+
 pub fn initial(surface: UiSurface) -> bool uses writes {
-    surface.update(board([Score { id: 8, name: "Ada", points: "5" },
-                          Score { id: 9, name: "Lin", points: "3" }]))
+    surface.update(board(standings(3)))
 }
 
 pub fn reordered(surface: UiSurface) -> bool uses writes {
-    surface.update(board([Score { id: 9, name: "Lin", points: "7" },
-                          Score { id: 8, name: "Ada", points: "5" }]))
+    surface.update(board(standings(7)))
 }
 
 pub fn duplicate(surface: UiSurface) -> bool uses writes {
