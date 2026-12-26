@@ -64,6 +64,25 @@ class QualificationTests(unittest.TestCase):
                     run.analyze("fixture", "--!strict\nlocal x = 1", linked=linked)
         self.assertFalse(run.analysis)
 
+    def test_property_campaigns_require_equal_coverage_for_identical_seeds(self):
+        run = object.__new__(qualify.Qualification)
+        run.args = Mock(seed="42", property_runs=2)
+        run.command = run.analyze = Mock()
+        row = dict(index=2, name="round trip", status="passed", root=True, kind="property")
+        tests = [{"result": dict(backend=backend, profile=profile, optimize=level, root_only=True,
+                                 fail_empty=True, selected=1, root_selected=1, completed=1, passed=1,
+                                 failed=0, tests=[row])} for backend, profile, level, _ in qualify.TEST_PROFILES]
+        dev = dict(mode="properties", properties=1, backend="both", seed="42", profile="dev",
+                   optimize=0, runs=2, completed=2, trials_per_backend=16)
+        release = dict(dev, profile="release", optimize=2)
+        for edit in (dict(profile="dev"), dict(seed="43"), dict(completed=1), dict(trials_per_backend=15)):
+            run.tests, run.properties = {}, {}
+            run.report = Mock(side_effect=[{}, {"result": {"summary": {"issues": 0, "loc": 1}}},
+                                           *tests, {"result": dev}, {"result": dict(release, **edit)}])
+            with self.subTest(edit=edit), self.assertRaises(RuntimeError):
+                run.package(Path("example"))
+            self.assertFalse(run.properties)
+
     def test_runner_requires_matching_cli_reports_under_both_exit_codes(self):
         run = object.__new__(qualify.Qualification)
         run.version = "test"

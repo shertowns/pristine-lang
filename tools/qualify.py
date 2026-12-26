@@ -155,12 +155,18 @@ class Qualification:
         count = sum(t["kind"] == "property" for t in rows[0])
         if count:
             runs = self.args.property_runs
-            record = self.report("fuzz", path, "--seed", self.args.seed, "--runs", str(runs),
-                                 "--backend", "both", "--release", timeout=max(90, 5 * runs))["result"]
-            require(record["properties"] == count and record["backend"] == "both"
-                    and record["completed"] == record["runs"] == runs and record["trials_per_backend"] > 0,
-                    (path, record))
-            self.properties[str(path)] = record["trials_per_backend"]
+            trials = {}
+            for profile, level, flags in (("dev", 0, ("--optimize", "0")), ("release", 2, ("--release",))):
+                record = self.report("fuzz", path, "--seed", self.args.seed, "--runs", str(runs),
+                                     "--backend", "both", *flags, timeout=max(90, 5 * runs))["result"]
+                require(record["mode"] == "properties" and record["properties"] == count
+                        and record["backend"] == "both" and int(record["seed"]) == int(self.args.seed)
+                        and (record["profile"], record["optimize"]) == (profile, level)
+                        and record["completed"] == record["runs"] == runs and record["trials_per_backend"] > 0,
+                        (path, record))
+                trials[profile] = record["trials_per_backend"]
+            require(trials["dev"] == trials["release"], (path, trials))
+            self.properties[str(path)] = trials["dev"]
 
     def build(self, root, layout, output, flags, dual):
         project = (root / "server", "--client", root / "client") if dual else (root,)
@@ -301,6 +307,7 @@ class Qualification:
                 "test_profiles": [p for _, p, _, _ in TEST_PROFILES],
                 "luau_lints": {k: v for k, v in self.analysis.items() if v},
                 "property_runs": self.args.property_runs, "trials_per_backend": self.properties,
+                "property_profiles": ["reference vs dev", "reference vs release"],
                 "negative_controls": ["lint_cc", "shrunk_failure", "replay", "stale_replay"],
                 "differential": result}
 
