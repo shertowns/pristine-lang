@@ -176,6 +176,7 @@ struct Parser<'a> {
     shared_types: Vec<(Type, Span)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
+    alias_positions: std::collections::HashMap<&'a str, usize>,
     in_alias: bool,
     tokens: Vec<Token<'a>>,
     at: usize,
@@ -251,6 +252,23 @@ impl<'a> Parser<'a> {
         })
     }
     fn ty(&mut self) -> Result<Type> {
+        // Aliases expand in declaration order. A later alias with the name
+        // of a Roblox class must not silently change the meaning of a type
+        // half way through a module. Records and active parameters are known.
+        let token = self.peek();
+        if self
+            .alias_positions
+            .get(token.s)
+            .is_some_and(|&i| self.at < i)
+            && !self.types.contains_key(token.s)
+            && !self.aliases.contains_key(token.s)
+        {
+            return Err(error(
+                "E0204",
+                token.span,
+                format!("type alias '{}' must be declared before use", token.s),
+            ));
+        }
         if self.take("Connection") {
             self.has_scopes = true;
             return Ok(Type::Owner(OwnerKind::Connection));
@@ -540,7 +558,17 @@ pub(super) fn module_at(
 ) -> Result<(Module, Vec<(Name, Name)>)> {
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
+    let mut alias_positions = std::collections::HashMap::new();
+    let mut depth = 0usize;
     for (i, w) in tokens.windows(2).enumerate() {
+        match w[0].s {
+            "{" => depth += 1,
+            "}" => depth = depth.saturating_sub(1),
+            "type" if depth == 0 && tokens.get(i + 2).is_some_and(|t| matches!(t.s, "=" | "<")) => {
+                alias_positions.entry(w[1].s).or_insert(i);
+            }
+            _ => {}
+        }
         let is_remote = w[0].s == "remote"
             && w[1]
                 .s
@@ -572,6 +600,7 @@ pub(super) fn module_at(
         module_id,
         applied,
         types,
+        alias_positions,
         tokens,
         ..Default::default()
     };

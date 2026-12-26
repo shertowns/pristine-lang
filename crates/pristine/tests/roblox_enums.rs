@@ -44,6 +44,33 @@ pub fn score(f:Frame) -> int { f.score }
 }
 
 #[test]
+fn forward_alias_reports_the_declaration_order_instead_of_binding_a_roblox_handle() {
+    for (name, body) in [("Frame", "Data"), ("Font", "int"), ("Item", "Data")] {
+        let src = format!(
+            "record Data {{ value:int }} fn show(x:{name}) -> int {{ 0 }} type {name} = {body}"
+        );
+        let issue = compile(&src).err().unwrap();
+        assert_eq!(issue.code, "E0204");
+        assert_eq!(&src[issue.span.start..issue.span.end], name);
+        assert!(issue.message.contains("declared before use"), "{issue:?}");
+    }
+    let src = "fn read(x:Frame) -> int { x.value } record Frame { value:int }
+        fn same<Folder>(item:Folder) -> Folder { item }
+        type Folder = int
+        pub fn run() -> Folder { read(same(Frame { value:42 })) }";
+    assert_eq!(
+        compile(src).unwrap().run("run", &[]).unwrap(),
+        Value::Int(42)
+    );
+    // A contextual keyword at the end of one statement can precede
+    // assignment to a local with the same spelling as a Roblox class.
+    compile(
+        "fn id(x:Frame) -> Frame { x } fn run(type:int) { var Frame = 0 let y = type Frame = y }",
+    )
+    .unwrap();
+}
+
+#[test]
 fn enum_literals_use_pinned_values_and_distinct_family_types() {
     for (family, item, code) in [
         (Kind::EasingStyle, "Quad", 3),

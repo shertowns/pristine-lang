@@ -29,7 +29,7 @@ use "hyphen-dep"::{Score, add};  // quote hyphenated aliases
 mod submodule;  // inline submodule.pr or submodule/mod.pr
 
 pub const LIMIT: int = 100  // scalar or nested record literal only; pub exports frozen Luau value
-pub type Alias = OtherType;  // pub type Pair<A, B> = (A, B);
+pub type Alias = OtherType;  // Declare aliases before use, even for names like Frame.
 pub type Health = number where 0 <= self && self <= 1000;
 
 record Point { x: int, y: int }  // nominal value record (private fields outside crate unless wire/const)
