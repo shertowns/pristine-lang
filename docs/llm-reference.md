@@ -235,6 +235,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `layout` — `Panel viewport inset bounds position_px size_px contains_pixel SlotGrid layout_grid slot slot_at visible_rows`
 - `leaderboard` — `Entry Place Board leaderboard board_size best_scores score_of submit_score rank_of page`
 - `leases` — `Lease vacant restore_lease holds acquire renew release_lease`
+- `localization` — `Translation MAX_PATTERN_BYTES MAX_MESSAGE_BYTES Catalog escape_rich_text format_text catalog message rich_message`
 - `loot` — `LootTable loot_table total_weight select_ticket draw draw_pity`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
 - `motion` — `Spring Keyframe spring_step damp angle_delta turn_toward sine_in_out cubic_out cubic_in_out sample_track`
@@ -252,6 +253,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
+- `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`
 - `stats` — `sum_int min_max sum mean variance sample_variance quantile median`
 - `text` — `char_count slice_chars reverse_chars strip_prefix strip_suffix split_once lines words collapse_whitespace pad_left pad_right parse_int`
 - `time` — `SECOND MINUTE HOUR DAY WEEK utc_day seconds_today until_midnight weekday period_index until_next elapsed split_seconds duration_text is_leap_year days_in_month from_ymd ymd iso_date parse_date`

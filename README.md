@@ -52,6 +52,8 @@ Add `seq = { std = "arrays" }` under `[dependencies]` in `pristine.toml`, run `p
 
 [Reef patrol](examples/reef-patrol/README.md) moves two divers through a shared flow field with a fixed-step clock. [Treasure haul](examples/treasure-haul/README.md) shows how a chest award, XP, inventory and a retry receipt can commit together.
 
+[Harbor ferry](examples/harbor-ferry/README.md) chooses a weighted route, handles late animation callbacks and localizes the arrival sign. [Reef relay](examples/reef-relay/README.md) reconciles two clients with server corrections after dropped or reordered input.
+
 ## Lint and fuzz
 
 The [quality tools](docs/quality-tools.md) in this checkout measure code size, cyclomatic complexity, nesting and parameter counts. Fuzz a project's pure properties or compare generated programs with development and release Luau. Failures include replay commands. Both tools support `--json=v1`.

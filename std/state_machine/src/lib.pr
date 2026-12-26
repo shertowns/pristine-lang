@@ -1,0 +1,197 @@
+// A shared transition table for independent actors. A Rule is
+// (state, event, target), a Timeout is (state, delay_ms, target).
+pub type Rule = (string,string,string)
+pub type Timeout = (string,int,string)
+pub type Change = (string,string,int,int)
+record Rules {
+    names:Map<string,bool>,
+    events:Map<(string,string),string>,
+    timers:Map<string,(int,string)>
+}
+pub type Machine = Rules
+record Running {
+    plan:Machine, name:string, entered:int, token:int,
+    clock:int, alarm:Option<(int,string)>
+}
+pub type State = Running
+pub const MAX_TRANSITIONS: int = 1024
+const LAST: int = 9007199254740991
+
+fn named(a:string, b:string) -> bool { a != "" && b != "" }
+
+// States are the union of sources and destinations, including terminal
+// destinations. Ambiguous events and immediate timeout cycles are errors.
+pub fn machine(rules:Array<Rule>, timeouts:Array<Timeout>) -> Result<Machine,string> {
+    var names:Map<string,bool> = Map.new()
+    var events:Map<(string,string),string> = Map.new()
+    var timers:Map<string,(int,string)> = Map.new()
+    for r in rules {
+        let key = (r.0,r.1)
+        if r.1 == "" || !named(r.0,r.2) { return Err("empty name") }
+        if events.contains(key) { return Err("duplicate event") }
+        events.set(key,r.2)
+        names.set(r.0,true)
+        names.set(r.2,true)
+    }
+    for t in timeouts {
+        if !named(t.0,t.2) { return Err("empty name") }
+        if t.1 <= 0 { return Err("invalid delay") }
+        if timers.contains(t.0) { return Err("duplicate timeout") }
+        timers.set(t.0,(t.1,t.2))
+        names.set(t.0,true)
+        names.set(t.2,true)
+    }
+    if names.len() == 0 { return Err("empty machine") }
+    Ok(Rules { names, events, timers })
+}
+
+fn enter(plan:Machine, name:string, at:int, token:int) -> Result<State,string> {
+    var alarm:Option<(int,string)> = None
+    if let timer = plan.timers[name] {
+        if timer.0 > LAST-at { return Err("deadline overflow") }
+        alarm = Some((at+timer.0,timer.1))
+    }
+    Ok(Running { plan, name, entered:at, token, clock:at, alarm })
+}
+
+pub fn start_machine(plan:Machine, initial:string, now_ms:int) -> Result<State,string> {
+    if !plan.names.contains(initial) { return Err("unknown state") }
+    if now_ms < 0 { return Err("invalid time") }
+    enter(plan,initial,now_ms,1)
+}
+
+pub fn current(s:State) -> string { s.name }
+pub fn entered_ms(s:State) -> int { s.entered }
+pub fn entry_id(s:State) -> int { s.token }
+pub fn deadline_ms(s:State) -> Option<int> {
+    if let alarm = s.alarm[] { Some(alarm.0) } else { None }
+}
+
+fn due(s:State, at:int) -> bool {
+    if let alarm = s.alarm[] { alarm.0 <= at } else { false }
+}
+
+// Each successful change, even a self transition, invalidates the previous
+// entry's callbacks. A Change is (from, to, timestamp_ms, new_entry_id).
+fn change(s:inout State, target:string, at:int) -> Result<Change,string> {
+    if s.token == LAST { return Err("entry overflow") }
+    let before = s.name
+    let next = try enter(s.plan,target,at,s.token+1)
+    s = next
+    Ok((before,target,at,next.token))
+}
+
+// A timeout takes precedence at its exact deadline. Use advance before
+// handling inputs. Keep the entry ID captured by a delayed callback.
+pub fn send(s:inout State, expected:int, event:string, now_ms:int) -> Result<Change,string> {
+    if expected != s.token { return Err("stale entry") }
+    if now_ms < s.clock { return Err("invalid time") }
+    if due(s,now_ms) { return Err("timeout due") }
+    if let target = s.plan.events[(s.name,event)] { change(inout s,target,now_ms) }
+    else { Err("unhandled event") }
+}
+
+// Catch up at the original deadlines, independent of the frame cadence.
+// Discard the whole batch on error. Use deadline_ms with a budget of one
+// to drain a long backlog one change at a time.
+pub fn advance(s:inout State, now_ms:int, budget:int) -> Result<Array<Change>,string> {
+    if now_ms < s.clock { return Err("invalid time") }
+    if budget < 0 || budget > MAX_TRANSITIONS { return Err("invalid budget") }
+    var draft = s
+    var changes:Array<Change> = []
+    for i in range(0,budget) {
+        if !due(draft,now_ms) { break }
+        if let alarm = draft.alarm[] {
+            let item = try change(inout draft,alarm.1,alarm.0)
+            changes = changes.push(item)
+        }
+    }
+    if due(draft,now_ms) { return Err("budget") }
+    draft.clock = now_ms
+    s = draft
+    Ok(changes)
+}
+
+fn dash() -> Result<State,string> {
+    let events = [("ready","dash","moving"),("moving","stop","ready"),("moving","dash","moving")]
+    let plan = try machine(events,[("moving",50,"rest"),("rest",25,"ready")])
+    start_machine(plan,"ready",100)
+}
+
+test "callbacks from old animation entries cannot stop a later dash" {
+    match dash() {
+        Ok(base) => {
+            var s = base
+            assert send(inout s,1,"stop",100) == Err("unhandled event")
+            assert send(inout s,1,"dash",99) == Err("invalid time")
+            assert s == base && current(s) == "ready" && deadline_ms(s) == None
+            assert send(inout s,1,"dash",101) == Ok(("ready","moving",101,2))
+            assert send(inout s,2,"dash",125) == Ok(("moving","moving",125,3))
+            assert send(inout s,2,"stop",128) == Err("stale entry")
+            assert entry_id(s) == 3 && entered_ms(s) == 125 && deadline_ms(s) == Some(175)
+            assert send(inout s,3,"stop",175) == Err("timeout due")
+            let before = s
+            assert advance(inout s,220,1) == Err("budget") && before == s
+            assert advance(inout s,220,2) == Ok([("moving","rest",175,4),("rest","ready",200,5)])
+            assert current(s) == "ready" && entered_ms(s) == 200
+            assert send(inout s,5,"dash",219) == Err("invalid time")
+            assert send(inout s,5,"dash",220) == Ok(("ready","moving",220,6))
+            assert entry_id(base) == 1
+        },
+        Err(_) => { assert false },
+    }
+}
+
+test "compile deterministic rules and reject time overflow before committing" {
+    assert machine([],[]) == Err("empty machine")
+    assert machine([("a","e","")],[]) == Err("empty name")
+    assert machine([("a","e","b"),("a","e","c")],[]) == Err("duplicate event")
+    assert machine([],[("a",0,"b")]) == Err("invalid delay")
+    assert machine([],[("a",1,"b"),("a",2,"a")]) == Err("duplicate timeout")
+    match machine([("a","go","b")],[("b",3,"b")]) {
+        Ok(plan) => {
+            assert start_machine(plan,"bad",0) == Err("unknown state")
+            assert start_machine(plan,"a",-1) == Err("invalid time")
+            assert start_machine(plan,"b",LAST-1) == Err("deadline overflow")
+            match start_machine(plan,"a",LAST-3) {
+                Ok(original) => {
+                    var s = original
+                    assert send(inout s,1,"go",LAST) == Err("deadline overflow") && s == original
+                    assert send(inout s,1,"go",LAST-3) == Ok(("a","b",LAST-3,2))
+                    let saved = s
+                    assert advance(inout s,LAST,1) == Err("deadline overflow") && s == saved
+                },
+                Err(_) => { assert false },
+            }
+        },
+        Err(_) => { assert false },
+    }
+}
+
+fn cycle() -> Result<State,string> {
+    let plan = try machine([],[("up",3,"down"),("down",2,"up")])
+    start_machine(plan,"up",0)
+}
+
+property "splitting a frame preserves timed transitions" (n:int,m:int) {
+    match cycle() {
+        Ok(base) => {
+            var all = base
+            var parts = base
+            let a = mod[n,15] ?? 0
+            let b = a+(mod[m,15] ?? 0)
+            let expected = advance(inout all,b,12)
+            let first = advance(inout parts,a,6)
+            let second = advance(inout parts,b,6)
+            assert all == parts
+            match first {
+                Ok(x) => match second {
+                    Ok(y) => { assert expected == Ok(x.concat(y)) },
+                    Err(_) => { assert false },
+                },
+                Err(_) => { assert false },
+            }
+        },
+        Err(_) => { assert false },
+    }
+}

@@ -1,0 +1,10 @@
+[crate]
+name = "harbor_ferry"
+version = "0.1.0"
+realm = "shared"
+capabilities = []
+
+[dependencies]
+roads = { std = "graph" }
+fsm = { std = "state_machine" }
+labels = { std = "localization" }

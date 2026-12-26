@@ -1,0 +1,231 @@
+// Offline message catalogs for game text. A row is (locale, key, pattern).
+// Placeholders are named, case sensitive and interpreted exactly once.
+pub type Translation = (string,string,string)
+pub const MAX_PATTERN_BYTES: int = 16384
+pub const MAX_MESSAGE_BYTES: int = 65536
+type Part = (bool,string)
+record Message { parts:Array<Part>, names:Set<string> }
+record Book { fallback:string, messages:Map<(string,string),Message> }
+pub type Catalog = Book
+
+// Escape dynamic text only. The caller owns the markup and the host's
+// user-generated text filtering policy.
+pub fn escape_rich_text(text:string) -> string {
+    let a = str_replace(text,"&","&amp;")
+    let b = str_replace(str_replace(a,"<","&lt;"),">","&gt;")
+    str_replace(str_replace(b,"\"","&quot;"),"'","&apos;")
+}
+
+fn valid_name(name:string) -> bool {
+    let ascii = str_replace(name,"_","x")
+    name != "" && byte_len(name) <= 64 && ascii_alnum(ascii) == ascii
+}
+
+// At an opening or closing brace, recognize {{, }} or {name}. The third
+// value is the first character after the token.
+fn token(chars:Array<string>, i:int) -> Result<(bool,string,int),string> {
+    let brace = chars[i] ?? ""
+    if (chars[i+1] ?? "") == brace { return Ok((false,brace,i+2)) }
+    if brace == "}" { return Err("unmatched closing brace") }
+    for end in range(i+1,chars.len()) {
+        if (chars[end] ?? "") == "}" {
+            let name = str_join(chars.slice(i+1,end),"")
+            if !valid_name(name) { return Err("invalid placeholder") }
+            return Ok((true,name,end+1))
+        }
+    }
+    Err("unmatched opening brace")
+}
+
+fn is_brace(c:string) -> bool { c == "{" || c == "}" }
+
+fn parse(pattern:string) -> Result<Message,string> {
+    if byte_len(pattern) > MAX_PATTERN_BYTES { return Err("pattern too long") }
+    let chars = str_split(pattern,"")
+    var names:Set<string> = Set.new()
+    var parts:Array<Part> = []
+    var i = 0
+    var first = 0
+    while i < chars.len() max(chars.len()) {
+        let c = chars[i] ?? ""
+        if !is_brace(c) {
+            i = i+1
+            continue
+        }
+        let piece = try token(chars,i)
+        if i > first { parts = parts.push((false,str_join(chars.slice(first,i),""))) }
+        if piece.0 {
+            names = names.insert(piece.1)
+            if names.len() > 128 { return Err("too many placeholders") }
+        }
+        parts = parts.push((piece.0,piece.1))
+        i = piece.2
+        first = i
+    }
+    if first < i { parts = parts.push((false,str_join(chars.slice(first,i),""))) }
+    Ok(Message { parts, names })
+}
+
+fn render(message:Message, values:Map<string,string>, rich:bool) -> Result<string,string> {
+    var output:Array<string> = []
+    var left = MAX_MESSAGE_BYTES
+    for part in message.parts {
+        var text = part.1
+        if part.0 {
+            if let value = values[part.1] {
+                if byte_len(value) > left { return Err("message too long") }
+                text = if rich { escape_rich_text(value) } else { value }
+            } else { return Err(concat("missing value: ",part.1)) }
+        }
+        if byte_len(text) > left { return Err("message too long") }
+        left = left-byte_len(text)
+        output = output.push(text)
+    }
+    Ok(str_join(output,""))
+}
+
+pub fn format_text(pattern:string, values:Map<string,string>) -> Result<string,string> {
+    let message = try parse(pattern)
+    render(message,values,false)
+}
+
+// Locale IDs are application labels, normalized to lowercase with dashes.
+// This does not implement language-specific plural or date rules.
+fn locale_id(raw:string) -> Result<string,string> {
+    if byte_len(raw) > 64 { return Err("invalid locale") }
+    let code = ascii_lower(str_replace(str_trim(raw),"_","-"))
+    if code == "" { return Err("invalid locale") }
+    for part in str_split(code,"-") {
+        if part == "" || ascii_alnum(part) != part { return Err("invalid locale") }
+    }
+    Ok(code)
+}
+
+type Messages = Map<(string,string),Message>
+fn validate(items:Messages, rows:Array<Translation>, fallback:string) -> Result<(),string> {
+    for row in rows {
+        let locale = try locale_id(row.0)
+        if let base = items[(fallback,row.1)] {
+            if let entry = items[(locale,row.1)] {
+                if entry.names != base.names { return Err(concat("placeholders differ: ",row.1)) }
+            }
+        } else { return Err(concat("missing fallback: ",row.1)) }
+    }
+    Ok(())
+}
+
+// Validate all translations once, independent of input order. Every key
+// needs a default row. Other languages may reorder and repeat the names.
+pub fn catalog(default_locale:string, rows:Array<Translation>) -> Result<Catalog,string> {
+    let fallback = try locale_id(default_locale)
+    var messages:Messages = Map.new()
+    for row in rows {
+        if row.1 == "" { return Err("empty key") }
+        let id = (try locale_id(row.0),row.1)
+        if messages.contains(id) { return Err(concat("duplicate key: ",row.1)) }
+        let compiled = try parse(row.2)
+        messages.set(id,compiled)
+    }
+    let _ = try validate(messages,rows,fallback)
+    Ok(Book { fallback, messages })
+}
+
+// Try the full locale, successively remove trailing segments, and finally
+// try the catalog default. Empty translations are valid messages.
+fn lookup(book:Catalog, locale:string, key:string) -> Result<Message,string> {
+    let code = try locale_id(locale)
+    let pieces = str_split(code,"-")
+    for step in range(0,pieces.len()) {
+        let prefix = str_join(pieces.slice(0,pieces.len()-step),"-")
+        if let entry = book.messages[(prefix,key)] { return Ok(entry) }
+    }
+    if let base = book.messages[(book.fallback,key)] { Ok(base) }
+    else { Err(concat("missing key: ",key)) }
+}
+
+pub fn message(book:Catalog, locale:string, key:string, values:Map<string,string>) -> Result<string,string> {
+    let found = try lookup(book,locale,key)
+    render(found,values,false)
+}
+
+pub fn rich_message(book:Catalog, locale:string, key:string, values:Map<string,string>) -> Result<string,string> {
+    let found = try lookup(book,locale,key)
+    render(found,values,true)
+}
+
+test "locale hierarchy, repeated names and literal brace escapes" {
+    let rows = [("en","greet","{user}: {n}"),("zh","greet","{user} 有 {n}"),
+        ("ZH_hant","greet","{n} 給 {user}"),("en","hint","{{{n}}}"),("en","empty","")]
+    match catalog("en",rows) {
+        Ok(book) => {
+            var args:Map<string,string> = Map.new()
+            args.set("user","🪸{n}")
+            args.set("n","3")
+            assert message(book,"zh-Hant-HK","greet",args) == Ok("3 給 🪸{n}")
+            assert message(book,"zh-cn","greet",args) == Ok("🪸{n} 有 3")
+            assert message(book,"de","greet",args) == Ok("🪸{n}: 3")
+            assert message(book,"pt-BR","hint",args) == Ok("{3}")
+            assert message(book,"en","empty",args) == Ok("")
+            assert message(book,"en","x",args) == Err("missing key: x")
+            assert format_text("🌊{n} / {n} ✔",args) == Ok("🌊3 / 3 ✔")
+        },
+        Err(_) => { assert false },
+    }
+}
+
+test "catalog validation reports inconsistent keys and invalid patterns" {
+    let empty:Map<string,string> = Map.new()
+    assert catalog("en",[("fr","k","a")]) == Err("missing fallback: k")
+    assert catalog("en",[("en","k","{a}"),("ru","k","{b}")]) == Err("placeholders differ: k")
+    assert catalog("en",[("en-us","k","a"),("EN_US","k","b")]) == Err("duplicate key: k")
+    assert catalog("en--us",[]) == Err("invalid locale")
+    assert format_text("{}",empty) == Err("invalid placeholder")
+    assert format_text("{name}!",empty) == Err("missing value: name")
+    assert format_text("a{",empty) == Err("unmatched opening brace")
+    assert format_text("}",empty) == Err("unmatched closing brace")
+    assert format_text("{a b}",empty) == Err("invalid placeholder")
+    assert format_text("{nested{field}}",empty) == Err("invalid placeholder")
+}
+
+test "rich arguments are escaped once and the result has a byte budget" {
+    let pattern = "<b>{player_id}</b>"
+    var values:Map<string,string> = Map.new()
+    values.set("player_id","<>&amp;\"'")
+    match catalog("en",[("en","name",pattern)]) {
+        Ok(book) => {
+            assert rich_message(book,"en","name",values) == Ok("<b>&lt;&gt;&amp;amp;&quot;&apos;</b>")
+            assert message(book,"en","name",values) == Ok("<b><>&amp;\"'</b>")
+            let long = str_join(Array.repeat("&",14000),"")
+            values.set("player_id",long)
+            assert rich_message(book,"en","name",values) == Err("message too long")
+        },
+        Err(_) => { assert false },
+    }
+}
+
+test "template, name count and final UTF-8 byte limits are inclusive" {
+    let line = str_join(Array.repeat("🚢",4096),"")
+    var values:Map<string,string> = Map.new()
+    values.set("x",line)
+    let full = str_join([line,line,line,line],"")
+    assert format_text(line,values) == Ok(line)
+    assert format_text(concat(line,"."),values) == Err("pattern too long")
+    assert format_text("{x}{x}{x}{x}",values) == Ok(full)
+    assert format_text("{x}{x}{x}{x}.",values) == Err("message too long")
+    var parts:Array<string> = []
+    for i in range(0,128) {
+        let name = int_text(i)
+        values.set(name,"")
+        parts = parts.push(str_join(["{",name,"}"],""))
+    }
+    let pattern = str_join(parts,"")
+    assert format_text(pattern,values) == Ok("")
+    assert format_text(concat(pattern,"{x}"),values) == Err("too many placeholders")
+}
+
+property "insertion is literal and repeated names agree" (x:string) {
+    var values:Map<string,string> = Map.new()
+    values.set("x",x)
+    let expected = str_join(["{",x,"🌱",x,"}"],"")
+    assert format_text("{{{x}🌱{x}}}",values) == Ok(expected)
+}

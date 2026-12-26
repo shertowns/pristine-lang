@@ -1,0 +1,9 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "localization"
+version = "0.1.0"
+
+[packages.".".dependencies]

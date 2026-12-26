@@ -229,6 +229,7 @@ fn standard_library_and_usage_examples_meet_the_default_limits() {
         "expense-report",
         "daily-rewards",
         "reef-patrol",
+        "harbor-ferry",
         "treasure-haul",
     ] {
         lint(&root.join("examples").join(example), &[], "ok");

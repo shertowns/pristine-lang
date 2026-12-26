@@ -1,0 +1,49 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "harbor_ferry"
+version = "0.1.0"
+
+[packages.".".dependencies]
+fsm = "std:state_machine"
+labels = "std:localization"
+roads = "std:graph"
+
+[packages."std:arrays"]
+source_sha256 = "460714a32dec8bc0fd657c24ed6e99db949cc14a82d4a5042901f39882d21f99"
+name = "arrays"
+version = "0.1.0"
+
+[packages."std:arrays".dependencies]
+
+[packages."std:graph"]
+source_sha256 = "d57601cddf0aab71a02f2c55ee889fa1fbd0b4f12aa224a72b61ce62f71c7599"
+name = "graph"
+version = "0.1.0"
+
+[packages."std:graph".dependencies]
+arrays = "std:arrays"
+priority_queue = "std:priority_queue"
+
+[packages."std:localization"]
+source_sha256 = "48555ce262367351633faf99f7a2fe14af7afc80cea611ffe7a0d700dd4bef1b"
+name = "localization"
+version = "0.1.0"
+
+[packages."std:localization".dependencies]
+
+[packages."std:priority_queue"]
+source_sha256 = "353733cb0291020df3e2573aeedd8e3943496bd21aa175456fa4d7b18b6c74f8"
+name = "priority_queue"
+version = "0.1.0"
+
+[packages."std:priority_queue".dependencies]
+
+[packages."std:state_machine"]
+source_sha256 = "ee92eb7869ac52056938c1bea856d53accdbe4c45fea5cc1fc8d971b267e90c1"
+name = "state_machine"
+version = "0.1.0"
+
+[packages."std:state_machine".dependencies]

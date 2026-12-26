@@ -1,0 +1,106 @@
+// Plan with integer travel times. The animation layer follows the returned
+// waypoints and keeps the entry ID of the departure it started displaying.
+use roads::{Graph,graph,route,full_budget};
+use fsm::{State,machine,start_machine,current,entry_id,send,advance};
+use labels::{Catalog,catalog,rich_message};
+
+record Voyage { status:State, path:Array<int>, seconds:int, pier:int }
+pub type Ferry = Voyage
+
+pub fn harbor() -> Option<Graph> {
+    graph(4,[(0,3,10),(0,1,4),(1,3,3),(0,2,1),(2,1,2),(2,3,7)])
+}
+
+pub fn prepare(g:Graph, origin:int, pier:int, now_ms:int) -> Result<Ferry,string> {
+    let (seconds,path) = try route(g,origin,pier,full_budget(g))
+    if seconds < 1 || seconds > 9007199254740 { return Err("invalid travel time") }
+    let rules = [("ready","depart","crossing"),("crossing","cancel","ready")]
+    let plan = try machine(rules,[("crossing",seconds*1000,"arrived")])
+    let status = try start_machine(plan,"ready",now_ms)
+    Ok(Voyage { status, path, seconds, pier })
+}
+
+pub fn waypoints(f:Ferry) -> Array<int> { f.path }
+
+pub fn depart(f:inout Ferry, now_ms:int) -> Result<int,string> {
+    let id = entry_id(f.status)
+    let change = try send(inout f.status,id,"depart",now_ms)
+    Ok(change.3)
+}
+
+pub fn cancel(f:inout Ferry, departure:int, now_ms:int) -> Result<(),string> {
+    let _ = try send(inout f.status,departure,"cancel",now_ms)
+    Ok(())
+}
+
+// The first update at or beyond the deadline reports arrival exactly once.
+pub fn tick(f:inout Ferry, now_ms:int) -> Result<bool,string> {
+    let changes = try advance(inout f.status,now_ms,1)
+    Ok(changes.len() == 1)
+}
+
+pub fn signs() -> Result<Catalog,string> {
+    catalog("en",[
+        ("en","ready","Boarding"),
+        ("en","crossing","Sailing to Pier {pier}"),
+        ("en","arrived","{name} reached Pier {pier} in {time} s"),
+        ("pt","arrived","{name} chegou ao cais {pier} em {time} s"),
+    ])
+}
+
+pub fn sign(f:Ferry, book:Catalog, locale:string, passenger:string) -> Result<string,string> {
+    var values:Map<string,string> = Map.new()
+    values.set("name",passenger)
+    values.set("pier",int_text(f.pier))
+    values.set("time",int_text(f.seconds))
+    rich_message(book,locale,current(f.status),values)
+}
+
+fn run_trip(g:Graph) -> Result<string,string> {
+    var f = try prepare(g,0,3,0)
+    let old = try depart(inout f,0)
+    let _ = try cancel(inout f,old,200)
+    let _ = try depart(inout f,300)
+    assert cancel(inout f,old,400) == Err("stale entry")
+    let arrived = try tick(inout f,6350)
+    assert arrived
+    let book = try signs()
+    sign(f,book,"pt-BR","Lina")
+}
+
+pub fn demo() -> string {
+    if let g = harbor()[] {
+        match run_trip(g) { Ok(text) => text, Err(why) => why }
+    } else { "invalid harbor" }
+}
+
+fn check_trip(g:Graph, delay:int) -> Result<(),string> {
+    let book = try signs()
+    var f = try prepare(g,0,3,0)
+    assert waypoints(f) == [0,2,1,3]
+    assert sign(f,book,"pt","A") == Ok("Boarding")
+    let ticket = try depart(inout f,delay)
+    assert sign(f,book,"pt","A") == Ok("Sailing to Pier 3")
+    assert tick(inout f,delay+5999) == Ok(false)
+    assert cancel(inout f,ticket,delay+6000) == Err("timeout due")
+    assert tick(inout f,delay+6000) == Ok(true)
+    assert tick(inout f,delay+6000) == Ok(false)
+    assert cancel(inout f,ticket,delay+6001) == Err("stale entry")
+    assert sign(f,book,"fr","<b>A</b>") == Ok("&lt;b&gt;A&lt;/b&gt; reached Pier 3 in 6 s")
+    Ok(())
+}
+
+test "weighted trip, canceled launch, stale animation and localized arrival" {
+    assert demo() == "Lina chegou ao cais 3 em 6 s"
+    if let g = harbor()[] {
+        assert prepare(g,3,0,0) == Err("unreachable")
+        assert prepare(g,0,0,0) == Err("invalid travel time")
+        assert check_trip(g,0) == Ok(())
+    } else { assert false }
+}
+
+property "departures have a fixed duration and one arrival" (delay:int) {
+    if let g = harbor()[] {
+        assert check_trip(g,mod[delay,10000000] ?? 0) == Ok(())
+    } else { assert false }
+}

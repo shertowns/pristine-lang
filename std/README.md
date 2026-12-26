@@ -63,6 +63,7 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [format](format/src/lib.pr) groups integers with `grouped_int` or a custom separator via `group_digits`. `fixed_units(-5, 2)` gives `Some("-0.05")` for integer minor units with 0–16 decimal places. `compact_int` truncates toward zero to three significant digits, so `999999` displays as `999K`.
 - [math](math/src/lib.pr) supplies `INT_MIN` and `INT_MAX`, `checked_add`, `checked_sub`, `checked_product`, `saturating_add`, `saturating_sub`, `ceil_div`, `gcd` and `lcm`. Checked operations return `None` for overflow or division by zero. `clamp01`, `smoothstep` and `mix` clamp their inputs or weights. `progress` accepts descending intervals and rejects equal endpoints.
 - [stats](stats/src/lib.pr) provides `sum_int` with checked intermediate totals, scaled compensated `sum` and `mean`, `min_max`, population `variance`, `sample_variance`, `median` and `quantile`. Empty sums are zero. Other empty samples give `None`. Sample variance needs at least two values. Quantiles interpolate at rank `p * (n - 1)` for `p` from 0 to 1. Floating-point results are approximate.
+- [localization](localization/src/lib.pr) validates offline message catalogs with a required default translation for every key. Named placeholders like `{item_id}` use ASCII letters, digits and underscores. Double braces render literal braces. Translations may reorder or repeat names. Locale lookup folds ASCII case, treats underscores as dashes and drops trailing segments before using the default. `rich_message` uses [Roblox escape forms](https://create.roblox.com/docs/ui/rich-text#escape-forms) on arguments. Use trusted patterns and apply platform text filtering separately. Maximums are 16,384 UTF-8 bytes per pattern, 128 distinct names of up to 64 bytes each, and 65,536 bytes per result.
 
 ### Time, sampling and state
 
@@ -83,6 +84,7 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [simulation](simulation/src/lib.pr) turns an integer millisecond delta into a bounded batch of fixed steps. Run `steps(batch)` updates, record `skipped(batch)` as dropped work and interpolate with `alpha(batch)`. The fractional remainder carries across frames.
 - [cooldown](cooldown/src/lib.pr) holds one or more ability charges. Time is monotonic milliseconds. `spend` consumes at most one charge. A full pool banks no time. `available` and `wait_ms` are read-only queries.
 - [timers](timers/src/lib.pr) is a capacity-limited calendar for small gameplay queues. Schedule a deadline with `schedule` or a relative delay with `after`. Cancel by ticket. `drain_due` advances the clock and returns up to its budget of `(ticket, deadline_ms, tag)` tuples in deadline and insertion order. Each queue edit copies at most one queue's worth of entries per slice. Handlers run in your code after draining.
+- [state_machine](state_machine/src/lib.pr) compiles named event rules and positive timeout delays. Reuse a plan across actors. Keep a separate running state per actor. Call `advance` before `send` so a timeout wins a tie with input. Keep the entry ID with each delayed callback. IDs are local to one run and change even on re-entry. A failed operation leaves the state untouched. Catch up at most 1,024 transitions per call or use `deadline_ms` to advance to the next timeout.
 
 ### Entities and navigation
 
@@ -125,6 +127,8 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [receipts](receipts/src/lib.pr) binds each operation ID to its canonical input and original reply. Use one log per account and operation domain. `grant_credit` is a compact alternative for positive integer credits. Retain the receipt with the grant, confirm the matching saved value on retry and handle capacity explicitly. No old entries are silently discarded.
 
 ## Runnable projects
+
+[Harbor ferry](../examples/harbor-ferry/README.md) chooses a weighted route, rejects a canceled voyage’s stale callback and displays a localized arrival sign.
 
 [Reef relay](../examples/reef-relay/README.md) runs two linked clients through a prediction error, out-of-order inputs, missed replies and a reconnect. The server keeps a top-eight board.
 
