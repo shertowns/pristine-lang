@@ -5,6 +5,44 @@ use std::{fs, process::Command};
 use support::{assert_ok, luau_analyze, lune_bin, repo};
 
 #[test]
+fn generated_studio_probe_checks_its_scope_and_cleans_up_after_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first probe.luau");
+    let second = dir.path().join("second probe.luau");
+    let prepare = |path: &std::path::Path, place: &str, universe: &str| {
+        Command::new("python3")
+            .arg(repo().join("tools/studio/prepare-recovery.py"))
+            .arg(env!("CARGO_BIN_EXE_pristine"))
+            .args(["--place-id", place, "--universe-id", universe, "-o"])
+            .arg(path)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    for (place, universe) in [("0", "456"), ("123", "0"), ("123", "9007199254740992")] {
+        assert!(!prepare(&first, place, universe).status.success());
+        assert!(!first.exists());
+    }
+    let a = assert_ok(prepare(&first, "123", "456"));
+    let b = assert_ok(prepare(&second, "123", "456"));
+    assert_ne!(a.lines().next(), b.lines().next());
+    assert_eq!(a.lines().last(), b.lines().last());
+    let original = fs::read(&first).unwrap();
+    assert!(!prepare(&first, "123", "456").status.success());
+    assert_eq!(fs::read(&first).unwrap(), original);
+    let output = assert_ok(
+        Command::new(lune_bin())
+            .arg("run")
+            .arg(repo().join("crates/pristine/tests/fixtures/recovery_probe.luau"))
+            .arg(&first)
+            .arg(&second)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(output.trim(), "scoped and cleaned");
+}
+
+#[test]
 fn retry_and_confirmation_on_the_linked_datastore_adapter() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = repo().join("tools/studio/recovery");

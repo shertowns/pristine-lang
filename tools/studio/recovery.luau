@@ -1,5 +1,6 @@
 -- Template for prepare-recovery.py. A one-use, explicitly scoped Studio probe.
-assert(game:GetService("RunService"):IsStudio(), "Studio only")
+local run = game:GetService("RunService")
+assert(run:IsStudio() and run:IsEdit(), "Studio Edit only")
 assert(game.PlaceId == PLACE_ID and game.GameId == UNIVERSE_ID, "wrong target")
 local first, second = "ok_RUN_ID", "bad_RUN_ID"
 local store = game:GetService("DataStoreService"):GetDataStore("PristineReadiness_v1")
@@ -68,7 +69,7 @@ for _, key in touched do
             assert(read(key) == nil)
         end)
         if removed then break end
-        task.wait(attempt)
+        if attempt < 3 then task.wait(attempt) end
     end
     if not removed then table.insert(residual, key) end
 end
