@@ -201,3 +201,35 @@ fn public_writeback_preserves_each_version_and_freezes_owned_builders_before_the
         }
     }
 }
+
+#[test]
+fn string_map_publication_preserves_history_brands_rollback_sizes_and_observer_order() {
+    let source = include_str!("fixtures/transactions/publication.pr");
+    let host = include_str!("fixtures/transactions/publication.luau");
+    let module = pristine::compile(source).unwrap();
+    module.run_tests().unwrap();
+    let visit = "local nextChild = immutable_snapshot(child)";
+    for options in [
+        pristine::EmitOptions::dev(None),
+        pristine::EmitOptions::release(),
+    ] {
+        let emitted = module
+            .emit_with_options(pristine::EmitTarget::Module, options)
+            .unwrap();
+        luau_analyze::check("publication", &emitted);
+        assert_eq!(emitted.matches(visit).count(), 1);
+        let mut observed = emitted.replace(visit, &format!("visit(value); {visit}"));
+        let start = observed.rfind("\nreturn {").unwrap();
+        observed.insert_str(
+            start,
+            "\ninstrument(nominal_types, atom_watchers, map_sizes, immutable_snapshot)\n",
+        );
+        for level in 0..=2 {
+            let script = format!(
+                "local source = [==[{observed}]==]\nlocal level, fast = {level}, {}\n{host}",
+                options.release
+            );
+            assert_eq!(support::run_lune(&script).trim(), "isolated");
+        }
+    }
+}

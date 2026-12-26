@@ -1,0 +1,7 @@
+// Appended to profile.pr by the benchmark harness.
+pub fn replace(data: atom<Data>) uses reads, writes {
+    var next = data.get()
+    next.balance = next.balance + 1
+    next.inventory.set("0", Item { total: next.balance, reserved: 0 })
+    data.set(next)
+}

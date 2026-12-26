@@ -1,0 +1,79 @@
+record ScalarItem { total: int, title: string, enabled: bool, weight: number }
+record Group { values: Array<int> }
+record Data {
+    balance: int,
+    stock: Map<string, ScalarItem>,
+    counts: Map<string, int>,
+    raw: Map<string, Array<int>>,
+    nested: Map<string, Group>,
+    rows: Array<Option<Array<int>>>
+}
+
+fn item(n: int) -> ScalarItem {
+    ScalarItem { total: n, title: "Pearl", enabled: true, weight: 1.0 }
+}
+
+pub fn setup(values: Array<int>, rows: Array<Option<Array<int>>>) -> atom<Data> uses writes {
+    var stock: Map<string,ScalarItem> = Map.new()
+    var sample = item(3)
+    stock.set("one",sample)
+    sample.total = 7
+    stock.set("two",sample)
+    var counts: Map<string,int> = Map.new()
+    counts.set("one", 0)
+    var raw: Map<string,Array<int>> = Map.new()
+    raw.set("first", values)
+    var nested: Map<string,Group> = Map.new()
+    nested.set("first", Group { values })
+    atom(Data { balance: 0, stock, counts, raw, nested, rows })
+}
+
+pub fn read(a: atom<Data>) -> Data uses reads { a.get() }
+pub fn bump(a: atom<Data>) uses reads, writes {
+    var next = a.get()
+    next.balance = next.balance + 1
+    a.set(next)
+}
+
+fn change(d: inout Data, accept: bool) -> Result<int,string> {
+    d.balance = d.balance + 2
+    d.stock.set("one", item(5))
+    d.stock.remove("two")
+    d.stock.set("three", item(11))
+    d.counts.set("one", 5)
+    if accept { Ok(d.balance) } else { Err("rollback") }
+}
+pub fn apply(a: atom<Data>, accept: bool) -> Result<int,string> uses writes {
+    a.transact(change, accept)
+}
+
+pub fn inspect(d: Data) -> (int,int,int) {
+    var sum = 0
+    var keys = 0
+    for (key, entry) in d.stock {
+        sum = sum + entry.total
+        if key != "" { keys = keys + 1 }
+    }
+    (sum,keys,d.stock.len())
+}
+
+pub fn load(text: string) -> Result<Map<string,ScalarItem>,string> {
+    json_decode<Map<string,ScalarItem>>(text)
+}
+pub fn save(stock: Map<string,ScalarItem>) -> atom<Map<string,ScalarItem>> uses writes {
+    atom(stock)
+}
+pub fn view(a: atom<Map<string,ScalarItem>>) -> Map<string,ScalarItem> uses reads { a.get() }
+
+test "only success publishes, including removal and exact map length" {
+    let a = setup([2,3], [Some([7]),None])
+    let old_data = read(a)
+    bump(a)
+    let middle = read(a)
+    assert middle.balance == 1 && old_data.balance == 0 && old_data.stock == middle.stock
+    assert apply(a,false) == Err("rollback") && read(a) == middle
+    assert apply(a,true) == Ok(3) && read(a).balance == 3
+    assert inspect(old_data) == (10,2,2) && inspect(read(a)) == (16,2,2)
+    assert old_data.counts.get("one") == Some(0) && read(a).counts.get("one") == Some(5)
+    assert old_data.stock.get("two") == Some(item(7)) && !read(a).stock.contains("two")
+}

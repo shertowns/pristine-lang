@@ -1,0 +1,15 @@
+// Appended to profile.pr with the delivery fixture's Request and Reply types.
+fn update(s: atom<Data>, player: Player, request: Request.Request)
+    uses reads, writes, io(remotes) in no_yield
+{
+    var next = s.get()
+    next.balance = next.balance + request.value
+    s.set(next)
+    let committed = s.get()
+    Reply.sendTo(player, Reply.Request { seq: request.seq, value: committed.balance })
+}
+
+pub fn attach(app: AppScope, s: atom<Data>) uses reads, writes, io(remotes) in no_yield {
+    let sub = Request.onServer(|p, r| { update(s, p, r) })
+    app.own(sub)
+}

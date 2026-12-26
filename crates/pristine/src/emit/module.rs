@@ -46,6 +46,31 @@ fn spatial_ret_stmts(
 }
 
 impl Module {
+    // shared.immutable_snapshot separately checks the actual private type
+    // brand and the frozen root. Do not extend this list to a field that can
+    // carry an unowned table. Map values are snapshotted on insertion and
+    // concrete record values are sealed by construction and the decoders.
+    fn immutable_publication_map(&self, shape: &Applied) -> bool {
+        match shape {
+            Applied::Map(Type::Int | Type::String, Type::Int) => true,
+            Applied::Map(Type::Applied(key), Type::Int) => matches!(
+                &self.applied[*key],
+                Applied::Tuple(parts) if parts == &[Type::Int, Type::Int]
+            ),
+            Applied::Map(Type::String, t @ Type::Nominal(_)) => self
+                .declarations
+                .iter()
+                .find(|d| d.id == *t && !d.resource)
+                .is_some_and(|d| {
+                    matches!(&d.shape, Shape::Record(fields)
+                    if fields.iter().all(|(_, f)| matches!(f, Type::Bool | Type::Unit |
+                        Type::Number | Type::Refined(_) | Type::Int | Type::I32 |
+                        Type::U32 | Type::String | Type::Bytes)))
+                }),
+            _ => false,
+        }
+    }
+
     /// Display needs static field types since an unboxed option loses its tag at runtime.
     fn display_result(&self, result: Type) -> String {
         let mut out = String::from("local show: {[string]: (any) -> string} = {}\n");
@@ -477,18 +502,7 @@ impl Module {
             }
             out.push_str("local frozen_snapshot_types: {[number]: boolean} = {");
             for (id, ty) in self.applied.iter().enumerate() {
-                // Integer leaves cannot alias a host array. For pair keys, map_set,
-                // map_remove and parallel decoding also freeze each inner table.
-                // Local map builders may still have a mutable root, checked at runtime.
-                let immutable_map = options.release
-                    && match ty {
-                        Applied::Map(Type::Int, Type::Int) => true,
-                        Applied::Map(Type::Applied(key), Type::Int) => matches!(
-                            &self.applied[*key],
-                            Applied::Tuple(parts) if parts == &[Type::Int, Type::Int]
-                        ),
-                        _ => false,
-                    };
+                let immutable_map = options.release && self.immutable_publication_map(ty);
                 if immutable_map || matches!(ty, Applied::Set(_) | Applied::Atom(_)) {
                     write!(out, "[-{}] = true, ", id + 1).unwrap();
                 }

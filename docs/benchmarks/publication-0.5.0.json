@@ -1,0 +1,259 @@
+{
+  "compilers": [
+    {
+      "version": "pristine 0.4.0",
+      "script_bytes": {
+        "profile": 7231,
+        "flat": 7194,
+        "fast": 6998,
+        "change": 8390,
+        "arrays": 7194,
+        "split_profile": 6305,
+        "linked": [
+          79,
+          59932,
+          4432,
+          83,
+          93412,
+          4634
+        ],
+        "purchase": [
+          75,
+          4468,
+          59830,
+          79,
+          9145,
+          105253
+        ]
+      }
+    },
+    {
+      "version": "pristine 0.4.0",
+      "script_bytes": {
+        "profile": 7244,
+        "flat": 7207,
+        "fast": 6998,
+        "change": 8403,
+        "arrays": 7194,
+        "split_profile": 6318,
+        "linked": [
+          79,
+          59932,
+          4432,
+          83,
+          93425,
+          4647
+        ],
+        "purchase": [
+          75,
+          4468,
+          59830,
+          79,
+          9145,
+          105253
+        ]
+      }
+    }
+  ],
+  "samples": 101,
+  "order": [
+    "baseline-first",
+    "candidate-first"
+  ],
+  "cases": {
+    "arrays/100": [
+      {
+        "batch": 128,
+        "edges": 302,
+        "unchanged_entries": 100,
+        "unit": "us/update"
+      },
+      {
+        "batch": 128,
+        "edges": 302,
+        "unchanged_entries": 100,
+        "unit": "us/update"
+      }
+    ],
+    "change/100": [
+      {
+        "batch": 128,
+        "edges": 302,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 128,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "change/2000": [
+      {
+        "batch": 32,
+        "edges": 6002,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 32,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "fast/100": [
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "fast/2000": [
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "flat/100": [
+      {
+        "batch": 256,
+        "edges": 102,
+        "unchanged_entries": 100,
+        "unit": "us/update"
+      },
+      {
+        "batch": 256,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "flat/2000": [
+      {
+        "batch": 64,
+        "edges": 2002,
+        "unchanged_entries": 2000,
+        "unit": "us/update"
+      },
+      {
+        "batch": 64,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "linked/100": [
+      {
+        "unit": "us/request"
+      },
+      {
+        "unit": "us/request"
+      }
+    ],
+    "profile/0": [
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 1024,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "profile/100": [
+      {
+        "batch": 256,
+        "edges": 302,
+        "unchanged_entries": 100,
+        "unit": "us/update"
+      },
+      {
+        "batch": 256,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "profile/2000": [
+      {
+        "batch": 64,
+        "edges": 6002,
+        "unchanged_entries": 2000,
+        "unit": "us/update"
+      },
+      {
+        "batch": 64,
+        "edges": 2,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "purchase/0/1": [
+      {
+        "unit": "us/request"
+      },
+      {
+        "unit": "us/request"
+      }
+    ],
+    "purchase/1/100": [
+      {
+        "unit": "us/request"
+      },
+      {
+        "unit": "us/request"
+      }
+    ],
+    "purchase/100/1": [
+      {
+        "unit": "us/request"
+      },
+      {
+        "unit": "us/request"
+      }
+    ],
+    "split_profile/2000": [
+      {
+        "batch": 1024,
+        "edges": 0,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      },
+      {
+        "batch": 1024,
+        "edges": 0,
+        "unchanged_entries": 0,
+        "unit": "us/update"
+      }
+    ],
+    "steering": [
+      {
+        "unit": "ms/build"
+      },
+      {
+        "unit": "ms/build"
+      }
+    ]
+  }
+}

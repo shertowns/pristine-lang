@@ -1,0 +1,13 @@
+record Data { balance: int, inventory: Map<string, Array<int>> }
+
+pub fn setup(n: int) -> atom<Data> uses writes {
+    var inventory: Map<string, Array<int>> = Map.new()
+    for i in range(0, n) { inventory.set(int_text(i), [i, 0]) }
+    atom(Data { balance: 0, inventory })
+}
+pub fn bump(data: atom<Data>) uses reads, writes {
+    var next = data.get()
+    next.balance = next.balance + 1
+    data.set(next)
+}
+pub fn read(data: atom<Data>) -> Data uses reads { data.get() }
