@@ -219,7 +219,7 @@ class Qualification:
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
                              timeout=max(120, n * 10))["result"]
         require(result["mode"] == "compiler" and result["completed"] == result["runs"] == n
-                and result["programs"] == n * 192 and result["comparisons"] == n * 192 * 18 * 6
+                and result["programs"] == n * 216 and result["comparisons"] == n * 216 * 18 * 6
                 and result["profiles"] == ["dev", "release"] and result["optimize"] == [0, 1, 2], result)
         require(hashes == {name: sha(path) for name, path in self.tools.items()}, "tool changed during run")
         totals = {"commands": sum(self.commands.values()), "libraries": len(names), "projects": len(self.tests),

@@ -68,7 +68,16 @@ pristine fuzz --seed 20261204 --runs 500 --json=v1
 pristine fuzz --seed 20261204 --case 138
 ```
 
-Omit the path to generate well-typed programs and compare their results or runtime error codes with the interpreter. The default is one run at seed 20261204. Each full seed generates 192 programs, each with 18 inputs, and checks development and release Luau at optimization levels 0, 1 and 2. That gives 20,736 comparisons. The generator covers arithmetic boundaries, conditional expressions, mutation order, short-circuiting, generic layouts, snapshots, maps and canonical JSON. Cases 0 through 167 preserve the original seed mapping. Cases 168 through 191 vary division and modulo with writeback, signed and unsigned wrapping and shifts, refined binary64 values, loop exits and error propagation, nested generic collections and large modules that trigger table dispatch. This covers a bounded subset of the language.
+Omit the path to generate well-typed programs and compare their results or runtime error codes with the interpreter. The default is one run at seed 20261204. Each full seed generates 216 programs with 18 inputs each and checks development and release Luau at optimization levels 0, 1 and 2. That gives 23,328 comparisons. The generator covers a bounded subset of the language. New cases are appended so old case numbers and seeds remain replayable.
+
+| Case indices | Behaviors |
+| --- | --- |
+| 0–167 | Arithmetic boundaries, conditional expressions, mutation order, short-circuiting, generic layouts, snapshots, maps and canonical JSON |
+| 168–191 | Division and modulo with writeback, signed and unsigned wrapping and shifts, refined binary64 values, loop exits and error propagation, nested generic collections and large modules that trigger table dispatch |
+| 192–197 | Spatial precomputation alongside mutable reads, calls, array and record constructors |
+| 198–203 | Fallback chains with early returns inside a function, callback or loop |
+| 204–209 | Sort comparators referencing parameters, locals and captured values at different expression depths |
+| 210–215 | Array and map snapshots taken before a later operand changes the same builder, including missing entries and stored `None` |
 
 `--case` selects one zero-based program index for each seed. A mismatch (`F0002`) includes the generated source, arguments, expected and actual results, profile and optimization level in the diagnostic facts. A generated program that fails to compile, emit or produce a supported reference outcome reports `F0001`. A missing runner, truncated batch or inconsistent comparison count fails the run. The replay command selects a single program when the failing case is known.
 

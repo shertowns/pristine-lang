@@ -25,9 +25,9 @@ fn seeded_public_module_results_match_luau() {
     let result = &report["result"];
     assert_eq!(report["outcome"], "ok");
     assert_eq!(result["seed"], seed.to_string());
-    assert_eq!(result["programs"], 192);
+    assert_eq!(result["programs"], 216);
     assert_eq!(result["profiles"], json!(["dev", "release"]));
     assert_eq!(result["optimize"], json!([0, 1, 2]));
-    assert_eq!(result["comparisons"], 192 * 18 * 6);
+    assert_eq!(result["comparisons"], 216 * 18 * 6);
     assert_eq!(result["completed"], 1);
 }

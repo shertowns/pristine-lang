@@ -1,5 +1,6 @@
 //! Deterministic, well-typed programs. The original seed mapping is also used
 //! by the published generated-differential regression suite.
+mod expressions;
 use pristine::MAX_INT;
 
 struct Generator(u64);
@@ -215,6 +216,7 @@ pub fn probe(x:int,y:int,flag:bool)->int {
     ].map(str::to_owned));
     // Append cases so all original seeds and program indices remain replayable.
     g.interactions(&mut programs);
+    g.expressions(&mut programs);
     programs
 }
 
@@ -350,7 +352,7 @@ mod tests {
         let first = programs(20261204);
         let other = programs(u64::MAX);
         assert_eq!(first, programs(20261204));
-        assert_eq!((first.len(), other.len()), (192, 192));
+        assert_eq!((first.len(), other.len()), (216, 216));
         assert!(first[138].contains("n + step(inout n,"));
         assert!(first[167].contains("m.remove(x)"));
         for (index, (a, b)) in first.iter().zip(&other).enumerate().skip(168) {
