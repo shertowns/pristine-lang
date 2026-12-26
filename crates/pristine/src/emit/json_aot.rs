@@ -1138,13 +1138,15 @@ pub(super) fn emit_aot_codecs(
         for (fid, &ty) in gen.dec_fn_order.iter().enumerate() {
             gen.emit_dec_fn(&mut out, ty, fid);
         }
+        let mut schemas = json_codec::Schemas::default();
         for (rid, &ty) in dec_roots.iter().enumerate() {
-            let schema = json_codec::luau_schema(ty, applied, declarations);
+            let schema = schemas.intern(ty, applied, declarations);
+            out.push_str(&schemas.definitions);
+            schemas.definitions.clear();
             let fn_id = gen.dec_id(ty);
             emitln!(
                 out,
-                "_jd.s{rid} = {schema}\n\
-                 function _jd.r{rid}(src: string, resId: number): any\n\
+                "function _jd.r{rid}(src: string, resId: number): any\n\
                    if type(src) == \"string\" and utf8.len(src) ~= nil then\n\
                      local len = #src\n\
                      local buf = buffer.fromstring(src)\n\
@@ -1154,7 +1156,7 @@ pub(super) fn emit_aot_codecs(
                        if pos == len then return seal(resId, {{ tag = \"Ok\", p_0 = val }}) end\n\
                      end\n\
                    end\n\
-                   return json_codec.decode(src, _jd.s{rid}, resId)\n\
+                   return json_codec.decode(src, {schema}, resId)\n\
                  end"
             );
         }

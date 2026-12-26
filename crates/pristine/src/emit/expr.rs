@@ -1589,7 +1589,9 @@ impl Emitter<'_> {
                     format!("_je.r{id}({arg_s})")
                 } else {
                     self.need_json_codec = true;
-                    let schema = json_codec::luau_schema(arg_ty, self.applied, self.declarations);
+                    let schema = self
+                        .json_schemas
+                        .intern(arg_ty, self.applied, self.declarations);
                     format!("json_codec.encode({arg_s}, {schema})")
                 }
             }
@@ -1602,7 +1604,8 @@ impl Emitter<'_> {
                     format!("(_jd.r{id}({arg_s}, -{}) :: {ann})", applied_id(e))
                 } else {
                     let schema =
-                        json_codec::luau_schema(*target_ty, self.applied, self.declarations);
+                        self.json_schemas
+                            .intern(*target_ty, self.applied, self.declarations);
                     format!(
                         "(json_codec.decode({arg_s}, {schema}, -{}) :: {ann})",
                         applied_id(e)

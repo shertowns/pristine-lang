@@ -1824,8 +1824,9 @@ impl Module {
                 "nil"
             };
             let json_luau = format!(
-                "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n",
-                include_str!("../json_codec.luau")
+                "{}local json_codec = newJsonCodec({seal_arg}, {map_sizes_arg}, {present_none_arg})\n{}",
+                include_str!("../json_codec.luau"),
+                emitter.json_schemas.definitions
             );
             insert_rt(&mut out, mutation_offset, &json_luau);
         }

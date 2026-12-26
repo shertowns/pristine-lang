@@ -1,6 +1,7 @@
 //! Schema-driven typed JSON encoding and decoding for Pristine values.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
 
 /// Validate that `ty` is non-recursive and representable in JSON.
 pub(crate) fn validate_type(
@@ -15,7 +16,11 @@ pub(crate) fn validate_type(
         declarations: &HashMap<usize, Declaration>,
         span: Span,
         path: &mut Vec<Type>,
+        checked: &mut Vec<Type>,
     ) -> Result<()> {
+        if checked.contains(&ty) {
+            return Ok(());
+        }
         if path.contains(&ty) {
             return Err(error(
                 "E0201",
@@ -24,7 +29,8 @@ pub(crate) fn validate_type(
             ));
         }
         path.push(ty);
-        let res = match ty {
+        let res = with_stack(|| {
+            match ty {
             Type::Bool
             | Type::Int
             | Type::U32
@@ -41,11 +47,11 @@ pub(crate) fn validate_type(
                             "JSON codec does not support nested Option<Option<T>>",
                         ))
                     } else {
-                        check(inner, applied, declarations, span, path)
+                        check(inner, applied, declarations, span, path, checked)
                     }
                 }
-                Applied::Array(item) => check(item, applied, declarations, span, path),
-                Applied::Map(Type::String, val) => check(val, applied, declarations, span, path),
+                Applied::Array(item) => check(item, applied, declarations, span, path, checked),
+                Applied::Map(Type::String, val) => check(val, applied, declarations, span, path, checked),
                 _ => Err(error(
                     "E0201",
                     span,
@@ -64,14 +70,14 @@ pub(crate) fn validate_type(
                     match &decl.shape {
                         Shape::Record(fields) => {
                             for (_, fty) in fields {
-                                check(*fty, applied, declarations, span, path)?;
+                                check(*fty, applied, declarations, span, path, checked)?;
                             }
                             Ok(())
                         }
                         Shape::Enum(variants) => {
                             for (_, fields) in variants {
                                 for (_, fty) in fields {
-                                    check(*fty, applied, declarations, span, path)?;
+                                    check(*fty, applied, declarations, span, path, checked)?;
                                 }
                             }
                             Ok(())
@@ -84,23 +90,22 @@ pub(crate) fn validate_type(
                 span,
                 "JSON codec supports scalars, Option, Array, Map<string, V>, and plain records/enums",
             )),
-        };
+        }
+        });
         path.pop();
+        if res.is_ok() {
+            checked.push(ty);
+        }
         res
     }
-    check(ty, applied, declarations, span, &mut Vec::new())
-}
-
-fn schema_field(
-    name: &str,
-    slot_kv: &str,
-    fty: Type,
-    applied: &[Applied],
-    declarations: &[Declaration],
-) -> String {
-    let opt = matches!(Applied::of(fty, applied), Some(Applied::Option(_)));
-    let schema = luau_schema(fty, applied, declarations);
-    format!("{{name={name:?},{slot_kv},schema=({schema} :: any),opt={opt}}}")
+    check(
+        ty,
+        applied,
+        declarations,
+        span,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
 }
 
 // Preserve the physical slot when sorting enum payload keys for the wire.
@@ -110,77 +115,121 @@ pub(crate) fn sorted_fields(fields: &[(Name, Type)]) -> Vec<(usize, &(Name, Type
     sorted
 }
 
-/// Emit a Luau schema descriptor literal for a validated JSON type.
-pub(crate) fn luau_schema(ty: Type, applied: &[Applied], declarations: &[Declaration]) -> String {
-    match ty {
-        Type::Bool => "{k='bool'}".into(),
-        Type::Int => "{k='int'}".into(),
-        Type::U32 => "{k='u32'}".into(),
-        Type::I32 => "{k='i32'}".into(),
-        Type::Number => "{k='number'}".into(),
-        Type::Refined(b) => format!("{{k='refined',lo={:?},hi={:?}}}", b.lower(), b.upper()),
-        Type::String => "{k='string'}".into(),
-        Type::Applied(id) => match applied[id] {
-            Applied::Option(inner) => format!(
-                "{{k='opt',inner={}}}",
-                luau_schema(inner, applied, declarations)
-            ),
-            Applied::Array(item) => format!(
-                "{{k='arr',item={}}}",
-                luau_schema(item, applied, declarations)
-            ),
-            Applied::Map(Type::String, val) => {
-                let opt = matches!(Applied::of(val, applied), Some(Applied::Option(_)));
-                format!(
-                    "{{k='map',id=-{},val={},optVal={opt}}}",
-                    id + 1,
-                    luau_schema(val, applied, declarations)
-                )
-            }
-            _ => unreachable!("validated JSON applied type"),
-        },
-        Type::Nominal(id) => match &declarations.get(id).expect("nominal declaration").shape {
-            Shape::Record(fields) => {
-                let entries: Vec<_> = sorted_fields(fields)
-                    .into_iter()
-                    .map(|(_, (n, fty))| {
-                        schema_field(
-                            &n.text,
-                            &format!("key='f_{}'", n.text),
-                            *fty,
-                            applied,
-                            declarations,
-                        )
-                    })
-                    .collect();
-                format!("{{k='rec',id={id},fields={{{}}}}}", entries.join(","))
-            }
-            Shape::Enum(variants) => {
-                let entries: Vec<_> = variants
-                    .iter()
-                    .map(|(vname, fields)| {
-                        let fitems: Vec<_> = sorted_fields(fields)
-                            .into_iter()
-                            .map(|(i, (fnm, fty))| {
-                                schema_field(
-                                    &fnm.text,
-                                    &format!("slot='p_{i}'"),
-                                    *fty,
-                                    applied,
-                                    declarations,
-                                )
-                            })
-                            .collect();
-                        format!("[{:?}]={{{}}}", vname.text, fitems.join(","))
-                    })
-                    .collect();
-                format!(
-                    "{{k='enum',id={id},variants=({{{}}} :: any)}}",
-                    entries.join(",")
-                )
-            }
-        },
-        _ => unreachable!("validated JSON type"),
+/// One descriptor per distinct type. Children precede their parents so a
+/// nominal chain or a shared subtree never becomes a nested Luau literal.
+#[derive(Default)]
+pub(crate) struct Schemas {
+    order: Vec<Type>,
+    pub(crate) definitions: String,
+}
+
+impl Schemas {
+    pub(crate) fn intern(
+        &mut self,
+        ty: Type,
+        applied: &[Applied],
+        declarations: &[Declaration],
+    ) -> String {
+        if let Some(index) = self.order.iter().position(|t| *t == ty) {
+            return format!("json_codec.schemas[{}]", index + 1);
+        }
+        let value = with_stack(|| self.descriptor(ty, applied, declarations));
+        self.order.push(ty);
+        let id = self.order.len();
+        let slot = format!("json_codec.schemas[{id}]");
+        writeln!(self.definitions, "{slot} = {value}").unwrap();
+        slot
+    }
+
+    fn schema_field(
+        &mut self,
+        name: &str,
+        slot_kv: &str,
+        fty: Type,
+        applied: &[Applied],
+        declarations: &[Declaration],
+    ) -> String {
+        let opt = matches!(Applied::of(fty, applied), Some(Applied::Option(_)));
+        let schema = self.intern(fty, applied, declarations);
+        format!("{{name={name:?},{slot_kv},schema=({schema} :: any),opt={opt}}}")
+    }
+
+    fn descriptor(
+        &mut self,
+        ty: Type,
+        applied: &[Applied],
+        declarations: &[Declaration],
+    ) -> String {
+        match ty {
+            Type::Bool => "{k='bool'}".into(),
+            Type::Int => "{k='int'}".into(),
+            Type::U32 => "{k='u32'}".into(),
+            Type::I32 => "{k='i32'}".into(),
+            Type::Number => "{k='number'}".into(),
+            Type::Refined(b) => format!("{{k='refined',lo={:?},hi={:?}}}", b.lower(), b.upper()),
+            Type::String => "{k='string'}".into(),
+            Type::Applied(id) => match applied[id] {
+                Applied::Option(inner) => format!(
+                    "{{k='opt',inner={}}}",
+                    self.intern(inner, applied, declarations)
+                ),
+                Applied::Array(item) => format!(
+                    "{{k='arr',item={}}}",
+                    self.intern(item, applied, declarations)
+                ),
+                Applied::Map(Type::String, val) => {
+                    let opt = matches!(Applied::of(val, applied), Some(Applied::Option(_)));
+                    format!(
+                        "{{k='map',id=-{},val={},optVal={opt}}}",
+                        id + 1,
+                        self.intern(val, applied, declarations)
+                    )
+                }
+                _ => unreachable!("validated JSON applied type"),
+            },
+            Type::Nominal(id) => match &declarations.get(id).expect("nominal declaration").shape {
+                Shape::Record(fields) => {
+                    let entries: Vec<_> = sorted_fields(fields)
+                        .into_iter()
+                        .map(|(_, (n, fty))| {
+                            self.schema_field(
+                                &n.text,
+                                &format!("key='f_{}'", n.text),
+                                *fty,
+                                applied,
+                                declarations,
+                            )
+                        })
+                        .collect();
+                    format!("{{k='rec',id={id},fields={{{}}}}}", entries.join(","))
+                }
+                Shape::Enum(variants) => {
+                    let entries: Vec<_> = variants
+                        .iter()
+                        .map(|(vname, fields)| {
+                            let fitems: Vec<_> = sorted_fields(fields)
+                                .into_iter()
+                                .map(|(i, (fnm, fty))| {
+                                    self.schema_field(
+                                        &fnm.text,
+                                        &format!("slot='p_{i}'"),
+                                        *fty,
+                                        applied,
+                                        declarations,
+                                    )
+                                })
+                                .collect();
+                            format!("[{:?}]={{{}}}", vname.text, fitems.join(","))
+                        })
+                        .collect();
+                    format!(
+                        "{{k='enum',id={id},variants=({{{}}} :: any)}}",
+                        entries.join(",")
+                    )
+                }
+            },
+            _ => unreachable!("validated JSON type"),
+        }
     }
 }
 
@@ -299,12 +348,41 @@ fn decode_int(
     Ok(n)
 }
 
+// Luau counts the root at depth zero and reads even ignored fields. Check
+// the original token stream before serde collapses duplicate object keys.
+// Strings and escaped quotes cannot introduce or close a container.
+fn check_decode_depth(src: &str) -> std::result::Result<(), String> {
+    let mut depth = 0usize;
+    let mut bytes = src.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            b' ' | b'\n' | b'\r' | b'\t' => {}
+            _ if depth > 64 => return Err("JSON nesting exceeds maximum depth".into()),
+            b'[' | b'{' => depth += 1,
+            b'"' => {
+                while let Some(c) = bytes.next() {
+                    if c == b'"' {
+                        break;
+                    }
+                    if c == b'\\' {
+                        bytes.next();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Decode JSON text into a checked Pristine runtime `Value`, returning `Ok(val)` or `Err(msg)`.
 pub(crate) fn decode_value(
     module: &Module,
     ty: Type,
     src: &str,
 ) -> std::result::Result<Value, String> {
+    check_decode_depth(src)?;
     let root: serde_json::Value =
         serde_json::from_str(src).map_err(|e| format!("invalid JSON: {e}"))?;
 

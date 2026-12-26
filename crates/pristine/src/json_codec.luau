@@ -680,5 +680,5 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         return sealFn(resId, { tag = "Ok", p_0 = val })
     end
 
-    return { encode = encode, decode = decode }
+    return { encode = encode, decode = decode, schemas = {} :: {any} }
 end

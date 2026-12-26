@@ -177,6 +177,7 @@ struct Emitter<'a> {
     frozen_locals: HashSet<String>,
     mutable_arrays: HashSet<String>,
     need_json_codec: bool,
+    json_schemas: json_codec::Schemas,
     json_enc_order: Vec<Type>,
     json_dec_order: Vec<Type>,
     need_same_value: bool,

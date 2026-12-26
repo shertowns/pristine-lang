@@ -772,6 +772,73 @@ fn aggregate_elements_cannot_reset_the_resolved_array_budget() {
 }
 
 #[test]
+fn json_schemas_use_one_descriptor_per_type_even_across_nominal_boundaries() {
+    let mut source = String::from("record Row0 { a:Array<int> }\n");
+    for i in 1..75 {
+        writeln!(source, "record Row{i} {{ a:Array<Row{}> }}", i - 1).unwrap();
+    }
+    // Both branches share a type. Inlining their descriptors recursively
+    // would produce thousands of copies and overflow Luau's register file.
+    for i in 0..12 {
+        let child = if i == 0 {
+            "int".to_owned()
+        } else {
+            format!("Pair{}", i - 1)
+        };
+        writeln!(source, "record Pair{i} {{ a:{child}, b:{child} }}").unwrap();
+    }
+    source.push_str(
+        r#"
+pub fn round_trip() -> bool {
+    let encoded = json_encode(Row74 {a:[]})
+    match json_decode<Row74>(encoded) {
+        Ok(v) => v.a.len() == 0 && json_encode(v) == encoded,
+        Err(_) => false
+    }
+}
+pub fn pair(s:string) -> bool {
+    match json_decode<Pair11>(s) { Ok(_) => true, Err(_) => false }
+}
+test "schema references" { assert round_trip() && !pair("{}") }
+"#,
+    );
+    run_all(&source, "assert(api.round_trip() and not api.pair('{}'))");
+    let module = compile(&source).unwrap();
+    for mode in [EmitOptions::dev(Some(0)), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, mode).unwrap();
+        assert_eq!(code.matches("{k='rec',id=").count(), 75 + 12);
+    }
+}
+
+#[test]
+fn json_counts_ignored_and_overwritten_fields_toward_the_wire_depth() {
+    let mut source = String::from(
+        r#"record Value { x:int }
+pub fn accepts(s:string) -> bool {
+    match json_decode<Value>(s) { Ok(v) => v.x == 3, Err(_) => false }
+}
+test "wire depth" {
+"#,
+    );
+    let mut host = String::new();
+    let array = |n: usize, inner: &str| format!("{}{inner}{}", "[".repeat(n), "]".repeat(n));
+    for (extra, ok) in [
+        (array(63, "0"), true),
+        (array(64, "0"), false),
+        (array(63, "[]"), true),
+        (array(64, r#"0"#) + r#","ignored":0"#, false),
+        (serde_json::to_string(&r#"\"[{"#.repeat(85)).unwrap(), true),
+    ] {
+        let json = format!(r#"{{"x":3,"ignored":{extra}}}"#);
+        let literal = serde_json::to_string(&json).unwrap();
+        writeln!(source, "assert accepts({literal}) == {ok}").unwrap();
+        writeln!(host, "assert(api.accepts({literal}) == {ok})").unwrap();
+    }
+    source.push('}');
+    run_all(&source, &host);
+}
+
+#[test]
 fn nested_branches_and_indexed_assignments_share_luau_scratch_space() {
     let locals = |count| {
         let mut bindings = String::new();
