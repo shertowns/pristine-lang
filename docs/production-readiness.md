@@ -54,6 +54,8 @@ It checks every bundled source, all four project templates, each example and the
 
 The check requires zero strict Luau diagnostics, including lint warnings, for every standalone module and every script in the linked places in both profiles. Its linked analyzer declares Roblox global names and leaves engine types to the engine tests. It also compiles each script to bytecode with `luau-compile` at levels 0, 1 and 2, including code a playtest might never load. A separate control must fail compilation at level 0 when a function exceeds the Luau local limit.
 
+The installed CLI also runs the [diagnostic corpus](../crates/pristine/tests/fixtures/diagnostics) with `--json=v1`. Each passing control must have a clean report. Each defective file must produce the expected set of codes, exact UTF-8 byte spans, line and character positions, and structured facts for type, ownership and effect errors.
+
 The runner exercises the steering and relay examples, complexity rejection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
 
 [Publication measurements](../tools/benchmarks/README.md#paired-publication-measurement) require a matched pair of builds. Keep them separate from concurrent tests. The commands above never open Studio or access a DataStore. [Local Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) exercises real RemoteEvents in an unpublished file. [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) requires a separate disposable published experience.

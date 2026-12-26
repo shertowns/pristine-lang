@@ -9,6 +9,21 @@ import qualify
 
 
 class QualificationTests(unittest.TestCase):
+    def test_diagnostics_require_exact_utf8_spans_multiplicity_and_facts(self):
+        with tempfile.TemporaryDirectory() as work:
+            case = Path(work)
+            (case / "reject.pr").write_text("雪\n🍵 false", encoding="utf-8")
+            (case / "expected.tsv").write_text("E0201\t2\tfalse\n", encoding="utf-8")
+            span = dict(line=2, column=3, start=9, end=14)
+            diagnostic = dict(code="E0201", file="reject.pr", precision="exact", span=span,
+                              facts=dict(kind="type_mismatch", actual="bool", expected="int"))
+            self.assertEqual(qualify.check_diagnostics(case, [diagnostic]), {"type_mismatch": 1})
+            for invalid in ([], [diagnostic, diagnostic], [dict(diagnostic, precision="approximate")],
+                            [dict(diagnostic, span=dict(span, start=4))], [dict(diagnostic, code="E0202")],
+                            [dict(diagnostic, facts=dict(kind="type_mismatch"))]):
+                with self.subTest(case=invalid), self.assertRaises(RuntimeError):
+                    qualify.check_diagnostics(case, invalid)
+
     def test_partial_duplicate_empty_or_wrong_backend_cannot_pass(self):
         rows = [dict(index=i, status="passed", root=True) for i in (0, 3)]
         data = dict(backend="lune", profile="dev", optimize=0, root_only=True, fail_empty=True,

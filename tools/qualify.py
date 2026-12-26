@@ -39,6 +39,12 @@ ROBLOX_GLOBALS = [
     "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo",
     "Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font", "NumberSequence", "NumberSequenceKeypoint",
 ]
+REPAIR_KIND = {"E0201": "type_mismatch", "E0222": "effects", "E0230": "ownership", "E0232": "ownership"}
+REPAIR_FIELDS = {
+    "type_mismatch": {"expected", "actual"},
+    "ownership": {"binding", "issue", "prior_move"},
+    "effects": {"required_effects", "declared_effects", "required_context", "failure_context"},
+}
 
 
 def require(ok, detail):
@@ -55,6 +61,36 @@ def completed_tests(data, backend, profile, optimize):
             and len({t["index"] for t in data["tests"]}) == count
             and all(t["root"] is True and t["status"] == "passed" for t in data["tests"]), data)
     return data["tests"]
+
+
+def check_diagnostics(case, diagnostics):
+    """Match the frozen TSV fixtures against v1 spans and repair facts."""
+    lines = (case / "reject.pr").read_bytes().splitlines(keepends=True)
+    expected = Counter()
+    for row in (case / "expected.tsv").read_text(encoding="utf-8").splitlines():
+        code, line_text, needle = row.split("\t", 2)
+        line = int(line_text)
+        require(0 < line <= len(lines) and needle, (case, row))
+        content = lines[line - 1].decode("utf-8")
+        column = content.find(needle)
+        require(column >= 0 and column == content.rfind(needle), (case, row))
+        start = sum(map(len, lines[:line - 1])) + len(content[:column].encode("utf-8"))
+        expected[code, line, column + 1, start, start + len(needle.encode("utf-8"))] += 1
+    require(expected, ("missing diagnostic expectations", case))
+    kinds = Counter()
+    for entry in diagnostics:
+        span = entry["span"]
+        key = (entry["code"], span["line"], span["column"], span["start"], span["end"])
+        require(entry["file"] == "reject.pr" and entry["precision"] == "exact" and expected[key] > 0,
+                (case, entry, expected))
+        expected[key] -= 1
+        kind = REPAIR_KIND.get(entry["code"])
+        if kind:
+            facts = entry["facts"]
+            require(facts.get("kind") == kind and REPAIR_FIELDS[kind] <= facts.keys(), (case, facts))
+            kinds[kind] += 1
+    require(not any(expected.values()), ("missing diagnostics", case, +expected))
+    return kinds
 
 
 def place_sources(xml, expected):
@@ -284,6 +320,19 @@ class Qualification:
                 require(str(relative) in self.tests, ("untested package", relative))
         return names
 
+    def diagnostic_corpus(self):
+        root = self.work / "diagnostics"
+        shutil.copytree(FIXTURES / "diagnostics", root)
+        cases = sorted(case for case in root.iterdir() if case.is_dir())
+        require(len(cases) >= 75, "incomplete diagnostic corpus")
+        kinds = Counter()
+        for case in cases:
+            control = self.report("check", case / "control.pr")
+            require(control["diagnostics"] == [] and control["result"]["checked"] is True, control)
+            reject = self.report("check", case / "reject.pr", outcome="failed")
+            kinds.update(check_diagnostics(case, reject["diagnostics"]))
+        return {"controls": len(cases), "rejected": len(cases), "repair_facts": dict(kinds)}
+
     def negative_controls(self):
         overflow = self.work / "excess-locals.luau"
         overflow.write_text("".join(f"local v{i} = {i}\n" for i in range(201)))
@@ -309,6 +358,7 @@ class Qualification:
         hashes = {name: sha(path) for name, path in self.tools.items()}
         self.templates()
         names = self.packages()
+        diagnostic_corpus = self.diagnostic_corpus()
         self.negative_controls()
         n = self.args.compiler_runs
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
@@ -332,7 +382,7 @@ class Qualification:
                 "property_profiles": ["reference vs dev", "reference vs release"],
                 "bytecode_optimizations": list(OPTIMIZATIONS),
                 "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
-                "differential": result}
+                "diagnostic_corpus": diagnostic_corpus, "differential": result}
 
 
 def main():
