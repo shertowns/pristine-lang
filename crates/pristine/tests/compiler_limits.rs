@@ -551,3 +551,62 @@ test "updates" {{ assert probe(1) == (220,111) }}
         "local v = api.probe(1); assert(v.f_0 == 220 and v.f_1 == 111)",
     );
 }
+
+#[test]
+fn fallback_returns_stop_at_the_right_function_boundary() {
+    let source = format!(
+        r#"
+fn apply(f:fn(Option<int>)->int, x:Option<int>) -> int {{ f(x) }}
+pub fn closure(x:Option<int>) -> int {{
+    let cell = apply(|arg| {{ let y = {}return 7; y+1 }}, x)
+    cell+10
+}}
+pub fn lookup(x:Option<int>) -> int {{
+    let y = {}return 42
+    y+1
+}}
+pub fn looped(x:Option<int>) -> int {{
+    var total = 0
+    for i in range(0,3) {{
+        let y = {}return 42
+        total = total+y+i
+    }}
+    total
+}}
+test "fallback scopes" {{
+    assert lookup(None)==42 && lookup(Some(5))==6
+    assert closure(None)==17 && closure(Some(5))==16
+    assert looped(None)==42 && looped(Some(5))==18
+}}
+"#,
+        "arg[] ?? ".repeat(17),
+        "x[] ?? ".repeat(220),
+        "x[] ?? ".repeat(32),
+    );
+    run_all(
+        &source,
+        r#"
+        assert(api.lookup(nil)==42 and api.lookup(5)==6)
+        assert(api.closure(nil)==17 and api.closure(5)==16)
+        assert(api.looped(nil)==42 and api.looped(5)==18)
+    "#,
+    );
+}
+
+#[test]
+fn fallback_attempts_do_not_accumulate_scratch_locals() {
+    let mut source = String::from("pub fn f(xs:Array<int>) -> int {\n");
+    let mut sum = String::new();
+    for i in 0..180 {
+        writeln!(source, "let v{i} = {i}").unwrap();
+        write!(sum, "+v{i}").unwrap();
+    }
+    writeln!(
+        source,
+        "let r = {}0; r{sum} }}",
+        "(xs[0]+xs[0]) ?? ".repeat(15)
+    )
+    .unwrap();
+    source.push_str("test \"attempts\" { assert f([])==16110 && f([7])==16124 }");
+    run_all(&source, "assert(api.f({})==16110 and api.f({7})==16124)");
+}

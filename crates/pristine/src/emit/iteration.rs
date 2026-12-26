@@ -105,6 +105,13 @@ pub(super) fn direct_return_block(block: &Block) -> bool {
         })
 }
 
+/// A lifted default keeps up to two scratch locals live in its fallback.
+/// A chain uses the bounded expression emitter instead, so a return in
+/// that chain needs the enclosing function's catch_return boundary.
+pub(super) fn lift_default(fallback: &Expr) -> bool {
+    !matches!(fallback.kind, ExprKind::Default(..))
+}
+
 fn direct_return_value(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Return(arg) => arg.as_deref().is_none_or(plain_value),
@@ -117,7 +124,7 @@ fn direct_return_value(e: &Expr) -> bool {
             plain_value(v) && arms.iter().all(|a| direct_return_block(&a.body))
         }
         ExprKind::Block(b) => direct_return_block(b),
-        ExprKind::Default(a, b) => plain_value(a) && direct_return_value(b),
+        ExprKind::Default(a, b) if lift_default(b) => plain_value(a) && direct_return_value(b),
         _ => plain_value(e),
     }
 }
