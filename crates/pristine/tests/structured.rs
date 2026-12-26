@@ -1,7 +1,7 @@
 mod support;
 
 use pristine::{compile, EmitTarget, ModelInstance, Value};
-use std::{fs, process::Command};
+use std::fs;
 use support::luau_analyze;
 
 const SOURCE: &str = include_str!("fixtures/tasks/structured.pr");
@@ -74,19 +74,7 @@ for level = 0, 2 do
     loadFile("groups.luau", {require = function(name) return assert(modules[name]) end})
 end
 "#).unwrap();
-    let bin = support::repo().join("tools/.bin");
-    for (name, args) in [
-        ("luau-analyze", &["tasks.luau", "groups.luau"][..]),
-        ("lune", &["run", "run.luau"][..]),
-    ] {
-        support::assert_ok(
-            Command::new(bin.join(name))
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap(),
-        );
-    }
+    support::run_schedule(dir.path(), "groups.luau", "run.luau");
 }
 
 #[test]

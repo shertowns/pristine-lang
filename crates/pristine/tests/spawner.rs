@@ -1,7 +1,7 @@
 mod support;
 
 use pristine::{compile, EmitTarget};
-use std::{fs, process::Command};
+use std::fs;
 use support::luau_analyze;
 
 #[test]
@@ -20,19 +20,7 @@ fn emitted_source_handoff() {
         include_str!("fixtures/tasks/spawner.luau"),
     )
     .unwrap();
-    let bin = support::repo().join("tools/.bin");
-    for (name, args) in [
-        ("luau-analyze", &["tasks.luau", "run.luau"][..]),
-        ("lune", &["run", "run.luau"][..]),
-    ] {
-        support::assert_ok(
-            Command::new(bin.join(name))
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap(),
-        );
-    }
+    support::run_schedule(dir.path(), "run.luau", "run.luau");
 }
 
 #[test]

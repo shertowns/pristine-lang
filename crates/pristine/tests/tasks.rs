@@ -11,18 +11,22 @@ fn structured_concurrency_schedules() {
     let module = pristine::compile(include_str!("fixtures/tasks/control.pr")).unwrap();
     let compiled = module.emit(pristine::EmitTarget::Module, None).unwrap();
     fs::write(dir.path().join("compiled.luau"), compiled).unwrap();
-    let bin = support::repo().join("tools/.bin");
-    for (tool, args) in [
-        ("luau-analyze", &["tasks.luau", "schedules.luau"][..]),
-        ("lune", &["run", "schedules.luau"][..]),
-    ] {
-        let output = Command::new(bin.join(tool))
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap_or_else(|e| panic!("install {tool} using tools/setup-{tool}.sh: {e}"));
-        support::assert_ok(output);
+    support::run_schedule(dir.path(), "schedules.luau", "schedules.luau");
+}
+
+#[test]
+#[should_panic(expected = "incomplete schedule")]
+fn successful_lune_exit_cannot_hide_a_suspended_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    for module in ["tasks.luau", "compiled.luau"] {
+        fs::write(dir.path().join(module), "--!strict\nreturn {}\n").unwrap();
     }
+    fs::write(
+        dir.path().join("blocked.luau"),
+        "--!strict\ncoroutine.yield()\n",
+    )
+    .unwrap();
+    support::run_schedule(dir.path(), "blocked.luau", "blocked.luau");
 }
 
 #[test]

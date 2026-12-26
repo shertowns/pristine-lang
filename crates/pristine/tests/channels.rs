@@ -49,7 +49,6 @@ fn cli_channel_parity() {
 #[test]
 fn luau_channel_schedules() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = support::repo().join("tools/.bin");
     fs::write(dir.path().join("tasks.luau"), pristine::tasks::LUAU).unwrap();
     fs::write(
         dir.path().join("channels.luau"),
@@ -64,21 +63,7 @@ fn luau_channel_schedules() {
             .unwrap(),
     )
     .unwrap();
-    for (tool, args) in [
-        (
-            "luau-analyze",
-            vec!["tasks.luau", "channels.luau", "compiled.luau"],
-        ),
-        ("lune", vec!["run", "channels.luau"]),
-    ] {
-        support::assert_ok(
-            Command::new(bin.join(tool))
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap(),
-        );
-    }
+    support::run_schedule(dir.path(), "channels.luau", "channels.luau");
 }
 
 #[test]
