@@ -16,6 +16,34 @@ fn authored_type_and_field_names_keep_their_meaning() {
 }
 
 #[test]
+fn declared_types_and_imports_take_precedence_over_handle_fallbacks() {
+    let source = r#"
+record Player { score: int }
+pub type Frame = Player
+fn copy<Folder>(item: Folder) -> Folder { item }
+pub fn make(n:int) -> Frame { copy(Player { score: n }) }
+pub fn score(f:Frame) -> int { f.score }
+"#;
+    let module = compile(&format!(
+        "{source} pub fn run() -> int {{ make(42).score }}"
+    ))
+    .unwrap();
+    assert_eq!(module.run("run", &[]).unwrap(), Value::Int(42));
+    let root = support::temp_project(
+        "[crate]\nname='app'\nversion='1.0.0'\n[dependencies]\nmodel={path='model'}\n",
+        "use model::{make, score, Frame}; fn read(f:Frame) -> int { score(f) } test \"imported\" { assert read(make(42)) == 42 }",
+    );
+    support::write_package(
+        &root.path().join("model"),
+        "[crate]\nname='model'\nversion='1.0.0'\n",
+        source,
+    );
+    for flags in [vec![], vec!["--release"]] {
+        support::assert_ok(support::cli("test", root.path(), &flags));
+    }
+}
+
+#[test]
 fn enum_literals_use_pinned_values_and_distinct_family_types() {
     for (family, item, code) in [
         (Kind::EasingStyle, "Quad", 3),

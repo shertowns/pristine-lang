@@ -394,7 +394,11 @@ impl<'a> Parser<'a> {
             self.has_engine = true;
             self.has_spatial = true;
             Ok(Type::Spatial(kind))
-        } else if let Some(class) = HandleClass::named(self.peek().s) {
+        } else if let Some(class) = HandleClass::named(self.peek().s).filter(|_| {
+            // A declared record, alias or type parameter named e.g. Frame
+            // must refer to the same type at construction and at use sites.
+            !self.types.contains_key(self.peek().s) && !self.aliases.contains_key(self.peek().s)
+        }) {
             self.at += 1;
             self.has_engine = true;
             self.has_client_engine |= class.is_client_only();
