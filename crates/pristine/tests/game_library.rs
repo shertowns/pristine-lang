@@ -428,3 +428,94 @@ test "seams at zero, opposite generation order and three cell widths" {
         source,
     );
 }
+
+#[test]
+fn hud_uses_linear_light_and_every_occupied_pixel_selects_its_slot() {
+    let mut source = String::from(
+        r##"
+use screen::{viewport,inset,layout_grid,slot,slot_at,bounds,position_px,size_px,visible_rows};
+use colors::{from_hex,color3,contrast,contrasting_text,blend_rgb};
+use actor::{health,hp,max_hp,strike};
+
+pub fn hud() -> Option<(UDim2,UDim2,Color3,Color3)> {
+    option {
+        let safe = inset(viewport(340,48)[],10,4,10,4)[]
+        let tile = slot(layout_grid(safe,5,1,5,0)[],3,0)[]
+        var state = health(100,5)[]
+        let hit = strike(inout state,55,0,0)[]
+        let c = blend_rgb(from_hex("#FF0000")[],from_hex("#0000ff")[],hp(state)/max(1,max_hp(state)))
+        let label = contrasting_text(c)
+        assert contrast(c,label) >= 4.5;
+        (position_px(tile),size_px(tile),color3(c),color3(label))
+    }
+}
+pub fn pixels(w: int, columns: int, gap: int) -> Array<int> {
+    let frame = viewport(w+5,3)
+    var out: Array<int> = []
+    if let g = layout_grid(inset(frame[],2,1,3,1)[],columns,1,gap,0)[] {
+        for x in range(1,w+3) {
+            if let cell = slot_at(g,x,1)[] {
+                let b = option { bounds(slot(g,cell.0,cell.1)[]) }
+                if let r = b[] { assert x >= r.0 && x < r.0+r.2 && r.1 == 1 && r.3 == 1 }
+                assert b != None && slot_at(g,x,2) == None
+                out = out.push(cell.0)
+            } else { out = out.push(-1) }
+        }
+    }
+    out
+}
+pub fn rows(scroll: int, view: int) -> bool {
+    if let r = visible_rows(9,4,2,scroll,view,0)[] {
+        for i in range(0,9) {
+            let overlaps = i*6 < scroll+view && i*6+4 > scroll
+            if (i >= r.0 && i < r.1) != overlaps { return false }
+        }
+        true
+    } else { false }
+}
+test "health panel after damage" {
+    let expected = (Engine.px(205,4),Engine.px(60,40),Engine.rgb(188,0,188),Engine.rgb(255,255,255))
+    assert hud() == Some(expected)
+    for scroll in range(0,60) {
+        for height in range(1,14) { assert rows(scroll,height) }
+    }
+}
+test "hit testing agrees with independent rasterization" {
+"##,
+    );
+    // Allocate remaining pixels round-robin. Paint each column and leave
+    // both exterior pixels and every gutter empty.
+    for width in 1_usize..=16 {
+        for count in 1..=5 {
+            for gap in 0..=3 {
+                let mut expected = Vec::new();
+                let required = count + (count - 1) * gap;
+                if width >= required {
+                    let mut spans = vec![1; count];
+                    for i in 0..width - required {
+                        spans[i % count] += 1;
+                    }
+                    expected.push(-1);
+                    for (i, n) in spans.into_iter().enumerate() {
+                        if i > 0 {
+                            expected.extend(vec![-1; gap]);
+                        }
+                        expected.extend(vec![i as i32; n]);
+                    }
+                    expected.push(-1);
+                }
+                writeln!(
+                    source,
+                    "  assert pixels({width},{count},{gap}) == {expected:?}"
+                )
+                .unwrap();
+            }
+        }
+    }
+    source.push_str("}\n");
+    exercise(
+        "hud",
+        "screen={std='layout'}\ncolors={std='palette'}\nactor={std='combat'}",
+        &source,
+    );
+}

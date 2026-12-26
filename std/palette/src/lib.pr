@@ -1,0 +1,148 @@
+// Opaque sRGB colors with 8-bit channels. Hue is in degrees. Linear-light
+// interpolation avoids the black-to-white midpoint becoming too dark.
+use math::mix;
+record Channels { r: int, g: int, b: int }
+pub type RGB = Channels
+
+// Clamp at the display boundary. Hex input uses strict #RRGGBB instead.
+pub fn rgb8(r: int, g: int, b: int) -> RGB {
+    Channels { r:clamp(r,0,255), g:clamp(g,0,255), b:clamp(b,0,255) }
+}
+
+pub fn channels(c: RGB) -> (int,int,int) { (c.r,c.g,c.b) }
+pub fn color3(c: RGB) -> Color3 { Engine.rgb(c.r,c.g,c.b) }
+
+const DIGITS: string = "0123456789ABCDEF"
+
+fn hex_digit(value: int) -> string { str_slice(DIGITS,value,value+1) }
+fn hex_byte(n: int) -> string {
+    concat(hex_digit(div_floor[n,16] ?? 0),hex_digit(mod[n,16] ?? 0))
+}
+
+pub fn to_hex(c: RGB) -> string {
+    str_join(["#",hex_byte(c.r),hex_byte(c.g),hex_byte(c.b)],"")
+}
+
+fn nibble(s: string) -> Option<int> {
+    for i in range(0,16) {
+        if hex_digit(i) == s { return Some(i) }
+    }
+    None
+}
+
+fn read_pair(s: string, start: int) -> Option<int> {
+    let a = str_slice(s,start,start+1)
+    let b = str_slice(s,start+1,start+2)
+    option { nibble(a)[] * 16 + nibble(b)[] }
+}
+
+pub fn from_hex(text: string) -> Option<RGB> {
+    if byte_len(text) != 7 || !starts_with(text,"#") { return None }
+    let s = ascii_upper(text)
+    option { rgb8(read_pair(s,1)[], read_pair(s,3)[], read_pair(s,5)[]) }
+}
+
+fn byte(x: number) -> int { round[clamp(x,0.0,1.0)*255.0] ?? 0 }
+fn from_unit(r: number, g: number, b: number) -> RGB { rgb8(byte(r),byte(g),byte(b)) }
+
+fn hue_segment(i: int, v: number, p: number, q: number, t: number) -> RGB {
+    if i == 1 { from_unit(q,v,p) }
+    else if i == 2 { from_unit(p,v,t) }
+    else if i == 3 { from_unit(p,q,v) }
+    else if i == 4 { from_unit(t,p,v) }
+    else if i == 5 { from_unit(v,p,q) }
+    else { from_unit(v,t,p) }
+}
+
+pub fn hsv(degrees: number, saturation: number, value: number) -> Option<RGB> {
+    if degrees < 0.0 || degrees > 360.0 { return None }
+    if min(saturation,value) < 0.0 || max(saturation,value) > 1.0 { return None }
+    let h = degrees / 60.0
+    let i = floor[h] ?? 0
+    let f = h - to_number(i)
+    let p = value * (1.0-saturation)
+    let q = value * (1.0-f*saturation)
+    let t = value * (1.0-(1.0-f)*saturation)
+    Some(hue_segment(i,value,p,q,t))
+}
+
+// Grays have hue zero. Return (degrees, saturation, value).
+pub fn to_hsv(c: RGB) -> (number,number,number) {
+    let hi = max(c.r,max(c.g,c.b))
+    let lo = min(c.r,min(c.g,c.b))
+    let d = hi-lo
+    let v = hi / 255
+    if d == 0 { return (0.0,0.0,v) }
+    let angle = if hi == c.r { (c.g-c.b) / d }
+        else if hi == c.g { 2.0+(c.b-c.r) / d }
+        else { 4.0+(c.r-c.g) / d }
+    let h = if angle < 0.0 { angle + 6.0 } else { angle };
+    (h*60.0, d / max(1,hi), v)
+}
+
+fn linear(channel: int) -> number {
+    let x = channel / 255
+    if x <= 0.04045 { x / 12.92 }
+    else { pow[(x+0.055)/1.055,2.4] ?? 0.0 }
+}
+
+fn encoded(x: number) -> number {
+    if x <= 0.0031308 { x * 12.92 }
+    else { 1.055 * (pow[x,1.0/2.4] ?? 0.0) - 0.055 }
+}
+
+fn channel_mix(a: int, b: int, t: number) -> int {
+    byte(encoded(mix(linear(a),linear(b),t)))
+}
+
+pub fn blend_rgb(a: RGB, b: RGB, weight: number) -> RGB {
+    if weight <= 0.0 { return a }
+    if weight >= 1.0 { return b }
+    rgb8(channel_mix(a.r,b.r,weight),channel_mix(a.g,b.g,weight),channel_mix(a.b,b.b,weight))
+}
+
+// WCAG relative luminance and contrast for opaque colors, before any UI
+// transparency, lighting or post-processing.
+pub fn luminance(c: RGB) -> number {
+    0.2126*linear(c.r) + 0.7152*linear(c.g) + 0.0722*linear(c.b)
+}
+
+pub fn contrast(a: RGB, b: RGB) -> number {
+    let x = luminance(a)
+    let y = luminance(b);
+    (max(x,y)+0.05) / max(0.05,min(x,y)+0.05)
+}
+
+pub fn contrasting_text(background: RGB) -> RGB {
+    let black = rgb8(0,0,0)
+    let white = rgb8(255,255,255)
+    if contrast(background,black) >= contrast(background,white) { black } else { white }
+}
+
+test "strict sRGB hex, HSV sectors and display channels" {
+    let red = rgb8(255,0,0)
+    assert color3(red) == Engine.rgb(255,0,0)
+    assert channels(rgb8(999,-3,10)) == (255,0,10)
+    assert from_hex("#aB07cD") == Some(rgb8(171,7,205)) && to_hex(red) == "#FF0000"
+    assert from_hex("FF0000") == None && from_hex("#FFF") == None && from_hex("#00000G") == None
+    assert from_hex("#πaaaa") == None
+    assert hsv(360.0,1.0,1.0) == Some(red) && hsv(120.0,1.0,1.0) == Some(rgb8(0,255,0))
+    assert hsv(300.0,0.0,0.5) == Some(rgb8(128,128,128))
+    assert hsv(-1.0,0.0,0.0) == None && hsv(1.0,1.1,1.0) == None
+}
+
+test "linear light and opaque foreground choice" {
+    let black = rgb8(0,0,0)
+    let white = rgb8(255,255,255)
+    assert blend_rgb(black,white,0.5) == rgb8(188,188,188)
+    assert abs(contrast(white,black) - 21.0) < 1e-12
+    assert luminance(rgb8(255,0,0)) == 0.2126
+    assert contrasting_text(black) == white && contrasting_text(white) == black
+}
+
+property "every byte triple round trips" (x: int, y: int, z: int) {
+    let c = rgb8(mod[x,256] ?? 0,mod[y,256] ?? 0,mod[z,256] ?? 0)
+    let h = to_hsv(c)
+    assert from_hex(to_hex(c)) == Some(c) && hsv(h.0,h.1,h.2) == Some(c)
+    assert blend_rgb(c,c,0.5) == c && contrast(c,contrasting_text(c)) >= 4.5
+}

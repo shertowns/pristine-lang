@@ -100,6 +100,11 @@ All array indices start at zero. Array and map operations preserve input snapsho
 - [motion](motion/src/lib.pr) uses seconds for `damp` and `spring_step`, radians for turns and milliseconds for keyframes. A spring carries position and velocity. Its target stays fixed during a step. Invalid durations, nonpositive frequencies and inputs above 10⁶⁰ in magnitude return `None`. `sample_track` validates strictly increasing times and clamps outside the track.
 - [input](input/src/lib.pr) normalizes digital directions and applies a radial dead zone. Map physical keys, touch and gamepad controls to an `Action`. Supply a stable source ID and monotonic milliseconds. Forward processed releases to avoid sticking. `consume_press` consumes a buffered tap at most once. Clear actions on focus loss or disconnection.
 
+### HUD layout and color
+
+- [layout](layout/src/lib.pr) computes safe areas, evenly spaced slots, hit tests and visible list rows in integer pixels. Supply the actual screen insets. Grid coordinates start at zero. Earlier columns and rows receive any leftover pixels. Right and bottom edges and gaps miss. `visible_rows` returns a half-open range with overscan clipped to the item count. Pixel extents and offsets fit the nonnegative signed 32-bit range. No layout call allocates per row or per slot.
+- [palette](palette/src/lib.pr) accepts `#RRGGBB`, HSV in degrees and eight-bit sRGB channels. Blend in linear light and convert to `Color3` at the display boundary. `contrasting_text` selects black or white using [WCAG relative luminance and contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html). The ratio assumes opaque colors. Check the rendered result when using transparency, lighting or post-processing.
+
 ### Health and timed statuses
 
 - [combat](combat/src/lib.pr) counts integer HP and shield points. Flat armor applies first. Resistance prevents a fraction of the rest, rounded down, in basis points from 0 to 10,000. The shield absorbs damage before HP. Inspect each `Damage` for mitigation, shield use, HP lost, overkill and a first defeat. Only `revive` restores a defeated target.

@@ -1,0 +1,143 @@
+// Integer pixel rectangles in viewport coordinates with exclusive right and
+// bottom edges. Origins and sizes fit nonnegative UDim offsets.
+const LAST: int = 2147483647
+record Area { x: int, y: int, width: int, height: int }
+pub type Panel = Area
+
+fn offset(n: int) -> bool { n >= 0 && n <= LAST }
+
+fn valid_size(w: int, h: int) -> bool { min(w,h) > 0 && max(w,h) <= LAST }
+
+pub fn viewport(width: int, height: int) -> Option<Panel> {
+    if !valid_size(width,height) { return None }
+    Some(Area { x:0, y:0, width, height })
+}
+
+pub fn inset(p: Panel, left: int, top: int, right: int, bottom: int) -> Option<Panel> {
+    if !offset(left) || !offset(top) || !offset(right) || !offset(bottom) { return None }
+    if left+right >= p.width || top+bottom >= p.height { return None }
+    Some(Area { x:p.x+left, y:p.y+top, width:p.width-left-right, height:p.height-top-bottom })
+}
+
+pub fn bounds(p: Panel) -> (int,int,int,int) { (p.x,p.y,p.width,p.height) }
+pub fn position_px(p: Panel) -> UDim2 { Engine.px(p.x,p.y) }
+pub fn size_px(p: Panel) -> UDim2 { Engine.px(p.width,p.height) }
+
+pub fn contains_pixel(p: Panel, x: int, y: int) -> bool {
+    x >= p.x && x < p.x+p.width && y >= p.y && y < p.y+p.height
+}
+
+record Strip { origin: int, span: int, count: int, pitch: int, size: int, extra: int }
+record Slots { horizontal: Strip, vertical: Strip }
+pub type SlotGrid = Slots
+
+fn split(origin: int, span: int, count: int, gap: int) -> Option<Strip> {
+    if count <= 0 || count > span || !offset(gap) { return None }
+    // Reserve at least one pixel per slot before multiplying by the gap.
+    if count > 1 && gap > (div_floor[span-count,count-1] ?? 0) { return None }
+    let usable = span - (count-1)*gap
+    let size = div_floor[usable,count] ?? 0
+    Some(Strip { origin, span, count, size, pitch:size+gap, extra:mod[usable,count] ?? 0 })
+}
+
+// Extra pixels go to the first columns and rows, in reading order.
+pub fn layout_grid(p: Panel, columns: int, rows: int, xgap: int, ygap: int) -> Option<SlotGrid> {
+    option {
+        Slots { horizontal:split(p.x,p.width,columns,xgap)[],
+                vertical:split(p.y,p.height,rows,ygap)[] }
+    }
+}
+
+fn extent(s: Strip, i: int) -> (int,int) {
+    (s.origin + i*s.pitch + min(i,s.extra), s.size + (if i < s.extra { 1 } else { 0 }))
+}
+
+pub fn slot(g: SlotGrid, column: int, row: int) -> Option<Panel> {
+    if column < 0 || row < 0 || column >= g.horizontal.count || row >= g.vertical.count { return None }
+    let h = extent(g.horizontal,column)
+    let v = extent(g.vertical,row)
+    Some(Area { x:h.0, y:v.0, width:h.1, height:v.1 })
+}
+
+// Invert the two constant-pitch runs. Reject the gap after a cell.
+fn hit(s: Strip, pixel: int) -> Option<int> {
+    if pixel < s.origin || pixel >= s.origin+s.span { return None }
+    let p = pixel - s.origin
+    let end_wide = s.extra * (s.pitch+1)
+    let i = if p < end_wide { div_floor[p,s.pitch+1] ?? 0 }
+        else { s.extra + (div_floor[p-end_wide,s.pitch] ?? 0) }
+    let edges = extent(s,i)
+    if pixel < edges.0+edges.1 { Some(i) } else { None }
+}
+
+pub fn slot_at(g: SlotGrid, x: int, y: int) -> Option<(int,int)> {
+    option { (hit(g.horizontal,x)[],hit(g.vertical,y)[]) }
+}
+
+// A half-open range of row indices for a virtual list. Include both
+// partially visible rows, skip pure gaps and clip overscan to the list.
+// No total-height multiplication or allocation proportional to count.
+pub fn visible_rows(count: int, height: int, gap: int, scroll: int, view: int, overscan: int) -> Option<(int,int)> {
+    if count < 0 || !valid_size(height,view) { return None }
+    if !offset(gap) || !offset(scroll) || !offset(overscan) { return None }
+    let stride = height+gap
+    let past = if (mod[scroll,stride] ?? 0) >= height { 1 } else { 0 }
+    let first = min(count,(div_floor[scroll,stride] ?? 0)+past)
+    let end = (div_floor[scroll+view-1,stride] ?? 0)+1
+    Some((max(0,first-overscan),min(count,end+overscan)))
+}
+
+test "insets, odd pixels and non-hittable gaps" {
+    let v = viewport(111,55)
+    assert v != None
+    if let p = inset(v[],3,2,4,3)[] {
+        assert bounds(p) == (3,2,104,50)
+        assert position_px(p) == Engine.px(3,2) && size_px(p) == Engine.px(104,50)
+        assert contains_pixel(p,106,51) && !contains_pixel(p,107,51)
+        let g = layout_grid(p,3,2,2,1)
+        assert g != None
+        assert (option { bounds(slot(g[],0,0)[]) }) == Some((3,2,34,25))
+        assert (option { bounds(slot(g[],2,1)[]) }) == Some((74,28,33,24))
+        assert (option { slot_at(g[],106,51)[] }) == Some((2,1))
+        assert (option { slot_at(g[],37,4)[] }) == None
+        assert (option { slot_at(g[],80,27)[] }) == None
+        assert (option { slot(g[],3,0)[] }) == None
+        assert layout_grid(p,53,1,1,0) == None
+        assert inset(p,104,0,0,0) == None
+    } else { assert false };
+}
+
+test "large coordinates and no allocation per slot" {
+    assert viewport(0,2) == None && viewport(1,LAST+1) == None
+    if let p = viewport(LAST,LAST)[] {
+        assert layout_grid(p,LAST,LAST,LAST,0) == None
+        assert inset(p,9007199254740991,0,9007199254740991,0) == None
+        let g = layout_grid(p,LAST,1,0,LAST)
+        assert (option { slot_at(g[],LAST-1,LAST-1)[] }) == Some((LAST-1,0))
+        assert (option { slot_at(g[],-9007199254740991,0)[] }) == None
+    } else { assert false };
+}
+
+test "virtual lists clip gaps, overscan and empty lists" {
+    assert visible_rows(100,10,3,10,3,0) == Some((1,1))
+    assert visible_rows(100,10,3,9,5,0) == Some((0,2))
+    assert visible_rows(2,10,3,25,10,1) == Some((1,2))
+    assert visible_rows(0,10,3,0,20,1) == Some((0,0))
+    assert visible_rows(9007199254740991,1,0,LAST,LAST,0) == Some((LAST,LAST+LAST))
+    assert visible_rows(1,0,0,0,1,0) == None && visible_rows(4,1,-1,0,10,0) == None
+}
+
+property "every slot contains both corners" (n: int, m: int, a: int, b: int) {
+    let w = 1+(mod[n,2000] ?? 0)
+    let h = 1+(mod[m,2000] ?? 0)
+    let x = mod[a,w] ?? 0
+    let y = mod[b,h] ?? 0
+    let g = option { layout_grid(viewport(w,h)[],x+1,y+1,0,0)[] }
+    let box = option { bounds(slot(g[],x,y)[]) }
+    assert box != None
+    if let r = box[] {
+        assert r.0+r.2 == w && r.1+r.3 == h
+        assert (option { slot_at(g[],r.0,r.1)[] }) == Some((x,y))
+        assert (option { slot_at(g[],w-1,h-1)[] }) == Some((x,y))
+    }
+}
