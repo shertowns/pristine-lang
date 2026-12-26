@@ -241,12 +241,9 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
     if linked || model || m.transport_realm == Some(packages::Realm::Client) {
         out.push_str("local wire_senders: {[string]: (any) -> true} = {}\n");
     }
-    if linked
-        || matches!(
-            m.transport_realm,
-            Some(packages::Realm::Server | packages::Realm::Client)
-        )
-    {
+    let server = m.transport_realm == Some(packages::Realm::Server);
+    let events = m.transport_realm == Some(packages::Realm::Client) || server && m.has_engine;
+    if linked || events {
         out.push_str("local wire_transport: {[string]: any} = {}\n");
     }
     if linked {
@@ -283,7 +280,10 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         }
         Some(packages::Realm::Server) => {
             out.push_str(include_str!("remote_receiver.luau"));
-            if linked {
+            if events {
+                out.push_str(include_str!("remote_server_events.luau"));
+            }
+            if linked && events {
                 out.push_str(include_str!("remote_lookup.luau"));
             }
         }
@@ -327,10 +327,7 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             }
             _ => String::new(),
         };
-        let hook = if matches!(
-            m.transport_realm,
-            Some(packages::Realm::Client | packages::Realm::Server)
-        ) {
+        let hook = if events {
             let resolve = if linked {
                 format!("return wire_lookup({name:?})")
             } else {
@@ -339,10 +336,8 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
             writeln!(out,"local event: any = nil\nlocal function endpoint(): any if event then return event end; {resolve} end").unwrap();
             let methods = if m.transport_realm == Some(packages::Realm::Client) {
                 "wire_client_events(endpoint, decode)"
-            } else if m.has_engine {
-                "wire_server_events(endpoint, encode, receive, engine)"
             } else {
-                "{}"
+                "wire_server_events(endpoint, encode, receive, engine)"
             };
             writeln!(out, "wire_transport[{name:?}] = {methods}").unwrap();
             let bind_sender = if m.transport_realm == Some(packages::Realm::Client) && !model {
@@ -351,6 +346,10 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
                 ""
             };
             format!("{hook}, installEvent = function(e: any) event = e{bind_sender} end")
+        } else if server {
+            // A schema-only host attaches the receiver directly. Preserve
+            // the installation API without retaining an unreachable event.
+            format!("{hook}, installEvent = function(_event: any) end")
         } else {
             hook
         };

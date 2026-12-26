@@ -39,7 +39,9 @@ fn project_codecs_and_trusted_host() {
             &format!("{source} {}", if name == "client" { send } else { "" }),
         );
         let code = support::assert_ok(cli(&root, "emit"));
-        luau_analyze::check(name, &code);
+        luau_analyze::check_clean(name, &code);
+        let release = support::assert_ok(support::cli("emit", &root, &["--release"]));
+        luau_analyze::check_clean(name, &release);
         fs::write(path.join(format!("{name}.luau")), code).unwrap();
     }
     fs::write(

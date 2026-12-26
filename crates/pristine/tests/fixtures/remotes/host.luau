@@ -12,6 +12,7 @@ function signal:Connect(callback)
     return {Disconnect = function() handler = nil end}
 end
 local event = {OnServerEvent = signal}
+s.installEvent(event)
 function event:FireServer(data)
     handler({UserId=sender}, data)
 end

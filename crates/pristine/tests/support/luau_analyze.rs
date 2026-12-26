@@ -36,6 +36,11 @@ pub fn check(name: &str, source: &str) {
     }
 }
 
+pub fn check_clean(name: &str, source: &str) {
+    let (ok, diagnostics) = analyze(name, source);
+    assert!(ok && diagnostics.is_empty(), "{name}\n{diagnostics}");
+}
+
 pub fn check_with_roblox_globals(name: &str, source: &str) {
     let globals = concat!(
         "--!strict\n",

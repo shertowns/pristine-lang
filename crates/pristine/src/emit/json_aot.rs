@@ -661,10 +661,22 @@ impl<'a> JsonAotGen<'a> {
                 _ => unreachable!(),
             },
             Type::Nominal(id) => match &self.decl(id).shape {
+                Shape::Record(fields) if fields.is_empty() => {
+                    // Every field is unknown. Validate the whole object,
+                    // including nested values, without dispatching on keys.
+                    emitln!(
+                        out,
+                        "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end\n\
+                           local ok, after = _j_skip_val(src, buf, len, pos, depth)\n\
+                           if not ok then return false, nil, pos end\n\
+                           return true, {}, after",
+                        self.wrap_nominal(id, "{}")
+                    );
+                }
                 Shape::Record(fields) => {
                     emitln!(out, "  if buffer.readu8(buf, pos) ~= 123 then return false, nil, pos end");
                     // Speculative canonical-order fast path (zero key allocations, zero hash lookups!).
-                    if !fields.is_empty() && fields.len() <= 24 {
+                    if fields.len() <= 24 {
                         emitln!(out, "  if depth < 64 then\n    local _p = pos + 1\n    local _ok = true");
                         self.emit_fast_fields(out, "    ", fields, "depth + 1");
                         let ctor = format!(
@@ -742,19 +754,14 @@ impl<'a> JsonAotGen<'a> {
                             luau_str(&fname.text)
                         );
                     }
-                    let skip_indent = if fields.is_empty() { "      " } else { "        " };
-                    if !fields.is_empty() {
-                        emitln!(out, "      else");
-                    }
                     emitln!(
                         out,
-                        "{skip_indent}local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)\n\
-                         {skip_indent}if not okS then return false, nil, pos end\n\
-                         {skip_indent}pos = np"
+                        "      else\n\
+                               local okS, np = _j_skip_val(src, buf, len, pos, depth + 1)\n\
+                               if not okS then return false, nil, pos end\n\
+                               pos = np\n\
+                             end"
                     );
-                    if !fields.is_empty() {
-                        emitln!(out, "      end");
-                    }
                     emitln!(
                         out,
                         "      if pos < len and buffer.readu8(buf, pos) <= 32 then pos = _j_skip_ws(buf, len, pos) end\n\

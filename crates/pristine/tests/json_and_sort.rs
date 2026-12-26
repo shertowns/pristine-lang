@@ -1,6 +1,6 @@
 mod support;
 
-use pristine::{compile, EmitTarget};
+use pristine::{compile, EmitOptions, EmitTarget};
 use support::{luau_analyze, run_lune_opt as run_lune};
 
 #[test]
@@ -102,6 +102,42 @@ test "scalar only json_encode" {
     luau_analyze::check("json-codec-tests", &luau_tests_strict);
     run_lune(&luau_tests_strict, 0);
     run_lune(&luau_tests_strict, 2);
+}
+
+#[test]
+fn empty_records_validate_unknown_fields_without_unused_key_bindings() {
+    let source = r#"
+record Empty {}
+pub fn accepts(s:string) -> bool {
+    match json_decode<Empty>(s) {
+        Ok(v) => v == Empty {} && json_encode(v) == "{}",
+        Err(_) => false,
+    }
+}
+test "ignored fields must still be valid JSON" {
+    assert accepts("{}") && accepts("{\"ignored\":[true,null,{\"n\":0}]}")
+    assert !accepts("[]") && !accepts("{\"bad\":[1,]}")
+}
+"#;
+    let module = compile(source).unwrap();
+    module.run_tests().unwrap();
+    for mode in [EmitOptions::dev(Some(0)), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check_clean("empty-record", &code);
+        let host = format!(
+            r#"local api = (function()
+{code}
+end)()
+assert(api.accepts('{{}}') and api.accepts('{{"ignored":[true,null,{{"n":0}}]}}'))
+assert(not api.accepts('[]') and not api.accepts('{{"bad":[1,]}}'))
+assert(api.accepts(string.rep('{{"k":',64)..'0'..string.rep('}}',64)))
+assert(not api.accepts(string.rep('{{"k":',65)..'0'..string.rep('}}',65)))
+print('ok')"#
+        );
+        for level in 0..=2 {
+            assert_eq!(run_lune(&host, level).trim(), "ok");
+        }
+    }
 }
 
 #[test]
