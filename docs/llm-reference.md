@@ -335,27 +335,29 @@ pristine test PATH [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--root-onl
 pristine verify PATH [--json|--json=v1]
 pristine resolve PROJECT [--offline]
 pristine std [NAME]
-pristine lint PATH [--metrics-only] [--max-cc N] [--max-loc N] [--json=v1]
-pristine fuzz [PATH] [--seed U64] [--runs N] [--json=v1]
+pristine lint PATH [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
+pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
+pristine fuzz PATH [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
 pristine check-report PATH [--json]
 pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
 `PATH` accepts a file or project. `FLAGS` includes `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` includes `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 
-Require exit zero and [`--json=v1`](cli-v1.md) outcome `ok`. Replay via `result.replay.argv`. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. See the [linked runner](linked-runner.md).
+For [v1 reports](cli-v1.md), require exit zero and outcome `ok`. Replay via `result.replay.argv` when supported. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. Use `--metrics-only` for a lint inventory or set explicit thresholds to enforce them. See the [linked runner](linked-runner.md).
 
 ### Diagnostic Code Quick-Map
-- `E0001`–`E0002`: Lexer / syntax error.
+- `E0001`–`E0002` cover lexer and syntax errors, including the nesting limit.
 - `E0101`: Numeric literal out of range / non-finite.
 - `E0201`–`E0214`: Type mismatch, duplicate name, missing return, unknown field/type/method, arity, non-exhaustive/duplicate match, invalid assignment/inout/refinement.
 - `E0220`–`E0225`: Unknown/undeclared effect, invalid context (`frame`/`no_yield`), authority/capability violation, callable/signal mismatch.
 - `E0230`–`E0232`: Affine resource/endpoint leak, double-move, invalid Roblox handle/property/read-only write.
 - `E0250`–`E0252`: Property test or `remote` schema violation.
 - `E0260`–`E0262`: Placement, `scene`, or `asset` error.
-- `E0301`–`E0302`: Runtime/CLI entry argument or host error.
+- `E0301` covers invalid arguments and host values. `E0302` includes [compiler and target limits](quality-tools.md#source-size-and-generated-luau).
 - `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.
 - `R0001` numeric error or array write bounds, `R0002` assertion/refinement failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
 - `V0000` proved, `V0001` refuted, `V0002` unknown, `V0003` timeout, `V0004` no declared contracts.
+- `L0001`–`L0005` report file LOC, function LOC, cyclomatic complexity, nesting and parameter counts, respectively.
 
 ---
 

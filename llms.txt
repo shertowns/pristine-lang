@@ -24,12 +24,18 @@
 - [Package guide](std/README.md) — run `pristine std` to list bundled packages or `pristine std NAME` to read a package. Add `seq = { std = "arrays" }` under `[dependencies]`, run `pristine resolve .` and import `use seq::{map, fold};`.
 - [Expense report](examples/expense-report/src/lib.pr) — arrays, string-keyed maps, CSV, text, integer formatting, checked sums, options and results.
 - [Daily rewards](examples/daily-rewards/README.md) — daily rewards, rate limiting, weighted sampling, retries and stream recovery.
+- [Treasure haul](examples/treasure-haul/README.md) — atomic inventory, progression, loot and receipt updates.
+- [Reef patrol](examples/reef-patrol/README.md) — entity handles, grid navigation and fixed steps.
+- [Reef relay](examples/reef-relay/README.md) — two clients, predicted commands, server correction, ordering and reconnects.
+- [Harbor ferry](examples/harbor-ferry/README.md) — weighted routes, timed state transitions and localized text.
 
 ## Supporting Files
 
 - [Lint and fuzz](docs/quality-tools.md) — source metrics, root properties, backend comparisons and replay.
 
 - [Linked runner](docs/linked-runner.md) — test linked places in Lune with two isolated clients.
+- [Studio integration](tools/studio/README.md) — local Play with real RemoteEvents and a separate, optional DataStore test.
+- [Release checks](docs/production-readiness.md) — installation, coverage, verification controls and reproduction commands.
 
 - [README.md](README.md): Quickstart and CLI installation.
 - [crates/pristine/bindings/README.md](crates/pristine/bindings/README.md): Roblox API dump extraction and Luau host geometry conversion details.
