@@ -148,15 +148,18 @@ pub(super) fn literal_number(e: &Expr) -> Option<f64> {
     }
 }
 
+// Temporary slots available to a single lifted statement. Larger
+// operations get a separate Luau function frame during emission.
+pub(super) const STATEMENT_SCRATCH: usize = 3;
+
 impl Locals {
     fn reserve_slots(&mut self, count: usize, span: Span) -> Result<()> {
         self.generated_slots += count;
         // Keep room for a statement's result and scratch values, e.g.
         // an unpacked tuple or a direct inout return. Sibling blocks
         // inherit independent copies, so their costs never add up.
-        const SCRATCH: usize = 3;
         let visible = self.types.len() + self.scopes.len() + self.endpoints.len();
-        if visible + self.generated_slots + SCRATCH > 200 {
+        if visible + self.generated_slots + STATEMENT_SCRATCH > 200 {
             return Err(error(
                 "E0302",
                 span,

@@ -1574,7 +1574,7 @@ impl Emitter<'_> {
                     pre,
                     arg_vals,
                     io_places,
-                }) = self.prepare_direct_inout(&inner, cname, cargs)
+                }) = self.prepare_statement_inout(&inner, cname, cargs)
                 {
                     let (tmps, stores) =
                         self.direct_inout_tmps_stores((!returns_unit).then_some("_r"), &io_places);
@@ -2061,7 +2061,7 @@ impl Emitter<'_> {
             pre,
             arg_vals,
             io_places,
-        }) = self.prepare_direct_inout(&inner, cname, cargs)
+        }) = self.prepare_statement_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -2118,7 +2118,7 @@ impl Emitter<'_> {
             pre,
             arg_vals,
             io_places,
-        }) = self.prepare_direct_inout(&inner, cname, cargs)
+        }) = self.prepare_statement_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -2207,7 +2207,7 @@ impl Emitter<'_> {
             pre,
             arg_vals,
             io_places,
-        }) = self.prepare_direct_inout(&inner, cname, cargs)
+        }) = self.prepare_statement_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -2257,7 +2257,7 @@ impl Emitter<'_> {
             pre,
             arg_vals,
             io_places,
-        }) = self.prepare_direct_inout(&inner, cname, cargs)
+        }) = self.prepare_statement_inout(&inner, cname, cargs)
         else {
             return false;
         };
@@ -2293,7 +2293,31 @@ impl Emitter<'_> {
         true
     }
 
-    pub(super) fn prepare_direct_inout<'b>(
+    fn prepare_statement_inout<'b>(
+        &mut self,
+        indent: &str,
+        name: &Name,
+        args: &'b [Expr],
+    ) -> Option<PreparedDirectInout<'b>> {
+        // Direct writeback may need one local per place plus the result.
+        // Leave wide calls and argument spills in the expression's own
+        // frame, even when the call occurs in a let, branch or discard.
+        if args.len().div_ceil(2) > expr::EXPR_CHUNK {
+            return None;
+        }
+        let (_, flags) = self.direct_inout_fns.get(&name.text)?;
+        if flags.iter().filter(|&&io| io).count() >= check::STATEMENT_SCRATCH
+            || args
+                .iter()
+                .zip(flags)
+                .any(|(arg, io)| !io && expr_has_inout(arg))
+        {
+            return None;
+        }
+        self.prepare_direct_inout(indent, name, args)
+    }
+
+    fn prepare_direct_inout<'b>(
         &mut self,
         indent: &str,
         name: &Name,

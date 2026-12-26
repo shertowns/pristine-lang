@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const EXPR_CHUNK: usize = 24;
+
 pub(super) fn wrap_base(s: &str) -> String {
     let simple = !s.is_empty()
         && s.bytes()
@@ -783,7 +785,6 @@ impl Emitter<'_> {
     // tree small enough for Luau's type checker. Only the definitions
     // move. Calls still execute after earlier arguments and in lazy arms.
     fn bounded_expr(&mut self, e: &Expr, render: impl FnOnce(&mut Self) -> String) -> String {
-        const CHUNK: usize = 24;
         const MAX_HELPERS: usize = 32;
         let depth = self.expr_depth;
         if !matches!(
@@ -834,8 +835,8 @@ impl Emitter<'_> {
             | ExprKind::Method(_, _, args) => args.len().div_ceil(2).max(1),
             _ => 1,
         };
-        let split = depth > 0 && depth + weight > CHUNK;
-        let wide = depth == 0 && weight > CHUNK;
+        let split = depth > 0 && depth + weight > EXPR_CHUNK;
+        let wide = depth == 0 && weight > EXPR_CHUNK;
         if split && self.outlined.locals >= MAX_HELPERS {
             // Many deep siblings can otherwise overflow Luau's local
             // limit even though no individual path needs many registers.

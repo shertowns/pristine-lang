@@ -610,3 +610,41 @@ fn fallback_attempts_do_not_accumulate_scratch_locals() {
     source.push_str("test \"attempts\" { assert f([])==16110 && f([7])==16124 }");
     run_all(&source, "assert(api.f({})==16110 and api.f({7})==16124)");
 }
+
+#[test]
+fn wide_inout_calls_keep_record_writeback_inside_the_scratch_budget() {
+    let params = (0..10)
+        .map(|i| format!("p{i}:inout int"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mutate = (0..10)
+        .map(|i| format!("p{i} = p{i}+1; "))
+        .collect::<String>();
+    let args = (0..9).fold(String::from("inout r.a"), |s, i| format!("{s},inout v{i}"));
+    let mut locals = String::new();
+    let mut sum = String::new();
+    for i in 0..193 {
+        writeln!(locals, "var v{i} = 1").unwrap();
+        write!(sum, "+v{i}").unwrap();
+    }
+    let source = format!(
+        r#"
+record R {{ a:int }}
+fn bump({params}) -> int {{ {mutate} p0 }}
+fn step({params}) {{ {mutate} }}
+fn check({params}) -> bool {{ {mutate} p0==5 }}
+pub fn run(x:int) -> int {{
+    var r = R {{ a:x }}
+    {locals}
+    let first = bump({args})
+    var last = 0
+    last = bump({args})
+    step({args})
+    if check({args}) {{ last = last+1 }}
+    first+last+r.a{sum}
+}}
+test "writeback" {{ assert run(1)==240 }}
+"#
+    );
+    run_all(&source, "assert(api.run(1)==240)");
+}
