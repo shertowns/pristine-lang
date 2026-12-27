@@ -93,3 +93,25 @@ fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
         "expected annotated helper.pr:3 frame under --optimize 2:\n{run_stderr}"
     );
 }
+
+#[test]
+fn pruning_fully_inlined_helpers_keeps_the_next_assert_at_its_original_line() {
+    let source = "fn two(n:int)->int { n*2 }\nfn one(n:int)->int { n+1 }\npub fn charge(n:int)->int {\n let k=two(n)+one(n)\n assert k<10\n k\n}\n";
+    let project = support::temp_project("[crate]\nname='pruned'\nversion='1.0.0'", source);
+    let m = compile_input(project.path()).ok().unwrap();
+    let options = pristine::EmitOptions::release();
+    let plain = m.emit_with_options(EmitTarget::Module, options).unwrap();
+    let (mapped, map) = m
+        .emit_with_sourcemap_options(EmitTarget::Module, options)
+        .unwrap();
+    assert_eq!(plain, mapped);
+    assert!(!map
+        .entries
+        .iter()
+        .any(|e| e.symbol == "one" || e.symbol == "two"));
+    let line = mapped.lines().position(|l| l.contains("R0002")).unwrap() + 1;
+    let entry = map.lookup(line).unwrap();
+    assert_eq!(entry.symbol, "charge");
+    assert_eq!(entry.pr_line, 5);
+    support::luau_analyze::check_clean("pruned_map", &mapped);
+}

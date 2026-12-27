@@ -553,6 +553,13 @@ fn strict_trace(m: &Module, name: &str) {
         assert!(!script.contains("testServiceHost"));
         assert!(!script.contains("unrelated_helper"));
         support::luau_analyze::check_clean("pure_trace", &script);
+        let target = pristine::EmitTarget::ModelTrace {
+            model: name,
+            choices: &[0],
+        };
+        let (mapped, _) = m.emit_with_sourcemap_options(target, profile).unwrap();
+        assert_eq!(script, mapped, "requesting source maps changed the witness");
+        support::luau_analyze::check_clean("pure_trace_mapped", &mapped);
     }
 }
 
@@ -735,4 +742,45 @@ model "edge" {{initial:start,actions:choices,step:apply,invariant:valid}}"#
             );
         }
     }
+}
+
+#[test]
+fn pure_witness_in_a_production_service_does_not_boot_unrelated_subsystems() {
+    for (name, realm, package) in [
+        ("server", "server", "commerce"),
+        ("client", "client", "prediction_client"),
+        ("hud", "client", "ui"),
+    ] {
+        let manifest=format!("[crate]\nname='{name}'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=[]\n[dependencies]\nservices={{std='roblox/{package}'}}\n");
+        let dir = support::temp_project(&manifest, COUNTER);
+        support::assert_ok(support::cli("resolve", dir.path(), &[]));
+        support::assert_ok(support::cli("check", dir.path(), &[]));
+        let m = pristine::project::compile_input(dir.path()).ok().unwrap();
+        strict_trace(&m, "counter");
+        let r = command(
+            dir.path(),
+            &["--trace", "0,0", "--confirm-lune", "--release"],
+            "ok",
+        );
+        assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
+    }
+}
+
+#[test]
+fn pure_witness_retains_datatype_operations_in_reachable_helpers() {
+    let source = format!(
+        "fn test_magnitude()->bool {{ Engine.magnitude(Engine.vector(3.0,4.0,0.0))==5.0 }}\n{}",
+        COUNTER.replace("s<=3", "s<=3 && test_magnitude()")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("geometry.pr");
+    fs::write(&path, &source).unwrap();
+    let m = checked(&source);
+    strict_trace(&m, "counter");
+    let r = command(
+        &path,
+        &["--trace", "0,0", "--confirm-lune", "--release"],
+        "ok",
+    );
+    assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
 }

@@ -352,6 +352,46 @@ impl Function {
 }
 
 impl Module {
+    // A checked model never reads an engine service, opens an owner or
+    // sends a remote. Its pure helpers may still use Roblox datatypes,
+    // a view builder or a local defer. Inspect the specialized bodies so
+    // even an indirect helper retains the runtime it actually needs.
+    fn witness_features(&self, required: &HashSet<&str>) -> engine::Features {
+        let mut features = engine::Features::default();
+        let mut record = |node: AstNode<'_>| match node {
+            AstNode::Stmt(Statement::Defer(..)) => {
+                features.has_scopes = true;
+                features.has_scheduler = true;
+            }
+            AstNode::Expr(e) => {
+                match &e.kind {
+                    ExprKind::Engine(op, _) => {
+                        features.has_engine = true;
+                        features.record(*op);
+                        features.has_spatial |= matches!(op, engine::Operation::Spatial(_));
+                    }
+                    ExprKind::UiBuilder => features.has_ui = true,
+                    ExprKind::RobloxEnum(..) => features.has_spatial = true,
+                    _ => (),
+                }
+                features.has_spatial |= matches!(e.ty, Some(Type::Spatial(_)));
+            }
+            _ => (),
+        };
+        for f in self
+            .functions
+            .iter()
+            .filter(|f| required.contains(f.name.text.as_str()))
+        {
+            f.body.walk(&mut record);
+            for clause in f.runtime_clauses() {
+                clause.walk(&mut record);
+            }
+        }
+        features.has_engine |= features.has_spatial;
+        features
+    }
+
     fn reachable_functions<'a>(
         &'a self,
         linked: bool,
@@ -897,7 +937,7 @@ impl Emitter<'_> {
         part: Option<&placement::Part<'_>>,
         callable_bounds: &str,
         assets: Option<&contracts::Assets>,
-    ) -> String {
+    ) -> (String, bool) {
         let mut used = HashSet::new();
         let mut helpers = HashSet::new();
         visit_identifiers(body, |span| {
@@ -1015,7 +1055,7 @@ impl Emitter<'_> {
         if used.contains("shallow_snapshot") {
             out.push_str(shallow);
         }
-        out
+        (out, used.contains("engine"))
     }
 
     fn runtime(&mut self) -> String {

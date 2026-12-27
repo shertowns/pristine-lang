@@ -257,7 +257,116 @@ impl Module {
             emitln!(out, "--!optimize {level}");
         }
         out.push_str("--!strict\n");
-        let mut features = self.features;
+        let mut called_internally = HashSet::new();
+        let mut forward_called = HashSet::new();
+        let mut table_only = HashSet::new();
+        let mut fn_callees: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut extern_fns = HashSet::new();
+        let empty_extern = HashSet::new();
+        let mut seen_fns = HashSet::new();
+        for &idx in &self.order {
+            let f = &self.functions[idx];
+            let mut body_callees = HashSet::new();
+            collect_block_info(&f.body, &mut body_callees, &mut table_only);
+            let runtime_clauses = f.runtime_clauses();
+            for clause in runtime_clauses.clone() {
+                collect_expr_info(clause, &mut body_callees, &mut table_only);
+            }
+            let direct_extern = f.acquires
+                || f.deinit
+                || f.effects.invocation.iter().any(|e| {
+                    matches!(
+                        e,
+                        Effect::Writes | Effect::Yields | Effect::Awaits | Effect::Io(_)
+                    )
+                })
+                || f.params
+                    .iter()
+                    .any(|(_, ty)| matches!(ty, Type::Owner(_)) || self.is_owned_record(*ty))
+                || block_has_extern(&f.body, &empty_extern, &self.applied, &self.declarations)
+                || runtime_clauses
+                    .clone()
+                    .any(|e| expr_has_extern(e, &empty_extern, &self.applied, &self.declarations));
+            if direct_extern {
+                extern_fns.insert(f.name.text.clone());
+            }
+            for c in &body_callees {
+                if c != &f.name.text && !seen_fns.contains(c) {
+                    forward_called.insert(c.clone());
+                }
+            }
+            called_internally.extend(body_callees.iter().cloned());
+            fn_callees.insert(f.name.text.clone(), body_callees);
+            seen_fns.insert(f.name.text.clone());
+        }
+        loop {
+            let mut changed = false;
+            for (fname, callees) in &fn_callees {
+                if !extern_fns.contains(fname) && callees.iter().any(|c| extern_fns.contains(c)) {
+                    extern_fns.insert(fname.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let receives_pub_inout = self.compute_receives_pub_inout();
+        if target.is_tests() {
+            for t in &self.tests {
+                collect_block_info(&t.body, &mut called_internally, &mut table_only);
+            }
+        }
+        for init in self.initializers.values() {
+            table_only.insert(init.clone());
+        }
+        // Keep private model roots addressable through the typed table ABI.
+        // The driver receives only a choice vector and re-evaluates all four
+        // functions independently of the reference interpreter.
+        let mut entries = Vec::new();
+        if let Target::ModelTrace { model, choices } = &target {
+            let at = Span { start: 0, end: 0 };
+            let machine = self.machine(model).map_err(|why| error("E0253", at, why))?;
+            if choices.len() > explore::MAX_DEPTH
+                || choices.iter().any(|i| *i >= explore::MAX_ACTIONS)
+            {
+                return Err(error("E0253", at, "invalid model trace"));
+            }
+            for f in [
+                machine.initial,
+                machine.actions,
+                machine.step,
+                machine.invariant,
+            ] {
+                entries.push(f.name.text.as_str());
+                called_internally.insert(f.name.text.clone());
+                table_only.insert(f.name.text.clone());
+                forward_called.insert(f.name.text.clone());
+            }
+        }
+        let (sealed_nominals, sealed_applied, seal_all) = self.compute_sealed_types(part.is_some());
+        let external_entry = match target {
+            Target::Call(name, _) => Some(name),
+            _ => None,
+        };
+        let include_tests = target.is_tests();
+        let model_trace = matches!(target, Target::ModelTrace { .. });
+        let is_root = |f: &Function| !model_trace && f.emission_root(part.is_some());
+        entries.extend(external_entry);
+        let required = if model_trace {
+            // The driver, rather than the module exports, defines the only
+            // entry points. No initializer or ordinary test runs here.
+            Self::transitive_callees(entries.clone(), &fn_callees)
+        } else if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
+            self.reachable_functions(part.is_some(), external_entry, &fn_callees)
+        } else {
+            HashSet::new()
+        };
+        let mut features = if model_trace {
+            self.witness_features(&required)
+        } else {
+            self.features
+        };
         if target.is_tests() {
             features.merge(self.test_features);
         }
@@ -286,7 +395,7 @@ impl Module {
         }
         let provided = target.is_tests() && self.tests.iter().any(|t| t.providers.is_some());
         let has_engine = features.has_engine || provided;
-        if part.is_none() && (features.has_scopes || has_engine) {
+        if part.is_none() && (features.has_scopes || has_engine && !model_trace) {
             if features.has_client_engine && matches!(target, Target::Module) {
                 if features.has_scheduler || features.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Standalone));
@@ -303,7 +412,7 @@ impl Module {
                 out.push_str(&tasks::embedded_host(tasks::Platform::Lune));
             }
         }
-        if has_engine {
+        if has_engine && !model_trace {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
@@ -313,7 +422,7 @@ impl Module {
         if provided {
             out.push_str(include_str!("../test_providers.luau"));
         }
-        if self.functions.iter().any(|f| f.scene().is_some()) {
+        if !model_trace && self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() {
                 "local sceneRoot: any = game\n"
             } else {
@@ -326,7 +435,7 @@ impl Module {
         }
         let header_len = out.len();
         let mut unavailable_types = HashSet::new();
-        if !has_engine && self.test_features.has_engine {
+        if !model_trace && !has_engine && self.test_features.has_engine {
             for (id, shape) in self.applied.iter().enumerate() {
                 let mut uses_handles = false;
                 shape.for_each_argument(|ty| {
@@ -480,7 +589,7 @@ impl Module {
         });
         let has_present_none = has_maps || has_opt_array;
         let maps_offset = has_maps.then_some(out.len());
-        let emit_remotes = !self.remotes.is_empty() && part.is_none_or(|p| p.root);
+        let emit_remotes = !model_trace && !self.remotes.is_empty() && part.is_none_or(|p| p.root);
         if emit_remotes {
             remote::emit(
                 self,
@@ -549,111 +658,6 @@ impl Module {
             strip_tail_comments(&mut out, maps_offset.unwrap_or(header_len));
         }
         let mutation_offset = out.len();
-        let mut called_internally = HashSet::new();
-        let mut forward_called = HashSet::new();
-        let mut table_only = HashSet::new();
-        let mut fn_callees: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut extern_fns = HashSet::new();
-        let empty_extern = HashSet::new();
-        let mut seen_fns = HashSet::new();
-        for &idx in &self.order {
-            let f = &self.functions[idx];
-            let mut body_callees = HashSet::new();
-            collect_block_info(&f.body, &mut body_callees, &mut table_only);
-            let runtime_clauses = f.runtime_clauses();
-            for clause in runtime_clauses.clone() {
-                collect_expr_info(clause, &mut body_callees, &mut table_only);
-            }
-            let direct_extern = f.acquires
-                || f.deinit
-                || f.effects.invocation.iter().any(|e| {
-                    matches!(
-                        e,
-                        Effect::Writes | Effect::Yields | Effect::Awaits | Effect::Io(_)
-                    )
-                })
-                || f.params
-                    .iter()
-                    .any(|(_, ty)| matches!(ty, Type::Owner(_)) || self.is_owned_record(*ty))
-                || block_has_extern(&f.body, &empty_extern, &self.applied, &self.declarations)
-                || runtime_clauses
-                    .clone()
-                    .any(|e| expr_has_extern(e, &empty_extern, &self.applied, &self.declarations));
-            if direct_extern {
-                extern_fns.insert(f.name.text.clone());
-            }
-            for c in &body_callees {
-                if c != &f.name.text && !seen_fns.contains(c) {
-                    forward_called.insert(c.clone());
-                }
-            }
-            called_internally.extend(body_callees.iter().cloned());
-            fn_callees.insert(f.name.text.clone(), body_callees);
-            seen_fns.insert(f.name.text.clone());
-        }
-        loop {
-            let mut changed = false;
-            for (fname, callees) in &fn_callees {
-                if !extern_fns.contains(fname) && callees.iter().any(|c| extern_fns.contains(c)) {
-                    extern_fns.insert(fname.clone());
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let receives_pub_inout = self.compute_receives_pub_inout();
-        if target.is_tests() {
-            for t in &self.tests {
-                collect_block_info(&t.body, &mut called_internally, &mut table_only);
-            }
-        }
-        for init in self.initializers.values() {
-            table_only.insert(init.clone());
-        }
-        // Keep private model roots addressable through the typed table ABI.
-        // The driver receives only a choice vector and re-evaluates all four
-        // functions independently of the reference interpreter.
-        let mut entries = Vec::new();
-        if let Target::ModelTrace { model, choices } = &target {
-            let at = Span { start: 0, end: 0 };
-            let machine = self.machine(model).map_err(|why| error("E0253", at, why))?;
-            if choices.len() > explore::MAX_DEPTH
-                || choices.iter().any(|i| *i >= explore::MAX_ACTIONS)
-            {
-                return Err(error("E0253", at, "invalid model trace"));
-            }
-            for f in [
-                machine.initial,
-                machine.actions,
-                machine.step,
-                machine.invariant,
-            ] {
-                entries.push(f.name.text.as_str());
-                called_internally.insert(f.name.text.clone());
-                table_only.insert(f.name.text.clone());
-                forward_called.insert(f.name.text.clone());
-            }
-        }
-        let (sealed_nominals, sealed_applied, seal_all) = self.compute_sealed_types(part.is_some());
-        let external_entry = match target {
-            Target::Call(name, _) => Some(name),
-            _ => None,
-        };
-        let include_tests = target.is_tests();
-        let model_trace = matches!(target, Target::ModelTrace { .. });
-        let is_root = |f: &Function| !model_trace && f.emission_root(part.is_some());
-        entries.extend(external_entry);
-        let required = if model_trace {
-            // The driver, rather than the module exports, defines the only
-            // entry points. No initializer or ordinary test runs here.
-            Self::transitive_callees(entries.clone(), &fn_callees)
-        } else if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
-            self.reachable_functions(part.is_some(), external_entry, &fn_callees)
-        } else {
-            HashSet::new()
-        };
         let mut int_proofs = release_checks::Proofs::for_module(self, &entries, include_tests);
         let parallel_worker_prefix = part
             .map(|p| {
@@ -955,7 +959,6 @@ impl Module {
             // wrapper. A direct inout variant may itself be the sole caller
             // of another otherwise unused direct variant.
             let optional = emit_local
-                && !collect_map
                 && !include_tests
                 && external_entry != Some(f.name.text.as_str())
                 && (dual_inout
@@ -1374,6 +1377,17 @@ impl Module {
             if emitter.used_local_fns.contains(&name) {
                 emitter.used_local_fns.extend(uses);
             } else {
+                // Keep source maps identical to the actual optimized chunk.
+                // Reverse order keeps each remaining removal range stable.
+                raw_map.retain_mut(|entry| {
+                    if entry.start_byte >= range.end {
+                        entry.start_byte -= range.len();
+                        entry.end_byte -= range.len();
+                        true
+                    } else {
+                        entry.start_byte < range.start
+                    }
+                });
                 out.replace_range(range, "");
             }
         }
@@ -1964,13 +1978,13 @@ impl Module {
             || need_failure
             || emitter.need_try_result
             || emitter.need_early_return;
-        let task_host = features.has_scopes || has_engine;
-        let bindings = emitter.runtime_bindings(
+        let (bindings, uses_engine) = emitter.runtime_bindings(
             &out[header_len..],
             part,
             &callable_bounds,
             self.has_asset_types.then_some(&self.assets),
         );
+        let task_host = features.has_scopes || has_engine && (!model_trace || uses_engine);
         insert_rt(&mut out, header_len, &bindings);
         out.insert_str(header_len, &emitter.runtime());
         insert_rt(
@@ -1978,6 +1992,21 @@ impl Module {
             header_len,
             &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control),
         );
+        if model_trace {
+            // Optimization can lower even a complete vector operation to
+            // scalars. Bind the datatype adapter only if a real use survived.
+            if uses_engine {
+                let mut adapter = String::new();
+                if !features.has_scopes {
+                    adapter.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
+                }
+                engine::emit_runtime(&mut adapter, false, features, &target);
+                insert_rt(&mut out, header_len, &adapter);
+            } else if self.features.has_engine || self.test_features.has_engine {
+                // Shared type IDs can still refer to the opaque handle alias.
+                out.insert_str(header_len, "type EngineHandle = typeof(newproxy(false))\n");
+            }
+        }
         let map = if collect_map {
             let shift = out.len() - pre_insert_len;
             sourcemap::SourceMap::from_raw(&out, shift, raw_map)

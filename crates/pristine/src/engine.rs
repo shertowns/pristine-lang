@@ -413,7 +413,8 @@ pub(crate) fn emit_runtime(
     if spatial {
         code.push_str("local spatialKinds: {[string]: any} = {}\n");
     }
-    let standalone = !linked && matches!(target, EmitTarget::Module);
+    let standalone =
+        !linked && matches!(target, EmitTarget::Module | EmitTarget::ModelTrace { .. });
     code.push_str(if linked || standalone {
         "local function newEngine()\n"
     } else {
