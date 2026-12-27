@@ -353,9 +353,23 @@ pub fn commit_purchase(s: Profiles, ticket: Profile, id: string, product: int, s
     Ok(true)
 }
 
+// The scan and this worker run on different turns. A manual save, release
+// or shutdown can take ownership of the same ticket in between.
+fn save_due(s: Profiles, ticket: Profile, failed: atom<int>) uses reads,writes,io(datastore),yields {
+    if s.stopping.get() { return }
+    if let latest = current(s,ticket)[] {
+        if latest.busy || latest.retiring { return }
+        match autosave(s,ticket) {
+            Ok(_) => {},
+            Err(_) => { failed.update(|n| n + 1) },
+        }
+    }
+}
+
 // Poll once per second while a player is active. Use one pump per service.
 // Persist in parallel so one slow key does not block unrelated players.
 pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yields {
+    if s.stopping.get() { return 0 }
     let failed = atom(0)
     let batch = TaskScope<io(datastore)>.new()
     let now = now_ms()
@@ -365,12 +379,7 @@ pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yield
             revoke(s,slot.ticket,Err("inactive"))
             failed.update(|n| n + 1)
         } else if !slot.retiring && now >= slot.due {
-            spawn(batch) {
-                match autosave(s,slot.ticket) {
-                    Ok(_) => {},
-                    Err(_) => { failed.update(|n| n + 1) },
-                }
-            }
+            spawn(batch) { save_due(s,slot.ticket,failed) }
         }
     }
     join(batch)
