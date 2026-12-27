@@ -11,6 +11,8 @@ static TREE_EDIT: Mutex<()> = Mutex::new(());
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModelServices {
     pub(crate) faults: providers::Faults,
+    pub(crate) user_ids: HashMap<(String, String), Vec<i64>>,
+    guid: i64,
     pub(crate) datastores: HashMap<(String, String), String>,
     pub(crate) ordered: HashMap<String, HashMap<String, i64>>,
     pub(crate) http_responses: HashMap<String, String>,
@@ -372,6 +374,14 @@ impl Module {
             ));
         }
         match op {
+            Guid => {
+                let mut world = self.model_services.borrow_mut();
+                world.guid += 1;
+                return Ok(Value::String(format!(
+                    "00000000-0000-4000-8000-{:012}",
+                    world.guid
+                )));
+            }
             GameplaySeed => {
                 return self
                     .gameplay_seeds
@@ -515,6 +525,15 @@ impl Module {
                 let Some(Applied::Result(opt_ty, _)) = Applied::of(ty, &self.applied) else {
                     unreachable!()
                 };
+                if op == DatastoreGet {
+                    if let Some(value) = self.model_services.borrow_mut().faults.stale.take() {
+                        return Ok(self.variant_value(
+                            ty,
+                            "Ok",
+                            Some(self.option_value(opt_ty, Some(Value::String(value)))),
+                        ));
+                    }
+                }
                 let found = self
                     .model_services
                     .borrow()
@@ -536,6 +555,10 @@ impl Module {
                         "datastoreSet requires store, key, and value",
                     ));
                 };
+                self.model_services
+                    .borrow_mut()
+                    .user_ids
+                    .remove(&(store.clone(), key.clone()));
                 self.model_services
                     .borrow_mut()
                     .datastores

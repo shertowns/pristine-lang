@@ -1,5 +1,7 @@
 local testServiceHost = (function()
     local stores: {[string]: {[string]: string}} = {}
+    local users: {[string]: {[string]: {number}}} = if testWorld then testWorld.users else {}
+    local serial = 0
     local ordered: {[string]: {[string]: number}} = {}
     local topics: {[string]: {(any) -> ()}} = {}
     local tagsByInst: {[any]: {[string]: boolean}} = setmetatable({}, {__mode = "k"}) :: any
@@ -61,16 +63,23 @@ local testServiceHost = (function()
                 if bucket == nil then
                     bucket = {}
                     stores[name] = bucket
+                    users[name] = {}
                 end
                 return {
                     GetAsync = function(_s: any, key: string, options: any?): string?
                         assert(options == nil or options.UseCache == false)
                         beforeRead()
+                        if options == nil and testWorld and testWorld.stale then
+                            local stale = testWorld.stale
+                            testWorld.stale = nil
+                            return stale
+                        end
                         return bucket[key]
                     end,
                     SetAsync = function(_s: any, key: string, val: string)
                         beforeWrite()
                         bucket[key] = val
+                        users[name][key] = {}
                         committed()
                     end,
                     RemoveAsync = function(_s: any, key: string)
@@ -78,11 +87,21 @@ local testServiceHost = (function()
                         bucket[key] = nil
                         committed()
                     end,
-                    UpdateAsync = function(_s: any, key: string, transform: (any) -> any): string?
+                    UpdateAsync = function(_s: any, key: string, transform: any): string?
                         beforeWrite()
-                        local nextVal = transform(bucket[key])
+                        local info = {
+                            GetUserIds = function() return users[name][key] or {} end,
+                            GetMetadata = function() return {} end,
+                        }
+                        local nextVal, ids = transform(bucket[key], info)
+                        if nextVal ~= nil and testWorld and testWorld.conflict ~= nil then
+                            bucket[key] = testWorld.conflict
+                            testWorld.conflict = nil
+                            nextVal, ids = transform(bucket[key], info)
+                        end
                         if nextVal ~= nil then
                             bucket[key] = nextVal
+                            users[name][key] = ids or {}
                             committed()
                         end
                         return nextVal
@@ -157,6 +176,10 @@ local testServiceHost = (function()
             end,
         },
         HttpService = {
+            GenerateGUID = function(_self: any, _braces: boolean): string
+                serial += 1
+                return string.format("00000000-0000-4000-8000-%012d", serial)
+            end,
             GetAsync = function(_self: any, url: string): string
                 error("no mock HTTP response for " .. url, 0)
             end,

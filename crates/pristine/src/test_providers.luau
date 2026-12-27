@@ -1,7 +1,7 @@
 -- Only test targets can instantiate or control this host. Each provided test
 -- swaps the engine captured by the same compiled functions for one fresh world.
 local function __provide(time: number?, simulatePlayers: boolean): (any, any)
-    local world: any = { writes = 0, passes = {}, prompts = 0 }
+    local world: any = { writes = 0, passes = {}, prompts = 0, users = {} }
     local api: any = table.clone(newEngine(world) :: any)
     local control: any = {}
     local now = time or 0
@@ -16,6 +16,12 @@ local function __provide(time: number?, simulatePlayers: boolean): (any, any)
     function control.fail_next_write() world.failWrite = true; return true end
     function control.lose_next_reply() world.loseReply = true; return true end
     function control.writes() return world.writes end
+    function control.stale_next_read(raw: string) world.stale = raw; return true end
+    function control.conflict_next_update(raw: string) world.conflict = raw; return true end
+    function control.associated(store: string, key: string, id: number)
+        local bucket = world.users[store]
+        return bucket ~= nil and bucket[key] ~= nil and table.find(bucket[key], id) ~= nil
+    end
     function control.set_pass(id: number, pass: number, owned: boolean)
         if not world.passes[id] then world.passes[id] = {} end
         world.passes[id][pass] = owned

@@ -489,14 +489,25 @@ impl Checker {
                 };
                 result_of(&mut self.applied, ok)
             }
-            DatastoreUpdate => {
+            DatastoreUpdate | DatastoreUpdateUser => {
                 self.require_server(span, "DataStore operations require a server crate")?;
-                let [store, key, transform] = args else {
-                    return Err(error(
-                        "E0205",
-                        span,
-                        "datastoreUpdate requires store, key, and transform",
-                    ));
+                let (store, key, transform) = match args {
+                    [store, key, transform] if op == DatastoreUpdate => (store, key, transform),
+                    [store, key, user, transform] if op == DatastoreUpdateUser => {
+                        self.check_arg(user, Type::Int, locals)?;
+                        (store, key, transform)
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0205",
+                            span,
+                            if op == DatastoreUpdate {
+                                "datastoreUpdate requires store, key, and transform"
+                            } else {
+                                "datastoreUpdateUser requires store, key, user ID and transform"
+                            },
+                        ))
+                    }
                 };
                 self.check_arg(store, Type::String, locals)?;
                 self.check_arg(key, Type::String, locals)?;

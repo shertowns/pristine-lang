@@ -878,50 +878,10 @@ impl Module {
                     _ => self.register_player_handler(*op, args, env, e.span).await?,
                 })
             }),
-            ExprKind::Engine(engine::Operation::DatastoreUpdate, args) => Box::pin(async move {
-                let Value::String(store) = self.eval(&args[0], env).await? else {
-                    unreachable!()
-                };
-                let Value::String(key) = self.eval(&args[1], env).await? else {
-                    unreachable!()
-                };
-                let ty = e.ty.unwrap();
-                let Some(Applied::Result(opt_ty, _)) = Applied::of(ty, &self.applied) else {
-                    unreachable!()
-                };
-                if let Some(err) = self.model_services.borrow_mut().faults.before_write() {
-                    return Ok(self.service_error(ty, err));
-                }
-                let current = self
-                    .model_services
-                    .borrow()
-                    .datastores
-                    .get(&(store.clone(), key.clone()))
-                    .cloned()
-                    .map(Value::String);
-                let cur_opt = self.option_value(opt_ty, current);
-                let next_val = if let ExprKind::Transform(param, body) = &args[2].kind {
-                    let mut frame = env.clone();
-                    frame.insert(param.text.clone(), cur_opt);
-                    self.eval(body, &frame).await?
-                } else {
-                    let f = self.eval(&args[2], env).await?;
-                    self.call_value(f, &[cur_opt], env).await?
-                };
-                let Value::Aggregate(agg) = &next_val else {
-                    unreachable!()
-                };
-                if let Some((_, Value::String(s))) = agg.fields.first() {
-                    self.model_services
-                        .borrow_mut()
-                        .datastores
-                        .insert((store, key), s.clone());
-                    if let Some(err) = self.model_services.borrow_mut().faults.committed() {
-                        return Ok(self.service_error(ty, err));
-                    }
-                }
-                Ok(self.variant_value(ty, "Ok", Some(next_val)))
-            }),
+            ExprKind::Engine(
+                engine::Operation::DatastoreUpdate | engine::Operation::DatastoreUpdateUser,
+                args,
+            ) => Box::pin(async move { self.update_data_store(args, env, e.ty.unwrap()).await }),
             ExprKind::Engine(op, args) => Box::pin(async move {
                 let args = self.eval_args(args, env).await?;
                 if *op == engine::Operation::GetPlayers {

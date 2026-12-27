@@ -2,6 +2,7 @@
 pub(crate) mod callables;
 pub(crate) mod camera;
 mod channel;
+mod datastore;
 mod expr;
 pub(crate) mod players;
 mod provider;

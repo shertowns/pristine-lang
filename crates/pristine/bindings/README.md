@@ -122,3 +122,5 @@ local api = luau.load(fs.readFile("api.luau"), {
     injectGlobals = true,
 })()
 ```
+
+Use `Engine.datastoreUpdateUser(store,key,user_id,transform)` to associate a positive user ID with a saved value. The adapter preserves existing IDs and metadata on each transform attempt. A cancelled write adds no user ID. Include the ID in the key itself for [Roblox deletion templates](https://create.roblox.com/docs/cloud-services/data-stores/right-to-be-forgotten). `Engine.guid()` uses [GenerateGUID](https://create.roblox.com/docs/reference/engine/classes/HttpService#GenerateGUID) under `io(entropy)` to identify an individual session. Tests receive unique deterministic IDs within a provided world.

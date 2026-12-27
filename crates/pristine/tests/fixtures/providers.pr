@@ -73,3 +73,28 @@ test "fresh host" {
 test "ordinary host restored" {
     assert balance() == Ok(Some("outer"))
 }
+
+test "conflict callbacks see the latest value and preserve associations" {
+    provide { DataStore.simulated() } {
+        assert Engine.guid() != Engine.guid()
+        assert Engine.datastoreUpdateUser("s","1",-1,|old| Some("x")) == Err("invalid user ID")
+        assert Engine.datastoreUpdateUser("s","1",41,|old| Some("first")) == Ok(Some("first"))
+        DataStore.conflict_next_update("second")
+        let updated = Engine.datastoreUpdateUser("s","1",42,|old| {
+            if old == Some("first") { Some("stale") } else { Some("third") }
+        })
+        assert updated == Ok(Some("third"))
+        assert DataStore.associated("s","1",41) && DataStore.associated("s","1",42)
+        assert DataStore.writes() == 2
+        DataStore.stale_next_read("second")
+        assert Engine.datastoreGetFresh("s","1") == Ok(Some("third"))
+        assert Engine.datastoreGet("s","1") == Ok(Some("second"))
+        DataStore.conflict_next_update("fourth")
+        assert Engine.datastoreUpdateUser("s","1",43,|old| {
+            if old == Some("third") { Some("bad") } else { None }
+        }) == Ok(None)
+        assert !DataStore.associated("s","1",43)
+        assert Engine.datastoreGetFresh("s","1") == Ok(Some("fourth"))
+        assert DataStore.writes() == 2
+    }
+}

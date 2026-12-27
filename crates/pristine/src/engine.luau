@@ -167,6 +167,11 @@ end
 
 -- @services
 return table.freeze({
+    guid = function(): string
+        local id = text(engineService("HttpService"):GenerateGUID(false))
+        assert(#id == 36, "invalid GUID from host")
+        return id
+    end,
     gameplaySeed = function(): number
         -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.
         local rng = assert(randomHost(), "gameplaySeed requires the Roblox Random host").new()
@@ -351,7 +356,8 @@ return table.freeze({
         local ok, err = pcall(function() dataStore(storeName):RemoveAsync(text(key)); return true end)
         return wrapResult(ok, err, resId, sealValue)
     end,
-    datastoreUpdate = function(storeName: string, key: string, transform: (string?) -> string?, resId: number, sealValue: any): any
+    datastoreUpdate = function(storeName: string, key: string, userId: number?, transform: (string?) -> string?, resId: number, sealValue: any): any
+        if userId ~= nil and userId <= 0 then return wrapResult(false, "invalid user ID", resId, sealValue) end
         local transformFailed = false
         local transformError: any = nil
         local ok, value = pcall(function(): string?
@@ -367,6 +373,12 @@ return table.freeze({
                 if nextVal == nil then return nil end
                 -- Roblox can retry with a different value and key info. Preserve
                 -- the associations from this exact attempt, including tombstones.
+                if userId ~= nil then
+                    local ids = if info == nil then {} else table.clone(info:GetUserIds())
+                    if not table.find(ids, userId) then table.insert(ids, userId) end
+                    if info == nil then return text(nextVal), ids end
+                    return text(nextVal), ids, info:GetMetadata()
+                end
                 if info ~= nil then return text(nextVal), info:GetUserIds(), info:GetMetadata() end
                 return text(nextVal)
             end)

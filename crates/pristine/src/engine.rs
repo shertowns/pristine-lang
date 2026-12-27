@@ -195,6 +195,7 @@ macro_rules! define_operations {
 
 define_operations! {
     GameplaySeed => "gameplaySeed",
+    Guid => "guid",
     LogCustomEvent => "logCustomEvent",
     GetPlayers => "getPlayers",
     UserId => "userId",
@@ -268,6 +269,7 @@ define_operations! {
     DatastoreSet => "datastoreSet" [result],
     DatastoreRemove => "datastoreRemove" [result],
     DatastoreUpdate => "datastoreUpdate" [result],
+    DatastoreUpdateUser => "datastoreUpdateUser" [result],
     OrderedBest => "orderedBest" [result],
     OrderedTop => "orderedTop" [result],
     PlaySound => "playSound",

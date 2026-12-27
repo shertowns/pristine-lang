@@ -63,6 +63,21 @@ impl Module {
                 ))
             }
             (Writes, []) => return Ok(Int(self.model_services.borrow().faults.writes)),
+            (Associated, [String(name), String(key), Int(id)]) => {
+                return Ok(Bool(
+                    self.model_services
+                        .borrow()
+                        .user_ids
+                        .get(&(name.clone(), key.clone()))
+                        .is_some_and(|ids| ids.contains(id)),
+                ))
+            }
+            (Stale, [String(text)]) => {
+                self.model_services.borrow_mut().faults.stale = Some(text.clone())
+            }
+            (Conflict, [String(text)]) => {
+                self.model_services.borrow_mut().faults.conflict = Some(text.clone())
+            }
             (FailRead, []) => self.model_services.borrow_mut().faults.fail_read = true,
             (FailWrite, []) => self.model_services.borrow_mut().faults.fail_write = true,
             (LoseReply, []) => self.model_services.borrow_mut().faults.lose_reply = true,

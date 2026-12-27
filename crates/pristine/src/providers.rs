@@ -63,6 +63,9 @@ methods! {
     DataStore."fail_next_write" => FailWrite() -> Type::Unit,
     DataStore."lose_next_reply" => LoseReply() -> Type::Unit,
     DataStore."writes" => Writes() -> Type::Int,
+    DataStore."stale_next_read" => Stale(Type::String) -> Type::Unit,
+    DataStore."conflict_next_update" => Conflict(Type::String) -> Type::Unit,
+    DataStore."associated" => Associated(Type::String, Type::String, Type::Int) -> Type::Bool,
     Marketplace."set_pass" => SetPass(Type::Int, Type::Int, Type::Bool) -> Type::Unit,
     Marketplace."prompts" => Prompts() -> Type::Int,
 }
@@ -73,6 +76,8 @@ pub(crate) struct Faults {
     pub fail_write: bool,
     pub lose_reply: bool,
     pub writes: i64,
+    pub stale: Option<String>,
+    pub conflict: Option<String>,
 }
 
 impl Faults {

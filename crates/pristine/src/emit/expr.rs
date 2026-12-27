@@ -1635,19 +1635,28 @@ impl Emitter<'_> {
             ExprKind::Engine(engine::Operation::Narrow(class), args) => {
                 format!("engine.narrow({}, {:?})", self.expr(&args[0]), class.name())
             }
-            ExprKind::Engine(engine::Operation::DatastoreUpdate, args) => {
+            ExprKind::Engine(
+                engine::Operation::DatastoreUpdate | engine::Operation::DatastoreUpdateUser,
+                args,
+            ) => {
                 let mut prefix_pure = true;
                 let store = self.emit_expr_after(&mut prefix_pure, &args[0]);
                 let key = self.emit_expr_after(&mut prefix_pure, &args[1]);
+                let transform = args.last().unwrap();
+                let user = if args.len() == 4 {
+                    self.emit_expr_after(&mut prefix_pure, &args[2])
+                } else {
+                    "nil".to_owned()
+                };
                 let transform = self.without_vec3_pre(|this| {
-                    if matches!(args[2].kind, ExprKind::Transform(..)) {
-                        this.expr(&args[2])
+                    if matches!(transform.kind, ExprKind::Transform(..)) {
+                        this.expr(transform)
                     } else {
-                        this.checked_callable(&args[2])
+                        this.checked_callable(transform)
                     }
                 });
                 format!(
-                    "engine.datastoreUpdate({store}, {key}, {transform}, -{}, seal)",
+                    "engine.datastoreUpdate({store}, {key}, {user}, {transform}, -{}, seal)",
                     applied_id(e)
                 )
             }

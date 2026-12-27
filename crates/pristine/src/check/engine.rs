@@ -488,7 +488,7 @@ impl Checker {
             }
             self.arguments(args, parameters, locals, span)?;
             let access = match method {
-                Op::Writes | Op::Prompts => Effect::Reads,
+                Op::Writes | Op::Prompts | Op::Associated => Effect::Reads,
                 _ => Effect::Writes,
             };
             let mut effects = vec![access];
@@ -502,6 +502,11 @@ impl Checker {
             }
             self.charge_effects(&effects, Context::Serial, locals, span)?;
             return Ok(result);
+        }
+        if op == Guid {
+            self.arguments(args, &[], locals, span)?;
+            self.charge_binding("HttpService", "GenerateGUID", "call", locals, span)?;
+            return Ok(Type::String);
         }
         if op == GameplaySeed {
             self.arguments(args, &[], locals, span)?;

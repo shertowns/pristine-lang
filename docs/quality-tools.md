@@ -118,7 +118,7 @@ test "a committed write can lose its reply" {
 Each provided test starts with fresh stores, players, pass ownership and a clock at zero unless specified. The provider list enables the corresponding typed controls. Normal realm and capability checks apply. The example uses a server manifest with `reads`, `writes`, `yields` and `datastore`. Properties remain pure.
 
 - `Clock.fixed(seconds)` accepts a nonnegative literal. `Clock.advance(delta)` moves the monotonic and synchronized clocks forward. It does not fire task timers.
-- `DataStore.simulated()` supports `fail_next_read()`, `fail_next_write()`, `lose_next_reply()` and `writes()`. The first two inject errors before access. Losing a reply affects the next committed mutation. A cancelled transform consumes no lost reply.
+- `DataStore.simulated()` supports `fail_next_read()`, `fail_next_write()`, `lose_next_reply()` and `writes()`. The first two inject errors before access. Losing a reply affects the next committed mutation. A cancelled transform consumes no lost reply. `conflict_next_update(raw)` replaces the stored value between two attempts of the next non-cancelled transform. `stale_next_read(raw)` affects only the next cacheable read. Inspect user associations with `associated(store,key,user_id)`.
 - `Players.simulated()` supports `simulate(user_id)`, `respawn(player)` and `leave(player)`. These deliver scoped events. Rejoining creates a fresh Player identity.
 - `Marketplace.simulated()` supports `set_pass(user_id, pass_id, owned)` and `prompts()`. A prompt grants nothing.
 

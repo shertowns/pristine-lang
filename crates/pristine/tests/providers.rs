@@ -4,7 +4,7 @@ use pristine::{project::compile_input, EmitTarget};
 use serde_json::Value;
 use support::{assert_ok, cli, luau_analyze, temp_project};
 
-const MANIFEST: &str = "[crate]\nname='world'\nversion='0.1.0'\nrealm='server'\ncapabilities=['reads','writes','yields','datastore','marketplace']\n";
+const MANIFEST: &str = "[crate]\nname='world'\nversion='0.1.0'\nrealm='server'\ncapabilities=['reads','writes','yields','datastore','marketplace','entropy']\n";
 
 #[test]
 fn providers_run_unchanged_application_code_in_fresh_worlds() {
@@ -14,7 +14,7 @@ fn providers_run_unchanged_application_code_in_fresh_worlds() {
         &["--backend", "lune", "--optimize", "0"],
         &["--release", "--optimize", "2"],
     ] {
-        assert!(assert_ok(cli("test", dir.path(), flags)).contains("5 tests passed"));
+        assert!(assert_ok(cli("test", dir.path(), flags)).contains("6 tests passed"));
     }
     let module = compile_input(dir.path()).ok().unwrap();
     let code = module.emit(EmitTarget::Module, None).unwrap();

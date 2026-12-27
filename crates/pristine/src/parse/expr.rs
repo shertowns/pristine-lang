@@ -201,7 +201,12 @@ impl<'a> Parser<'a> {
                     self.list(")", |p| {
                         if op.is_subscription() && (p.peek().s == "|" || p.peek().s == "||") {
                             p.event_handler()
-                        } else if op == engine::Operation::DatastoreUpdate && p.peek().s == "|" {
+                        } else if matches!(
+                            op,
+                            engine::Operation::DatastoreUpdate
+                                | engine::Operation::DatastoreUpdateUser
+                        ) && p.peek().s == "|"
+                        {
                             p.transform_argument()
                         } else {
                             p.expr(0)

@@ -45,7 +45,7 @@ MEMBERS = {
     "AnalyticsService": {"LogCustomEvent"},
     "CollectionService": {"HasTag", "AddTag", "RemoveTag", "GetTagged", "GetInstanceAddedSignal", "GetInstanceRemovedSignal"},
     "TweenService": {"Create"},
-    "HttpService": {"GetAsync", "PostAsync", "JSONEncode", "JSONDecode"},
+    "HttpService": {"GenerateGUID", "GetAsync", "PostAsync", "JSONEncode", "JSONDecode"},
     "MessagingService": {"PublishAsync", "SubscribeAsync"},
     "GlobalDataStore": {"UpdateAsync", "GetAsync", "SetAsync", "RemoveAsync"},
     "DataStore": set(),
