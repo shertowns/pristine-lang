@@ -251,6 +251,7 @@ class Qualification:
         require(data["schema_version"] == 1 and data["name"] == name and data["outcome"] == "passed"
                 and data["completed"] is True and data["shutdown"] is True and data["omitted"] == 0
                 and all(data["result"].get(k) == v for k, v in checks.items()), (place, data))
+        require("schedule" not in data or data["schedule"]["pending"] == 0, (place, name))
         self.scenarios.append((str(place), name))
 
     def templates(self):
