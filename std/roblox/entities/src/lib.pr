@@ -1,0 +1,215 @@
+use ecs::{World, Entity, Store, world, create, destroy, alive, count, store, component, put, remove_component};
+
+// Close the group on explicit shutdown or when this instance is destroyed.
+pub fn watch_instance(parent: Lifetime, target: Instance) -> Lifetime uses reads,writes in no_yield {
+    let life = Engine.lifetime(parent)
+    if Engine.alive(life) {
+        Engine.onDestroying(life,target,|| { Engine.endLifetime(life) })
+    }
+    life
+}
+
+pub type Attach = fn(Instance,Lifetime) uses reads,writes in no_yield
+type Members = atom<Map<Instance,Lifetime>>
+
+fn matches(target: Instance, tag: string) -> bool uses reads in no_yield {
+    Engine.inDataModel(target) && Engine.hasTag(target,tag)
+}
+
+fn remove(members: Members, target: Instance, life: Lifetime) uses reads,writes in no_yield {
+    var entries = members.get()
+    if entries.get(target) == Some(life) {
+        entries.remove(target)
+        members.set(entries)
+    }
+}
+
+fn add(root: Lifetime, members: Members, tag: string, target: Instance, enter: Attach) uses reads,writes in no_yield {
+    if !Engine.alive(root) || !matches(target,tag) { return }
+    var entries = members.get()
+    if let current = entries[target] {
+        if Engine.alive(current) { return }
+    }
+    let life = watch_instance(root,target)
+    entries.set(target,life)
+    members.set(entries)
+    Engine.onCleanup(life,|| { remove(members,target,life) })
+    enter(target,life)
+}
+
+// Deferred signals can describe obsolete membership. Read the actual tag
+// and ancestry before acting on either edge. A fresh insertion gets a new
+// lifetime even when it uses exactly the same instance and name.
+pub fn watch_tagged(parent: Lifetime, tag: string, enter: Attach) -> Lifetime uses reads,writes in no_yield {
+    let root = Engine.lifetime(parent)
+    if !Engine.alive(root) { return root }
+    let members = atom<Map<Instance,Lifetime>>(Map.new())
+    Engine.tagRemoved(root,tag,|target| {
+        if !matches(target,tag) {
+            if let life = members.get()[target] { Engine.endLifetime(life) }
+        }
+    })
+    Engine.tagAdded(root,tag,|target| { add(root,members,tag,target,enter) })
+    for target in Engine.getTagged(tag) { add(root,members,tag,target,enter) }
+    root
+}
+
+// A scene pairs ECS generations with Roblox handles in both directions.
+// Multiple independent tags can contribute components to the same entity
+// by looking it up in one scene owned by the instance's primary tag.
+record Index { registry: World, objects: Store<Instance>, ids: Map<Instance,(Entity,Lifetime)> }
+pub type Scene = atom<Index>
+
+pub fn scene(limit: int) -> Option<Scene> uses writes in no_yield {
+    if let registry = world(limit)[] {
+        return Some(atom(Index { registry, objects:store<Instance>(), ids:Map.new() }))
+    }
+    None
+}
+
+pub fn scene_world(scene: Scene) -> World uses reads in no_yield { scene.get().registry }
+
+pub fn entity_for(scene: Scene, target: Instance) -> Option<Entity> uses reads in no_yield {
+    if let entry = scene.get().ids[target] {
+        if Engine.alive(entry.1) { return Some(entry.0) }
+    }
+    None
+}
+
+pub fn instance_for(scene: Scene, entity: Entity) -> Option<Instance> uses reads in no_yield {
+    let index = scene.get()
+    if let target = component(index.registry,index.objects,entity)[] {
+        if entity_for(scene,target) == Some(entity) { return Some(target) }
+    }
+    None
+}
+
+fn forget(scene: Scene, target: Instance, id: Entity) uses reads,writes in no_yield {
+    var index = scene.get()
+    if !alive(index.registry,id) { return }
+    let _ = remove_component(index.registry,inout index.objects,id)
+    let _ = destroy(inout index.registry,id)
+    index.ids.remove(target)
+    scene.set(index)
+}
+
+pub fn bind_entity(scene: Scene, target: Instance, owner: Lifetime) -> Result<Entity,string>
+    uses reads,writes in no_yield
+{
+    if !Engine.alive(owner) || !Engine.inDataModel(target) { return Err("inactive") }
+    if let prior = scene.get().ids[target] {
+        if prior.1 == owner { return Ok(prior.0) }
+        if Engine.alive(prior.1) { return Err("already owned") }
+        forget(scene,target,prior.0)
+    }
+    var index = scene.get()
+    let allocation = create(inout index.registry)
+    if let id = allocation[] {
+        let _ = put(index.registry,inout index.objects,id,target)
+        index.ids.set(target,(id,owner))
+        scene.set(index)
+        Engine.onCleanup(owner,|| { forget(scene,target,id) })
+        return Ok(id)
+    }
+    Err("scene full")
+}
+
+fn cycle(chest: Instance, other: Instance, s: Scene) uses reads,writes in no_yield {
+    let scope = Scope.new()
+    let root = Engine.lifetime(scope)
+    Engine.addTag(chest,"Salvage")
+    let visits = atom<Array<Entity>>([])
+    let retired = atom(0)
+    let monitor = watch_tagged(root,"Salvage",|target,life| {
+        match bind_entity(s,target,life) {
+            Ok(id) => {
+                assert entity_for(s,target) == Some(id)
+                assert instance_for(s,id) == Some(target)
+                assert bind_entity(s,target,life) == Ok(id)
+                visits.update(|xs| xs.push(id))
+                Engine.onCleanup(life,|| {
+                    assert instance_for(s,id) == None
+                    retired.update(|n| n + 1)
+                })
+            },
+            Err(_) => { assert false },
+        }
+    })
+    Engine.addTag(chest,"Salvage")
+    Engine.addTag(other,"Salvage")
+    assert visits.get().len() == 2 && count(scene_world(s)) == 2
+    Engine.removeTag(chest,"Salvage")
+    Engine.addTag(chest,"Salvage")
+    let ids = visits.get()
+    assert ids.len() == 3 && ids.get(0) != ids.get(2)
+    if let first = ids[0] { assert !alive(scene_world(s),first) } else { assert false }
+    Engine.destroy(other)
+    assert count(scene_world(s)) == 1 && retired.get() == 2
+    Engine.endLifetime(monitor)
+    assert count(scene_world(s)) == 0 && retired.get() == 3
+    Engine.removeTag(chest,"Salvage")
+    Engine.addTag(chest,"Salvage")
+    assert visits.get().len() == 3
+    dispose(scope)
+    Engine.destroy(chest)
+}
+
+test "snapshot, retag, destruction and lifetime cleanup invalidate old component IDs" {
+    provide { Clock.fixed(1) } {
+        assert case_with_parts(2,cycle)
+    }
+}
+
+fn case_with_parts(limit: int, exercise: fn(Instance,Instance,Scene) uses reads,writes in no_yield)
+    -> bool uses reads,writes in no_yield
+{
+    let home = Engine.workspace()
+    let registry = scene(limit)
+    let first = Engine.create("Part",home)
+    let second = Engine.create("Part",home)
+    if let s = registry[] {
+        if let a = first[] {
+            if let b = second[] {
+                exercise(a,b,s)
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn capacity(a: Instance, b: Instance, s: Scene) uses reads,writes in no_yield {
+    let owner = Scope.new()
+    let root = Engine.lifetime(owner)
+    let left = watch_instance(root,a)
+    let right = watch_instance(root,b)
+    match bind_entity(s,a,left) {
+        Ok(id) => {
+            var health = store<int>()
+            assert put(scene_world(s),inout health,id,100)
+            assert bind_entity(s,a,right) == Err("already owned")
+            assert bind_entity(s,b,right) == Err("scene full")
+            Engine.destroy(a)
+            assert bind_entity(s,b,left) == Err("inactive")
+            match bind_entity(s,b,right) {
+                Ok(fresh) => {
+                    assert fresh.0 == id.0 && fresh.1 != id.1
+                    assert component(scene_world(s),health,fresh) == None
+                    assert instance_for(s,id) == None
+                },
+                Err(_) => { assert false },
+            }
+        },
+        Err(_) => { assert false },
+    }
+    dispose(owner)
+    Engine.destroy(b)
+    assert count(scene_world(s)) == 0
+}
+
+test "bounded registry preserves ECS generations on slot reuse" {
+    provide { Clock.fixed(10) } {
+        assert case_with_parts(1,capacity)
+        assert scene(0) == None
+    }
+}

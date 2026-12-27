@@ -1,0 +1,181 @@
+// Server gameplay starts when the device connects. Loading players still
+// own a departure listener, so leaving before readiness is harmless.
+pub type PlayerReady = fn(Player,Lifetime) uses reads,writes in no_yield
+pub type CharacterReady = fn(Model,Lifetime) uses reads,writes in no_yield
+type Roster = atom<Map<Player,Lifetime>>
+
+fn forget(roster: Roster, p: Player, life: Lifetime) uses reads,writes in no_yield {
+    var entries = roster.get()
+    if entries.get(p) == Some(life) {
+        entries.remove(p)
+        roster.set(entries)
+    }
+}
+
+fn ready(p: Player, life: Lifetime, started: atom<bool>, enter: PlayerReady) uses reads,writes in no_yield {
+    if started.get() || !Engine.alive(life) { return }
+    if !Engine.underPlayers(p) || !Engine.connected(p) { return }
+    started.set(true)
+    enter(p,life)
+}
+
+fn arrive(root: Lifetime, roster: Roster, p: Player, enter: PlayerReady) uses reads,writes in no_yield {
+    if !Engine.alive(root) || !Engine.underPlayers(p) { return }
+    var entries = roster.get()
+    if entries.get(p) != None { return }
+    let life = Engine.lifetime(root)
+    let started = atom(false)
+    entries.set(p,life)
+    roster.set(entries)
+    Engine.onCleanup(life,|| { forget(roster,p,life) })
+    Engine.presenceChanged(life,p,|| { ready(p,life,started,enter) })
+    ready(p,life,started,enter)
+}
+
+pub fn watch_players(parent: Lifetime, enter: PlayerReady) -> Lifetime uses reads,writes in no_yield {
+    let root = Engine.lifetime(parent)
+    if !Engine.alive(root) { return root }
+    let roster = atom<Map<Player,Lifetime>>(Map.new())
+    Engine.playerRemoving(root,|p| {
+        if let life = roster.get()[p] { Engine.endLifetime(life) }
+    })
+    Engine.playerAdded(root,|p| { arrive(root,roster,p,enter) })
+    for player in Engine.getPlayers() { arrive(root,roster,player,enter) }
+    root
+}
+
+type Character = atom<Option<(Model,Lifetime)>>
+
+fn discard(active: Character, model: Model) uses reads,writes in no_yield {
+    if let current = active.get()[] {
+        if current.0 == model {
+            active.set(None)
+            Engine.endLifetime(current.1)
+        }
+    }
+}
+
+fn attach(root: Lifetime, p: Player, active: Character, model: Model, enter: CharacterReady)
+    uses reads,writes in no_yield
+{
+    if !Engine.alive(root) || !Engine.currentCharacter(p,model) { return }
+    if let old = active.get()[] {
+        if old.0 == model { return }
+        discard(active,old.0)
+    }
+    // A previous character's cleanup may have replaced it again.
+    if active.get() != None || !Engine.alive(root) || !Engine.currentCharacter(p,model) { return }
+    let life = Engine.lifetime(root)
+    active.set(Some((model,life)))
+    Engine.onCleanup(life,|| {
+        if active.get() == Some((model,life)) { active.set(None) }
+    })
+    Engine.onDestroying(life,model,|| { discard(active,model) })
+    enter(model,life)
+}
+
+// Use the player's lifetime as parent. The returned lifetime stops the
+// observer early without ending unrelated player resources.
+pub fn watch_character(parent: Lifetime, player: Player, enter: CharacterReady)
+    -> Lifetime uses reads,writes in no_yield
+{
+    let root = Engine.lifetime(parent)
+    if !Engine.alive(root) { return root }
+    if !Engine.underPlayers(player) { Engine.endLifetime(root) return root }
+    let active = atom<Option<(Model,Lifetime)>>(None)
+    Engine.characterRemoving(root,player,|model| { discard(active,model) })
+    Engine.characterAdded(root,player,|model| { attach(root,player,active,model,enter) })
+    if let existing = Engine.character(player)[] { attach(root,player,active,existing,enter) }
+    root
+}
+
+fn trace(p: Player, life: Lifetime, log: atom<Array<int>>) uses reads,writes in no_yield {
+    let id = Engine.userId(p)
+    log.update(|xs| xs.push(id))
+    Engine.onCleanup(life,|| { log.update(|xs| xs.push(-id)) })
+    let _ = watch_character(life,p,|model,child| {
+        assert Engine.currentCharacter(p,model) && Engine.alive(child)
+        log.update(|xs| xs.push(1))
+        Engine.onCleanup(child,|| { log.update(|xs| xs.push(-1)) })
+    })
+}
+
+test "existing characters, loading departures, rejoin and stop" {
+    provide { Players.simulated() } {
+        let before = Players.simulate(42)
+        let _ = Players.respawn(before)
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let log = atom<Array<int>>([])
+        let watching = watch_players(root,|p,life| { trace(p,life,log) })
+        assert log.get() == [42,1]
+        let leaving = Players.loading(56)
+        Players.leave(leaving)
+        let next = Players.loading(72)
+        let _ = Players.respawn(next)
+        assert log.get() == [42,1]
+        Players.connect(next)
+        Players.connect(next)
+        assert log.get() == [42,1,72,1]
+        let _ = Players.respawn(before)
+        Players.despawn(before)
+        Players.leave(before)
+        assert log.get() == [42,1,72,1,-1,1,-1,-42]
+        let again = Players.simulate(42)
+        assert again != before
+        Engine.endLifetime(watching)
+        let _ = Players.respawn(again)
+        Players.leave(next)
+        assert log.get() == [42,1,72,1,-1,1,-1,-42,42,-42,-1,-72]
+        assert Engine.alive(root)
+        dispose(owner)
+    }
+}
+
+test "closed parents and removing one observer retain no callbacks" {
+    provide { Players.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let player = Players.simulate(99)
+        let seen = atom(0)
+        let watch = watch_character(root,player,|model,life| { seen.update(|v| v + 1) })
+        let _ = Players.respawn(player)
+        Engine.endLifetime(watch)
+        let _ = Players.respawn(player)
+        Engine.endLifetime(root)
+        let later = watch_players(root,|p,life| { seen.update(|v| v + 1) })
+        let _ = Players.simulate(100)
+        assert !Engine.alive(later) && seen.get() == 1
+        dispose(owner)
+    }
+}
+
+test "late avatar work cannot target a replacement character or player" {
+    provide { Players.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let active = atom(root)
+        let _ = watch_players(root,|p,life| {
+            let _ = watch_character(life,p,|model,child| { active.set(child) })
+        })
+        let player = Players.simulate(42)
+        let _ = Players.respawn(player)
+        let old = active.get()
+        let published = atom(false)
+        let jobs = TaskScope.new()
+        spawn(jobs) {
+            sleep(1)
+            if Engine.alive(old) { published.set(true) }
+        }
+        sleep(0)
+        let _ = Players.respawn(player)
+        assert !Engine.alive(old) && Engine.alive(active.get())
+        Players.leave(player)
+        assert !Engine.alive(active.get())
+        let fresh = Players.simulate(42)
+        let _ = Players.respawn(fresh)
+        join(jobs)
+        assert Engine.alive(active.get()) && !published.get()
+        dispose(owner)
+    }
+}

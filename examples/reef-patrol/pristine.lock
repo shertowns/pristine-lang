@@ -19,7 +19,7 @@ version = "0.1.0"
 [packages."std:arrays".dependencies]
 
 [packages."std:ecs"]
-source_sha256 = "776f367365eb996fe2ba9eff7a58141bcdccf212b276d97a128f54688fce6797"
+source_sha256 = "eb2d710954df9099ed10604fcf75d48a7cd36fd6e61bf64f5c1a5d8d348b7e9e"
 name = "ecs"
 version = "0.1.0"
 

@@ -1,8 +1,14 @@
-local function ownSignal(owner: any, signal: any, handler: any, withInstance: boolean): true
+local function ownSignal(owner: any, signal: any, handler: any, withInstance: boolean, removed: boolean?): true
     local disconnect = task_state.subscribe(function(invoke: any)
         local connection = signal:Connect(function(value: any)
             if withInstance then
                 local handle = wrap(value)
+                -- Streaming can remove an instance from the client's tree
+                -- before its removal callback runs. Retain the identity of
+                -- an existing handle without granting access to a new one.
+                if removed and clientApi and handle == nil then
+                    handle = handleByRaw[value]
+                end
                 if handle ~= nil then invoke(handle) end
             else
                 invoke()
@@ -35,10 +41,17 @@ local function tagEvent(added: boolean): any
         local signal = if added then service:GetInstanceAddedSignal(text(tag)) else service:GetInstanceRemovedSignal(text(tag))
         return ownSignal(owner, signal, function(handle: EngineHandle)
             -- CollectionService can also contain protected classes.
-            if valid(handle, "Instance") or valid(handle, "Model") then handler(handle) end
-        end, true)
+            local raw = rawByHandle[handle]
+            if valid(handle, "Instance") or valid(handle, "Model") then
+                handler(handle)
+            elseif not added and clientApi and raw and raw.ClassName ~= "Player" and raw.ClassName ~= "Camera" then
+                handler(handle)
+            end
+        end, true, not added)
     end
 end
 local function inDataModel(target: EngineHandle): boolean
-    return inGame(anyInstanceRaw(target))
+    -- Liveness remains safe to query after a client handle is detached.
+    if not valid(target, "Instance") and not valid(target, "Model") then return false end
+    return inGame(rawByHandle[target])
 end

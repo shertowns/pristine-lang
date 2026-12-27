@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-entities"
+version = "0.1.0"
+
+[packages.".".dependencies]
+ecs = "std:ecs"
+
+[packages."std:ecs"]
+source_sha256 = "eb2d710954df9099ed10604fcf75d48a7cd36fd6e61bf64f5c1a5d8d348b7e9e"
+name = "ecs"
+version = "0.1.0"
+
+[packages."std:ecs".dependencies]

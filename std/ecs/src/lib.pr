@@ -71,7 +71,7 @@ pub fn component<T>(w: World, entries: Store<T>, id: Entity) -> Option<T> {
 }
 
 pub fn remove_component<T>(w: World, entries: inout Store<T>, id: Entity) -> bool {
-    if let value = component(w, entries, id)[] {
+    if component(w, entries, id) != None {
         entries.remove(id.0)
         true
     } else { false }

@@ -126,7 +126,7 @@ local function wrapAll(list: {any}): {EngineHandle}
     local out: {EngineHandle} = {}
     for _, raw in list do
         local h = wrap(raw)
-        if h ~= nil then table.insert(out, h) end
+        if h ~= nil and (valid(h, "Instance") or valid(h, "Model")) then table.insert(out, h) end
     end
     return table.freeze(out)
 end

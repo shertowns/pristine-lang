@@ -29,3 +29,35 @@ The [lifetime tests](../crates/pristine/tests/fixtures/lifetime.pr) include reen
 On the server, `Engine.connected(player)` checks [Player.Presence](https://create.roblox.com/docs/reference/engine/classes/Player#Presence). `Engine.presenceChanged(owner,player,|| {...})` follows that property. A player can join while their device is still loading. Schedule gameplay once they are connected. `Engine.characterAdded` and `Engine.characterRemoving` deliver the specific model. A deferred callback should check whether its model is still current before updating it.
 
 Register `Engine.tagAdded(owner,tag,|instance| {...})` and `Engine.tagRemoved(owner,tag,|instance| {...})` before iterating `Engine.getTagged(tag)`. Guard additions with `Engine.inDataModel(instance)` and `Engine.hasTag(instance,tag)`. The [CollectionService signals](https://create.roblox.com/docs/reference/engine/classes/CollectionService) also cover entering and leaving the data model. `Engine.onDestroying(owner,instance,|| {...})` covers destruction. Deleting a tag, losing an ancestor or ending the owner can all invalidate the same entity.
+
+## Gameplay scopes
+
+Add `life = { std = "roblox/lifecycle" }` on the server. Use `entities = { std = "roblox/entities" }` from either realm. Both packages register handlers explicitly. The following server module requires `reads` and `writes`.
+
+```pristine
+use life::{watch_players, watch_character};
+use entities::{watch_tagged};
+
+fn init(app: AppScope) uses reads,writes in no_yield {
+    let root = Engine.lifetime(app)
+    let avatars = atom(0)
+    let _ = watch_players(root,|player,session| {
+        let _ = watch_character(session,player,|model,avatar| {
+            avatars.update(|n| n + 1)
+            Engine.onCleanup(avatar,|| { avatars.update(|n| n - 1) })
+        })
+    })
+    let _ = watch_tagged(root,"Salvage",|chest,life| {
+        Engine.setAttrBool(chest,"Available",true)
+        Engine.onCleanup(life,|| {
+            if Engine.inDataModel(chest) { Engine.clearAttr(chest,"Available") }
+        })
+    })
+}
+```
+
+Each observer returns a child Lifetime. End it to stop observing without closing the parent. Callbacks run synchronously. Send work to a channel for a yielding worker and recheck the lifetime after each wait. `watch_players` starts once per connected player handle, including already present players. A new handle with the same user ID gets a separate lifetime. Pass that lifetime to `watch_character` so removal ends the observer as well as the current avatar.
+
+`watch_instance` closes on destruction. `watch_tagged` follows both existing and newly tagged instances. A removal signal for an object that is still visible and tagged is treated as obsolete. A streamed-out handle can identify an existing entry for cleanup. Check `Engine.inDataModel` before reading or editing it. Disposing an observer does not destroy the observed objects.
+
+For a bounded ECS registry, create `scene(limit)` and call `bind_entity(scene,instance,life)` in the tag callback. A live instance has one primary owner per scene. A second owner, an inactive object or a full registry returns an explicit error. Use `entity_for` and `instance_for` to map in either direction. Fetch `scene_world(scene)` for each current `std/ecs` query. It returns a snapshot. Closing the lifetime invalidates the entity generation, so even a reused slot cannot inherit old components.

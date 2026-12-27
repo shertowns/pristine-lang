@@ -1,0 +1,17 @@
+use entities::{watch_tagged};
+
+pub record State { scope: Lifetime, events: atom<Array<int>> }
+pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
+    let root = Engine.lifetime(app)
+    let events = atom<Array<int>>([])
+    let _ = Engine.localGui()
+    let _ = watch_tagged(root,"Salvage",|object,life| {
+        assert Engine.inDataModel(object)
+        events.update(|xs| xs.push(1))
+        Engine.onCleanup(life,|| { events.update(|xs| xs.push(2)) })
+    })
+    State { scope:root, events }
+}
+
+pub fn log(state: State) -> string uses reads { json_encode(state.events.get()) }
+pub fn stop(state: State) uses reads,writes { Engine.endLifetime(state.scope) }

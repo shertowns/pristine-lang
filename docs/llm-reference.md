@@ -237,7 +237,9 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
 - `roblox/commerce` — `ResolveSession ReceiptSaved Products products settle install_products install_legacy_products has_pass prompt_pass prompt_product`
+- `roblox/entities` — `watch_instance Attach watch_tagged Scene scene scene_world entity_for instance_for bind_entity`
 - `roblox/leaderboard` — `submit_best top_scores`
+- `roblox/lifecycle` — `PlayerReady CharacterReady watch_players watch_character`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`

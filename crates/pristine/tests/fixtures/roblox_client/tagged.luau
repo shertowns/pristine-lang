@@ -1,0 +1,67 @@
+local fs, luau, process = require("@lune/fs"), require("@lune/luau"), require("@lune/process")
+local function signal()
+    local s={listeners={}}
+    function s:Connect(invoke)
+        self.listeners[invoke]=true
+        return {Disconnect=function()
+            assert(self.listeners[invoke])
+            self.listeners[invoke]=nil
+        end}
+    end
+    function s:fire(value)
+        for f in table.clone(self.listeners) do f(value) end
+    end
+    return s
+end
+
+local game={}
+local world={ClassName="Workspace", Parent=game}
+local function part(parent)
+    local raw={ClassName="Part", Parent=parent, Destroying=signal(), tagged=true}
+    function raw:IsA(class) return class=="BasePart" or class=="Part" end
+    function raw:IsDescendantOf(root)
+        local at=self.Parent
+        while at and at~=root do at=at.Parent end
+        return at~=nil
+    end
+    return raw
+end
+local chest, hidden=part(world),part(nil)
+local player={ClassName="Player",IsDescendantOf=function() return false end,FindFirstChildOfClass=function() return nil end}
+local added,removed=signal(),signal()
+local tags={}
+function tags:GetInstanceAddedSignal(tag) assert(tag=="Salvage") return added end
+function tags:GetInstanceRemovedSignal(tag) assert(tag=="Salvage") return removed end
+function tags:GetTagged(tag) assert(tag=="Salvage") return {chest,player,hidden} end
+function tags:HasTag(raw,tag) assert(raw==chest and tag=="Salvage") return raw.tagged end
+local services={Workspace=world, Players={LocalPlayer=player}, CollectionService=tags, RunService={IsClient=function() return true end}}
+function game:GetService(name) return assert(services[name],name) end
+local env={
+    _G={}, game=game, task=require("@lune/task"),
+    typeof=function(v) return if type(v)=="table" and v.ClassName then "Instance" else typeof(v) end,
+}
+local code=luau.compile(fs.readFile(process.args[1]),{optimizationLevel=tonumber(process.args[2])})
+local m=luau.load(code,{environment=env,injectGlobals=true})()
+local state=m.watch(m["$realm"].app)
+assert(m.log(state)=="[1]")
+added:fire(chest)
+removed:fire(hidden)
+removed:fire(player)
+removed:fire(chest) -- obsolete removal, still tagged and visible
+assert(m.log(state)=="[1]")
+chest.Parent=nil
+removed:fire(chest)
+assert(m.log(state)=="[1,2]" and not next(chest.Destroying.listeners))
+added:fire(chest) -- stale addition while streamed out
+assert(m.log(state)=="[1,2]")
+chest.Parent=world
+added:fire(chest)
+chest.tagged=false
+removed:fire(chest)
+chest.tagged=true
+added:fire(chest)
+assert(m.log(state)=="[1,2,1,2,1]")
+m.stop(state)
+assert(m.log(state)=="[1,2,1,2,1,2]")
+for _, s in {added,removed,chest.Destroying} do assert(not next(s.listeners)) end
+print("confirmed")
