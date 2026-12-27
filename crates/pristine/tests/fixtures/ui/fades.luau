@@ -69,3 +69,40 @@ runtime.withPayload(api.watch(s,a), function(owner)
 end)
 assert(not next(host.observers) and not next(host.tweens) and not next(host.live))
 assert(host.stats.created == host.stats.destroyed)
+
+host.setReady(false)
+host.setSize(0,0)
+runtime.withPayload(api.adaptive(s,a),function(owner)
+    assert(not api.current(s) and not next(host.sizing))
+    host.setReady(true)
+    local screen = assert(next(host.sizing))
+    assert(screen.fullBleed and not api.current(s) and count(host.live) == 1)
+    host.setSize(640,320)
+    assert(api.current(s))
+    local function expect(name,text)
+        local found = false
+        for _,raw in host.live do
+            if raw.kind == "text" then
+                assert(raw.name == name and raw.text == text)
+                found = true
+            end
+        end
+        assert(found and count(host.sizing) == 1)
+    end
+    expect("wide","962")
+    host.setSize(390,750)
+    api.set(a,{9})
+    expect("tall","1141")
+    host.detach(screen)
+    assert(not host.sizing[screen])
+    expect("tall","1141")
+    host.setSize(0,750)
+    assert(not api.current(s))
+    host.setReady(false)
+    assert(not next(host.sizing))
+    host.setSize(320,150)
+    host.setReady(true)
+    expect("wide","471")
+    owner.take()()
+end)
+assert(not next(host.sizing) and not next(host.observers) and not next(host.live))

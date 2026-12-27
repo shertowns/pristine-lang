@@ -3,7 +3,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     local api: any = {}
     local brands: {[any]: string} = setmetatable({}, {__mode = "k"}) :: any
     local surfaces: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
-    local surfaceMeta: {[any]: {name: string, displayOrder: number, resetOnSpawn: boolean}} = setmetatable({}, {__mode = "k"}) :: any
+    local surfaceMeta: {[any]: {name: string, displayOrder: number, resetOnSpawn: boolean, fullBleed: boolean?}} = setmetatable({}, {__mode = "k"}) :: any
     local EVENTS = {"input", "click", "hover", "press", "text_change", "submit"}
     local EMPTY_PADDING = table.freeze({top = 0, right = 0, bottom = 0, left = 0})
     local EMPTY_HANDLERS = table.freeze({})
@@ -205,6 +205,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         host.destroy(node.raw)
     end
     local function clear(mount: any)
+        if mount.stopSize then mount.stopSize(); mount.stopSize = nil end
         mount.current = false
         if mount.root then release(mount,mount.root); mount.root = nil end
         -- A throwing host method may have created a partial subtree which
@@ -329,6 +330,9 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.reset_on_spawn = function(surface: any, reset: boolean): any
         return setSurfaceCfg(surface, "resetOnSpawn", reset)
     end
+    api.full_bleed = function(surface: any, enabled: boolean): any
+        return setSurfaceCfg(surface, "fullBleed", enabled)
+    end
     api.is_mounted = function(surface: any): boolean
         return surfaces[surface] ~= nil
     end
@@ -372,7 +376,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         mount.current = err == true
         return mount.current
     end
-    api.mount_state = function(surface: any, state: any, render: (any) -> any): () -> ()
+    local function reactive(surface: any, state: any, render: any, sized: boolean): () -> ()
         local unmount = api.mount(surface)
         local mount = surfaces[surface]
         local stopWatching: any = nil
@@ -394,7 +398,19 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                     dirty = false
                     passes += 1
                     assert(passes <= 32, "UI state update loop exceeded limit")
-                    api.update(surface, render(atom_values[state]))
+                    if sized then
+                        -- Measure the actual ScreenGui after Roblox applies
+                        -- insets. Keep one subscription per live screen.
+                        if mount.screen and not host.attached(mount.screen) then clear(mount) end
+                        if not mount.screen then mount.screen = host.screen(surfaceMeta[surface]) end
+                        if mount.screen then
+                            if not mount.stopSize then mount.stopSize = host.watchSize(mount.screen,refresh) end
+                            local w,h = host.size(mount.screen)
+                            if w > 0 and h > 0 then api.update(surface, render(atom_values[state],w,h)) end
+                        end
+                    else
+                        api.update(surface, render(atom_values[state]))
+                    end
                 end
             end)
             rendering = false
@@ -432,6 +448,12 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             error(err, 0)
         end
         return dispose
+    end
+    api.mount_state = function(surface: any, state: any, render: (any) -> any): () -> ()
+        return reactive(surface,state,render,false)
+    end
+    api.mount_sized = function(surface: any, state: any, render: (any,number,number) -> any): () -> ()
+        return reactive(surface,state,render,true)
     end
     return table.freeze(api)
 end)(ui_host, atom_values, atom_watchers)

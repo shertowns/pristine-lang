@@ -1129,7 +1129,7 @@ impl Emitter<'_> {
                     });
                 }
                 let call = format!("ui_runtime.{}({})", op.text, values.join(", "));
-                if matches!(op.text.as_str(), "mount" | "mount_state") {
+                if matches!(op.text.as_str(), "mount" | "mount_state" | "mount_sized") {
                     format!("task_state.connection({call})")
                 } else {
                     call

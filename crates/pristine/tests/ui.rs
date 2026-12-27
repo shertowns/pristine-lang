@@ -413,6 +413,11 @@ fn ui_rejects_bad_callbacks_raw_gui_realm_effect_and_affine_misuse() {
         ("fn bad(s:UiSurface, a:atom<int>) uses reads, writes { let c = s.mount_state(a, |x| UiCore.text(\"a\")) }", "consume"),
         ("fn bad(s:UiSurface, a:atom<int>)->Connection uses reads, writes { s.mount_state(a, |x| { a.set(x); UiCore.text(\"a\") }) }", "effect"),
         ("fn bad(s:UiSurface)->UiView uses writes {UiCore.column().keyed_rows([1],|n| n,|n| { let _ = s.display_order(n) UiCore.button(\"x\").on_click(|| {}) })}", "effect"),
+        ("fn bad(s:UiSurface)->UiSurface { s.full_bleed(true) }", "writes"),
+        ("fn bad(s:UiSurface, a:atom<int>)->Connection uses reads,writes { s.mount_sized(a,|n,w| UiCore.box()) }", "3 parameter"),
+        ("fn draw(n:int)->UiView in no_yield { UiCore.box() } fn bad(s:UiSurface,a:atom<int>)->Connection uses reads,writes { s.mount_sized(a,draw) }", "width and height"),
+        ("fn bad(s:UiSurface,a:atom<int>)->Connection uses reads,writes { s.mount_sized(a,|n,w,h| { a.set(n); UiCore.box() }) }", "effect"),
+        ("fn bad(s:UiSurface,a:atom<int>) uses reads,writes { let link=s.mount_sized(a,|n,w,h| UiCore.box()) }", "consume"),
         ("fn bad(s:UiSurface)->bool { s.is_mounted() }", "reads"),
         ("fn bad(s:UiSurface)->UiSurface { s.display_order(5) }", "writes"),
         ("fn bad(s:UiSurface)->UiSurface { s.reset_on_spawn(true) }", "writes"),
@@ -649,6 +654,13 @@ pub fn watch(s:UiSurface, a:atom<Array<int>>) -> Connection uses reads,writes {
 pub fn set(a:atom<Array<int>>, rows:Array<int>) uses writes { a.set(rows) }
 pub fn current(s:UiSurface) -> bool uses reads { s.is_current() }
 pub fn invalid(s:UiSurface) -> bool uses writes { s.update(UiCore.text("invalid").fade(1.0)) }
+pub fn adaptive(s:UiSurface,a:atom<Array<int>>) -> Connection uses reads,writes {
+    let layer = s.full_bleed(true)
+    layer.mount_sized(a,|items,w,h| {
+        let name = if w > h { "wide" } else { "tall" }
+        UiCore.text(int_text(w+h+items.len())).name(name)
+    })
+}
 pub fn layout(s:UiSurface, ratio:number, width:int, lo:int, hi:int) -> bool uses writes {
     s.update(UiCore.text("Dock").text_scaled(true).aspect_ratio(ratio).max_size(width,250).text_limits(lo,hi))
 }

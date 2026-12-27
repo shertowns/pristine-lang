@@ -527,7 +527,13 @@ fn node_has_extern(
                 (matches!(base.ty, Some(Type::Ui(_)))
                     && (matches!(
                         op.text.as_str(),
-                        "mount" | "mount_state" | "update" | "display_order" | "reset_on_spawn"
+                        "mount"
+                            | "mount_state"
+                            | "mount_sized"
+                            | "update"
+                            | "display_order"
+                            | "reset_on_spawn"
+                            | "full_bleed"
                     ) || (op.text == "keyed_rows" && args.iter().skip(1).any(non_static_cb))))
                     || (op.text == "sort_by" && args.first().is_some_and(non_static_cb))
                     || base

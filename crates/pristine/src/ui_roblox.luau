@@ -101,6 +101,10 @@ local ui_host = (function()
         screen.Name = cfg.name
         screen.DisplayOrder = cfg.displayOrder
         screen.ResetOnSpawn = cfg.resetOnSpawn
+        if cfg.fullBleed ~= nil then
+            screen.ScreenInsets = if cfg.fullBleed then Enum.ScreenInsets.None else Enum.ScreenInsets.CoreUISafeInsets
+            screen.ClipToDeviceSafeArea = not cfg.fullBleed
+        end
     end
 
     local function attached(screen: any): boolean
@@ -156,6 +160,19 @@ local ui_host = (function()
         if not ok then stop(); error(err,0) end
         return stop
     end
+    local function watchSize(screen: any, refresh: () -> ()): () -> ()
+        local active, pending = true, false
+        local connection = screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if not active or pending then return end
+            pending = true
+            task.defer(function()
+                pending = false
+                if active and attached(screen) then refresh() end
+            end)
+        end)
+        return function() active = false; connection:Disconnect() end
+    end
+
     local function fade(raw: any, entering: boolean, target: number, duration: number, done: () -> ()): () -> ()
         if entering then raw.GroupTransparency = 1 end
         local tween = game:GetService("TweenService"):Create(raw,
@@ -182,15 +199,18 @@ local ui_host = (function()
 
     return {
         watchGui = watchGui, attached = attached, fade = fade,
+        watchSize = watchSize,
+        size = function(screen: any): (number,number)
+            local size = screen.AbsoluteSize
+            return math.floor(size.X + 0.5), math.floor(size.Y + 0.5)
+        end,
         screen = function(cfg: any): any
             local player = game:GetService("Players").LocalPlayer
             local parent = if player then player:FindFirstChildOfClass("PlayerGui") else nil
             if not parent then return nil end
             local screen = Instance.new("ScreenGui")
             screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-            screen.Name = if cfg then cfg.name else "PristineUI"
-            screen.DisplayOrder = if cfg then cfg.displayOrder else 0
-            screen.ResetOnSpawn = if cfg then cfg.resetOnSpawn else false
+            applyScreen(screen,cfg)
             meta[screen] = {gui=parent,parent=parent.Parent,player=player}
             screen.Parent = parent
             return screen

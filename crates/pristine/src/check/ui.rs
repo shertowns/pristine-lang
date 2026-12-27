@@ -91,16 +91,16 @@ impl Checker {
                 return Ok(view);
             }
             (Surface, "display_order") => (&[Type::Int], surface),
-            (Surface, "reset_on_spawn") => (&[Type::Bool], surface),
+            (Surface, "reset_on_spawn" | "full_bleed") => (&[Type::Bool], surface),
             (Surface, "update") => (&[view], Type::Bool),
             (Surface, "mount") => (&[], Type::Owner(OwnerKind::Connection)),
             (Surface, "is_mounted" | "is_current") => (&[], Type::Bool),
-            (Surface, "mount_state") => {
+            (Surface, "mount_state" | "mount_sized") => {
                 let [state_arg, render] = args else {
                     return Err(error(
                         "E0205",
                         op.span,
-                        "mount_state requires an atom and a render function",
+                        format!("{} requires an atom and a render function", op.text),
                     ));
                 };
                 let state_ty = self.expr(state_arg, locals, None)?;
@@ -108,11 +108,17 @@ impl Checker {
                     return Err(error(
                         "E0201",
                         state_arg.span,
-                        "mount_state requires an atom",
+                        format!("{} requires an atom", op.text),
                     ));
                 };
+                let sized = [item, Type::Int, Type::Int];
+                let params = if op.text == "mount_sized" {
+                    &sized[..]
+                } else {
+                    &sized[..1]
+                };
                 matches_type(
-                    self.ui_callback(render, item, Some(view), locals)?,
+                    self.ui_callback(render, params, Some(view), locals)?,
                     view,
                     render.span,
                 )?;
@@ -140,12 +146,12 @@ impl Checker {
                 let Some(Applied::Array(item)) = Applied::of(ty, &self.applied) else {
                     return Err(error("E0201", items.span, "expected an Array"));
                 };
-                let key_type = self.ui_callback(key, item, None, locals)?;
+                let key_type = self.ui_callback(key, &[item], None, locals)?;
                 if !matches!(key_type, Type::String | Type::Int) {
                     return Err(error("E0201", key.span, "UI key must be string or int"));
                 }
                 matches_type(
-                    self.ui_callback(render, item, Some(view), locals)?,
+                    self.ui_callback(render, &[item], Some(view), locals)?,
                     view,
                     render.span,
                 )?;
@@ -166,7 +172,13 @@ impl Checker {
             )?;
         } else if matches!(
             op.text.as_str(),
-            "mount" | "update" | "surface" | "surface_named" | "display_order" | "reset_on_spawn"
+            "mount"
+                | "update"
+                | "surface"
+                | "surface_named"
+                | "display_order"
+                | "reset_on_spawn"
+                | "full_bleed"
         ) {
             self.realm_write(op.span, locals)?;
         }
@@ -176,7 +188,7 @@ impl Checker {
     fn ui_callback(
         &mut self,
         expr: &mut Expr,
-        item: Type,
+        params: &[Type],
         expected: Option<Type>,
         locals: &Locals,
     ) -> Result<Type> {
@@ -191,9 +203,30 @@ impl Checker {
             // caller's acquisition context. Atom and DataStore transforms
             // separately require a proof of no acquisition.
             let (ty, acquired) =
-                self.callback_body(param, body, item, expected, locals, contract)?;
+                self.callback_body(param, body, params[0], expected, locals, contract)?;
             self.acquires |= acquired;
             return Ok(ty);
+        }
+        // Multi-argument renderers use ordinary closure syntax. The body
+        // is pure, but a button in the returned tree may own a callback.
+        if matches!(expr.kind, ExprKind::Closure(..)) {
+            let result =
+                expected.ok_or_else(|| error("E0224", expr.span, "expected a view function"))?;
+            let ty = Applied::intern(
+                &mut self.applied,
+                Applied::Callable(Callable {
+                    params: params.to_vec(),
+                    result,
+                    effects: EffectContract {
+                        context: Context::NoYield.max(self.context.context),
+                        authority,
+                        ..Default::default()
+                    },
+                }),
+            );
+            self.expr(expr, locals, Some(ty))?;
+            self.acquires |= self.may_acquire(expr, locals);
+            return Ok(result);
         }
         let ty = self.expr(expr, locals, None)?;
         let Some((bound, callback)) = self.callable_type(ty) else {
@@ -204,11 +237,15 @@ impl Checker {
             ));
         };
         expr.ty = Some(bound);
-        if callback.params != [item] {
+        if callback.params != params {
             return Err(error(
                 "E0224",
                 expr.span,
-                "UI callback must accept one array element",
+                if params.len() == 3 {
+                    "sized renderer must accept state, width and height"
+                } else {
+                    "UI callback must accept one array element"
+                },
             ));
         }
         callback

@@ -12,7 +12,7 @@
 
 ## 2. Syntax & Grammar
 
-### Lexical Rules & Keywords
+### Keywords and literals
 - Only `//` line comments are supported.
 - Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
 - Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
@@ -190,16 +190,16 @@ Read `h.Name` with `reads` and call `h.setName(value)` with `writes`. Inspect ea
 
 ### Native Client UI (`UiCore`, `UiBuilder`, `UiView`, `UiSurface`)
 - [Reactive HUDs](roblox-ui.md) use `std/roblox/ui`, keyed lists, transitions and lifetime cleanup.
-- **`UiCore`** (built-in client `UiBuilder`):
+- **`UiCore`** is the client `UiBuilder`.
   - Containers/widgets (pure): `.box()`, `.row()`, `.column()`, `.scroll()`, `.canvas()`, `.text(label: string)`, `.button(label: string)`, `.text_input(placeholder: string)`, `.image(asset: ImageAsset)`, `.image_url(url: string)`, `.image_button(asset: ImageAsset)`, `.spacer(w: int, h: int)` → `UiView`.
   - Surfaces (`writes`): `.surface()`, `.surface_named(name: string)` → `UiSurface`.
 - **`UiView` fluent modifiers** (pure, with latent callback authority):
   - Tree: `.child(view)`, `.keyed_rows(items: Array<T>, |x| key_int_or_str, |x| view)`.
   - Identity/layout: `.name(s)`, `.size(UDim2)`, `.aspect_ratio(number)`, `.max_size(w,h)`, `.position(UDim2)`, `.anchor(Vector2)`, `.padding(px: int)`, `.padding_xy(x: int, y: int)`, `.padding_edges(t, r, b, l: int)`, `.gap(px: int)`, `.align_h(HorizontalAlignment)`, `.align_v(VerticalAlignment)`, `.z_index(z: int)`, `.visible(bool)`, `.clips(bool)`.
-  - Styling: `.background(Color3, transparency: number)`, `.group_transparency(number)`, `.fade(seconds)` (canvas, 0–10), `.corner(UDim)`, `.stroke(Color3, thickness: number, transparency: number, ApplyStrokeMode, BorderStrokePosition)`, `.stroke_name(s)`, `.rim(name: string, color: Color3, thickness: number, transparency: number)` (named inner border stroke shorthand), `.text_color(Color3)`, `.text_size(int)`, `.font(Font)`, `.text_align(TextXAlignment)`, `.text_y_align(TextYAlignment)`, `.text_wrapped(bool)`, `.text_scaled(bool)`, `.text_limits(min,max)`, `.text_transparency(number)`, `.image_color(Color3)`, `.image_transparency(number)`, `.scale_type(ScaleType)`, `.value(string)`, `.clear_on_focus(bool)`.
+  - Styling: `.background(Color3, transparency: number)`, `.group_transparency(number)`, `.fade(seconds)` (canvas, 0–10), `.corner(UDim)`, `.stroke(Color3, thickness: number, transparency: number, ApplyStrokeMode, BorderStrokePosition)`, `.stroke_name(s)`, `.rim(name: string, color: Color3, thickness: number, transparency: number)` (inner border), `.text_color(Color3)`, `.text_size(int)`, `.font(Font)`, `.text_align(TextXAlignment)`, `.text_y_align(TextYAlignment)`, `.text_wrapped(bool)`, `.text_scaled(bool)`, `.text_limits(min,max)`, `.text_transparency(number)`, `.image_color(Color3)`, `.image_transparency(number)`, `.scale_type(ScaleType)`, `.value(string)`, `.clear_on_focus(bool)`.
   - Events (`no_yield`, `reads, writes`): `.on_click(|| { ... })`, `.on_input(|| { ... })`, `.on_hover(|over: bool| { ... })`, `.on_press(|down: bool| { ... })`, `.on_text_change(|text: string| { ... })`, `.on_submit(|enter: bool| { ... })` (also accept named functions).
 - **`UiSurface`**:
-  - `.display_order(int) -> UiSurface` (`writes`), `.reset_on_spawn(bool) -> UiSurface` (`writes`), `.is_mounted() -> bool` (`reads`), `.is_current() -> bool` (latest valid frame attached), `.mount() -> Connection` (`writes`), `.update(UiView) -> bool` (`writes`), `.mount_state(state: atom<T>, |snap| view) -> Connection` (`reads, writes`; synchronous reactive reconciliation + automatic cleanup on `dispose`).
+  - `.display_order(int)`, `.reset_on_spawn(bool)`, `.full_bleed(bool)` return the surface (`writes`). `.is_mounted()`, `.is_current()` read ownership and frame validity. `.mount() -> Connection` and `.update(UiView) -> bool` require `writes`. `.mount_state(atom,|s| view)` and `.mount_sized(atom,|s,w,h| view)` react to changes (`reads,writes`). Dispose the returned `Connection`.
 
 ## 7. Bundled standard library
 
@@ -250,7 +250,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer active_session replace_owner caught_up valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
 - `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`
 - `roblox/replica_server` — `Distributor<T> listen bind_owner owns_stream delivery_issue flush close_server serve`
-- `roblox/ui` — `Theme Click theme ocean panel label counter_text counter fraction meter action_button fade_row keyed_list screen mount_ui`
+- `roblox/ui` — `Theme Click theme ocean panel label counter_text counter fraction meter action_button fade_row keyed_list screen mount_ui mount_responsive`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`
 - `stats` — `sum_int min_max sum mean variance sample_variance quantile median`

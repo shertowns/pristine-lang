@@ -18,7 +18,10 @@ local ui_host = (function()
         screen.name = cfg.name
         screen.displayOrder = cfg.displayOrder
         screen.resetOnSpawn = cfg.resetOnSpawn
+        screen.fullBleed = cfg.fullBleed == true
     end
+    local width,height = 1280,720
+    local sizing: {[any]: () -> ()} = {}
     local ready = true
     local observers: {[any]: () -> ()} = {}
     local tweens: {[any]: any} = {}
@@ -54,6 +57,18 @@ local ui_host = (function()
     end
     return {
         stats = stats, live = live,
+        size = function(_screen: any) return width,height end,
+        watchSize = function(screen: any, refresh: () -> ())
+            assert(not sizing[screen])
+            sizing[screen] = refresh
+            return function() sizing[screen] = nil end
+        end,
+        sizing = sizing,
+        setSize = function(w: number, h: number)
+            if width == w and height == h then return end
+            width,height = w,h
+            for _, fn in table.clone(sizing) do fn() end
+        end,
         watchGui = watchGui, observers = observers, tweens = tweens, fade = fade, advance = advance,
         attached = function(screen: any): boolean return ready and screen ~= nil and not screen.detached end,
         setReady = function(value: boolean)

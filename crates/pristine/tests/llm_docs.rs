@@ -367,6 +367,8 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "UiCore",
         "surface_named",
         "mount_state",
+        "mount_sized",
+        "full_bleed",
         "display_order",
         "reset_on_spawn",
         "is_mounted",

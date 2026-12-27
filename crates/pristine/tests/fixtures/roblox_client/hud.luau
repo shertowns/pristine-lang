@@ -24,6 +24,14 @@ local live, raw, parent = {}, {}, {}
 local function new(class)
     local inst = rbx.Instance.new(class)
     local proxy = { Activated = signal() }
+    if class == "ScreenGui" then
+        proxy.resized = signal()
+        proxy.AbsoluteSize = rbx.Vector2.new(720, 340)
+        function proxy:GetPropertyChangedSignal(property)
+            assert(property == "AbsoluteSize")
+            return self.resized
+        end
+    end
     live[proxy], raw[proxy] = true, inst
     function proxy:Destroy()
         assert(live[self])
@@ -231,5 +239,32 @@ assert(not find("Cargo") and not find("Vacancy") and find("Controls") and not ne
 m.set_rows(again,{"Reef"})
 assert(m.ready(again) and find("Reef"))
 m.hide(again)
+assert(not next(live) and not next(tweens) and listeners == 0)
+local responsive = m.adaptive(app)
+local layer = assert(find("Ocean"))
+local root = assert(find("wide"))
+assert(root.Text == "1060" and m.ready(responsive))
+assert(layer.ScreenInsets == rbx.Enum.ScreenInsets.None and not layer.ClipToDeviceSafeArea)
+m.safe(responsive)
+assert(layer.ScreenInsets == rbx.Enum.ScreenInsets.CoreUISafeInsets and layer.ClipToDeviceSafeArea)
+local stale = assert(next(layer.resized.handlers))
+layer.AbsoluteSize = rbx.Vector2.new(401.25, 713.75)
+layer.resized:fire()
+layer.resized:fire()
+assert(#deferred == 1 and root.Text == "1060")
+flush()
+assert(find("tall") == root and root.Text == "1115")
+m.set_rows(responsive,{"New"})
+assert(root.Text == "1116")
+layer.resized:fire()
+second.DescendantRemoving:fire(layer)
+layer.Parent = nil
+flush()
+assert(not live[layer] and not next(layer.resized.handlers) and find("wide").Text == "1061")
+stale()
+assert(#deferred == 0)
+find("Ocean").resized:fire()
+m.hide(responsive)
+flush()
 assert(not next(live) and not next(tweens) and listeners == 0)
 print("confirmed")

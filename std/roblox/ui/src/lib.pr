@@ -94,6 +94,22 @@ pub fn mount_ui<T: data>(parent: Lifetime, layer: UiSurface, model: atom<T>,
     life
 }
 
+// The renderer receives the mounted layer's usable width and height.
+pub fn mount_responsive<T: data>(parent: Lifetime, layer: UiSurface, model: atom<T>,
+    render: fn(T,int,int) -> UiView in no_yield authority(reads,writes))
+    -> Lifetime uses reads,writes in no_yield
+{
+    let life = Engine.lifetime(parent)
+    var mounted = false
+    defer { if !mounted { Engine.endLifetime(life) } }
+    if Engine.alive(life) && !layer.is_mounted() {
+        let subscription = layer.mount_sized(model,render)
+        life.own(subscription)
+        mounted = true
+    }
+    life
+}
+
 test "meter widths remain finite and within the track" {
     assert fraction(-3,100) == 0.0
     assert fraction(4,0) == 0.0 && fraction(4,-2) == 0.0

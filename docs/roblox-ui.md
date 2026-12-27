@@ -48,6 +48,12 @@ Use one atom for fields that change together. Pass a stable unique ID to `keyed_
 
 Render functions and key selectors must run without yielding or performing service effects. Named functions, local aliases and inline callbacks follow the same rules. A callback can create a local resource with effect-free cleanup if it consumes the resource before returning. Calling it still counts as acquisition, so a property or an atom transform cannot use that callback. Put gameplay changes in event handlers.
 
+## Resize a HUD
+
+Use `mount_responsive(parent,layer,model,|snapshot,width,height| ...)` when the same model needs a different layout on a phone. The renderer gets integer dimensions from the mounted [ScreenGui](https://create.roblox.com/docs/reference/engine/classes/ScreenGui) and runs on a state change or a change to [AbsoluteSize](https://create.roblox.com/docs/reference/engine/classes/GuiBase2d#AbsoluteSize). The runtime waits for a positive size and coalesces resize notifications. A replacement screen gets a new size subscription. Ending the lifetime also cancels a queued redraw. Use `layer.mount_sized(model,render)` for a connection you own directly.
+
+Keep controls on the default surface, which respects Roblox’s safe area. For decorative backgrounds, use a separate lower layer with `.full_bleed(true)`. Its screen extends behind the top bar and camera cutouts. Calling `.full_bleed(false)` restores the core UI insets and device clipping.
+
 ## Transitions
 
 `fade_row` wraps a fixed-height child in a [CanvasGroup](https://create.roblox.com/docs/reference/engine/classes/CanvasGroup). Use small groups because they clip descendants and use texture memory. Screens use sibling Z ordering. On a custom `UiCore.canvas()`, set `.fade(seconds)` to animate entry and changes to `.group_transparency(number)`. Durations clamp to 0–10 seconds. Zero disables animation.

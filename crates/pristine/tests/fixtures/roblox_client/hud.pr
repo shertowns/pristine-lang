@@ -1,7 +1,19 @@
-use widgets::{screen, mount_ui, counter, action_button, fade_row, keyed_list, meter, panel, ocean};
+use widgets::{screen, mount_ui, mount_responsive, counter, action_button, fade_row, keyed_list, meter, panel, ocean};
 
 record ModelState { rows: Array<string>, clicks: int }
 pub record PanelState { data: atom<ModelState>, layer: UiSurface, life: Lifetime }
+
+pub fn adaptive(app:AppScope) -> PanelState uses reads,writes in no_yield {
+    let layer = screen("Ocean",1).full_bleed(true)
+    let data = atom(ModelState { rows:[],clicks:0 })
+    let life = Engine.lifetime(app)
+    let _ = mount_responsive(life,layer,data,|s,w,h| {
+        let mode = if w > h { "wide" } else { "tall" }
+        UiCore.text(int_text(w+h+s.rows.len())).name(mode)
+    })
+    PanelState { data,layer,life }
+}
+pub fn safe(hud:PanelState) uses writes in no_yield { let _ = hud.layer.full_bleed(false) }
 
 fn paint(data: atom<ModelState>, state: ModelState) -> UiView in no_yield authority(reads,writes) {
     let style = ocean()
