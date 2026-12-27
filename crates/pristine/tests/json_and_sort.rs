@@ -260,3 +260,29 @@ pub fn f(xs: Array<int>) -> Array<int> uses writes { xs.sort_by(impure) }
 "#;
     assert_eq!(compile(bad_cmp).err().unwrap().code, "E0224");
 }
+
+#[test]
+fn specialized_encoders_only_include_the_decimal_formatter_when_reachable() {
+    for (field, needs_decimal) in [
+        ("int", false),
+        ("Array<Option<string>>", false),
+        ("Array<Option<number>>", true),
+        ("Map<string, Health>", true),
+    ] {
+        let data = format!(
+            "type Health = number where 0 <= self && self <= 100;\n\
+             record Payload {{ data: {field} }}\n\
+             pub fn encode(p:Payload) -> string {{ json_encode(p) }}"
+        );
+        let m = compile(&data).unwrap();
+        let code = m
+            .emit_with_options(EmitTarget::Module, EmitOptions::release())
+            .unwrap();
+        assert_eq!(
+            code.contains("local function json_number("),
+            needs_decimal,
+            "{field}"
+        );
+        luau_analyze::check_clean("encoder_helpers", &code);
+    }
+}

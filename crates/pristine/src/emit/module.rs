@@ -1963,7 +1963,8 @@ impl Module {
             }
             out.insert_str(mutation_offset, &ops);
         }
-        let json_aot_code = json_aot::emit_aot_codecs(&mut emitter, has_present_none);
+        let (json_aot_code, needs_decimal) =
+            json_aot::emit_aot_codecs(&mut emitter, has_present_none);
         if !json_aot_code.is_empty() {
             out.insert_str(mutation_offset, &json_aot_code);
         }
@@ -1982,7 +1983,7 @@ impl Module {
             );
             insert_rt(&mut out, mutation_offset, &json_luau);
         }
-        if emitter.need_json_codec || !emitter.json_enc_order.is_empty() {
+        if emitter.need_json_codec || needs_decimal {
             insert_rt(
                 &mut out,
                 mutation_offset,

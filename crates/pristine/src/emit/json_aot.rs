@@ -87,6 +87,7 @@ struct JsonAotGen<'a> {
     sealed_nominals: &'a HashSet<usize>,
     seal_all: bool,
     has_present_none: bool,
+    needs_decimal: bool,
     enc_fn_order: Vec<Type>,
     dec_fn_order: Vec<Type>,
 }
@@ -137,6 +138,7 @@ impl<'a> JsonAotGen<'a> {
         }
         let mut push = !is_enc;
         match ty {
+            Type::Number | Type::Refined(_) if is_enc => self.needs_decimal = true,
             Type::Applied(id) => match self.applied[id] {
                 Applied::Option(inner) => self.collect_type(inner, is_enc),
                 Applied::Array(item) => {
@@ -1094,7 +1096,9 @@ _j_skip_val = function(src: string, buf: buffer, len: number, pos: number, depth
 end
 "#;
 
-pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool) -> String {
+// Only floating-point fields of an encoder need the decimal formatter.
+// Integer-only remotes can ship without it, including nested schemas.
+pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool) -> (String, bool) {
     let enc_roots = &emitter.json_enc_order;
     let dec_roots = &emitter.json_dec_order;
     let applied = emitter.applied;
@@ -1102,7 +1106,7 @@ pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool)
     let sealed_nominals = &emitter.sealed_nominals;
     let seal_all = emitter.seal_all;
     if enc_roots.is_empty() && dec_roots.is_empty() {
-        return String::new();
+        return (String::new(), false);
     }
     let mut gen = JsonAotGen {
         applied,
@@ -1110,6 +1114,7 @@ pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool)
         sealed_nominals,
         seal_all,
         has_present_none,
+        needs_decimal: false,
         enc_fn_order: Vec::new(),
         dec_fn_order: Vec::new(),
     };
@@ -1163,5 +1168,5 @@ pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool)
             );
         }
     }
-    out
+    (out, gen.needs_decimal)
 }
