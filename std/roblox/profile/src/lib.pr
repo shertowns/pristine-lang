@@ -3,6 +3,7 @@
 use leases::{Lease, vacant, restore_lease, lease_observed, holds, acquire, renew, release_lease};
 
 pub type Restore = fn(int,string) -> Result<string,string> in no_yield
+pub type LoadEdit = fn(string) -> Result<string,string> in no_yield
 pub type GrantProduct = fn(string,int,int) -> Result<string,string> in no_yield
 record Purchase { product: int, spent: int }
 pub type PurchaseLog = Map<string,Purchase>
@@ -311,7 +312,15 @@ pub fn release_profile(s: Profiles, ticket: Profile) -> Result<(),string>
     Err("busy")
 }
 
-fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: string)
+fn edit_on_open(s:Profiles, current:Document, edit:LoadEdit) -> Result<Document,string> in no_yield {
+    let candidate = try edit(current.payload)
+    if candidate == current.payload { return Ok(current) }
+    let next = Document { ..current, payload:try validated(s,candidate) }
+    let _ = try fits(next)
+    Ok(next)
+}
+
+fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: string, edit: LoadEdit)
     -> Result<Slot,string> uses writes in no_yield
 {
     var doc = try read_document(s,user,previous)
@@ -323,17 +332,18 @@ fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: st
     let fence = acquired[] ?? 0
     if fence == 0 { return Err("locked") }
     doc.revision = doc.revision + 1
+    doc = try edit_on_open(s,doc,edit)
     let encoded = try packed(doc)
     let ticket = Ticket { user, owner, fence, ended:atom<Option<Result<(),string>>>(None) }
     Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(stamp,s.ttl), busy:false, retiring:false, finalized:false })
 }
 
-fn load(s: Profiles, user: int) -> Result<Profile,string>
+fn load(s: Profiles, user: int, edit: LoadEdit) -> Result<Profile,string>
     uses reads, writes, io(datastore), io(entropy), yields
 {
     let previous = try Engine.datastoreGetFresh(s.name,key(user))
     if s.stopping.get() { return Err("closing") }
-    let slot = try reserve(s,user,previous,now_ms(),Engine.guid())
+    let slot = try reserve(s,user,previous,now_ms(),Engine.guid(),edit)
     let _ = try persist(s.name,user,previous,slot.previous)
     let ticket = slot.ticket
     publish(s,slot)
@@ -351,6 +361,14 @@ fn load(s: Profiles, user: int) -> Result<Profile,string>
 pub fn open_profile(s: Profiles, user: int) -> Result<Profile,string>
     uses reads, writes, io(datastore), io(entropy), yields
 {
+    open_profile_with_edit(s,user,|raw| Ok(raw))
+}
+
+// Reconcile pending work against freshly restored data in the lease claim.
+// The edit must be idempotent across lost replies and later attempts.
+pub fn open_profile_with_edit(s: Profiles, user: int, edit: LoadEdit) -> Result<Profile,string>
+    uses reads, writes, io(datastore), io(entropy), yields
+{
     if user <= 0 { return Err("invalid user ID") }
     if s.stopping.get() { return Err("closing") }
     if s.opening.get().contains(user) { return Err("busy") }
@@ -360,7 +378,7 @@ pub fn open_profile(s: Profiles, user: int) -> Result<Profile,string>
     }
     s.opening.update(|ids| ids.insert(user))
     defer { s.opening.update(|ids| ids.remove(user)) }
-    load(s,user)
+    load(s,user,edit)
 }
 
 // Pure decision shared by model exploration and the live commit path.
@@ -425,8 +443,10 @@ pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yield
     for (user,slot) in s.active.get() {
         if slot.busy { continue }
         if !authorized(slot,now) {
+            // Reclaim expired slots even if their caller abandoned a failed
+            // release. Only the release owner reports a retiring ticket.
             revoke(s,slot.ticket,Err("inactive"))
-            failed.update(|n| n + 1)
+            if !slot.retiring { failed.update(|n| n + 1) }
         } else if !slot.retiring && now >= slot.due {
             spawn(batch) { save_due(s,slot.ticket,failed) }
         }
@@ -545,22 +565,6 @@ test "one mutation and receipt survive a lost reply and redelivery" {
                     }
                 },
                 Err(_) => { assert false },
-            },
-            Err(_) => { assert false },
-        }
-    }
-}
-
-test "absent, corrupt and unavailable storage are different" {
-    provide { DataStore.simulated() } {
-        match profiles("bad",2,"0",restore_counter,3000) {
-            Ok(s) => {
-                DataStore.fail_next_read()
-                assert match open_profile(s,4) { Err(_) => true, Ok(_) => false }
-                assert DataStore.writes() == 0
-                assert Engine.datastoreSet("bad","User_4","{}") == Ok(())
-                assert open_profile(s,4) == Err("invalid schema document")
-                assert DataStore.writes() == 1
             },
             Err(_) => { assert false },
         }

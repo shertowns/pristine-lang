@@ -1,5 +1,5 @@
 use shop::{products, prompt_product};
-use profile_store::{Profiles, Profile, active_profile, profiles_with_final_save, profile_generation, profile_user, shutdown_profiles, profiles, open_profile, save_profile, release_profile, stage_profile, profile_data,
+use profile_store::{Profiles, Profile, active_profile, profiles_with_final_save, profile_generation, profile_user, shutdown_profiles, profiles, open_profile, open_profile_with_edit, save_profile, release_profile, stage_profile, profile_data,
     purchase_ready, purchase_usage, commit_purchase, autosave_due};
 
 record Sale { product: int, spent: int }
@@ -245,6 +245,83 @@ test "a rejected final payload never silently releases the old document" {
                     assert open_profile(s,21) == Err("locked")
                     result.set("8")
                     assert shutdown_profiles(s) == 0 && DataStore.writes() == 2
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "absent, corrupt and unavailable storage are different" {
+    provide { DataStore.simulated() } {
+        match profiles("bad",2,"0",restore_counter,3000) {
+            Ok(s) => {
+                DataStore.fail_next_read()
+                assert match open_profile(s,4) { Err(_) => true, Ok(_) => false }
+                assert DataStore.writes() == 0
+                assert Engine.datastoreSet("bad","User_4","{}") == Ok(())
+                assert open_profile(s,4) == Err("invalid schema document")
+                assert DataStore.writes() == 1
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+fn claim_saved(store: Profiles) -> Result<Profile,string> uses reads,writes,io(datastore),io(entropy),yields {
+    let fresh = try open_profile_with_edit(store,42,|raw| {
+        if raw == "5" { return Ok("43") }
+        Err("expected restored data")
+    })
+    let stored = try Engine.datastoreGetFresh("resume","User_42")
+    let doc = try json_decode_strict<Document>(stored[] ?? "")
+    assert doc.payload == "43" && doc.generation.generation == profile_generation(fresh)
+    assert doc.generation.owner != "" && doc.revision == 3
+    Ok(fresh)
+}
+
+test "a validated recovery edit and the new lease share one commit" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        match profiles("resume",2,"0",restore_counter,6000) {
+            Ok(store) => {
+                assert open_profile_with_edit(store,42,|raw| Err("refused")) == Err("refused")
+                assert open_profile_with_edit(store,42,|raw| Ok("-1")) == Err("corrupt")
+                assert DataStore.writes() == 0 && active_profile(store,42) == None
+                match open_profile(store,42) {
+                    Ok(t) => {
+                        assert stage_profile(store,t,"5") == Ok(())
+                        assert release_profile(store,t) == Ok(())
+                    },
+                    Err(_) => { assert false },
+                }
+                DataStore.lose_next_reply()
+                match claim_saved(store) {
+                    Ok(fresh) => {
+                        assert profile_data(store,fresh) == Some("43") && DataStore.writes() == 3
+                        assert release_profile(store,fresh) == Ok(())
+                    },
+                    Err(_) => { assert false },
+                }
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "expired retiring slots are removed without reporting the same release twice" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        match profiles("retire",1,"0",restore_counter,6000) {
+            Ok(s) => match open_profile(s,42) {
+                Ok(t) => {
+                    DataStore.fail_next_write()
+                    DataStore.fail_next_write()
+                    assert release_profile(s,t) == Err("unavailable")
+                    Clock.advance(7.0)
+                    assert autosave_due(s) == 0
+                    assert release_profile(s,t) == Err("inactive")
+                    assert shutdown_profiles(s) == 0
+                    assert DataStore.writes() == 1
                 },
                 Err(_) => { assert false },
             },

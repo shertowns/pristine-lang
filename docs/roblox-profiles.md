@@ -38,8 +38,16 @@ Run `pristine resolve` and commit the lock. Read the [schema rules](roblox-schem
 
 1. Call `open_profile(service,user_id)` for a positive Roblox user ID. Recheck that the same player is still connected after the call yields. Release any session acquired for a player who left. Keep the returned `Profile` with that player's session. Old tickets stop working on release or takeover.
 2. Use `profile_data(service,ticket)` for the last accepted payload. Apply an edit with `stage_profile` and inspect the result. A staged change is local until `save_profile`, autosave or release confirms it. Editing is excluded during writes. Retry a busy edit by recomputing from current data.
-3. Call `autosave_due(service)` from a single server task about once per second. It renews due leases, even for clean profiles, in parallel across users. A renewal is due one third of the way through the TTL (3000..86400000 ms). Choose a TTL comfortably longer than the worst expected request delay and the poll interval. Record failed counts and stop gameplay for any lost session. An expired idle session is removed and counted once.
+3. Call `autosave_due(service)` from a single server task about once per second. It renews due leases, even for clean profiles, in parallel across users. A renewal is due one third of the way through the TTL (3000..86400000 ms). Choose a TTL comfortably longer than the worst expected request delay and the poll interval. Record failed counts and stop gameplay for any lost session. An expired idle session is removed and counted once. For a retiring session the scanner reclaims expired state silently. The release caller owns that failure report.
 4. On removal call `release_profile(service,ticket)`. On server close, call `shutdown_profiles(service)` in `game.bind_to_close`. This closes admission, allows up to ten seconds for opening sessions to settle, and joins parallel releases. The result counts failed releases and outstanding loads at the cutoff. A concurrent release waits for an in-flight save and reports the terminal outcome of that ticket, including a conflicting or unconfirmed write. The host's shutdown deadline can still interrupt I/O.
+
+## Recover progress during admission
+
+When a previous write lost its reply, the next successful claim may read a version that includes the change. To settle an outstanding obligation as part of the claim, use `open_profile_with_edit(service,user_id,edit)`. Its pure `LoadEdit` callback receives the restored payload under the current schema. Return `Ok(new_payload)` to persist the edit and lease together, `Ok(raw)` to keep the restored payload, or `Err(reason)` to refuse admission before writing. A changed value is validated again and checked for renewal headroom.
+
+Make this operation idempotent. The transform compares the exact previously read bytes, but a fresh attempt can run the edit again after a lost reply. For a pending reward, store the claim ID alongside the grant. Reapply the change only if the stored revision still matches its expected predecessor. A player disconnecting during the claim can no longer separate a successful claim from that edit. Recheck presence before enabling gameplay and release the ticket on departure.
+
+An obligation held only in server memory can still be lost before the next successful claim, including during an outage, disconnect or crash. Use a durable record when the event itself must survive process loss.
 
 ## Final edits during release
 
