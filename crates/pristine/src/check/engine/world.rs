@@ -453,6 +453,42 @@ impl Checker {
                 )?;
                 result_of(&mut self.applied, Type::Unit)
             }
+            OrderedBest | OrderedTop => {
+                self.require_server(span, "ordered DataStores require a server crate")?;
+                self.charge_binding(
+                    "DataStoreService",
+                    "GetOrderedDataStore",
+                    "call",
+                    locals,
+                    span,
+                )?;
+                let ok = if op == OrderedBest {
+                    self.arguments(
+                        args,
+                        &[Type::String, Type::String, Type::Int, Type::Bool],
+                        locals,
+                        span,
+                    )?;
+                    self.charge_binding("OrderedDataStore", "UpdateAsync", "call", locals, span)?;
+                    Type::Int
+                } else {
+                    self.arguments(args, &[Type::String, Type::Bool, Type::Int], locals, span)?;
+                    self.charge_binding(
+                        "OrderedDataStore",
+                        "GetSortedAsync",
+                        "call",
+                        locals,
+                        span,
+                    )?;
+                    self.charge_binding("DataStorePages", "GetCurrentPage", "call", locals, span)?;
+                    let row = Applied::intern(
+                        &mut self.applied,
+                        Applied::Tuple(vec![Type::String, Type::Int]),
+                    );
+                    arr(&mut self.applied, row)
+                };
+                result_of(&mut self.applied, ok)
+            }
             DatastoreUpdate => {
                 self.require_server(span, "DataStore operations require a server crate")?;
                 let [store, key, transform] = args else {

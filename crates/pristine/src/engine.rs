@@ -268,6 +268,8 @@ define_operations! {
     DatastoreSet => "datastoreSet" [result],
     DatastoreRemove => "datastoreRemove" [result],
     DatastoreUpdate => "datastoreUpdate" [result],
+    OrderedBest => "orderedBest" [result],
+    OrderedTop => "orderedTop" [result],
     PlaySound => "playSound",
     StopSound => "stopSound",
     EmitParticles => "emitParticles",
@@ -320,14 +322,30 @@ impl Operation {
     }
 }
 
+/// Keep larger adapters out of projects which do not import those services.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Extensions {
+    pub ordered: bool,
+}
+
+impl Extensions {
+    pub fn record(&mut self, op: Operation) {
+        use Operation::*;
+        self.ordered |= matches!(op, OrderedBest | OrderedTop);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.ordered |= other.ordered;
+    }
+}
+
 pub(crate) fn emit_runtime(
     code: &mut String,
     linked: bool,
-    analytics: bool,
-    spatial: bool,
-    client: bool,
+    module: &Module,
     target: &EmitTarget<'_>,
 ) {
+    let (client, spatial) = (module.has_client_engine, module.has_spatial);
     code.push_str("type EngineHandle = typeof(newproxy(false))\n");
     code.push_str(if linked {
         "local function newEngine()\n"
@@ -419,7 +437,7 @@ pub(crate) fn emit_runtime(
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }
-    analytics::emit_engine(code, linked, analytics, spatial, client);
+    analytics::emit_engine(code, linked, module);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

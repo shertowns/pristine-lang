@@ -51,6 +51,7 @@ packages!(
     "replication",
     "results",
     "retry",
+    "roblox/leaderboard",
     "simulation",
     "state_machine",
     "stats",

@@ -298,14 +298,7 @@ impl Module {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
-                engine::emit_runtime(
-                    &mut out,
-                    part.is_some(),
-                    self.has_analytics,
-                    self.has_spatial,
-                    self.has_client_engine,
-                    &target,
-                );
+                engine::emit_runtime(&mut out, part.is_some(), self, &target);
             }
         }
         if target.is_tests() && self.tests.iter().any(|t| t.providers.is_some()) {

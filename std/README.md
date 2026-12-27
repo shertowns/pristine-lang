@@ -1,6 +1,6 @@
 # Pristine standard library
 
-The compiler bundles these ordinary, shared Pristine packages. They require no capabilities. Run `pristine std` to list them or `pristine std arrays` to read a package’s source, including signatures and executable examples. These commands are included in [Pristine 0.5.0](../../../releases/tag/0.5.0).
+Pristine bundles shared game logic and realm-specific Roblox packages. Run `pristine std` to list them or `pristine std roblox/leaderboard` to read a package’s source, including signatures and executable examples. Shared game logic has no service requirements. Check each Roblox package’s realm and capabilities before importing it.
 
 ## Start a project
 
@@ -47,6 +47,12 @@ For Rojo builds, give the server or client root and each path or Git package a m
 ## Choose a package
 
 All array indices start at zero. Array and map operations preserve input snapshots. Pass a `var` as `inout` only where a signature requests it. Generic helpers for options, results, tuples and map values compile to the concrete layouts used by Pristine callers. To call such a helper from a Luau host, export a concrete wrapper like `average` above.
+
+### Roblox services
+
+Use `rank = { std = "roblox/leaderboard" }` in a server manifest and `use rank::{submit_best, top_scores};` in code. The optional module marker is `-- pristine:module server/std/roblox/leaderboard` in a two-realm place. The linker includes reachable bundled functions in the root when no separate marker exists. Applications must declare capabilities for imported calls and for all dependency initializers that run at startup.
+
+- [roblox/leaderboard](roblox/leaderboard/src/lib.pr) uses `datastore` and `yields`. `submit_best("depth_v1", user_id, meters, false)` uses an atomic [OrderedDataStore](https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore) update. A worse score cancels the write. Use `true` for lower-is-better time trials and keep the direction fixed within a store. `top_scores("depth_v1", 10, false)` returns up to 100 ranked rows per request. Keys break ties within the returned page. Refresh on a budget and keep the last good page on service errors. Derive scores on the server.
 
 ### Collections and typed errors
 

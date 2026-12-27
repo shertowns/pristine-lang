@@ -170,6 +170,7 @@ impl<'a> Parser<'a> {
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
+                self.extensions.record(op);
                 self.has_spatial |= matches!(
                     op,
                     engine::Operation::Spatial(_)

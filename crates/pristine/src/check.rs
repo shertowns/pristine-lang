@@ -1286,7 +1286,7 @@ pub(super) fn module(
     Ok(c.address_taken)
 }
 
-fn check_capabilities(
+pub(crate) fn check_capabilities(
     authority: &Effects,
     capabilities: Option<&Effects>,
     span: Span,

@@ -7,13 +7,12 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(
-    code: &mut String,
-    linked: bool,
-    analytics: bool,
-    spatial: bool,
-    client: bool,
-) {
+pub(super) fn emit_engine(code: &mut String, linked: bool, module: &Module) {
+    let (analytics, spatial, client) = (
+        module.has_analytics,
+        module.has_spatial,
+        module.has_client_engine,
+    );
     if analytics {
         code.push_str(if linked {
             "local function deliver(p:any, name:string, value:number) state.analyticsService():LogCustomEvent(p, name, value, nil) end\n"
@@ -33,6 +32,11 @@ pub(super) fn emit_engine(
         init.push_str("local spatialApi: any = nil\n");
     }
     let mut methods = String::new();
+    let mut services = String::new();
+    if module.extensions.ordered {
+        services.push_str(include_str!("ordered.luau"));
+        methods.push_str("    orderedBest = orderedBest, orderedTop = orderedTop,\n");
+    }
     if client {
         methods.push_str("    client = clientApi,\n");
     }
@@ -50,6 +54,7 @@ pub(super) fn emit_engine(
     code.push_str(
         &include_str!("engine.luau")
             .replace("-- @spatial-init\n", &init)
+            .replace("-- @services\n", &services)
             .replace("    -- @analytics-methods", &methods),
     );
 }

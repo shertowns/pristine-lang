@@ -33,14 +33,28 @@ pub fn probe() -> bool {
 test "nested optional" { assert probe() }
 "#;
 
-fn all_packages() -> String {
-    let mut manifest = String::from(MANIFEST);
-    for pkg in STANDARD_LIBRARY {
+fn packages(realm: &str) -> Vec<&'static pristine::packages::StandardPackage> {
+    STANDARD_LIBRARY
+        .iter()
+        .filter(|pkg| {
+            let path = repo().join("std").join(pkg.name).join("pristine.toml");
+            let text = fs::read_to_string(path).unwrap();
+            let data: toml::Value = toml::from_str(&text).unwrap();
+            let owner = data["crate"]["realm"].as_str().unwrap();
+            owner == "shared" || owner == realm
+        })
+        .collect()
+}
+
+fn all_packages(realm: &str) -> String {
+    let mut manifest = MANIFEST.replace("'shared'", &format!("'{realm}'"));
+    for pkg in packages(realm) {
         let alias = if pkg.name == "arrays" {
             "seq"
         } else {
             pkg.name
         };
+        let alias = alias.replace('/', "_");
         manifest.push_str(&format!("{alias} = {{ std = '{}' }}\n", pkg.name));
     }
     manifest
@@ -61,12 +75,21 @@ fn report(dir: &Path, flags: &[&str]) -> Value {
 fn discovery_lists_all_packages_and_ships_their_exact_sources() {
     let dir = tempfile::tempdir().unwrap();
     let listing = assert_ok(cli_in(dir.path(), &["std"]));
-    let mut names = fs::read_dir(repo().join("std"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("pristine.toml").is_file())
-        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
+    let mut names = Vec::new();
+    for prefix in ["", "roblox"] {
+        let base = repo().join("std");
+        for entry in fs::read_dir(base.join(prefix)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.join("pristine.toml").is_file() {
+                names.push(
+                    path.strip_prefix(&base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
+                );
+            }
+        }
+    }
     names.sort();
     assert_eq!(listing.lines().collect::<Vec<_>>(), names);
     for name in names {
@@ -88,7 +111,7 @@ fn standalone_standard_modules_have_no_strict_diagnostics() {
         let root = repo().join("std").join(package.name);
         for flags in [&[][..], &["--release"][..]] {
             let source = assert_ok(cli("emit", &root, flags));
-            let (ok, diagnostics) = luau_analyze::analyze(package.name, &source);
+            let (ok, diagnostics) = luau_analyze::analyze(&package.name.replace('/', "_"), &source);
             assert!(
                 ok && diagnostics.is_empty(),
                 "{} {flags:?}\n{diagnostics}",
@@ -100,7 +123,7 @@ fn standalone_standard_modules_have_no_strict_diagnostics() {
 
 #[test]
 fn bundled_graph_is_relocatable_and_detects_stale_code_offline() {
-    let manifest = all_packages();
+    let manifest = all_packages("server");
     let original = temp_project(&manifest, CONSUMER);
     let dir = original.path();
     assert_ok(cli_in(dir, &["resolve", "."]));
@@ -109,7 +132,7 @@ fn bundled_graph_is_relocatable_and_detects_stale_code_offline() {
     assert_eq!(lock.matches("[packages.\"std:math\"]").count(), 1);
     assert_eq!(
         lock.matches("source_sha256 = ").count(),
-        STANDARD_LIBRARY.len()
+        packages("server").len()
     );
     assert!(!lock.contains(dir.to_str().unwrap()));
     let before = report(dir, &["--root-only"]);
@@ -156,18 +179,24 @@ fn invalid_standard_dependencies_are_diagnosed_before_resolution() {
 
 #[test]
 fn combined_library_fits_luau_and_runs_every_package_on_both_backends() {
-    let project = temp_project(&all_packages(), CONSUMER);
+    for realm in ["shared", "client", "server"] {
+        combined(realm);
+    }
+}
+
+fn combined(realm: &str) {
+    let project = temp_project(&all_packages(realm), CONSUMER);
     let dir = project.path();
     assert_ok(cli_in(dir, &["resolve", "."]));
     let reference = report(dir, &[]);
     let tests = reference["tests"].as_array().unwrap();
-    let packages: BTreeSet<_> = tests
+    let tested: BTreeSet<_> = tests
         .iter()
         .map(|test| test["package"].as_str().unwrap())
         .collect();
-    for pkg in STANDARD_LIBRARY {
+    for pkg in packages(realm) {
         assert!(
-            packages.contains(pkg.name),
+            tested.contains(pkg.name.replace('/', "-").as_str()),
             "missing tests for {}",
             pkg.name
         );
@@ -525,5 +554,113 @@ test "large populations" { assert probe(4096) }
     assert!(!code.contains("array_ops.push(v_group,"));
     for flags in [vec![], vec!["--release"]] {
         assert_eq!(report(project.path(), &flags)["failed"], 0);
+    }
+}
+
+#[test]
+fn application_charges_transitive_initializers_but_only_reachable_ordinary_functions() {
+    let manifest = "[crate]\nname='app'\nversion='1.0.0'\nrealm='server'\ncapabilities=['writes']\n[dependencies]\nmiddle={path='middle'}\n";
+    let project = temp_project(manifest, "pub fn play() {}");
+    let dir = project.path();
+    support::write_package(&dir.join("middle"),
+        "[crate]\nname='middle'\nversion='1.0.0'\nrealm='server'\n[dependencies]\nstorage={path='../storage'}\n",
+        "pub fn unused() {}");
+    let storage = dir.join("storage");
+    let dependency = "[crate]\nname='storage'\nversion='1.0.0'\nrealm='server'\ncapabilities=['datastore','writes','yields']\n";
+    let function =
+        r#"fn save() uses io(datastore), yields { let r = Engine.datastoreSet("gear","1","x") }"#;
+    support::write_package(&storage, dependency, function);
+    assert_ok(cli_in(dir, &["check", "."]));
+    let init = "fn init(app: AppScope) uses writes { let r = game.bind_to_close(|| { save() }) }";
+    fs::write(storage.join("src/lib.pr"), format!("{function}\n{init}")).unwrap();
+    let out = cli_in(dir, &["check", "."]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("lacks capability") && err.contains("storage"),
+        "{err}"
+    );
+    fs::write(
+        dir.join("pristine.toml"),
+        manifest.replace("'writes'", "'writes','datastore','yields'"),
+    )
+    .unwrap();
+    assert_ok(cli_in(dir, &["check", "."]));
+}
+
+#[test]
+fn nested_bundles_enforce_realm_capabilities_lock_and_optional_placement() {
+    let source = r#"use rank::submit_best;
+pub fn play(n: int) -> Result<int,string> uses io(datastore), yields {
+    submit_best("score", 10, n, false)
+}"#;
+    let manifest = "[crate]\nname='app'\nversion='1.0.0'\nrealm='server'\ncapabilities=['datastore','yields']\n[dependencies]\nrank={std='roblox/leaderboard'}\n";
+    for (bad, why) in [
+        (
+            manifest.replace("server", "client"),
+            "invalid realm dependency",
+        ),
+        (
+            manifest.replace("server", "shared"),
+            "invalid realm dependency",
+        ),
+        (
+            manifest.replace("'datastore',", ""),
+            "lacks capability 'datastore'",
+        ),
+        (
+            manifest.replace("roblox/", "roblox/../roblox/"),
+            "unknown standard package",
+        ),
+    ] {
+        let project = temp_project(&bad, source);
+        let out = cli("check", project.path(), &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(why), "{err}");
+    }
+    let project = temp_project(manifest, source);
+    let dir = project.path();
+    assert_ok(cli_in(dir, &["resolve", "."]));
+    let lock = fs::read_to_string(dir.join("pristine.lock")).unwrap();
+    assert!(lock.contains("rank = \"std:roblox/leaderboard\""));
+    assert_ok(cli_in(dir, &["resolve", ".", "--offline"]));
+    let tests = report(dir, &[]);
+    assert!(tests["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["file"] == "std:roblox/leaderboard/src/lib.pr"));
+    for separate in [false, true] {
+        let mut service = serde_json::json!({
+            "Bootstrap": {"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}},
+            "App": {"$className":"ModuleScript","$properties":{"Source":"-- pristine:module app"}}
+        });
+        if separate {
+            service["Rank"] = serde_json::json!({"$className":"ModuleScript",
+                "$properties":{"Source":"-- pristine:module std/roblox/leaderboard"}});
+        }
+        let rojo = serde_json::json!({"name":"Example","tree":{"$className":"DataModel","ServerScriptService":service}});
+        fs::write(dir.join("app.project.json"), rojo.to_string()).unwrap();
+        assert_ok(cli_in(
+            dir,
+            &[
+                "build",
+                ".",
+                "--rojo",
+                "app.project.json",
+                "-o",
+                "out.rbxlx",
+                "--release",
+            ],
+        ));
+        let code = fs::read_to_string(dir.join("out.rbxlx")).unwrap();
+        assert!(code.contains("GetOrderedDataStore") && code.contains("GetSortedAsync"));
+        for hook in [
+            "__provide(",
+            "testServiceHost",
+            "mockServices",
+            "simulated lost reply",
+        ] {
+            assert!(!code.contains(hook), "{hook}");
+        }
     }
 }

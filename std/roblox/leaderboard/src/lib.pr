@@ -1,0 +1,47 @@
+// An OrderedDataStore per season and scoring direction. Only submit scores
+// computed by the server. Retrying after a lost reply is safe.
+use ranks::{best_scores, page, Place};
+
+pub fn submit_best(store: string, user_id: int, score: int, lowest_first: bool) -> Result<int,string> uses io(datastore), yields {
+    if user_id <= 0 { return Err("invalid score owner") }
+    Engine.orderedBest(store, int_text(user_id), score, lowest_first)
+}
+
+// A bounded leaderboard snapshot. Rank ties within the returned page,
+// then order peers by key. Roblox chooses the subset at the page boundary.
+pub fn top_scores(store: string, limit: int, lowest_first: bool) -> Result<Array<Place>,string> uses io(datastore), yields {
+    let rows = try Engine.orderedTop(store, lowest_first, limit)
+    if let board = best_scores(rows,limit,lowest_first)[] {
+        if let places = page(board,0,limit)[] { return Ok(places) }
+    }
+    Err("invalid leaderboard response")
+}
+
+test "best scores survive duplicates and uncertain commits" {
+    provide { DataStore.simulated() } {
+        DataStore.lose_next_reply()
+        assert submit_best("depth", 42, 100, false) == Err("simulated lost reply")
+        assert submit_best("depth", 42, 75, false) == Ok(100)
+        assert DataStore.writes() == 1
+        assert submit_best("depth", 1, 100, false) == Ok(100)
+        assert submit_best("depth", 2, 10, false) == Ok(10)
+        assert top_scores("depth", 3, false) == Ok([(1,"1",100),(1,"42",100),(3,"2",10)])
+        assert top_scores("depth", 1, true) == Ok([(1,"2",10)])
+        assert submit_best("time", 1, 50, true) == Ok(50)
+        assert submit_best("time", 1, 100, true) == Ok(50)
+        assert submit_best("time", 1, 35, true) == Ok(35)
+        assert top_scores("time", 100, true) == Ok([(1,"1",35)])
+    }
+}
+
+test "bad arguments and service errors never masquerade as an empty page" {
+    provide { DataStore.simulated() } {
+        assert submit_best("s", 0, 0, false) == Err("invalid score owner")
+        assert top_scores("s", 101, false) == Err("invalid ordered store or page size")
+        DataStore.fail_next_write()
+        assert submit_best("s", 4, 9, false) == Err("simulated write failure")
+        DataStore.fail_next_read()
+        assert top_scores("s", 2, false) == Err("simulated read failure")
+        assert top_scores("s", 2, false) == Ok([])
+    }
+}

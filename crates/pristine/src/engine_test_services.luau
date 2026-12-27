@@ -1,5 +1,6 @@
 local testServiceHost = (function()
     local stores: {[string]: {[string]: string}} = {}
+    local ordered: {[string]: {[string]: number}} = {}
     local topics: {[string]: {(any) -> ()}} = {}
     local tagsByInst: {[any]: {[string]: boolean}} = setmetatable({}, {__mode = "k"}) :: any
     local taggedByName: {[string]: {any}} = {}
@@ -29,6 +30,32 @@ local testServiceHost = (function()
     end
     local mockServices: {[string]: any} = {
         DataStoreService = {
+            GetOrderedDataStore = function(_self: any, name: string): any
+                local bucket = ordered[name]
+                if not bucket then bucket = {}; ordered[name] = bucket end
+                return {
+                    UpdateAsync = function(_s: any, key: string, transform: (number?) -> number?): number?
+                        beforeWrite()
+                        local value = transform(bucket[key])
+                        if value ~= nil then
+                            bucket[key] = value
+                            committed()
+                        end
+                        return value
+                    end,
+                    GetSortedAsync = function(_s: any, low: boolean, limit: number): any
+                        beforeRead()
+                        local page: {{key: string, value: number}} = {}
+                        for k, v in bucket do table.insert(page, {key = k, value = v}) end
+                        table.sort(page, function(a, b)
+                            if a.value == b.value then return a.key < b.key end
+                            return if low then a.value < b.value else b.value < a.value
+                        end)
+                        while #page > limit do table.remove(page) end
+                        return {GetCurrentPage = function() return page end}
+                    end,
+                }
+            end,
             GetDataStore = function(_self: any, name: string): any
                 local bucket = stores[name]
                 if bucket == nil then

@@ -12,6 +12,7 @@ static TREE_EDIT: Mutex<()> = Mutex::new(());
 pub(crate) struct ModelServices {
     pub(crate) faults: providers::Faults,
     pub(crate) datastores: HashMap<(String, String), String>,
+    pub(crate) ordered: HashMap<String, HashMap<String, i64>>,
     pub(crate) http_responses: HashMap<String, String>,
     pub(crate) game_passes: std::collections::HashSet<(i64, i64)>,
     pub(crate) messages: Vec<(String, String)>,
@@ -503,6 +504,7 @@ impl Module {
                 }
                 return Ok(Value::Array(found));
             }
+            OrderedBest | OrderedTop => return Ok(self.model_ordered(args, ty)),
             DatastoreGet | DatastoreGetFresh => {
                 if let Some(err) = self.model_services.borrow_mut().faults.before_read() {
                     return Ok(self.service_error(ty, err));

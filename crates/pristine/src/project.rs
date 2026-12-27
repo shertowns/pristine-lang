@@ -564,6 +564,15 @@ impl Build<'_> {
         let mut exports = HashMap::new();
         for (f, name) in module.functions.iter_mut().zip(names) {
             if name == "init" {
+                // A dependency initializer is reachable without an import or
+                // call. Charge the root for its own and all latent operations.
+                let root = &self.graph.packages[&self.graph.root];
+                check::check_capabilities(
+                    &f.effects.authority,
+                    Some(&root.capabilities),
+                    f.name.span,
+                )
+                .map_err(located)?;
                 self.output
                     .initializers
                     .insert(source.path.clone(), f.name.text.clone());
@@ -604,6 +613,7 @@ impl Build<'_> {
         self.output.has_realm |= module.has_realm;
         self.output.has_ui |= module.has_ui;
         self.output.has_analytics |= module.has_analytics;
+        self.output.extensions.merge(module.extensions);
         self.output.has_asset_types |= module.has_asset_types;
         self.output.has_spatial |= module.has_spatial;
         self.output.has_engine |= module.has_engine;

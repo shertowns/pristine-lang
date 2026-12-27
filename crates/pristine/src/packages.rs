@@ -46,7 +46,10 @@ impl Package {
     /// Checkout-independent root identifier in generated Luau and host ABI reports.
     pub fn logical_id(&self) -> String {
         if self.embedded_source.is_some() {
-            return format!("std/{}", self.name);
+            return self
+                .directory
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
         }
         let realm = match self.realm {
             Realm::Server => "server",
@@ -123,7 +126,11 @@ fn canonical(path: &Path) -> Result<PathBuf> {
 // paths, independent of the current directory and of the project checkout.
 pub(super) fn location(root: &Path, path: &Path) -> Result<String> {
     if let Ok(name) = path.strip_prefix("std") {
-        return Ok(format!("std:{}", name.display()));
+        return Ok(format!(
+            "std:{}",
+            name.to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        ));
     }
     for base in root.ancestors() {
         if let Ok(tail) = path.strip_prefix(base) {
@@ -308,7 +315,8 @@ impl Resolver<'_> {
         // A bundled name is never a path or Git crate's identity. The
         // manifest's aliases still have to be unique within each importer.
         let identity = if embedded_source.is_some() {
-            format!("std/{}", metadata.name)
+            dir.to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         } else {
             metadata.name.clone()
         };
@@ -385,7 +393,9 @@ impl Resolver<'_> {
             if !self.packages.contains_key(&child) {
                 let manifest: Manifest = toml::from_str(package.manifest)
                     .map_err(|e| format!("std/{name}/pristine.toml: {e}"))?;
-                if manifest.metadata.name != name
+                // The exact registry match above owns the path. Authored crate
+                // names and aliases remain flat identifiers, including in locks.
+                if manifest.metadata.name != name.replace('/', "-")
                     || manifest.dependencies.values().any(|d| d.std.is_none())
                 {
                     return Err(format!("invalid bundled manifest for std/{name}"));

@@ -1654,6 +1654,17 @@ impl Emitter<'_> {
             }
             ExprKind::Engine(op, args) => {
                 let mut values = self.emit_exprs_ordered(args);
+                if *op == engine::Operation::OrderedTop {
+                    let Some(Applied::Result(array, _)) = Applied::of(e.ty.unwrap(), self.applied)
+                    else {
+                        unreachable!()
+                    };
+                    let Some(Applied::Array(Type::Applied(id))) = Applied::of(array, self.applied)
+                    else {
+                        unreachable!()
+                    };
+                    values.push(format!("-{}", id + 1));
+                }
                 if op.returns_result() {
                     values.push(format!("-{}", applied_id(e)));
                     values.push("seal".into());

@@ -103,6 +103,8 @@ def place_sources(xml, expected):
         require(len(nodes) == 1 and nodes[0].text, ("missing or duplicate script source", item.attrib))
         code = nodes[0].text
         require("getfenv" not in code, "linked script uses getfenv")
+        for hook in ("__provide(", "testServiceHost", "mockServices", "simulated lost reply", "@lune/"):
+            require(hook not in code, ("linked script includes test host", hook))
         sources.append(code)
     return sources
 
@@ -271,7 +273,8 @@ class Qualification:
 
     def packages(self):
         names = self.command("std").splitlines()
-        expected = sorted(p.parent.name for p in (ROOT / "std").glob("*/pristine.toml"))
+        expected = sorted(p.parent.relative_to(ROOT / "std").as_posix()
+                          for p in (ROOT / "std").rglob("pristine.toml"))
         require(names == expected and names, ("std", names, expected))
         ignore = shutil.ignore_patterns(".pristine", "target")
         shutil.copytree(ROOT / "std", self.work / "std", ignore=ignore)

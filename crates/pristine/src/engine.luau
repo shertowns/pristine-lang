@@ -165,6 +165,7 @@ local function dataStore(storeName: string): any
     return engineService("DataStoreService"):GetDataStore(text(storeName))
 end
 
+-- @services
 return table.freeze({
     gameplaySeed = function(): number
         -- Roblox seeds Random.new() from its internal entropy source when called with no arguments.

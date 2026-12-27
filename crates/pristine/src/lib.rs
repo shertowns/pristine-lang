@@ -11,6 +11,7 @@ mod callable;
 use callable::{Callable, SignalOp};
 mod engine;
 mod engine_model;
+mod ordered;
 mod providers;
 pub mod spatial;
 pub use engine::HandleClass;
@@ -950,6 +951,7 @@ pub struct Module {
     analytics_events: std::cell::RefCell<Vec<(i64, String, f64)>>,
     has_ui: bool,
     has_analytics: bool,
+    extensions: engine::Extensions,
     model_blockcast: std::cell::RefCell<Option<Box<spatial::QueryHost>>>,
     model_scene: std::cell::RefCell<Option<ModelInstance>>,
     profile_events: std::cell::RefCell<Vec<(String, String)>>,

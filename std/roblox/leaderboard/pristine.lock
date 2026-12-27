@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-leaderboard"
+version = "0.1.0"
+
+[packages.".".dependencies]
+ranks = "std:leaderboard"
+
+[packages."std:leaderboard"]
+source_sha256 = "a23ef343a0b057a6adfbaac526b9671e0b10fe703f923bf129fd5e5c5d0df562"
+name = "leaderboard"
+version = "0.1.0"
+
+[packages."std:leaderboard".dependencies]
