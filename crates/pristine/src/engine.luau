@@ -16,6 +16,8 @@ local clientApi: any = nil
 
 local function wrap(raw: any): EngineHandle?
     if typeof(raw) ~= nativeType then return nil end
+    -- A deferred tag removal may still need the old identity.
+    if disposed[raw] then return handleByRaw[raw] end
     local ok = if clientApi ~= nil then
         (raw.ClassName == "Player" or clientApi.canWrap(raw))
     else
@@ -255,11 +257,21 @@ return table.freeze({
             raw = access(h, "Instance", "callDestroy")
         end
         -- @before-destroy
-        disposing[raw] = true
+        -- Destroy detaches the entire tree. Capture it before any callbacks
+        -- run and leave guards belonging to another, nested destroy intact.
+        local pending: {any} = {raw}
+        for _, child in raw:GetDescendants() do
+            if not disposing[child] and not disposed[child] then
+                table.insert(pending, child)
+            end
+        end
+        for _, node in pending do disposing[node] = true end
         local ok, err = pcall(function() raw:Destroy(); return true end)
-        disposing[raw] = nil
+        for _, node in pending do
+            disposing[node] = nil
+            if ok then disposed[node] = true end
+        end
         if not ok then error(err, 0) end
-        disposed[raw] = true
         return true
     end,
     getAttrString = function(h: EngineHandle, attr: string): string?

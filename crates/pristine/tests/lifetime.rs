@@ -152,3 +152,59 @@ fn destruction_visits_siblings_and_tags_and_keeps_each_failure() {
             .contains("invalid or protected engine receiver"));
     }
 }
+
+#[test]
+fn linked_destruction_invalidates_every_descendant_and_rolls_back_on_rejection() {
+    use std::fs;
+    use support::{cli_in, repo, run_lune_file};
+
+    let project = temp_project(
+        MANIFEST,
+        r#"
+        pub fn remove(parent: Instance) uses writes { Engine.destroy(parent) }
+        pub fn inspect(parent: Instance, child: Instance) -> bool uses reads,writes {
+            assert Engine.asBasePart(child) != None
+            Engine.destroy(parent)
+            Engine.destroy(child)
+            Engine.asBasePart(child) == None && !Engine.inDataModel(child)
+        }
+        pub fn tag_after_destroy(parent: Instance, child: Instance) uses reads,writes {
+            Engine.destroy(parent)
+            Engine.addTag(child,"Ghost")
+        }
+    "#,
+    );
+    let root = project.path();
+    let rojo = include_str!("../../../tools/studio/recovery/recovery.project.json")
+        .replace("module recovery", "module lifetime");
+    fs::write(root.join("tree.project.json"), rojo).unwrap();
+    let script = repo().join("crates/pristine/tests/fixtures/destroy.luau");
+    for level in ["0", "1", "2"] {
+        let mut args = vec![
+            "build",
+            ".",
+            "--rojo",
+            "tree.project.json",
+            "-o",
+            "tree.rbxlx",
+            "--optimize",
+            level,
+        ];
+        if level != "0" {
+            args.push("--release");
+        }
+        assert_ok(cli_in(root, &args));
+        let path = root.join("tree.rbxlx");
+        assert_eq!(luau_analyze::check_rbxlx("tree", &path), 2);
+        let source = luau_analyze::rbxlx_sources(&path)
+            .into_iter()
+            .find(|code| code.contains("local function newEngine("))
+            .unwrap();
+        let module = root.join("tree.luau");
+        fs::write(&module, source).unwrap();
+        assert_eq!(
+            run_lune_file(&script, &[module.to_str().unwrap(), level]).trim(),
+            "confirmed"
+        );
+    }
+}

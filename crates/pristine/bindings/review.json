@@ -1,7 +1,7 @@
 {
   "build": "version-f5b76192db064e09",
   "api_sha256": "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3",
-  "excerpt_sha256": "8774c46870c05dd68bca36923cb41ecec3b6c38975a31c4771c12c2ea0746006",
+  "excerpt_sha256": "a74d6c1d480ef10b73b710a810bfaffbd172b2c18cc6b05099d8d1770341f371",
   "classes": {
     "UserInputService": "input",
     "DataStoreService": "store",
@@ -115,6 +115,7 @@
     "Instance.SetAttribute": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":["string","AttributeValue"],"returns":[]}],"callback":null,"result_handling":"world_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#SetAttribute"},
     "Instance.Destroy": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":[],"returns":[]}],"callback":null,"result_handling":"owned_destroy","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Destroy"},
     "Instance.GetChildren": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["Array<Instance>"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#GetChildren"},
+    "Instance.GetDescendants": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["Array<Instance>"]}], "callback": null, "result_handling": "owned_destroy", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#GetDescendants"},
     "Instance.FindFirstChild": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": ["string", "bool"], "returns": ["Option<Instance>"]}], "callback": null, "result_handling": "filter_protected_handle", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#FindFirstChild"},
     "PVInstance.GetPivot": {"realm": "shared", "context": "frame", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["CFrame"]}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#GetPivot"},
     "PVInstance.PivotTo": {"realm": "shared", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["CFrame"], "returns": []}], "callback": null, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/PVInstance#PivotTo"},

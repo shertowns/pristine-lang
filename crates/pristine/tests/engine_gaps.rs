@@ -595,6 +595,13 @@ local function makeObj(class, name)
         return false
     end
     function obj:GetChildren() return table.clone(self._children) end
+    function obj:GetDescendants()
+        local result = self:GetChildren()
+        for _, child in self._children do
+            for _, item in child:GetDescendants() do table.insert(result,item) end
+        end
+        return result
+    end
     function obj:IsDescendantOf(anc)
         local p = self.Parent
         while p ~= nil do
