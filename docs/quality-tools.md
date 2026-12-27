@@ -44,9 +44,21 @@ pristine fuzz examples/expense-report --backend both --release --runs 10 --json=
 pristine fuzz std/csv --filter quoted --seed 10 --runs 5
 ```
 
-Declare a pure property in the root package. For example, this check exercises exact parsing across the signed integer range when the project imports `parse_int` from the bundled `text` package.
+Declare a pure property in the root package. To check decimal parsing across the signed integer range, import `parse_int` from the bundled `text` package.
+
+```toml
+[crate]
+name = "decimals"
+version = "0.1.0"
+realm = "shared"
+
+[dependencies]
+text = { std = "text" }
+```
 
 ```pristine
+use text::parse_int;
+
 property "exact decimal round trip" (n: int) {
     assert parse_int(int_text(n)) == Some(n)
 }
@@ -105,6 +117,14 @@ Pristine splits long operands into typed functions called at the original evalua
 
 An ordinary test can put its entire body in one `provide` block. Setup and teardown belong to the test, including when an assertion fails. The application still calls `Engine` normally. Run the same case with `pristine test PROJECT` and `pristine test PROJECT --release`. The latter runs emitted Luau under Lune. Neither command contacts Roblox.
 
+```toml
+[crate]
+name = "equipment"
+version = "0.1.0"
+realm = "server"
+capabilities = ["reads", "writes", "yields", "datastore"]
+```
+
 ```pristine
 test "a committed write can lose its reply" {
     provide { Clock.fixed(1000), DataStore.simulated() } {
@@ -119,7 +139,7 @@ test "a committed write can lose its reply" {
 }
 ```
 
-Each provided test starts with fresh stores, players, pass ownership and a clock at zero unless specified. The provider list enables the corresponding typed controls. Declaring a provider requires `reads` for time or players, `datastore` for storage and `marketplace` for purchases. Only a server crate can select players, storage or purchases. Normal realm and capability checks apply. The example uses a server manifest with `reads`, `writes`, `yields` and `datastore`. Properties remain pure.
+Each provided test starts with fresh stores, players, pass ownership and a clock at zero unless specified. The provider list enables the corresponding typed controls. Declaring a provider requires `reads` for time or players, `datastore` for storage and `marketplace` for purchases. Only a server crate can select players, storage or purchases. Normal realm and capability checks apply. Properties remain pure.
 
 - `Clock.fixed(seconds)` accepts a nonnegative literal. `Clock.advance(delta)` moves the monotonic and synchronized clocks forward. Advancing it does not fire task timers. In a provided world, `sleep` alone leaves the fixed clock unchanged.
 - `DataStore.simulated()` supports `fail_next_read()`, `fail_next_write()`, `lose_next_reply()` and `writes()`. Each call queues one fault of its kind. Call twice to fail an initial request and its retry. The first two inject errors before access. Losing a reply affects the next committed mutation. A cancelled transform consumes no lost reply. `conflict_next_update(raw)` replaces the stored value between two attempts of the next non-cancelled transform. `stale_next_read(raw)` affects only the next cacheable read. Inspect user associations with `associated(store,key,user_id)`.

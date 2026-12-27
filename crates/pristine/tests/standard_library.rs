@@ -248,17 +248,18 @@ fn examples_have_replayable_tests_and_the_documented_output() {
 }
 
 #[test]
-fn roblox_guide_examples_work_with_their_documented_manifests() {
+fn guide_examples_work_with_their_documented_manifests() {
     for (topic, expected) in [
-        ("input", 1),
-        ("lifecycle", 2),
-        ("prediction", 1),
-        ("profiles", 1),
-        ("replication", 1),
-        ("schemas", 1),
-        ("ui", 2),
+        ("quality-tools", 2),
+        ("roblox-input", 1),
+        ("roblox-lifecycle", 2),
+        ("roblox-prediction", 1),
+        ("roblox-profiles", 1),
+        ("roblox-replication", 1),
+        ("roblox-schemas", 1),
+        ("roblox-ui", 2),
     ] {
-        let guide = fs::read_to_string(repo().join(format!("docs/roblox-{topic}.md"))).unwrap();
+        let guide = fs::read_to_string(repo().join(format!("docs/{topic}.md"))).unwrap();
         let mut manifest = MANIFEST;
         let mut examples = 0;
         for fence in guide.split("```").skip(1).step_by(2) {
@@ -278,7 +279,10 @@ fn roblox_guide_examples_work_with_their_documented_manifests() {
             for flags in [&["emit", "."][..], &["emit", ".", "--release"]] {
                 luau_analyze::check_clean(&name, &assert_ok(cli_in(dir, flags)));
             }
-            if source.lines().any(|line| line.starts_with("test ")) {
+            if source
+                .lines()
+                .any(|line| line.starts_with("test ") || line.starts_with("property "))
+            {
                 let reference = report(dir, &["--root-only"]);
                 for flags in [
                     &["--root-only", "--backend", "lune"][..],
@@ -288,7 +292,7 @@ fn roblox_guide_examples_work_with_their_documented_manifests() {
                 }
             }
         }
-        assert_eq!(examples, expected, "examples in roblox-{topic}.md");
+        assert_eq!(examples, expected, "examples in {topic}.md");
     }
 }
 

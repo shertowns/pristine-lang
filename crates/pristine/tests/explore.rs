@@ -21,6 +21,27 @@ fn explore(m: &Module, name: &str, mode: Mode<'_>) -> Report {
 }
 
 #[test]
+fn guide_wallet_exhausts_both_states_and_replays_a_lost_reply() {
+    let source = include_str!("../../../docs/models.md")
+        .split_once("```pristine\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let model = checked(source);
+    let report = explore(&model, "one grant", Mode::BreadthFirst);
+    assert_eq!(report.verdict, Verdict::ExhaustivePass);
+    assert_eq!((report.stats.states, report.stats.transitions), (2, 3));
+    let trace = explore(&model, "one grant", Mode::Trace(&[0, 0, 1]));
+    assert_eq!(trace.verdict, Verdict::TracePass);
+    assert_eq!(
+        trace.trace.unwrap().actions,
+        ["Action.Purchase", "Action.LoseReply", "Action.Retry"]
+    );
+}
+
+#[test]
 fn shortest_counterexample_and_seeded_reduction_reproduce_from_reset() {
     let m = checked(DUPLICATE);
     let name = "lost confirmation";
