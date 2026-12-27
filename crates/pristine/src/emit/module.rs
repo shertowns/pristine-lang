@@ -394,8 +394,10 @@ impl Module {
                     Applied::Completion(t) => format!("{{await: () -> ({{tag: 'Done', value: {}}} | {{tag: 'Cancelled'}} | {{tag: 'Panicked', panic: any}})}}", t.luau()),
                     Applied::Admission(c) => format!("{{tag: 'Ok', completion: {}}} | {{tag: 'Err', work: {{drop: () -> ()}}}}", c.luau()),
                     Applied::Endpoint(..) => "any".into(),
+                    // Nested tables are invariant in Luau. Include the opaque
+                    // identity used for both named functions and closures.
                     Applied::Callable(c) => format!(
-                        "{{invoke: ({}) -> {}}}",
+                        "{{identity: unknown, invoke: ({}) -> {}}}",
                         c.params
                             .iter()
                             .map(|t| t.luau())

@@ -278,3 +278,25 @@ test "compare through a callable bound" {
 "#,
     );
 }
+
+#[test]
+fn tuple_arguments_retain_the_identity_field_on_named_and_inline_callables() {
+    run_both_backends(
+        "callable_tuple",
+        r#"
+type Pair<T> = (fn(T)->T,fn(T)->T)
+fn combine<T>(pair:Pair<T>,x:T)->T {
+    let a=pair.0
+    let b=pair.1
+    b(a(x))
+}
+fn plus(x:int)->int {x+1}
+fn twice(x:int)->int {x*2}
+pub fn probe()->int { combine((plus,twice),2) }
+test "opaque identity in nested callable tables" {
+    assert probe()==6
+    assert combine<int>((twice,|x| x-1),3)==5
+}
+"#,
+    );
+}
