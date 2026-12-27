@@ -1,7 +1,7 @@
 // A receipt is delivered for a user ID, while the game owns a session for a
 // particular Player. Resolve that exact handle again after any yielding work.
 use profiles::{Profiles, Profile, GrantProduct, profile_user, commit_purchase,
-    profiles, open_profile, release_profile, profile_data};
+    profiles, open_profile, release_profile, profile_data, purchase_ready};
 
 pub type ResolveSession = fn(Player) -> Option<Profile> uses reads in no_yield
 pub type ReceiptSaved = fn(Player,Profile,int,bool) uses reads,writes in no_yield
@@ -35,7 +35,7 @@ pub fn settle(shop: Products, user: int, product: int, purchase: string, paid: i
             match commit_purchase(shop.sessions,ticket,purchase,product,paid,shop.grant) {
                 Ok(fresh) => {
                     let saved = shop.saved
-                    if Engine.underPlayers(player) && resolve(player) == Some(ticket) {
+                    if Engine.underPlayers(player) && resolve(player) == Some(ticket) && profile_data(shop.sessions,ticket) != None {
                         saved(player,ticket,product,fresh)
                     }
                     return true
@@ -61,7 +61,7 @@ pub fn install_legacy_products(app: AppScope, shop: Products) -> Result<(),strin
 }
 
 pub fn has_pass(player: Player, pass: int) -> Result<bool,string> uses reads, io(marketplace), yields {
-    if pass <= 0 || !Engine.underPlayers(player) { return Err("unavailable") }
+    if pass <= 0 || !Engine.underPlayers(player) || Engine.userId(player) <= 0 { return Err("unavailable") }
     let owns = try Engine.userOwnsGamePass(Engine.userId(player),pass)
     if !Engine.underPlayers(player) { return Err("left") }
     Ok(owns)
@@ -69,7 +69,7 @@ pub fn has_pass(player: Player, pass: int) -> Result<bool,string> uses reads, io
 
 // A prompt only requests Roblox UI. It is never evidence of a purchase.
 pub fn prompt_pass(player: Player, pass: int) -> bool uses reads, io(marketplace) in no_yield {
-    if pass <= 0 || !Engine.underPlayers(player) { return false }
+    if pass <= 0 || !Engine.underPlayers(player) || Engine.userId(player) <= 0 { return false }
     Engine.promptGamePassPurchase(player,pass)
     true
 }
@@ -81,7 +81,7 @@ pub fn prompt_product(shop: Products, player: Player, product: int)
     let resolve = shop.resolve
     if let ticket = resolve(player)[] {
         if profile_user(ticket) != Engine.userId(player) { return false }
-        if profile_data(shop.sessions,ticket) == None { return false }
+        if !purchase_ready(shop.sessions,ticket) { return false }
         Engine.promptProductPurchase(player,product)
         return true
     }
@@ -188,9 +188,28 @@ test "malformed and failing callbacks never acknowledge" {
     }
 }
 
-test "pass ownership comes from a fresh query, never from a prompt" {
+test "serial receipt delivery propagates task cancellation" {
+    provide { Marketplace.simulated() } {
+        let scope = Scope.new()
+        let after = atom(false)
+        assert Engine.bindReceiptHandler(scope,|user,product,id,amount| { sleep(0.1) true }) == Ok(())
+        let tasks = TaskScope<io(marketplace)>.new()
+        spawn(tasks) {
+            let _ = Marketplace.deliver(42,81,"p1",10)
+            after.set(true)
+        }
+        sleep(0.01)
+        close(tasks)
+        assert !after.get()
+        dispose(scope)
+    }
+}
+
+test "pass ownership comes from Roblox, never from a prompt" {
     provide { Players.simulated(), Marketplace.simulated() } {
         let player = Players.simulate(42)
+        let guest = Players.simulate(-1)
+        assert !prompt_pass(guest,19) && has_pass(guest,19) == Err("unavailable")
         assert prompt_pass(player,19) && Marketplace.prompts() == 1
         assert has_pass(player,19) == Ok(false)
         Marketplace.set_pass(42,19,true)

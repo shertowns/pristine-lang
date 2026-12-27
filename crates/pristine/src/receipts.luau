@@ -2,6 +2,7 @@
 -- callback slot cannot be read. An expired closure drops all captured policy
 -- and safely defers any delivery still in flight.
 local ownsReceipts = false
+local legacyInstalled, legacyTarget = false, nil :: any
 local function receiptNumber(n: any, minimum: number): boolean
     return type(n) == "number" and n >= minimum and n <= 9007199254740991 and n % 1 == 0
 end
@@ -14,6 +15,7 @@ local function bindProducts(legacy: boolean): any
         local function unbind()
             if handler == nil then return end
             handler = nil
+            if legacy then legacyTarget = nil end
             ownsReceipts = false
             if connection ~= nil then connection:Disconnect() end
         end
@@ -34,16 +36,29 @@ local function bindProducts(legacy: boolean): any
             end
             local function receive(info: any): any
                 local valid, confirmed = pcall(decide, info)
+                if not valid and task_state.isCancelled and task_state.isCancelled(confirmed) then
+                    error(confirmed, 0)
+                end
                 if valid and confirmed and handler ~= nil then return success end
                 return pending
             end
-            if legacy then
-                service.ProcessReceipt = receive
-            else
-                connection = assert(service:BindReceiptHandler(enums.ReceiptType.DeveloperProduct, receive))
-            end
+            -- A closed AppScope disposes synchronously. Check ownership before
+            -- touching the write-only legacy slot or any native registration.
             owner.own(unbind)
             if handler == nil then error("receipt owner already closed", 0) end
+            if legacy then
+                if not legacyInstalled then
+                    service.ProcessReceipt = function(info: any): any
+                        local target = legacyTarget
+                        return if target then target(info) else pending
+                    end
+                    legacyInstalled = true
+                end
+                legacyTarget = receive
+            else
+                connection = assert(service:BindReceiptHandler(enums.ReceiptType.DeveloperProduct, receive))
+                if handler == nil then connection:Disconnect(); error("receipt owner already closed", 0) end
+            end
             return true
         end)
         if not ok then unbind() end

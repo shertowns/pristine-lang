@@ -1,5 +1,5 @@
-use shop::{products, install_products, install_legacy_products};
-use profile_store::{profiles, open_profile, profile_data};
+use shop::{products, install_products, install_legacy_products, has_pass};
+use profile_store::{Profiles, Profile, profiles, open_profile, profile_data, save_profile, release_profile, shutdown_profiles};
 
 fn restore(version: int, data: string) -> Result<string,string> {
     let n = try json_decode_strict<int>(data)
@@ -11,7 +11,8 @@ fn grant(data: string, product: int, paid: int) -> Result<string,string> {
     let balance = try json_decode_strict<int>(data)
     Ok(int_text(balance + 100))
 }
-pub fn install(app: AppScope, legacy: bool) -> Result<atom<int>,string>
+pub record Session { service: Profiles, ticket: Profile, grants: atom<int> }
+pub fn install(app: AppScope, legacy: bool) -> Result<Session,string>
     uses reads, writes, io(datastore), io(entropy), io(marketplace), yields
 {
     let s = try profiles("wallet",1,"0",restore,6000)
@@ -22,6 +23,22 @@ pub fn install(app: AppScope, legacy: bool) -> Result<atom<int>,string>
         assert profile_data(s,t) != None
     })
     let _ = try if legacy { install_legacy_products(app,shop) } else { install_products(app,shop) }
-    Ok(grants)
+    Ok(Session { service:s, ticket, grants })
 }
-pub fn count(grants: atom<int>) -> int uses reads { grants.get() }
+pub fn count(h: Session) -> int uses reads { h.grants.get() }
+pub fn save_for(h: Session) -> Result<(),string> uses reads,writes,io(datastore),yields {
+    save_profile(h.service,h.ticket)
+}
+pub fn close_for(h: Session) -> Result<(),string> uses reads,writes,io(datastore),yields {
+    release_profile(h.service,h.ticket)
+}
+pub fn shutdown_for(h: Session) -> int uses reads,writes,io(datastore),yields {
+    shutdown_profiles(h.service)
+}
+pub fn query_pass() -> Result<bool,string> uses reads,io(marketplace),yields {
+    for p in Engine.getPlayers() { return has_pass(p,17) }
+    Err("absent")
+}
+pub fn legacy_when_closed(app: AppScope) -> Result<(),string> uses writes,io(marketplace) in no_yield {
+    Engine.processReceipt(app,|user,product,id,amount| { true })
+}

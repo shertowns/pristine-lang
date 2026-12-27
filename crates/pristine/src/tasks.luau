@@ -805,6 +805,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		return protected(function() return body(handle) end, cleanup)
 	end
 	return {
+        isCancelled = function(fault: any): boolean return fault == cancelled end,
 		sleep = function(seconds: number, message: string): boolean
 			assert(seconds >= 0, message)
 			local schedule = assert(timer, "sleep requires a host timer")

@@ -10,7 +10,7 @@ version = "0.1.0"
 leases = "std:leases"
 
 [packages."std:leases"]
-source_sha256 = "856733c337fa566591104d0eb3374852a26958222bbde92bb3587ac7857dfcf6"
+source_sha256 = "3d317fb6dedcbea2d25f72e9b9a950d7bde5fe94febd792ec171caf400724327"
 name = "leases"
 version = "0.1.0"
 

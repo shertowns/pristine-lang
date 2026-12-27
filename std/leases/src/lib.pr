@@ -22,6 +22,9 @@ pub fn restore_lease(raw: string) -> Option<Lease> {
     }
 }
 
+// The latest committed observation is a lower bound for a session clock.
+pub fn lease_observed(g: Lease) -> int { g.observed }
+
 pub fn holds(g: Lease, owner: string, ticket: int, now_ms: int) -> bool {
     now_ms >= g.observed && now_ms < g.until_ms && owner != ""
         && owner == g.owner && ticket == g.generation

@@ -1,0 +1,85 @@
+use shop::{products, prompt_product};
+use profile_store::{profiles, open_profile, save_profile, release_profile, stage_profile, profile_data,
+    purchase_ready, purchase_usage, commit_purchase, autosave_due};
+
+record Sale { product: int, spent: int }
+record Generation { owner: string, generation: int, observed: int, until_ms: int }
+record Document {
+    user: int, version: int, payload: string, generation: Generation,
+    revision: int, purchases: Map<string,Sale>
+}
+
+fn restore(version: int, data: string) -> Result<string,string> { Ok(data) }
+fn reject(data: string, product: int, amount: int) -> Result<string,string> { Err("refused") }
+
+fn full_log(player: Player) -> Result<(),string> uses reads,writes,io(datastore),io(entropy),io(marketplace),yields {
+    var log: Map<string,Sale> = Map.new()
+    for i in range(0,1024) { log.set(int_text(i), Sale { product:7, spent:5 }) }
+    let previous = Document {
+        user:42, version:1, payload:"0", revision:8, purchases:log,
+        generation:Generation { owner:"", generation:1, observed:10001, until_ms:0 }
+    }
+    let _ = try Engine.datastoreSet("full","User_42",json_encode(previous))
+    let s = try profiles("full",1,"0",restore,6000)
+    let t = try open_profile(s,42)
+    let policy = products(s,|p| { Some(t) },reject,|p,ticket,item,fresh| { assert false })
+    let usage = try purchase_usage(s,t)
+    assert usage.0 == 1024 && usage.1 > 1024
+    assert !prompt_product(policy,player,7)
+    assert commit_purchase(s,t,"0",7,5,reject) == Ok(false)
+    assert commit_purchase(s,t,"1024",7,5,reject) == Err("receipt capacity")
+    assert release_profile(s,t) == Ok(())
+    assert release_profile(s,t) == Ok(())
+    Ok(())
+}
+
+test "receipt capacity suppresses prompts while preserving all previous acknowledgments" {
+    provide { DataStore.simulated(), Players.simulated(), Clock.fixed(10), Marketplace.simulated() } {
+        assert full_log(Players.simulate(42)) == Ok(())
+        assert Marketplace.prompts() == 0
+    }
+}
+
+fn boundary() -> Result<(),string> uses reads,writes,io(datastore),io(entropy),yields {
+    let s = try profiles("size",1,"",restore,6000)
+    let t = try open_profile(s,42)
+    let usage = try purchase_usage(s,t)
+    assert usage.0 == 0 && purchase_ready(s,t)
+    let bytes = 262144 - usage.1
+    let chunk = str_join(Array.repeat("xxxxxxxxxxxxxxxx",div_floor[bytes,16] ?? 0),"")
+    let large = concat(chunk,str_join(Array.repeat("x",bytes-byte_len(chunk)),""))
+    assert stage_profile(s,t,large) == Err("profile capacity")
+    assert profile_data(s,t) == Some("")
+    let safe = str_join(Array.repeat("xxxxxxxxxxxxxxxx",16348),"")
+    assert stage_profile(s,t,safe) == Ok(())
+    assert !purchase_ready(s,t)
+    assert save_profile(s,t) == Ok(())
+    assert release_profile(s,t) == Ok(())
+    let next = try open_profile(s,42)
+    assert profile_data(s,next) == Some(safe)
+    Ok(())
+}
+
+test "staged edits leave room for renewal and oversized edits preserve prior saves" {
+    provide { DataStore.simulated(), Clock.fixed(10) } {
+        assert boundary() == Ok(())
+    }
+}
+
+test "an expired autosave is reported once and releases retain failure status" {
+    provide { DataStore.simulated(), Clock.fixed(10) } {
+        match profiles("gone",1,"",restore,6000) {
+            Ok(s) => match open_profile(s,42) {
+                Ok(t) => {
+                    Clock.advance(6.0)
+                    assert autosave_due(s) == 1
+                    assert autosave_due(s) == 0
+                    assert release_profile(s,t) == Err("inactive")
+                    assert DataStore.writes() == 1
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}

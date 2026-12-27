@@ -1,6 +1,6 @@
 // One service per store per server. Every mutation checks a fresh session
 // identity. A receipt and its grant live in the same versioned document.
-use leases::{Lease, vacant, restore_lease, holds, acquire, renew, release_lease};
+use leases::{Lease, vacant, restore_lease, lease_observed, holds, acquire, renew, release_lease};
 
 pub type Restore = fn(int,string) -> Result<string,string> in no_yield
 pub type GrantProduct = fn(string,int,int) -> Result<string,string> in no_yield
@@ -9,7 +9,7 @@ record Document {
     user: int, version: int, payload: string, generation: Lease,
     revision: int, purchases: Map<string,Purchase>
 }
-record Ticket { user: int, owner: string, fence: int }
+record Ticket { user: int, owner: string, fence: int, ended: atom<Option<Result<(),string>>> }
 pub type Profile = Ticket
 record Slot {
     ticket: Ticket, data: Document, previous: string,
@@ -34,6 +34,13 @@ pub fn profiles(name: string, version: int, initial: string, restore: Restore, t
 fn now_ms() -> int uses reads in no_yield { floor[Engine.serverTime() * 1000.0] ?? -1 }
 fn key(user: int) -> string { concat("User_",int_text(user)) }
 fn deadline(now: int, ttl: int) -> int { now + (div_floor[ttl,3] ?? 0) }
+
+// Smooth small backward clock adjustments without shortening a prior
+// owner's lease. Reject a bad clock instead of reviving an expired lease.
+fn observed(g: Lease, now: int) -> int {
+    if now < 0 || lease_observed(g) - now > 5000 { return -1 }
+    max(lease_observed(g),now)
+}
 
 fn valid_receipt(id: string, sale: Purchase) -> bool {
     id != "" && byte_len(id) <= 128 && sale.product > 0 && sale.spent >= 0
@@ -101,10 +108,14 @@ fn publish(s: Profiles, slot: Slot) uses reads, writes in no_yield {
     s.active.set(active)
 }
 
-fn revoke(s: Profiles, ticket: Profile) uses reads, writes in no_yield {
+fn revoke(s: Profiles, ticket: Profile, outcome: Result<(),string>) uses reads, writes in no_yield {
     var active = s.active.get()
     if let slot = active[ticket.user] {
-        if slot.ticket == ticket { active.remove(ticket.user) s.active.set(active) }
+        if slot.ticket == ticket {
+            ticket.ended.set(Some(outcome))
+            active.remove(ticket.user)
+            s.active.set(active)
+        }
     }
 }
 
@@ -116,7 +127,7 @@ fn current(s: Profiles, ticket: Profile) -> Option<Slot> uses reads in no_yield 
 }
 
 fn authorized(slot: Slot, now: int) -> bool {
-    holds(slot.data.generation,slot.ticket.owner,slot.ticket.fence,now)
+    holds(slot.data.generation,slot.ticket.owner,slot.ticket.fence,observed(slot.data.generation,now))
 }
 
 pub fn profile_data(s: Profiles, ticket: Profile) -> Option<string> uses reads in no_yield {
@@ -145,6 +156,28 @@ fn editable(s: Profiles, ticket: Profile) -> Result<Slot,string> uses reads in n
     Err("inactive")
 }
 
+// Count and encoded bytes include staged edits. A prompt also needs room for
+// the receipt itself. The game's grant may need more space for its reward.
+pub fn purchase_usage(s: Profiles, ticket: Profile) -> Result<(int,int),string> uses reads in no_yield {
+    let slot = try editable(s,ticket)
+    Ok((slot.data.purchases.len(),byte_len(json_encode(slot.data))))
+}
+
+pub fn purchase_ready(s: Profiles, ticket: Profile) -> bool uses reads in no_yield {
+    match purchase_usage(s,ticket) {
+        Ok(usage) => usage.0 < 1024 && usage.1 <= 261120,
+        Err(_) => false,
+    }
+}
+
+// Allow all four revision, generation and lease-time integers to grow to
+// their full width. The committed profile must stay renewable.
+fn fits(doc: Document) -> Result<(),string> {
+    let encoded = try packed(doc)
+    if byte_len(encoded) > 262080 { return Err("profile capacity") }
+    Ok(())
+}
+
 fn validated(s: Profiles, payload: string) -> Result<string,string> in no_yield {
     let restore = s.restore
     restore(s.version,payload)
@@ -157,7 +190,7 @@ pub fn stage_profile(s: Profiles, ticket: Profile, payload: string) -> Result<()
 {
     var slot = try editable(s,ticket)
     slot.data.payload = try validated(s,payload)
-    let _ = try packed(slot.data)
+    let _ = try fits(slot.data)
     publish(s,slot)
     Ok(())
 }
@@ -182,7 +215,7 @@ fn prepare(slot: Slot, now: int, ttl: int, close_out: bool) -> Result<Slot,strin
 // can determine which revision is durable. Never keep a stranded busy slot.
 fn abandon_busy(s: Profiles, token: Profile) uses reads, writes in no_yield {
     if let latest = current(s,token)[] {
-        if latest.busy { revoke(s,token) }
+        if latest.busy { revoke(s,token,Err("unconfirmed")) }
     }
 }
 
@@ -190,7 +223,7 @@ fn write_slot(s: Profiles, slot: Slot, close_out: bool)
     -> Result<(),string> uses reads, writes, io(datastore), yields
 {
     let token = slot.ticket
-    let next = try prepare(slot,now_ms(),s.ttl,close_out)
+    let next = try prepare(slot,observed(slot.data.generation,now_ms()),s.ttl,close_out)
     // A proposed grant stays private until confirmed. The busy flag is
     // installed on the original slot, so a failed grant cannot leak locally.
     if let base = current(s,token)[] {
@@ -200,8 +233,10 @@ fn write_slot(s: Profiles, slot: Slot, close_out: bool)
         if let latest = current(s,token)[] {
             if result == Err("unavailable") {
                 publish(s,Slot { busy:false, ..latest })
-            } else if close_out || result != Ok(()) || !authorized(next,now_ms()) {
-                revoke(s,token)
+            } else if close_out || result != Ok(()) {
+                revoke(s,token,result)
+            } else if !authorized(next,now_ms()) {
+                revoke(s,token,Err("inactive"))
             } else {
                 publish(s,Slot { retiring:latest.retiring, ..next })
             }
@@ -236,28 +271,30 @@ pub fn release_profile(s: Profiles, ticket: Profile) -> Result<(),string>
     for tick in range(0,200) {
         if let next = current(s,ticket)[] {
             if !next.busy {
-                if !authorized(next,now_ms()) { revoke(s,ticket) return Err("inactive") }
+                if !authorized(next,now_ms()) { revoke(s,ticket,Err("inactive")) return Err("inactive") }
                 return write_slot(s,next,true)
             }
-        } else { return Ok(()) }
+        } else { return ticket.ended.get()[] ?? Err("inactive") }
         sleep(0.05)
     }
     Err("busy")
 }
 
 fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: string)
-    -> Result<Slot,string> in no_yield
+    -> Result<Slot,string> uses writes in no_yield
 {
     var doc = try read_document(s,user,previous)
     doc.payload = try validated(s,doc.payload)
     if doc.revision == 9007199254740991 { return Err("revision exhausted") }
-    let acquired = acquire(inout doc.generation,owner,now,s.ttl)
+    let stamp = observed(doc.generation,now)
+    if stamp < 0 || stamp > 9007199254740991 - s.ttl { return Err("invalid session clock") }
+    let acquired = acquire(inout doc.generation,owner,stamp,s.ttl)
     let fence = acquired[] ?? 0
     if fence == 0 { return Err("locked") }
     doc.revision = doc.revision + 1
     let encoded = try packed(doc)
-    let ticket = Ticket { user, owner, fence }
-    Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(now,s.ttl), busy:false, retiring:false })
+    let ticket = Ticket { user, owner, fence, ended:atom<Option<Result<(),string>>>(None) }
+    Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(stamp,s.ttl), busy:false, retiring:false })
 }
 
 fn load(s: Profiles, user: int) -> Result<Profile,string>
@@ -288,7 +325,7 @@ pub fn open_profile(s: Profiles, user: int) -> Result<Profile,string>
     if s.opening.get().contains(user) { return Err("busy") }
     if let old = s.active.get()[user] {
         if old.busy || authorized(old,now_ms()) { return Err("locked") }
-        revoke(s,old.ticket)
+        revoke(s,old.ticket,Err("inactive"))
     }
     s.opening.update(|ids| ids.insert(user))
     defer { s.opening.update(|ids| ids.remove(user)) }
@@ -311,6 +348,7 @@ pub fn commit_purchase(s: Profiles, ticket: Profile, id: string, product: int, s
     let payload = try grant(slot.data.payload,product,spent)
     slot.data.payload = try validated(s,payload)
     slot.data.purchases.set(id,sale)
+    let _ = try fits(slot.data)
     let _ = try write_slot(s,slot,false)
     Ok(true)
 }
@@ -322,7 +360,11 @@ pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yield
     let batch = TaskScope<io(datastore)>.new()
     let now = now_ms()
     for (user,slot) in s.active.get() {
-        if !slot.busy && !slot.retiring && now >= slot.due {
+        if slot.busy { continue }
+        if !authorized(slot,now) {
+            revoke(s,slot.ticket,Err("inactive"))
+            failed.update(|n| n + 1)
+        } else if !slot.retiring && now >= slot.due {
             spawn(batch) {
                 match autosave(s,slot.ticket) {
                     Ok(_) => {},
@@ -339,15 +381,17 @@ pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yield
 // can report the count of unconfirmed releases to its shutdown telemetry.
 pub fn shutdown_profiles(s: Profiles) -> int uses reads, writes, io(datastore), yields {
     s.stopping.set(true)
+    var closing = s.active.get()
     for tick in range(0,200) {
         if s.opening.get().len() == 0 { break }
         sleep(0.05)
     }
     let pending = s.opening.get().len()
     s.drained.set(true)
+    for (user,slot) in s.active.get() { closing.set(user,slot) }
     let failed = atom(0)
     let batch = TaskScope<io(datastore)>.new()
-    for (user,slot) in s.active.get() {
+    for (user,slot) in closing {
         spawn(batch) {
             match release_profile(s,slot.ticket) {
                 Ok(_) => {},

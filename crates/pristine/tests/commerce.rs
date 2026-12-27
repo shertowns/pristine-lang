@@ -91,3 +91,15 @@ fn both_linked_marketplace_callbacks_gate_decisions_on_atomic_confirmation() {
         assert_eq!(out.trim(), "confirmed");
     }
 }
+
+#[test]
+fn profiles_preserve_recovery_headroom_and_stop_prompting_at_capacity() {
+    let project = temp_project(MANIFEST, include_str!("fixtures/commerce/profile_edge.pr"));
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        let mut args = vec!["--root-only", "--fail-empty", "--json=v1"];
+        args.extend_from_slice(flags);
+        let report: serde_json::Value =
+            serde_json::from_str(&assert_ok(cli("test", project.path(), &args))).unwrap();
+        assert_eq!(report["result"]["passed"], 3);
+    }
+}

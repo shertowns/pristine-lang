@@ -10,14 +10,14 @@ version = "0.1.0"
 profiles = "std:roblox/profile"
 
 [packages."std:leases"]
-source_sha256 = "856733c337fa566591104d0eb3374852a26958222bbde92bb3587ac7857dfcf6"
+source_sha256 = "3d317fb6dedcbea2d25f72e9b9a950d7bde5fe94febd792ec171caf400724327"
 name = "leases"
 version = "0.1.0"
 
 [packages."std:leases".dependencies]
 
 [packages."std:roblox/profile"]
-source_sha256 = "6a9bfc5cbffe97e959030669f87641220cec26a0b67d9a707b5652868ec5a56e"
+source_sha256 = "4755bf29199deaf6bb1a35f0ef4523df11da79e127a9246767bd2c60de23e34a"
 name = "roblox-profile"
 version = "0.1.0"
 
