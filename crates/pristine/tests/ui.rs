@@ -634,9 +634,16 @@ pub fn data() -> atom<Array<int>> uses writes {
     let empty: Array<int> = []
     atom(empty)
 }
+fn connect<T: data, F: fn(T) -> UiView in no_yield>(s:UiSurface,a:atom<T>,render:F)
+    -> Connection uses reads,writes in no_yield {
+    s.mount_state(a,render)
+}
+fn rows<T, K:fn(T) -> int in no_yield, V:fn(T) -> UiView in no_yield>(
+    items:Array<T>, key:K, view:V) -> UiView in no_yield {
+    UiCore.column().keyed_rows(items,key,view)
+}
 pub fn watch(s:UiSurface, a:atom<Array<int>>) -> Connection uses reads,writes {
-    s.mount_state(a,|items| UiCore.column().keyed_rows(items,|n| n,
-        |_n| UiCore.canvas().fade(1.0).group_transparency(0.2)))
+    connect(s,a,|items| rows(items,|n| n,|_n| UiCore.canvas().fade(1.0).group_transparency(0.2)))
 }
 pub fn set(a:atom<Array<int>>, rows:Array<int>) uses writes { a.set(rows) }
 pub fn current(s:UiSurface) -> bool uses reads { s.is_current() }

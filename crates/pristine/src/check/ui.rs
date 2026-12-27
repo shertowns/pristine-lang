@@ -189,13 +189,14 @@ impl Checker {
             return self.transform_body(param, body, item, expected, locals, contract);
         }
         let ty = self.expr(expr, locals, None)?;
-        let Some(callback) = Callable::of(ty, &self.applied) else {
+        let Some((bound, callback)) = self.callable_type(ty) else {
             return Err(error(
                 "E0224",
                 expr.span,
                 "expected a typed key or view function",
             ));
         };
+        expr.ty = Some(bound);
         if callback.params != [item] {
             return Err(error(
                 "E0224",

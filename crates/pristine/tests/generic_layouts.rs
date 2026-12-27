@@ -204,3 +204,59 @@ test "wrapper" { assert concrete(7) == 7 }
     assert!(script.contains("[\"concrete\"] ="));
     module.run_tests().unwrap();
 }
+
+#[test]
+fn specialized_connections_transfer_once_and_obey_ordinary_ownership_rules() {
+    let source = r#"
+type data = int
+signal changed: fn(int) uses reads,writes in no_yield;
+fn subscribe<T: data>(a: atom<T>, value:T) -> Connection uses writes in no_yield authority(reads,writes) {
+    changed.connect(|_| { a.set(value) })
+}
+fn forward<U: data>(a:atom<U>,v:U) -> Connection uses writes in no_yield authority(reads,writes) {
+    subscribe(a,v)
+}
+pub fn forward_int(a:atom<int>) -> Connection uses writes in no_yield authority(reads,writes) {
+    forward(a,7)
+}
+test "the owner disconnects the specialized signal" {
+    let s = Scope.new()
+    let count = atom<data>(0)
+    let c = forward_int(count)
+    s.own(c)
+    let name = atom("old")
+    let d = subscribe<string>(name,"new")
+    s.own(d)
+    changed.emit(4)
+    assert count.get() == 7 && name.get() == "new"
+    dispose(s)
+    count.set(0)
+    changed.emit(5)
+    assert count.get() == 0
+}
+"#;
+    run_both_backends("data_alias_connection", source);
+    for (invalid, code) in [("", "E0232"), ("s.own(c) s.own(c)", "E0230")] {
+        let diag = compile(&source.replace("s.own(c)", invalid)).err().unwrap();
+        assert_eq!(diag.code, code, "{diag:?}");
+    }
+}
+
+#[test]
+fn data_bound_does_not_hide_existing_callable_aliases() {
+    for (alias, bound) in [
+        ("type data = fn(int) -> int", "data"),
+        ("type data<T> = fn(T) -> T", "data<int>"),
+    ] {
+        run_both_backends(
+            "data_callable_alias",
+            &format!(
+                r#"
+{alias}
+fn call<F:{bound}>(f:F)->int {{ f(8) }}
+test "a callable data alias is still a callable bound" {{ assert call(|x| x+1) == 9 }}
+"#
+            ),
+        );
+    }
+}

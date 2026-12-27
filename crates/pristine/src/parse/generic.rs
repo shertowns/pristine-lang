@@ -31,6 +31,20 @@ impl Parser<'_> {
         }
         Ok(params)
     }
+    // Existing callable aliases remain valid bounds. Other aliases named
+    // "data" cannot be bounds and must not hide the contextual marker.
+    fn take_data_bound(&mut self) -> bool {
+        if self.peek().s != "data" || self.tokens[self.at + 1].s == "<" {
+            return false;
+        }
+        if self.aliases.get("data").is_some_and(|alias| {
+            alias.params == 0 && Callable::of(alias.body, &self.applied).is_some()
+        }) {
+            return false;
+        }
+        self.take("data")
+    }
+
     pub(super) fn function_parameters(&mut self) -> Result<(Vec<Name>, Vec<Option<Type>>)> {
         if !self.take("<") {
             return Ok((Vec::new(), Vec::new()));
@@ -52,7 +66,7 @@ impl Parser<'_> {
             }
             let bound = if !self.take(":") {
                 None
-            } else if !self.aliases.contains_key("data") && self.take("data") {
+            } else if self.take_data_bound() {
                 self.data_bounds.insert(idx);
                 None
             } else {

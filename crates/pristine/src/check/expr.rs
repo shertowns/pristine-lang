@@ -1983,6 +1983,7 @@ impl Checker {
                     ExprKind::RemoteEvent(..)
                         | ExprKind::Signal(_, SignalOp::Connect, ..)
                         | ExprKind::Call(..)
+                        | ExprKind::Instantiate(..)
                         | ExprKind::Invoke(..)
                         | ExprKind::Method(..)
                         | ExprKind::Engine(..)
