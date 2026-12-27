@@ -1,0 +1,39 @@
+test "all listeners" {
+    provide { Clock.fixed(1) } {
+        let owner = Scope.new()
+        let ran = atom(0)
+        match Engine.create("Folder",Engine.workspace()) {
+            Some(folder) => match Engine.create("Part",folder) {
+                Some(part) => {
+                    Engine.addTag(part,"A")
+                    Engine.addTag(part,"B")
+                    Engine.onCleanup(owner,|| { assert ran.get() == 3 })
+                    Engine.onDestroying(owner,folder,|| { assert 10 == 11 })
+                    Engine.onDestroying(owner,folder,|| { ran.update(|n| n+1) })
+                    Engine.onDestroying(owner,part,|| { assert 20 == 21 })
+                    Engine.onDestroying(owner,part,|| { ran.update(|n| n+1) })
+                    Engine.tagRemoved(owner,"A",|_| { assert 30 == 31 })
+                    Engine.tagRemoved(owner,"A",|_| { ran.update(|n| n+1) })
+                    Engine.tagRemoved(owner,"B",|_| { assert 40 == 41 })
+                    Engine.destroy(folder)
+                },
+                None => { assert false },
+            },
+            None => { assert false },
+        }
+        dispose(owner)
+    }
+}
+
+test "protected receiver" {
+    provide { Clock.fixed(1) } {
+        match Engine.create("Part",Engine.workspace()) {
+            Some(part) => {
+                Engine.destroy(part)
+                assert Engine.asBasePart(part) == None
+                Engine.addTag(part,"Ghost")
+            },
+            None => { assert false },
+        }
+    }
+}

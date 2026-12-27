@@ -54,6 +54,8 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
 
     local function closeRoot()
         local ok, first = protect(root.close)
+        -- A resource acquired during cleanup must be disposed immediately.
+        closed = true
         while #resources > 0 do
             local dispose = assert(table.remove(resources))
             local released, fault = protect(dispose)
@@ -61,7 +63,6 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
                 if ok then ok, first = false, fault else table.insert(first.attached, fault) end
             end
         end
-        closed = true
         if not ok then error(first, 0) end
     end
 

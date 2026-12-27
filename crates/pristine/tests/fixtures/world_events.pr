@@ -176,3 +176,34 @@ test "removal handlers can identify a player and their character before departur
         dispose(owner)
     }
 }
+
+test "a callback can remove a second cloned tag before its addition is announced" {
+    provide { Clock.fixed(1) } {
+        let home = Engine.workspace()
+        let owner = Scope.new()
+        match Engine.create("Part",home) {
+            Some(src) => {
+                Engine.addTag(src,"A")
+                Engine.addTag(src,"B")
+                let seen = atom<Array<string>>([])
+                Engine.tagAdded(owner,"A",|node| {
+                    seen.update(|xs| xs.push("add A"))
+                    Engine.removeTag(node,"B")
+                })
+                Engine.tagRemoved(owner,"B",|_| { seen.update(|xs| xs.push("remove B")) })
+                Engine.tagAdded(owner,"B",|_| { seen.update(|xs| xs.push("add B")) })
+                match Engine.clone(src) {
+                    Some(copy) => {
+                        let placed = parent_to(copy,home)
+                        assert seen.get() == ["add A","remove B"]
+                        Engine.destroy(placed)
+                    },
+                    None => { assert false },
+                }
+                Engine.destroy(src)
+            },
+            None => { assert false },
+        }
+        dispose(owner)
+    }
+}

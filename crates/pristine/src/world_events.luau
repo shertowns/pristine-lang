@@ -44,7 +44,7 @@ local function tagEvent(added: boolean): any
             local raw = rawByHandle[handle]
             if valid(handle, "Instance") or valid(handle, "Model") then
                 handler(handle)
-            elseif not added and clientApi and raw and raw.ClassName ~= "Player" and raw.ClassName ~= "Camera" then
+            elseif not added and raw and (disposed[raw] or clientApi) and raw.ClassName ~= "Player" and raw.ClassName ~= "Camera" then
                 handler(handle)
             end
         end, true, not added)

@@ -1,4 +1,4 @@
-use entities::{watch_tagged};
+use entities::{watch_tagged,watch_instance};
 
 pub record State { scope: Lifetime, events: atom<Array<int>> }
 pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
@@ -7,6 +7,12 @@ pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
     let _ = Engine.localGui()
     let _ = watch_tagged(root,"Salvage",|object,life| {
         assert Engine.inDataModel(object)
+        Engine.onCleanup(life,|| {
+            if !Engine.inDataModel(object) {
+                let stale = watch_instance(root,object)
+                assert !Engine.alive(stale)
+            }
+        })
         events.update(|xs| xs.push(1))
         Engine.onCleanup(life,|| { events.update(|xs| xs.push(2)) })
     })

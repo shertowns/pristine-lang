@@ -112,3 +112,43 @@ fn scope_transfers_cannot_form_cycles_or_reset_lifetime_depth() {
         }
     }
 }
+
+#[test]
+fn destruction_visits_siblings_and_tags_and_keeps_each_failure() {
+    let dir = temp_project(MANIFEST, include_str!("fixtures/world_faults.pr"));
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        let out = cli("test", dir.path(), &[&["--json=v1"][..], flags].concat());
+        assert!(!out.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let faults = report["diagnostics"].as_array().unwrap();
+        assert_eq!(faults.len(), 2, "{report}");
+        assert_eq!(faults[0]["code"], "R0002");
+        assert_eq!(faults[0]["span"]["line"], 11);
+        // The three successful sibling listeners increment a counter. A
+        // fifth failure in owner cleanup would signal a skipped listener.
+        if flags.is_empty() {
+            let attached = faults[0]["attached"].as_array().unwrap();
+            assert_eq!(
+                attached
+                    .iter()
+                    .map(|d| d["span"]["line"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                [13, 15, 17]
+            );
+        } else {
+            let message = faults[0]["message"].as_str().unwrap();
+            assert_eq!(message.matches("R0002").count(), 4, "{message}");
+            assert_eq!(
+                message.matches("attached cleanup failure").count(),
+                3,
+                "{message}"
+            );
+        }
+        assert_eq!(faults[1]["code"], "E0301");
+        assert_eq!(faults[1]["span"]["line"], 34);
+        assert!(faults[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid or protected engine receiver"));
+    }
+}

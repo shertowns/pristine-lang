@@ -38,6 +38,20 @@ impl Handlers {
 
 mod input;
 
+// Roblox delivers signals to independent connections. A fault from one
+// listener must not prevent another listener from cleaning up its state.
+// Preserve cancellation as control flow unless a listener actually failed.
+fn remember(failure: &mut Option<Exit>, next: Exit) {
+    match (failure.as_mut(), next) {
+        (
+            Some(Exit::Diagnostic(first) | Exit::Failure(first)),
+            Exit::Diagnostic(other) | Exit::Failure(other),
+        ) => first.attached.push(other),
+        (None | Some(Exit::Cancelled), next) => *failure = Some(next),
+        _ => {}
+    }
+}
+
 impl Module {
     pub(super) async fn event_handler(&self, arg: &Expr, env: &Env) -> Eval<Handler> {
         Ok(if let ExprKind::EventHandler(param, body) = &arg.kind {
@@ -107,6 +121,11 @@ impl Module {
                 }
                 other => filter = Some(other),
             }
+        }
+        if op == engine::Operation::OnDestroying
+            && matches!(&filter, Some(Value::Engine(node)) if node.disposed())
+        {
+            return Err(error("E0301", span, "invalid or protected engine receiver").into());
         }
         let handler = self.event_handler(args.last().unwrap(), env).await?;
         let Some(scope) = scope.filter(Scope::active) else {
@@ -241,13 +260,16 @@ impl Module {
                 })
                 .collect::<Vec<_>>()
         };
+        let mut failure = None;
         for id in ids {
             let entry = self.player_handlers.borrow().entries.get(&id).cloned();
             if let Some((_, handler)) = entry {
-                self.deliver_handler(handler, values, env).await?;
+                if let Err(fault) = self.deliver_handler(handler, values, env).await {
+                    remember(&mut failure, fault);
+                }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     // Mark the whole subtree before firing synchronous callbacks. A callback
@@ -268,7 +290,7 @@ impl Module {
                 .deliver_filtered(OnDestroying, &Value::Engine(node.clone()), &[], env)
                 .await
             {
-                failure.get_or_insert(fault);
+                remember(&mut failure, fault);
             }
         }
         let removed = nodes
@@ -288,7 +310,7 @@ impl Module {
                     )
                     .await
                 {
-                    failure.get_or_insert(fault);
+                    remember(&mut failure, fault);
                 }
             }
         }
@@ -316,23 +338,28 @@ impl Module {
         if op == ParentTo {
             let placed =
                 self.model_operation(op, args, Type::Engine(HandleClass::Instance), span)?;
+            let mut failure = None;
             for node in target.model_tree() {
                 if !node.is_instance_or_model() {
                     continue;
                 }
                 for tag in node.model_tags() {
-                    if self.in_model_tree(&node) {
-                        self.deliver_filtered(
-                            TagAdded,
-                            &Value::String(tag),
-                            &[Value::Engine(node.clone())],
-                            env,
-                        )
-                        .await?;
+                    if self.in_model_tree(&node) && node.has_model_tag(&tag) {
+                        if let Err(fault) = self
+                            .deliver_filtered(
+                                TagAdded,
+                                &Value::String(tag),
+                                &[Value::Engine(node.clone())],
+                                env,
+                            )
+                            .await
+                        {
+                            remember(&mut failure, fault);
+                        }
                     }
                 }
             }
-            return Ok(placed);
+            return failure.map_or(Ok(placed), Err);
         }
         let prior = self.model_operation(HasTag, args, Type::Bool, span)?;
         let result = self.model_operation(op, args, Type::Unit, span)?;

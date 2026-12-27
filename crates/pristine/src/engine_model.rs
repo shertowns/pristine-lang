@@ -176,6 +176,14 @@ impl ModelInstance {
         }
     }
 
+    pub(crate) fn has_model_tag(&self, tag: &str) -> bool {
+        self.0.tags.read().unwrap().contains(tag)
+    }
+
+    pub(crate) fn disposed(&self) -> bool {
+        self.0.disposed.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn model_tags(&self) -> Vec<String> {
         self.0.tags.read().unwrap().iter().cloned().collect()
     }

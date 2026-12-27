@@ -4,6 +4,10 @@ use ecs::{World, Entity, Store, world, create, destroy, alive, count, store, com
 pub fn watch_instance(parent: Lifetime, target: Instance) -> Lifetime uses reads,writes in no_yield {
     let life = Engine.lifetime(parent)
     if Engine.alive(life) {
+        if !Engine.inDataModel(target) {
+            Engine.endLifetime(life)
+            return life
+        }
         Engine.onDestroying(life,target,|| { Engine.endLifetime(life) })
     }
     life
@@ -211,5 +215,21 @@ test "bounded registry preserves ECS generations on slot reuse" {
     provide { Clock.fixed(10) } {
         assert case_with_parts(1,capacity)
         assert scene(0) == None
+    }
+}
+
+test "a destroyed instance cannot acquire an immortal lifetime" {
+    provide { Clock.fixed(1) } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        match Engine.create("Part",Engine.workspace()) {
+            Some(part) => {
+                Engine.destroy(part)
+                let stale = watch_instance(root,part)
+                assert !Engine.alive(stale)
+            },
+            None => { assert false },
+        }
+        dispose(owner)
     }
 }

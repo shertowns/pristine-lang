@@ -39,7 +39,7 @@ end
 
 local function valid(handle: any, class: string): boolean
     local raw = rawByHandle[handle]
-    if raw == nil or owners[handle] then return false end
+    if raw == nil or owners[handle] or disposed[raw] then return false end
     if class == "Player" then return typeof(raw) == nativeType and raw.ClassName == "Player" end
     if clientApi ~= nil then
         return clientApi.validFor(raw, class)
@@ -49,7 +49,7 @@ local function valid(handle: any, class: string): boolean
 end
 
 local function access(handle: any, class: string, grant: string): any
-    assert(valid(handle, class), "invalid or protected engine receiver")
+    assert(valid(handle, class), "E0301: invalid or protected engine receiver")
     local raw = rawByHandle[handle]
     local row = grants[raw.ClassName]
     assert(row ~= nil and row[grant], "unreviewed dynamic access")
@@ -91,6 +91,7 @@ end
 -- @spatial-init
 local function anyInstanceRaw(h: EngineHandle): any
     local raw = rawByHandle[h]
+    if disposed[raw] then error("E0301: invalid or protected engine receiver", 3) end
     if clientApi ~= nil then
         assert(raw ~= nil and not owners[h] and clientApi.canWrap(raw), "invalid or protected engine receiver")
         return raw
@@ -468,8 +469,13 @@ return table.freeze({
     underPlayers = players.underPlayers,
     under = under,
     character = players.character,
-    currentCharacter = players.currentCharacter,
-    playerFromCharacter = players.playerFromCharacter,
+    currentCharacter = function(player: EngineHandle, model: EngineHandle): boolean
+        return not disposed[rawByHandle[model]] and players.currentCharacter(player,model)
+    end,
+    playerFromCharacter = function(model: EngineHandle): EngineHandle?
+        if disposed[rawByHandle[model]] then return nil end
+        return players.playerFromCharacter(model)
+    end,
     characterAdded = players.characterAdded,
     wrap = wrap, valid = valid,
     propRaw = function(h: EngineHandle, class: string): any

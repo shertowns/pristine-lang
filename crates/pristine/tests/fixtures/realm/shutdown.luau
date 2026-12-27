@@ -98,6 +98,10 @@ local function run(panics, disconnectFails)
     local resourceClosed = false
     app.own(function()
         assert(released and observed and blockedCleaned == 1 and siblingDrops == 1)
+        local late = 0
+        app.own(function() late += 1 end)
+        assert(app.link(function() late += 1 end) == nil)
+        assert(late == 2, "cleanup must not temporarily re-open the app")
         resourceClosed = true
         if panics then error("attached resource failure") end
     end)

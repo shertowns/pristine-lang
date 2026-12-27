@@ -7,6 +7,16 @@ local function inGame(raw: any): boolean
     return raw == workspace or raw:IsDescendantOf(workspace)
 end
 
+-- Each signal connection gets a turn, even when an earlier listener fails.
+-- Return the primary report and retain failures from other nodes and tags.
+local function notifyWorld(first: any, action: any, value: any): any
+    local ok, err = xpcall(function() action(value); return true end, task_state.capture)
+    if ok then return first end
+    if not first or task_state.isCancelled(first) then return err end
+    if not task_state.isCancelled(err) then table.insert(first.attached,err) end
+    return first
+end
+
 local function eventFor(registry: any, key: any): any
     if not registry[key] then
         local listeners: {any} = {}
@@ -19,7 +29,11 @@ local function eventFor(registry: any, key: any): any
                 end}
             end,
             fire = function(value: any)
-                for _, notify in table.clone(listeners) do notify(value) end
+                local failure: any = nil
+                for _, notify in table.clone(listeners) do
+                    failure = notifyWorld(failure,notify,value)
+                end
+                if failure then error(failure,0) end
             end,
         }
     end
@@ -47,24 +61,26 @@ local function subtree(raw: any): {any}
     return nodes
 end
 local function testParent(raw: any)
+    local failure: any = nil
     for _, node in subtree(raw) do
         if inGame(node) then
             local tags = node:GetTags()
             table.sort(tags)
             for _, tag in tags do
-                if added[tag] and inGame(node) and node:HasTag(tag) then added[tag].fire(node) end
+                if added[tag] and inGame(node) and node:HasTag(tag) then
+                    failure = notifyWorld(failure,added[tag].fire,node)
+                end
             end
         end
     end
+    if failure then error(failure,0) end
 end
 local function testDestroy(raw: any)
     if disposing[raw] or disposed[raw] then return end
     local nodes: {any} = {}
-    local failed, reason = false, nil :: any
+    local failure: any = nil
     local function notify(signal: any, value: any)
-        if not signal then return end
-        local ok, err = pcall(signal.fire, value)
-        if not ok and not failed then failed, reason = true, err end
+        if signal then failure = notifyWorld(failure,signal.fire,value) end
     end
     for _, node in subtree(raw) do
         if not disposing[node] and not disposed[node] then
@@ -85,6 +101,6 @@ local function testDestroy(raw: any)
     for _, node in nodes do disposed[node], disposing[node] = true, nil end
     for _, item in removals do notify(removed[item[2]], item[1]) end
     raw:Destroy()
-    if failed then error(reason,0) end
+    if failure then error(failure,0) end
 end
 if testWorld then testWorld.destroyCharacter = testDestroy end
