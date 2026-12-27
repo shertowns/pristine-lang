@@ -9,6 +9,53 @@ fn cli(command: &str, args: &[&str]) -> Output {
 }
 
 #[test]
+fn subcommand_help_shows_all_its_usage_lines_without_touching_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| support::cli_in(dir.path(), args);
+    let usage = support::assert_ok(run(&["--help"]));
+    let mut commands = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for line in usage.lines() {
+        if let Some((name, _)) = line
+            .strip_prefix("pristine ")
+            .and_then(|s| s.split_once(' '))
+        {
+            commands.entry(name).or_default().push(line);
+        }
+    }
+    assert!(commands.contains_key("init") && commands.contains_key("resolve"));
+    for (name, lines) in commands {
+        let help = support::assert_ok(run(&[name, "--help"]));
+        assert_eq!(support::assert_ok(run(&[name, "-h"])), help);
+        let shown: Vec<_> = help
+            .lines()
+            .filter(|s| s.starts_with("pristine "))
+            .collect();
+        assert_eq!(shown, lines, "{name}");
+    }
+    assert!(!run(&["unknown", "--help"]).status.success());
+    assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn project_commands_require_explicit_paths_for_option_like_directory_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| support::cli_in(dir.path(), args);
+    assert!(!run(&["init", "--help", "--realm", "dual"]).status.success());
+    assert!(!run(&["init", "--realm"]).status.success());
+    assert!(!run(&["init", ""]).status.success());
+    assert!(dir.path().read_dir().unwrap().next().is_none());
+
+    support::assert_ok(run(&["init", "./--help"]));
+    let project = dir.path().join("--help");
+    support::assert_ok(run(&["resolve", "--help"]));
+    assert!(!run(&["resolve", "--help", "--offline"]).status.success());
+    assert!(!project.join("pristine.lock").exists());
+    assert!(!project.join(".pristine").exists());
+    support::assert_ok(run(&["resolve", "./--help"]));
+    assert!(project.join("pristine.lock").is_file());
+}
+
+#[test]
 fn reference_commands_and_bad_options() {
     assert!(cli("check", &[]).status.success());
     let out = cli("run", &["debit", "11", "10"]);

@@ -48,11 +48,48 @@ pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] 
 
 pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--affected | --test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
 
+Use pristine COMMAND --help or pristine COMMAND -h for one command.
 test --json=v1 also accepts --replay-fingerprint SHA256.
 fuzz checks generated programs across backends or runs a project's root properties.
 run and test default to the reference interpreter. --release selects Lune.
 Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
 tools/.bin/lune in this checkout, or lune on PATH.";
+
+fn command_help(command: &str) -> Option<String> {
+    let mut lines: Vec<_> = HELP
+        .lines()
+        .filter(|line| {
+            line.strip_prefix("pristine ")
+                .and_then(|usage| usage.split_once(' '))
+                .is_some_and(|(name, _)| name == command)
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    match command {
+        "init" => lines.push("Create a shared package by default. Use --realm dual for a server, client, shared package and Rojo project."),
+        "resolve" => lines.push("Resolve dependencies and write pristine.lock. Use --offline to check an existing lock without fetching packages."),
+        "std" => lines.push("List bundled packages or print a package's source and tests."),
+        "test" => lines.push("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
+        "lint" => lines.push("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
+        "explore" => lines.push("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
+        "fuzz" => lines.push("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),
+        _ => {}
+    }
+    Some(lines.join("\n"))
+}
+
+// Both init and resolve can write to the filesystem before compilation.
+fn project_directory(arg: Option<String>) -> Result<PathBuf, String> {
+    let path = arg.filter(|path| !path.is_empty()).ok_or(HELP)?;
+    if path.starts_with('-') {
+        return Err(format!(
+            "expected a project directory, got {path:?}. Use ./ before a name starting with '-'"
+        ));
+    }
+    Ok(PathBuf::from(path))
+}
 
 // A reader such as head may finish before a package listing or report does.
 fn write_text(text: std::fmt::Arguments<'_>) -> Result<(), String> {
@@ -340,7 +377,7 @@ fn execute(
         return pristine::bindings::cli(args.collect());
     }
     if command == "init" {
-        let dir = PathBuf::from(args.next().ok_or(HELP)?);
+        let dir = project_directory(args.next())?;
         let mut template = pristine::init::Template::Shared;
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -360,7 +397,7 @@ fn execute(
         return Ok(());
     }
     if command == "resolve" {
-        let project = PathBuf::from(args.next().ok_or(HELP)?);
+        let project = project_directory(args.next())?;
         let offline = match args.next().as_deref() {
             None => false,
             Some("--offline") if args.next().is_none() => true,
@@ -889,22 +926,11 @@ fn main() -> ExitCode {
         .first()
         .and_then(|arg| arg.to_str())
         .unwrap_or_default();
-    if matches!(command, "std" | "lint" | "fuzz" | "explore" | "test")
-        && args.len() == 2
-        && (args[1] == "--help" || args[1] == "-h")
-    {
-        let prefix = format!("pristine {command} ");
-        for line in HELP.lines().filter(|line| line.starts_with(&prefix)) {
-            println!("{line}");
+    if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
+        if let Some(help) = command_help(command) {
+            println!("{help}");
+            return ExitCode::SUCCESS;
         }
-        match command {
-            "test"=>println!("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
-            "lint" => println!("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
-            "explore" => println!("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
-            "fuzz" => println!("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),
-            _ => println!("List bundled packages or print a package's source and tests."),
-        }
-        return ExitCode::SUCCESS;
     }
     // These commands have no unversioned legacy output.
     if matches!(command, "lint" | "fuzz" | "explore") {
