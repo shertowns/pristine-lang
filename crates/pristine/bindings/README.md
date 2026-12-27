@@ -1,8 +1,10 @@
 # Roblox binding catalog
 
-Generate the reviewed catalog or inspect a single operation or dump-driven property offline.
+From the repository root, generate the reviewed catalog or inspect a single operation or property offline. Fetch the locked Cargo dependencies before disconnecting.
 
 ```sh
+unset PRISTINE_API_DUMP
+export PRISTINE_API_DUMP_OFFLINE=1
 cargo run --locked --offline -- bindings generate
 cargo run --locked --offline -- bindings inspect DataStore UpdateAsync call
 cargo run --locked --offline -- bindings inspect AudioPlayer IsPlaying write
@@ -30,7 +32,15 @@ To review a new deployment, update the upstream identity in the extractor, repro
 
 The same extractor reproduces both the [enum item catalog](enum_items.txt) and the [property catalog](properties.txt) from that deployment. Each enum row gives the family, integer value, canonical spelling, and legacy aliases that are valid source identifiers (for example, `Enum.Material.Aluminum` resolves to `Enum.Material.Foil`). Each property row gives the declaring class, property identifier, mapped Pristine type (`bool`, `int`, `number`, `string`, `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, or pinned `Enum.*`), and `rw`/`ro` writability derived from `Security`, `ReadOnly` tags, and ordinary script capabilities.
 
-When building `pristine` online (without `cargo --offline` or `PRISTINE_API_DUMP_OFFLINE=1`), [build.rs](../build.rs) fetches the newest live Studio API dump from Roblox's CDN (caching downloads under `target/pristine-api-cache/` by Studio version hash) and regenerates the enum and property catalogs into `OUT_DIR`. Offline builds and network failures fall back cleanly to the checked-in catalogs. Set `PRISTINE_API_DUMP=/path/to/API-Dump.json` to extract from a specific local dump, or `PRISTINE_FETCH_API_DUMP=require` to fail if the live fetch cannot run.
+## Choosing a catalog
+
+[The build script](../build.rs) selects enum and property catalogs in this order.
+
+1. If `PRISTINE_API_DUMP` is set, extract from that local file with Python. This override also applies during offline builds.
+2. With no override, `PRISTINE_API_DUMP_OFFLINE=1` or `CARGO_NET_OFFLINE=true` copies the checked-in catalogs. Cargo's `--offline` flag alone does not set either variable for the build script.
+3. Otherwise, try the current Studio API dump with Python and cache downloads by version under `target/pristine-api-cache/`. If extraction fails or Python is unavailable, use the checked-in catalogs. Set `PRISTINE_FETCH_API_DUMP=require` to make such failures fatal in this mode.
+
+To select the checked-in catalogs for a single build without changing your shell settings, run `env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine`.
 
 ## Source handles & dump-driven properties
 

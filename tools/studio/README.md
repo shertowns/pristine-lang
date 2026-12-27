@@ -1,5 +1,12 @@
 # Studio integration checks
 
+Run the commands from the repository root. Before the offline checks, fetch the locked dependencies and install the [required tools](../../README.md#tool-setup). In the same shell, select the [checked-in Roblox catalogs](../../crates/pristine/bindings/README.md#choosing-a-catalog).
+
+```sh
+unset PRISTINE_API_DUMP
+export PRISTINE_API_DUMP_OFFLINE=1
+```
+
 ## Local Play with real RemoteEvents
 
 Build a new, unpublished place from the [purchase example](../../crates/pristine/tests/fixtures/transactions/linked) and the [Play hosts](play). Install Rojo 7 and use a release build of Pristine.

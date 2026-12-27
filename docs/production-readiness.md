@@ -40,8 +40,10 @@ export PATH="$PWD/tools/.bin:$PATH"
 
 For a quick check, build the compiler and run the installed suite with one seed. This also runs the linked examples, analyzes strict Luau and compiles bytecode at three optimization levels. The suite copies the executable to a temporary directory. It leaves Studio and Roblox services untouched.
 
+Cargo's `--offline` controls dependency access. The [build script selects the Roblox catalogs separately](../crates/pristine/bindings/README.md#choosing-a-catalog). The commands below clear any local dump override and use the catalogs checked into each revision.
+
 ```sh
-cargo build --locked --offline --release -p pristine
+env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --offline --release -p pristine
 python3 tools/qualify.py target/release/pristine --seed 20261228
 ```
 
@@ -52,7 +54,7 @@ The field and policy comparisons use the compiler at tag `0.4.0`. If you already
 ```sh
 baseline_dir=$(mktemp -d)
 git archive 0.4.0 | tar -xf - -C "$baseline_dir"
-cargo build --locked --release -p pristine \
+env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine \
   --manifest-path "$baseline_dir/Cargo.toml" --target-dir "$baseline_dir/target"
 BASELINE="$baseline_dir/target/release/pristine"
 "$BASELINE" --version
@@ -61,6 +63,7 @@ BASELINE="$baseline_dir/target/release/pristine"
 Use the same shell for the offline run. Stop if a command fails. The full qualification uses a newly packaged archive and writes its report and the control results to a fresh directory.
 
 ```sh
+unset PRISTINE_API_DUMP
 export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true PRISTINE_PROOF_CACHE=off
 export PATH="$PWD/tools/.bin:$PATH"
 cargo fmt --all -- --check

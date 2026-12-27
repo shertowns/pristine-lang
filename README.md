@@ -6,16 +6,16 @@ Pristine is a statically typed language that compiles to `--!strict` Luau for Ro
 
 ## Try it
 
-Build 0.6.0 from the repository root with Rust and a C toolchain. The shell examples use Bash or Zsh.
+Build 0.6.0 from the repository root with Rust and a C toolchain. The command uses the [checked-in Roblox catalogs](crates/pristine/bindings/README.md#choosing-a-catalog) for this build. The shell examples use Bash or Zsh.
 
 ```sh
-cargo build --locked --release -p pristine
+env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine
 export PATH="$PWD/target/release:$PATH"
 pristine --version
 pristine init --help
 ```
 
-Check for `pristine 0.6.0`. Each command accepts `--help` or `-h`. Use the matching source tag for projects pinned to 0.5.0.
+Check for `pristine 0.6.0`. Each command accepts `--help` or `-h`. For a file or directory name that starts with a dash, use an explicit path such as `./-demo`. Use the matching source tag for projects pinned to 0.5.0.
 
 The compiler alone can [run your first function](#write-a-function), test game rules and explore finite models. See [tool setup](#tool-setup) for Luau, Studio builds and verification.
 
