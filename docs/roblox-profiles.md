@@ -65,7 +65,7 @@ For a pure [model](models.md), start a `PurchaseLog` with `Map.new()` and call `
 
 The entire encoded document, including the escaped payload, fits within the strict JSON limits. Purchase IDs are nonempty and at most 128 bytes. The log stops at 1024 entries or the document limit, whichever is reached first. No entry is silently evicted. Use `purchase_usage(service,ticket)` for the receipt count and encoded byte count, including staged edits. Edits and grants reserve 64 bytes for numeric field growth. `purchase_ready` and `prompt_product` require a writable session, an unused receipt slot and at least 1 KiB of space. Reserve more in game policy for larger rewards, simultaneous purchases and purchases initiated outside the game. Plan a storage migration before hitting the limit. There is no cross-key transaction with a leaderboard or an external grant.
 
-Run `pristine test std/roblox/profile` and `pristine test std/roblox/profile --release` from a checkout for executable recovery cases. These use simulated services and never require Studio credentials.
+Run `pristine test std/roblox/profile` and `pristine test std/roblox/profile --release` from a checkout for executable recovery cases. These use simulated services and never require Studio credentials. To test the generated server module against an actual DataStore, follow the [isolated Studio recovery procedure](../tools/studio/README.md#session-and-purchase-recovery). It requires a disposable experience and writes a temporary synthetic profile.
 
 ## Receipt decisions
 
