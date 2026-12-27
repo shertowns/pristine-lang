@@ -1,0 +1,11 @@
+fn initial() -> int { 0 }
+fn choices(s:int) -> Array<Option<bool>> { [None, Some(false), Some(true)] }
+fn apply(s:int, a:Option<bool>) -> int {
+    if let b = a[] {
+        if b { assert s<2 }
+        return s+1
+    }
+    s
+}
+fn valid(s:int) -> bool { s>=0 }
+model "move" { initial:initial, actions:choices, step:apply, invariant:valid }

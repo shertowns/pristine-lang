@@ -28,6 +28,7 @@ mod check;
 pub use check::diagnostics::DiagnosticFacts;
 mod emit;
 mod eval;
+pub mod explore;
 mod failure;
 mod generic;
 mod json_codec;
@@ -975,6 +976,8 @@ pub struct Module {
     // Generic source declarations and the (possibly empty) range of concrete
     // bodies replacing each declaration in functions, in source order.
     templates: Vec<(std::ops::Range<usize>, Function)>,
+    model_budget: std::cell::Cell<Option<usize>>,
+    models: Vec<explore::Model>,
     tests: Vec<Test>,
     test_sources: Vec<test_runner::Source>,
     order: Vec<usize>,

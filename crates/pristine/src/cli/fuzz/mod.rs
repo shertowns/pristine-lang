@@ -330,21 +330,7 @@ fn render(report: &Envelope) -> Result<(), String> {
         }
     }
     if let Some(argv) = r["replay"]["argv"].as_array() {
-        let args = argv
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|arg| {
-                if arg
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_./=".contains(c))
-                {
-                    arg.to_owned()
-                } else {
-                    format!("'{}'", arg.replace('\'', "'\\''"))
-                }
-            })
-            .collect::<Vec<_>>();
-        eprintln!("replay: {}", args.join(" "));
+        eprintln!("replay: {}", v1::shell_command(argv));
     }
     Err(format!("fuzz {}", report.outcome))
 }

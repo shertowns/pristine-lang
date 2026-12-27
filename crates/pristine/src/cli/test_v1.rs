@@ -89,7 +89,13 @@ fn diagnostic(code: &str, message: &str, facts: Value) -> Value {
     })
 }
 
-fn lune_diagnostic(m: &Module, path: &Path, map: &SourceMap, code: &str, message: &str) -> Value {
+pub(super) fn lune_diagnostic(
+    m: &Module,
+    path: &Path,
+    map: &SourceMap,
+    code: &str,
+    message: &str,
+) -> Value {
     let mut error = diagnostic(code, message, json!({}));
     let mut frames = Vec::new();
     for (line, entry) in map.frames(message) {

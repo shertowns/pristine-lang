@@ -639,6 +639,11 @@ impl Build<'_> {
         self.output.declarations.extend(module.declarations);
         self.declaration_ranges
             .insert(directory.to_owned(), first..self.output.declarations.len());
+        // Dependency model definitions are checked in their own package.
+        // Only the root's names are exposed to the explorer.
+        if root {
+            self.output.models = module.models;
+        }
         self.output.tests.extend(module.tests);
         // Hash exactly the source snapshot and resolved imports used by this build,
         // including packages that export only types.

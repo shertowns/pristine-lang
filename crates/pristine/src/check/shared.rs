@@ -4,6 +4,7 @@ use super::*;
 enum Payload {
     Atom,
     Transaction,
+    Model,
 }
 
 impl Checker {
@@ -19,6 +20,10 @@ impl Checker {
         )
     }
 
+    pub(super) fn model_data(&self, ty: Type, span: Span) -> Result<()> {
+        self.check_payload(ty, span, Payload::Model)
+    }
+
     fn check_payload(&self, item: Type, span: Span, kind: Payload) -> Result<()> {
         fn safe(c: &Checker, t: Type, seen: &mut Vec<Type>, kind: Payload) -> bool {
             if seen.contains(&t) {
@@ -27,7 +32,8 @@ impl Checker {
             seen.push(t);
             match t {
                 Type::Realm(RealmType::Lifetime) => kind == Payload::Atom,
-                Type::Engine(_) if kind == Payload::Transaction => false,
+                Type::Engine(_) if kind != Payload::Atom => false,
+                Type::Asset(_) | Type::Spatial(_) if kind == Payload::Model => false,
                 Type::Param(slot) => kind == Payload::Atom && c.data_bounds.contains(slot as usize),
                 Type::Ui(_)
                 | Type::Realm(_)
@@ -66,6 +72,9 @@ impl Checker {
                 "E0232",
                 span,
                 match kind {
+                    Payload::Model => {
+                        "models require immutable data without functions, handles or resources"
+                    }
                     Payload::Transaction => "transaction requires immutable data",
                     Payload::Atom => "atom requires a concrete, copyable data payload",
                 },

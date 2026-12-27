@@ -1,0 +1,12 @@
+record State { balance:int, saved:bool }
+enum Event { Save, Retry }
+fn start_here() -> State { State { balance:0, saved:false } }
+fn choices(s:State) -> Array<Event> { [Event.Save,Event.Retry] }
+fn apply(s:State,cmd:Event) -> State {
+    match cmd {
+        Save => State { ..s,saved:true },
+        Retry => if s.saved { State { ..s,balance:s.balance+1 } } else { s },
+    }
+}
+fn valid(s:State) -> Result<(),string> { if s.balance > 1 { Err("duplicate") } else { Ok(()) } }
+model "lost confirmation" { initial:start_here, actions:choices, step:apply, invariant:valid }

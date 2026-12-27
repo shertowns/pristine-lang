@@ -612,6 +612,28 @@ impl Module {
         for init in self.initializers.values() {
             table_only.insert(init.clone());
         }
+        // Keep private model roots addressable through the typed table ABI.
+        // The driver receives only a choice vector and re-evaluates all four
+        // functions independently of the reference interpreter.
+        if let Target::ModelTrace { model, choices } = &target {
+            let at = Span { start: 0, end: 0 };
+            let machine = self.machine(model).map_err(|why| error("E0253", at, why))?;
+            if choices.len() > explore::MAX_DEPTH
+                || choices.iter().any(|i| *i >= explore::MAX_ACTIONS)
+            {
+                return Err(error("E0253", at, "invalid model trace"));
+            }
+            for f in [
+                machine.initial,
+                machine.actions,
+                machine.step,
+                machine.invariant,
+            ] {
+                called_internally.insert(f.name.text.clone());
+                table_only.insert(f.name.text.clone());
+                forward_called.insert(f.name.text.clone());
+            }
+        }
         let (sealed_nominals, sealed_applied, seal_all) = self.compute_sealed_types(part.is_some());
         let external_entry = match target {
             Target::Call(name, _) => Some(name),
@@ -1595,6 +1617,29 @@ impl Module {
                         }
                     }
                 }
+            }
+            Target::ModelTrace { model, choices } => {
+                let machine = self.machine(model).expect("checked above");
+                let none = if super::array_uses_sentinel(machine.step.params[1].1, &self.applied) {
+                    "present_none"
+                } else {
+                    "nil"
+                };
+                let roots = [
+                    machine.initial,
+                    machine.actions,
+                    machine.step,
+                    machine.invariant,
+                ]
+                .map(|f| format!("functions.f_{}", f.name.text))
+                .join(", ");
+                let trace = choices
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                out.push_str(include_str!("../explore/replay.luau"));
+                emitln!(out, "replay_model({roots}, {{{trace}}}, {none})");
             }
             Target::Call(name, args) => {
                 self.check_entry(name, args)?;

@@ -2,6 +2,7 @@ mod contracts;
 mod derive;
 mod effects;
 mod expr;
+mod model;
 mod nominal;
 mod providers;
 mod realm;
@@ -658,6 +659,7 @@ pub(super) fn module_at(
         Default::default();
     let mut functions = Vec::new();
     let mut test_features = engine::Features::default();
+    let mut models = Vec::new();
     let mut tests = Vec::new();
     while !p.peek().s.is_empty() {
         if p.peek().s == "mod" {
@@ -739,6 +741,8 @@ pub(super) fn module_at(
                     imports.push((alias.clone(), function));
                 }
             }
+        } else if p.take("model") {
+            models.push(p.model()?);
         } else if matches!(p.peek().s, "test" | "property") {
             // The test runner includes the application's runtime, never the
             // reverse. Keep even the types of property parameters test-local.
@@ -906,6 +910,7 @@ pub(super) fn module_at(
             aliases: p.declared_aliases,
             declarations,
             functions,
+            models,
             tests,
             ..Module::default()
         },

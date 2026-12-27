@@ -10,6 +10,25 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+pub(super) fn shell_command(argv: &[Value]) -> String {
+    let args = argv
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./=".contains(c))
+            {
+                arg.to_owned()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>();
+    args.join(" ")
+}
+
 #[derive(Serialize)]
 pub(super) struct Envelope {
     schema_version: u8,
@@ -192,10 +211,11 @@ impl Envelope {
     fn dispatch(&mut self, args: Vec<OsString>) -> Result<(), String> {
         if !matches!(
             self.command.as_str(),
-            "check" | "verify" | "build" | "test" | "lint" | "fuzz"
+            "check" | "verify" | "build" | "test" | "lint" | "fuzz" | "explore"
         ) {
             return Err(
-                "expected check, verify, build, test, lint or fuzz before --json=v1".into(),
+                "expected check, verify, build, test, lint, fuzz or explore before --json=v1"
+                    .into(),
             );
         }
         if args.iter().filter(|arg| *arg == "--json=v1").count() != 1

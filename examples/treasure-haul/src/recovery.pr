@@ -1,0 +1,91 @@
+// Finite host model. The real open_saved function computes the proposal.
+// Two requests can overlap. A lost reply can follow a successful write.
+enum Event { Reef, Wreck, Disconnect, Reconnect, Reject, LostReply, Confirm }
+record Proposal { before:string, after:string, id:string, item:string }
+record Session {
+    online:bool, saved:string, pending:Option<Proposal>,
+    committed:Map<string,string>, acknowledged:Map<string,string>
+}
+
+fn start_session() -> Session {
+    Session { online:true, saved:launch(1), pending:None,
+        committed:Map.new(), acknowledged:Map.new() }
+}
+
+fn possible(s:Session) -> Array<Event> {
+    var events:Array<Event> = if s.online {
+        [Event.Disconnect,Event.Reef,Event.Wreck]
+    } else { [Event.Reconnect] }
+    if s.pending != None {
+        events = events.push(Event.Reject).push(Event.LostReply).push(Event.Confirm)
+    }
+    events
+}
+
+fn propose(saved:string, id:string, site:string) -> Proposal {
+    match open_saved(saved,id,site) {
+        Ok(pair) => Proposal { before:saved,after:pair.0,id,item:pair.1 },
+        Err(_) => {
+            assert false
+            Proposal { before:saved,after:saved,id,item:"" }
+        },
+    }
+}
+
+// Compare and commit against the same key. Reject a proposal based on
+// stale bytes. Its request can still be retried from the latest journal.
+fn commit(s:Session,p:Proposal,reply:bool) -> Session {
+    if s.saved != p.before { return s }
+    var committed = s.committed
+    if let old = committed[p.id] { assert old == p.item }
+    committed.set(p.id,p.item)
+    var acknowledged = s.acknowledged
+    if s.online && reply { acknowledged.set(p.id,p.item) }
+    Session { ..s,saved:p.after,committed,acknowledged }
+}
+
+fn submit(s:Session,id:string,site:string) -> Session {
+    let draft = propose(s.saved,id,site)
+    // Let a second request finish while the first is still in flight.
+    if s.pending != None { return commit(s,draft,true) }
+    Session { ..s,pending:Some(draft) }
+}
+
+fn finish(s:Session,reply:bool) -> Session {
+    if let p = s.pending[] { return commit(Session { ..s,pending:None },p,reply) }
+    s
+}
+
+fn transition(s:Session, event:Event) -> Session {
+    match event {
+        Disconnect => Session { ..s,online:false },
+        Reconnect => Session { ..s,online:true },
+        Reef => submit(s,"a","reef"),
+        Wreck => submit(s,"b","wreck"),
+        Reject => Session { ..s,pending:None },
+        LostReply => finish(s,false),
+        Confirm => finish(s,true),
+    }
+}
+
+fn recovered(s:Session) -> Result<(),string> {
+    let journal = try json_decode<Journal>(s.saved)
+    let restored = try replay(journal)
+    if restored.xp != 25*s.committed.len() { return Err("xp does not match commits") }
+    for (id,item) in s.acknowledged {
+        if s.committed.get(id) != Some(item) { return Err("unconfirmed reply") }
+    }
+    for (id,item) in s.committed {
+        let site = if id=="a" { "reef" } else { "wreck" }
+        let retry = try open_saved(s.saved,id,site)
+        if retry != (s.saved,item) { return Err("retry changed the grant") }
+    }
+    Ok(())
+}
+
+model "chest recovery" {
+    initial:start_session,
+    actions:possible,
+    step:transition,
+    invariant:recovered,
+}

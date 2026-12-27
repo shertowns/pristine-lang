@@ -57,9 +57,9 @@ pub(super) fn validate(
 }
 
 // SplitMix64. All overflow is explicitly modulo 2^64.
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let x = self.0;
         let x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);

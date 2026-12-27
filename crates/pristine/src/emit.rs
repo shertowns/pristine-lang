@@ -71,6 +71,10 @@ pub enum Target<'a> {
         filter: Option<&'a str>,
         root_only: bool,
     },
+    ModelTrace {
+        model: &'a str,
+        choices: &'a [usize],
+    },
     Call(&'a str, &'a [Value]),
 }
 impl Target<'_> {
@@ -81,6 +85,7 @@ impl Target<'_> {
                 | Self::SeededTests(_)
                 | Self::FilteredTests(..)
                 | Self::ReportedTests { .. }
+                | Self::ModelTrace { .. }
         )
     }
 }

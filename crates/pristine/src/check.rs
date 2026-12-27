@@ -9,6 +9,7 @@ mod expr;
 mod handles;
 #[path = "check/generic.rs"]
 mod instantiation;
+mod model;
 mod owners;
 mod payload;
 mod realm;
@@ -1233,6 +1234,15 @@ pub(super) fn module(
     let mut names = HashSet::new();
     m.features.has_engine |= c.uses_roblox_enum;
     m.features.has_spatial |= std::mem::take(&mut c.uses_roblox_enum);
+    let mut model_names = HashSet::new();
+    for model in &mut m.models {
+        c.current_file = file_id(model.name.span);
+        if !model_names.insert(model.name.text.clone()) {
+            errors.push(error("E0202", model.name.span, "duplicate model name"));
+        } else if let Err(d) = c.model(model) {
+            errors.push(c.explain(d));
+        }
+    }
     // Tests have ordinary serial entry points and no BindToClose handler.
     c.context.context = Context::Serial;
     let inline_effects: Effects = Effect::ALL

@@ -7,6 +7,8 @@ use progression::{track, earn, total_xp};
 use random::{seed, state};
 use receipts::{Log, receipts, lookup, remember};
 
+mod recovery;
+
 record Award { id: string, site: string, item: string }
 record Journal { schema: int, start: int, cargo: Bundle, awards: Array<Award> }
 record Profile { word: int, misses: int, items: Bundle, xp: int, claims: Log }

@@ -1,0 +1,557 @@
+mod support;
+use pristine::{
+    compile,
+    explore::{Limits, Mode, Report, Verdict},
+    Module,
+};
+
+const DUPLICATE: &str = include_str!("fixtures/explore/duplicate.pr");
+const COUNTER: &str = r#"
+fn start()->int { 0 }
+fn choices(s:int)->Array<int> { [1,2,0] }
+fn apply(s:int,a:int)->int { if a==0 { 0 } else { if s < 3 { s+1 } else { s } } }
+fn valid(s:int)->bool { s<=3 }
+model "counter" { initial:start, actions:choices, step:apply, invariant:valid }
+"#;
+fn checked(source: &str) -> Module {
+    compile(source).unwrap_or_else(|d| panic!("{d:?}\n{source}"))
+}
+fn explore(m: &Module, name: &str, mode: Mode<'_>) -> Report {
+    m.explore(name, mode, Limits::default()).unwrap()
+}
+
+#[test]
+fn shortest_counterexample_and_seeded_reduction_reproduce_from_reset() {
+    let m = checked(DUPLICATE);
+    let name = "lost confirmation";
+    assert_eq!(m.model_names().collect::<Vec<_>>(), [name]);
+    let found = explore(&m, name, Mode::BreadthFirst);
+    assert_eq!(found.verdict, Verdict::Counterexample);
+    let trace = found.trace.unwrap();
+    assert_eq!(trace.choices, [0, 1, 1]);
+    assert_eq!(trace.actions, ["Event.Save", "Event.Retry", "Event.Retry"]);
+    assert_eq!(found.failure.unwrap().id, "duplicate");
+    let mut shortened = false;
+    for seed in 0..8 {
+        let sample = explore(&m, name, Mode::Sample { seed, runs: 10 });
+        let reduced = sample.reduction.as_ref().unwrap();
+        assert_eq!(sample.verdict, Verdict::Counterexample);
+        assert_eq!(sample.trace.unwrap().choices, trace.choices);
+        shortened |= reduced.original.len() > 3;
+        assert!(!reduced.limited);
+        let replay = explore(&m, name, Mode::Trace(&reduced.original));
+        assert_eq!(replay.trace.unwrap().choices, reduced.original);
+        assert_eq!(replay.failure.unwrap().id, "duplicate");
+    }
+    assert!(shortened);
+    for invalid in [&[0, 2][..], &[0, 1, 1, 0]] {
+        assert_eq!(
+            explore(&m, name, Mode::Trace(invalid)).verdict,
+            Verdict::InvalidTrace
+        );
+    }
+    assert_eq!(
+        explore(&m, name, Mode::Trace(&[0, 1])).verdict,
+        Verdict::TracePass
+    );
+}
+
+#[test]
+fn exact_bounds_are_inclusive_and_never_report_an_incomplete_search_as_exhaustive() {
+    let m = checked(COUNTER);
+    let limits = Limits {
+        max_depth: 4,
+        max_states: 4,
+        max_transitions: 12,
+    };
+    let run = |limits| m.explore("counter", Mode::BreadthFirst, limits).unwrap();
+    let result = run(limits);
+    assert_eq!(result.verdict, Verdict::ExhaustivePass);
+    assert_eq!(
+        (
+            result.stats.states,
+            result.stats.depth,
+            result.stats.transitions
+        ),
+        (4, 4, 12)
+    );
+    for (limits, reason) in [
+        (
+            Limits {
+                max_depth: 3,
+                ..limits
+            },
+            "max_depth",
+        ),
+        (
+            Limits {
+                max_depth: 0,
+                ..limits
+            },
+            "max_depth",
+        ),
+        (
+            Limits {
+                max_states: 3,
+                ..limits
+            },
+            "max_states",
+        ),
+        (
+            Limits {
+                max_transitions: 11,
+                ..limits
+            },
+            "max_transitions",
+        ),
+    ] {
+        let r = run(limits);
+        assert_eq!(r.verdict, Verdict::BoundedPass);
+        assert_eq!(r.reason.unwrap(), reason);
+    }
+    let sample = explore(&m, "counter", Mode::Sample { seed: 55, runs: 4 });
+    assert_eq!(sample.verdict, Verdict::SampledPass);
+    assert_eq!((sample.stats.runs, sample.stats.transitions), (4, 256));
+    let m = checked(&COUNTER.replace("[1,2,0]", "if s==3 { [] } else { [1] }"));
+    let terminal = m
+        .explore(
+            "counter",
+            Mode::BreadthFirst,
+            Limits {
+                max_depth: 3,
+                ..limits
+            },
+        )
+        .unwrap();
+    assert_eq!(terminal.verdict, Verdict::ExhaustivePass);
+}
+
+#[test]
+fn model_signatures_are_checked_even_without_running_exploration() {
+    let declaration = COUNTER
+        .lines()
+        .find(|line| line.starts_with("model "))
+        .unwrap();
+    for invalid in [
+        format!("{COUNTER}\n{declaration}"),
+        COUNTER.replace("initial:start", "initial:start,initial:start"),
+        COUNTER.replace("initial:start,", ""),
+        COUNTER.replace("initial:start", "initial:missing"),
+        COUNTER.replace("step:apply", "unexpected:apply"),
+        COUNTER.replace("step:apply", "step:valid"),
+        COUNTER.replace("invariant:valid", "invariant:choices"),
+        COUNTER.replace("start()->int { 0 }", "start()->int uses reads { 0 }"),
+        COUNTER.replace(
+            "start()->int { 0 }",
+            "start()->atom<int> uses writes { atom(0) }",
+        ),
+        COUNTER.replace(
+            "start()->int { 0 }",
+            "start()->int { let root=Scope.new() dispose(root) 0 }",
+        ),
+        COUNTER.replace(
+            "choices(s:int)->Array<int> { [1,2,0] }",
+            "choices(s:int)->Array<atom<int>> { [] }",
+        ),
+        COUNTER.replace(
+            "choices(s:int)->Array<int> { [1,2,0] }",
+            "choices(s:int)->Array<fn(int)->int> { [] }",
+        ),
+        COUNTER.replace("apply(s:int", "apply(s:inout int"),
+        COUNTER.replace("apply(s:int", "apply<T>(s:int"),
+        COUNTER.replace("\"counter\"", "\"\""),
+    ] {
+        assert!(compile(&invalid).is_err(), "accepted {invalid}");
+    }
+}
+
+#[test]
+fn state_identity_is_structural_sorted_and_tagged() {
+    let source = r#"
+record State { bag:Set<string>, ids:Map<string,int>, slot:Option<Option<int>> }
+fn start()->State { State{bag:Set.new(),ids:Map.new(),slot:None} }
+fn actions(s:State)->Array<bool> { [true,false] }
+fn step(s:State,a:bool)->State {
+    var bag=s.bag
+    var ids=s.ids
+    let name=if a { "a,b" } else { "b" }
+    ids.set(name,1)
+    bag=bag.insert(name)
+    State{bag,ids,slot:if a { Some(None) } else { None }}
+}
+fn valid(s:State)->bool { s.bag.len()==s.ids.len() }
+model "items" { actions:actions, step:step, initial:start, invariant:valid }
+"#;
+    let m = checked(source);
+    let report = explore(&m, "items", Mode::BreadthFirst);
+    assert_eq!(report.verdict, Verdict::ExhaustivePass);
+    // Empty, only a, only b, and both with two different nested options.
+    assert_eq!((report.stats.states, report.stats.transitions), (5, 10));
+    let same = |indices: &[usize]| {
+        explore(&m, "items", Mode::Trace(indices))
+            .trace
+            .unwrap()
+            .state
+            .unwrap()
+    };
+    assert_eq!(same(&[1, 0]), same(&[0, 1, 0]));
+    assert_ne!(same(&[1, 0]), same(&[0, 1]));
+    assert_ne!(same(&[0]), same(&[1]));
+}
+
+#[test]
+fn no_vacuous_coverage_and_no_confusion_between_model_failures_and_work_limits() {
+    for actions in [
+        "[]",
+        "Array.repeat(1,4097)",
+        "Array.repeat(1,10000000)",
+        "for _i in range(0,9007199254740991) {} [1]",
+    ] {
+        let m = checked(&COUNTER.replace("[1,2,0]", actions));
+        let report = explore(&m, "counter", Mode::BreadthFirst);
+        assert_eq!(report.verdict, Verdict::Incomplete, "{actions}: {report:?}");
+        assert!(report.failure.is_none() && report.trace.is_none());
+        assert_eq!(m.run("start", &[]).unwrap(), pristine::Value::Int(0));
+    }
+    let m = checked(&COUNTER.replace("[1,2,0]", "assert s<2; [1]"));
+    let r = explore(&m, "counter", Mode::BreadthFirst);
+    assert_eq!(r.verdict, Verdict::Counterexample);
+    assert_eq!(r.failure.unwrap().phase, "actions");
+    assert_eq!(r.trace.unwrap().choices, [0, 0]);
+    let m = checked(&COUNTER.replace("s<=3", "false"));
+    let r = explore(&m, "counter", Mode::BreadthFirst);
+    assert_eq!(r.verdict, Verdict::Counterexample);
+    assert!(r.trace.unwrap().choices.is_empty());
+    assert_eq!(
+        explore(&m, "counter", Mode::Trace(&[0])).verdict,
+        Verdict::InvalidTrace
+    );
+}
+
+#[test]
+fn shrink_rejects_an_earlier_different_assertion_or_invariant() {
+    let source = r#"
+fn start()->int { 0 }
+fn choices(s:int)->Array<int> { [0,1,2,3] }
+fn apply(s:int,a:int)->int {
+    if a==0 { assert false }
+    if a==1 { return -1 }
+    if a==2 { assert s<2 }
+    s+1
+}
+fn valid(s:int)->Result<(),string> {
+    if s<0 { return Err("unrelated") }
+    if s>=3 { return Err("late") }
+    Ok(())
+}
+model "counter" { initial:start,actions:choices,step:apply,invariant:valid }
+"#;
+    let m = checked(source);
+    let mut seen = (false, false);
+    for seed in 0..256 {
+        let sample = explore(&m, "counter", Mode::Sample { seed, runs: 1 });
+        let original = sample.reduction.unwrap().original;
+        let reference = explore(&m, "counter", Mode::Trace(&original))
+            .failure
+            .unwrap();
+        let failure = sample.failure.unwrap();
+        assert_eq!(
+            (&reference.id, reference.diagnostic.span),
+            (&failure.id, failure.diagnostic.span)
+        );
+        if original.len() >= 3 && original[2] == 2 {
+            seen.0 = true
+        }
+        if reference.id == "late" {
+            seen.1 = true
+        }
+        if seen.0 && seen.1 {
+            break;
+        }
+    }
+    assert_eq!(seen, (true, true));
+}
+
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+
+fn json_report(out: Output, expected: &str) -> Json {
+    let r: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(r["outcome"], expected, "{r}");
+    assert_eq!(out.status.success(), expected == "ok", "{r}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    r
+}
+fn command(path: &Path, args: &[&str], outcome: &str) -> Json {
+    json_report(
+        support::cli("explore", path, &[args, &["--json=v1"]].concat()),
+        outcome,
+    )
+}
+fn replay(r: &Json) -> Vec<String> {
+    r["result"]["replay"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+fn run(args: &[String], outcome: &str) -> Json {
+    json_report(
+        std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .args(args)
+            .output()
+            .unwrap(),
+        outcome,
+    )
+}
+
+#[test]
+fn cli_reports_guard_replay_and_strict_luau_matches_all_optimization_profiles() {
+    let path = Path::new("tests/fixtures/explore/optional.pr");
+    let m = checked(include_str!("fixtures/explore/optional.pr"));
+    for release in [false, true] {
+        for level in ["0", "1", "2"] {
+            let mut args = vec!["--confirm-lune", "--optimize", level];
+            if release {
+                args.push("--release")
+            }
+            let r = command(path, &args, "failed");
+            assert_eq!(r["result"]["confirmation"]["status"], "confirmed", "{r}");
+            assert_eq!(r["result"]["confirmation"]["code"], "R0002");
+            assert_eq!(r["result"]["trace"]["choices"], json!([1, 1, 2]));
+            let mut opts = if release {
+                pristine::EmitOptions::release()
+            } else {
+                pristine::EmitOptions::default()
+            };
+            opts.optimize = Some(level.parse().unwrap());
+            let script = m
+                .emit_with_options(
+                    pristine::EmitTarget::ModelTrace {
+                        model: "move",
+                        choices: &[0, 1, 1, 2],
+                    },
+                    opts,
+                )
+                .unwrap();
+            support::luau_analyze::check_clean("model", &script);
+        }
+    }
+    let ok = command(path, &["--trace", "0,0,1,2", "--confirm-lune"], "ok");
+    assert_eq!(ok["result"]["confirmation"]["status"], "confirmed");
+    let r = command(path, &["--trace", "0,1,1,2", "--confirm-lune"], "failed");
+    assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
+    assert_eq!(r["result"]["confirmation"]["depth"], 4);
+    let release = m
+        .emit_with_options(
+            pristine::EmitTarget::Module,
+            pristine::EmitOptions::release(),
+        )
+        .unwrap();
+    assert!(!release.contains("replay_model") && !release.contains("PRISTINE_MODEL"));
+}
+
+#[test]
+fn machine_readable_fuzz_replay_detects_changed_choices_sources_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample game.pr");
+    fs::write(&path, DUPLICATE).unwrap();
+    let name = "lost confirmation";
+    let fuzz = || {
+        json_report(
+            support::cli(
+                "fuzz",
+                &path,
+                &[
+                    "--model",
+                    name,
+                    "--seed",
+                    "13",
+                    "--runs",
+                    "100",
+                    "--confirm-lune",
+                    "--release",
+                    "--json=v1",
+                ],
+            ),
+            "failed",
+        )
+    };
+    let row = fuzz();
+    assert_eq!(row, fuzz());
+    assert_eq!(
+        row["result"]["reduction"]["original"],
+        json!([1, 1, 0, 1, 1])
+    );
+    let args = replay(&row);
+    let repeated = run(&args, "failed");
+    assert_eq!(repeated["result"]["trace"], row["result"]["trace"]);
+    assert_eq!(repeated["result"]["confirmation"]["id"], "duplicate");
+    assert_eq!(repeated["result"]["confirmation"]["status"], "confirmed");
+    let stale = |args: &[String]| {
+        assert_eq!(
+            run(args, "invalid_input")["diagnostics"][0]["facts"]["issue"],
+            "stale_replay"
+        )
+    };
+    let mut changed = args.clone();
+    *changed.iter_mut().find(|x| *x == "0,1,1").unwrap() = "1,0,1,1".into();
+    stale(&changed);
+    changed = args.clone();
+    changed.retain(|v| v != "--release");
+    stale(&changed);
+    fs::write(&path, format!("// edited\n{DUPLICATE}")).unwrap();
+    stale(&args);
+}
+
+#[test]
+fn cli_distinguishes_sampling_bounds_invalid_choices_and_exhaustion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.pr");
+    fs::write(&path, COUNTER).unwrap();
+    let list = command(&path, &["--list"], "ok");
+    assert_eq!(list["result"]["models"], json!(["counter"]));
+    assert_eq!(
+        command(&path, &[], "ok")["result"]["verdict"],
+        "exhaustive_pass"
+    );
+    let bounded = command(&path, &["--max-depth", "1"], "ok");
+    assert_eq!(bounded["result"]["verdict"], "bounded_pass");
+    assert_eq!(
+        command(
+            &path,
+            &["--max-depth", "2", "--require-exhaustive"],
+            "incomplete"
+        )["result"]["reason"],
+        "max_depth"
+    );
+    assert_eq!(
+        command(
+            &path,
+            &["--runs", "4", "--seed", "18446744073709551615"],
+            "ok"
+        )["result"]["verdict"],
+        "sampled_pass"
+    );
+    assert_eq!(
+        command(
+            &path,
+            &["--runs", "2", "--max-transitions", "1"],
+            "incomplete"
+        )["result"]["reason"],
+        "max_transitions"
+    );
+    for invalid in [
+        &["--trace", "3"][..],
+        &["--trace", "0,-1"],
+        &["--trace", "1,"],
+        &["--trace", "0", "--max-depth", "5"],
+        &["--max-depth", "1025"],
+        &["--max-states", "0"],
+        &["--max-transitions", "0"],
+        &["--seed", "8"],
+        &["--runs", "0"],
+        &["--runs", "1", "--require-exhaustive"],
+        &["--max-depth", "5", "--max-depth", "6"],
+        &["--release"],
+        &["--list", "--release"],
+        &["missing"],
+    ] {
+        command(&path, invalid, "invalid_input");
+    }
+    fs::write(&path, COUNTER.replace("s<=3", "false")).unwrap();
+    let failure = command(&path, &["--confirm-lune"], "failed");
+    assert_eq!(failure["result"]["trace"]["choices"], json!([]));
+    let replayed = run(&replay(&failure), "failed");
+    assert_eq!(replayed["result"]["confirmation"]["status"], "confirmed");
+}
+
+#[test]
+fn the_chest_model_catches_an_actual_stale_commit_across_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let src = root.join("src");
+    support::write_package(
+        root,
+        include_str!("../../../examples/treasure-haul/pristine.toml"),
+        include_str!("../../../examples/treasure-haul/src/lib.pr"),
+    );
+    let model = include_str!("../../../examples/treasure-haul/src/recovery.pr");
+    let file = src.join("recovery.pr");
+    fs::write(&file, model).unwrap();
+    support::assert_ok(support::cli("resolve", root, &[]));
+    let healthy = command(root, &["chest recovery", "--require-exhaustive"], "ok");
+    let stats = &healthy["result"]["stats"];
+    assert_eq!(healthy["result"]["verdict"], "exhaustive_pass");
+    assert_eq!(stats["states"], 110);
+    assert_eq!(stats["transitions"], 472);
+    let pass = command(
+        root,
+        &[
+            "--trace",
+            "1,0,2,0,1,5,1,2,5",
+            "--confirm-lune",
+            "--release",
+        ],
+        "ok",
+    );
+    assert_eq!(pass["result"]["confirmation"]["status"], "confirmed");
+    let shipped = support::assert_ok(support::cli("emit", root, &["--release"]));
+    assert!(!shipped.contains("xp does not match commits"));
+    let mutation = model.replace("if s.saved != p.before { return s }", "");
+    assert_ne!(model, mutation);
+    fs::write(file, mutation).unwrap();
+    let failure = command(root, &["--confirm-lune", "--release"], "failed");
+    assert_eq!(failure["result"]["trace"]["choices"], json!([1, 2, 4]));
+    assert_eq!(failure["result"]["confirmation"]["status"], "confirmed");
+    assert_eq!(
+        failure["result"]["confirmation"]["id"],
+        "xp does not match commits"
+    );
+    assert_eq!(failure["diagnostics"][0]["file"], "src/recovery.pr");
+    assert_eq!(
+        run(&replay(&pass), "invalid_input")["diagnostics"][0]["facts"]["issue"],
+        "stale_replay"
+    );
+}
+
+#[test]
+fn fresh_modules_keep_private_roots_local_and_dependency_models_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    support::write_package(
+        &dir.path().join("helper"),
+        "[crate]\nname='helper'\nversion='1.0.0'\nrealm='shared'\ncapabilities=[]",
+        &format!("pub fn delta()->int {{ 1 }}\n{COUNTER}"),
+    );
+    support::write_package(&root,
+        "[crate]\nname='game'\nversion='1.0.0'\nrealm='shared'\ncapabilities=[]\n[dependencies]\nhelper={path='../helper'}",
+        "use helper::delta; mod left; mod right;");
+    for (name, start) in [("left", "delta()"), ("right", "2")] {
+        fs::write(
+            root.join(format!("src/{name}.pr")),
+            COUNTER
+                .replace("\"counter\"", &format!("\"{name}\""))
+                .replace("start()->int { 0 }", &format!("start()->int {{ {start} }}"))
+                .replace("s<=3", "s<3"),
+        )
+        .unwrap();
+    }
+    support::assert_ok(support::cli("resolve", &root, &[]));
+    assert_eq!(
+        command(&root, &["--list"], "ok")["result"]["models"],
+        json!(["left", "right"])
+    );
+    command(&root, &[], "invalid_input");
+    command(&root, &["counter"], "invalid_input");
+    for (name, n) in [("left", 2), ("right", 1)] {
+        let r = command(&root, &[name, "--confirm-lune"], "failed");
+        assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
+        assert_eq!(r["result"]["confirmation"]["depth"], n);
+        assert_eq!(r["diagnostics"][0]["file"], format!("src/{name}.pr"));
+    }
+}

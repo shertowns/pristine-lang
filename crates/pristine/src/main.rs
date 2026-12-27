@@ -1,5 +1,9 @@
+#[path = "cli/explore.rs"]
+mod explore;
 #[path = "cli/fuzz/mod.rs"]
 mod fuzz;
+#[path = "cli/identity.rs"]
+mod identity;
 #[path = "cli/lint.rs"]
 mod lint;
 #[path = "cli/test_v1.rs"]
@@ -29,6 +33,9 @@ pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [-
 pristine verify FILE_OR_PROJECT [--json|--json=v1]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine lint FILE_OR_PROJECT [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
+pristine explore FILE_OR_PROJECT [MODEL] [--max-depth N] [--max-states N] [--max-transitions N] [--require-exhaustive] [--runs N --seed U64] [--trace INDICES --replay-fingerprint SHA256] [--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
+pristine explore FILE_OR_PROJECT --list [--json=v1]
+pristine fuzz FILE_OR_PROJECT --model NAME [--runs N] [--seed U64] [--max-depth N] [--max-states N] [--max-transitions N] [--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
 pristine fuzz FILE_OR_PROJECT [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--replay-fingerprint SHA256] [--json=v1]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
@@ -163,11 +170,9 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
     row
 }
 
-fn run_lune_output(
-    script: &str,
-    optimize: Option<u8>,
-) -> std::result::Result<(std::process::Output, bool), String> {
-    let runner = env::var_os("PRISTINE_LUNE")
+fn lune_runner() -> PathBuf {
+    let name = format!("lune{}", env::consts::EXE_SUFFIX);
+    env::var_os("PRISTINE_LUNE")
         .map(PathBuf::from)
         .or_else(|| {
             // A binary moved out of target/<profile> must use its installation's tools.
@@ -177,11 +182,18 @@ fn run_lune_output(
                 return None;
             }
             let workspace = target.parent()?;
-            let runner = workspace.join("tools/.bin/lune");
+            let runner = workspace.join("tools/.bin").join(&name);
             (workspace.join("crates/pristine/Cargo.toml").is_file() && runner.is_file())
                 .then_some(runner)
         })
-        .unwrap_or_else(|| "lune".into());
+        .unwrap_or_else(|| name.into())
+}
+
+fn run_lune_output(
+    script: &str,
+    optimize: Option<u8>,
+) -> std::result::Result<(std::process::Output, bool), String> {
+    let runner = lune_runner();
     let mut child = Command::new(&runner)
         .args(["run", "-"])
         .stdin(Stdio::piped())
@@ -292,8 +304,15 @@ fn execute(
     if command == "lint" {
         return lint::run(args, v1);
     }
+    if command == "explore" {
+        return explore::run(args, false, v1);
+    }
     if command == "fuzz" {
-        return fuzz::run(args, v1);
+        let args: Vec<_> = args.collect();
+        if args.iter().any(|a| a == "--model") {
+            return explore::run(args.into_iter(), true, v1);
+        }
+        return fuzz::run(args.into_iter(), v1);
     }
     if command == "std" {
         if let Some(name) = args.next() {
@@ -843,7 +862,7 @@ fn main() -> ExitCode {
         .first()
         .and_then(|arg| arg.to_str())
         .unwrap_or_default();
-    if matches!(command, "std" | "lint" | "fuzz")
+    if matches!(command, "std" | "lint" | "fuzz" | "explore")
         && args.len() == 2
         && (args[1] == "--help" || args[1] == "-h")
     {
@@ -853,13 +872,14 @@ fn main() -> ExitCode {
         }
         match command {
             "lint" => println!("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
-            "fuzz" => println!("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds."),
+            "explore" => println!("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
+            "fuzz" => println!("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),
             _ => println!("List bundled packages or print a package's source and tests."),
         }
         return ExitCode::SUCCESS;
     }
     // These commands have no unversioned legacy output.
-    if matches!(command, "lint" | "fuzz") {
+    if matches!(command, "lint" | "fuzz" | "explore") {
         for arg in &mut args {
             if arg == "--json" {
                 *arg = "--json=v1".into();

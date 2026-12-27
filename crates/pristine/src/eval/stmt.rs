@@ -224,6 +224,7 @@ impl Module {
         env: &mut Env,
         actions: &mut Actions<'a>,
     ) -> Eval<Option<Value>> {
+        self.charge_model_work(None, b.span)?;
         for stmt in &b.statements {
             match stmt {
                 Statement::Let(n, _, e) | Statement::Var(n, _, e) => {

@@ -50,7 +50,17 @@ impl Module {
         e: &'a Expr,
         env: &'a Env,
     ) -> impl std::future::Future<Output = Eval<Value>> + 'a {
-        poll_with_stack(self.eval_inner(e, env))
+        let result = self.eval_inner(e, env);
+        let monitored: Evaluation<'a, Value> = if self.model_budget.get().is_some() {
+            Box::pin(async move {
+                let value = result.await?;
+                self.charge_model_work(Some(&value), e.span)?;
+                Ok(value)
+            })
+        } else {
+            result
+        };
+        poll_with_stack(monitored)
     }
 
     // Dispatch before boxing. One async function spanning all the match arms
@@ -633,9 +643,11 @@ impl Module {
                     },
                 )
             }),
-            ExprKind::StringOp(op, args) => {
-                Box::pin(async move { Ok(op.apply(&self.eval_args(args, env).await?)) })
-            }
+            ExprKind::StringOp(op, args) => Box::pin(async move {
+                let values = self.eval_args(args, env).await?;
+                self.check_model_string(*op, &values, e.span)?;
+                Ok(op.apply(&values))
+            }),
             ExprKind::NumericUnary(op, x) => Box::pin(async move {
                 Ok(match (op, self.eval(x, env).await?) {
                     (numeric::Unary::Sin, Value::Number(n)) => Value::Number(n.sin()),
@@ -706,6 +718,7 @@ impl Module {
                 if n > 16_777_216 {
                     return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
                 }
+                self.check_model_repeat(&v, n.max(0) as usize, e.span)?;
                 Ok(Value::Array(vec![v; n.max(0) as usize]))
             }),
             ExprKind::Parallel(op, args) => Box::pin(async move {
