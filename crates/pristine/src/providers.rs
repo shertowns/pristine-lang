@@ -57,6 +57,9 @@ const PLAYER: Type = Type::Engine(HandleClass::Player);
 methods! {
     Clock."advance" => Advance(Type::Number) -> Type::Unit,
     Players."simulate" => Simulate(Type::Int) -> PLAYER,
+    Players."loading" => Loading(Type::Int) -> PLAYER,
+    Players."connect" => Connect(PLAYER) -> Type::Unit,
+    Players."despawn" => Despawn(PLAYER) -> Type::Unit,
     Players."leave" => Leave(PLAYER) -> Type::Unit,
     Players."respawn" => Respawn(PLAYER) -> Type::Engine(HandleClass::Model),
     DataStore."fail_next_read" => FailRead() -> Type::Unit,

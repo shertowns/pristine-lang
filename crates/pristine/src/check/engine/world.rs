@@ -205,33 +205,84 @@ impl Checker {
                 self.authority.extend(effects);
                 Type::Unit
             }
-            CharacterAdded => {
-                self.require_server(span, "characterAdded requires a server crate")?;
-                let [owner, target_player, handler] = args else {
+            CharacterAdded | CharacterRemoving | PresenceChanged => {
+                self.require_server(span, "character and presence events require a server crate")?;
+                let [owner, target, handler] = args else {
+                    return Err(error("E0205", span, "expected scope, player, and handler"));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                self.check_arg(target, player, locals)?;
+                if op == PresenceChanged {
+                    self.charge_binding("Player", "Presence", "read", locals, span)?;
+                    self.charge_signal(
+                        "Player",
+                        "GetPropertyChangedSignal",
+                        handler,
+                        vec![],
+                        locals,
+                        span,
+                    )?;
+                } else {
+                    let event = if op == CharacterAdded {
+                        "CharacterAdded"
+                    } else {
+                        "CharacterRemoving"
+                    };
+                    self.charge_binding_event(
+                        ("Player", event, "connect"),
+                        handler,
+                        vec![model],
+                        locals,
+                        span,
+                    )?;
+                }
+                Type::Unit
+            }
+            OnDestroying | TagAdded | TagRemoved => {
+                let [owner, target, handler] = args else {
                     return Err(error(
                         "E0205",
                         span,
-                        "characterAdded requires scope, player, and handler",
+                        "expected scope, instance or tag, and handler",
                     ));
                 };
                 self.acquires = true;
                 self.check_scope_owner(owner, locals)?;
-                self.check_arg(target_player, player, locals)?;
-                let target = Callable {
-                    params: vec![model],
-                    result: Type::Unit,
-                    effects: Self::event_callback_contract(Context::NoYield),
-                };
-                let mut contract = EffectContract {
-                    invocation: [Effect::Writes].into(),
-                    authority: [Effect::Writes].into(),
-                    context: Context::NoYield,
-                };
-                contract
-                    .authority
-                    .extend(self.handler(handler, &target, locals)?);
-                self.charge(&contract, locals, span)?;
+                if op == OnDestroying {
+                    self.check_any_instance(target, locals)?;
+                    self.charge_binding_event(
+                        ("Instance", "Destroying", "connect"),
+                        handler,
+                        vec![],
+                        locals,
+                        span,
+                    )?;
+                } else {
+                    self.check_arg(target, Type::String, locals)?;
+                    let method = if op == TagAdded {
+                        "GetInstanceAddedSignal"
+                    } else {
+                        "GetInstanceRemovedSignal"
+                    };
+                    self.charge_signal(
+                        "CollectionService",
+                        method,
+                        handler,
+                        vec![inst],
+                        locals,
+                        span,
+                    )?;
+                }
                 Type::Unit
+            }
+            InDataModel => {
+                let [target] = args else {
+                    return Err(error("E0205", span, "inDataModel requires one instance"));
+                };
+                self.check_any_instance(target, locals)?;
+                self.charge_binding("Instance", "IsDescendantOf", "call", locals, span)?;
+                Type::Bool
             }
             FindChild | FindChildPath => {
                 let [parent, second] = args else {

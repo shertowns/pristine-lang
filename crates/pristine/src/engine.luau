@@ -236,6 +236,7 @@ return table.freeze({
     end,
     destroy = function(h: EngineHandle): true
         local raw = access(h, "Instance", "callDestroy")
+        -- @before-destroy
         raw:Destroy()
         return true
     end,

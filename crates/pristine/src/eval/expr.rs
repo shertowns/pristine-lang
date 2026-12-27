@@ -917,6 +917,14 @@ impl Module {
             ) => Box::pin(async move { self.update_data_store(args, env, e.ty.unwrap()).await }),
             ExprKind::Engine(op, args) => Box::pin(async move {
                 let args = self.eval_args(args, env).await?;
+                if matches!(
+                    op,
+                    engine::Operation::AddTag
+                        | engine::Operation::RemoveTag
+                        | engine::Operation::Destroy
+                ) {
+                    return self.world_edit(*op, &args, env, e.span).await;
+                }
                 if *op == engine::Operation::GetPlayers {
                     self.model_snapshot_events(env).await?;
                 }

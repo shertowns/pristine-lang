@@ -1,7 +1,7 @@
 {
   "build": "version-f5b76192db064e09",
   "api_sha256": "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3",
-  "excerpt_sha256": "a148bf3b12d7c537854130efb5510d02297a081e257798886a4144aca6d07544",
+  "excerpt_sha256": "b9e5125424f9a2f640224fbc91995fd8114bb115e06b92b68ab59974aa5bf09b",
   "classes": {
     "DataStoreService": "store",
     "OrderedDataStore": "store",
@@ -101,6 +101,7 @@
     "Pages.GetCurrentPage": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": [], "returns": ["Array<ScoreEntry>"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Pages#GetCurrentPage"},
     "CollectionService.GetInstanceAddedSignal": {"realm": "shared", "context": "no_yield", "effects": ["reads"], "overloads": [{"arguments": ["string"], "returns": ["InstanceSignal"]}], "callback": null, "result_handling": "world_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/CollectionService#GetInstanceAddedSignal"},
     "CollectionService.GetInstanceRemovedSignal": {"realm": "shared", "context": "no_yield", "effects": ["reads"], "overloads": [{"arguments": ["string"], "returns": ["InstanceSignal"]}], "callback": null, "result_handling": "world_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/CollectionService#GetInstanceRemovedSignal"},
+    "Object.GetPropertyChangedSignal": {"realm":"shared","context":"no_yield","effects":["reads"],"overloads":[{"arguments":["string"],"returns":["VoidSignal"]}],"callback":null,"result_handling":"world_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Object#GetPropertyChangedSignal"},
     "Instance.GetAttribute": {"realm":"shared","context":"frame","effects":["reads"],"overloads":[{"arguments":["string"],"returns":["Option<Vector3>"]}],"callback":null,"result_handling":"spatial_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#GetAttribute"},
     "Instance.SetAttribute": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":["string","AttributeValue"],"returns":[]}],"callback":null,"result_handling":"world_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#SetAttribute"},
     "Instance.Destroy": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":[],"returns":[]}],"callback":null,"result_handling":"owned_destroy","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Destroy"},

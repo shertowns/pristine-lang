@@ -6,7 +6,7 @@ pub(crate) struct Handlers {
     pub(super) camera: camera::Sessions,
     next: usize,
     pending_frames: std::collections::VecDeque<(bool, f64)>,
-    characters: BTreeMap<usize, ModelInstance>,
+    filters: BTreeMap<usize, Value>,
     priorities: BTreeMap<usize, i32>,
     at_snapshot: Vec<(ModelPlayerEvent, ModelInstance)>,
     entries: BTreeMap<usize, (engine::Operation, Handler)>,
@@ -27,7 +27,7 @@ impl Handlers {
     pub(super) fn remove(&mut self, id: usize) {
         self.camera.remove(id);
         self.priorities.remove(&id);
-        self.characters.remove(&id);
+        self.filters.remove(&id);
         self.entries.remove(&id);
     }
 }
@@ -91,22 +91,17 @@ impl Module {
         span: Span,
     ) -> Eval<Value> {
         let scope = self.scope_view(&args[0], env).await?;
-        let character = if op == engine::Operation::CharacterAdded {
-            let Value::Engine(player) = self.eval(&args[1], env).await? else {
-                unreachable!()
-            };
-            Some(player)
-        } else {
-            None
-        };
-        let priority = if args.len() == 3 && character.is_none() {
-            let Value::Int(n) = self.eval(&args[1], env).await? else {
-                unreachable!()
-            };
-            i32::try_from(n).map_err(|_| error("E0301", span, "invalid render priority"))?
-        } else {
-            0
-        };
+        let mut priority = 0;
+        let mut filter = None;
+        if args.len() == 3 {
+            match self.eval(&args[1], env).await? {
+                Value::Int(n) => {
+                    priority = i32::try_from(n)
+                        .map_err(|_| error("E0301", span, "invalid render priority"))?;
+                }
+                other => filter = Some(other),
+            }
+        }
         let handler = self.event_handler(args.last().unwrap(), env).await?;
         let Some(scope) = scope.filter(Scope::active) else {
             if matches!(
@@ -130,8 +125,8 @@ impl Module {
         if op == engine::Operation::Spatial(spatial::Op::CameraOverride) {
             handlers.camera.insert(id);
         }
-        if let Some(player) = character {
-            handlers.characters.insert(id, player);
+        if let Some(value) = filter {
+            handlers.filters.insert(id, value);
         }
         handlers.priorities.insert(id, priority);
         handlers.entries.insert(id, (op, handler));
@@ -221,27 +216,81 @@ impl Module {
         Ok(())
     }
 
-    pub(super) async fn deliver_character(
+    pub(super) async fn deliver_filtered(
         &self,
-        player: &ModelInstance,
-        model: &ModelInstance,
+        op: engine::Operation,
+        target: &Value,
+        values: &[Value],
         env: &Env,
     ) -> Eval<()> {
-        let ids = self
-            .player_handlers
-            .borrow()
-            .characters
-            .iter()
-            .filter_map(|(id, target)| (target == player).then_some(*id))
-            .collect::<Vec<_>>();
+        // Snapshot IDs only. A callback can remove a later subscription or
+        // install a new one without changing this delivery's membership.
+        let ids = {
+            let handlers = self.player_handlers.borrow();
+            handlers
+                .entries
+                .iter()
+                .filter_map(|(id, (kind, _))| {
+                    (*kind == op && handlers.filters.get(id) == Some(target)).then_some(*id)
+                })
+                .collect::<Vec<_>>()
+        };
         for id in ids {
             let entry = self.player_handlers.borrow().entries.get(&id).cloned();
             if let Some((_, handler)) = entry {
-                self.deliver_handler(handler, &[Value::Engine(model.clone())], env)
-                    .await?;
+                self.deliver_handler(handler, values, env).await?;
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn world_edit(
+        &self,
+        op: engine::Operation,
+        args: &[Value],
+        env: &Env,
+        span: Span,
+    ) -> Eval<Value> {
+        use engine::Operation::*;
+        let Value::Engine(target) = &args[0] else {
+            unreachable!()
+        };
+        if op == Destroy {
+            if target.valid(HandleClass::Instance) && !target.is_workspace() {
+                for node in target.model_tree() {
+                    let handle = Value::Engine(node.clone());
+                    self.deliver_filtered(OnDestroying, &handle, &[], env)
+                        .await?;
+                    for tag in node.model_tags() {
+                        let name = Value::String(tag);
+                        self.model_operation(
+                            RemoveTag,
+                            &[handle.clone(), name.clone()],
+                            Type::Unit,
+                            span,
+                        )?;
+                        if self.in_model_tree(&node) {
+                            self.deliver_filtered(
+                                TagRemoved,
+                                &name,
+                                std::slice::from_ref(&handle),
+                                env,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+            }
+            return Ok(self.model_operation(op, args, Type::Unit, span)?);
+        }
+        let prior = self.model_operation(HasTag, args, Type::Bool, span)?;
+        let result = self.model_operation(op, args, Type::Unit, span)?;
+        if prior == Value::Bool(op == RemoveTag) && self.in_model_tree(target) {
+            let signal = if op == AddTag { TagAdded } else { TagRemoved };
+            self.deliver_filtered(signal, &args[1], &args[..1], env)
+                .await?;
+        }
+        Ok(result)
     }
 
     pub(super) async fn deliver_model_player(

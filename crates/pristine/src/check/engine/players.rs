@@ -42,7 +42,7 @@ impl Checker {
                 Applied::intern(&mut self.applied, Applied::Array(player)),
             ),
             UserId => (&[player], Type::Int),
-            UnderPlayers => (&[player], Type::Bool),
+            UnderPlayers | Connected => (&[player], Type::Bool),
             Character => (
                 &[player],
                 Applied::intern(&mut self.applied, Applied::Option(model)),

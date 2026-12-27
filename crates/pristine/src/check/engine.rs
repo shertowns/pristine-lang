@@ -424,6 +424,29 @@ impl Checker {
         Ok(contract)
     }
 
+    // Get*Signal returns a native event. Charge the accessor and the
+    // synchronous connection separately and retain the handler's authority.
+    fn charge_signal(
+        &mut self,
+        receiver: &str,
+        member: &str,
+        handler: &mut Expr,
+        params: Vec<Type>,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<()> {
+        self.charge_binding(receiver, member, "call", locals, span)?;
+        self.realm_write(span, locals)?;
+        let target = Callable {
+            params,
+            result: Type::Unit,
+            effects: Self::event_callback_contract(Context::NoYield),
+        };
+        let effects = self.handler(handler, &target, locals)?;
+        self.authority.extend(effects);
+        Ok(())
+    }
+
     fn charge_binding_event(
         &mut self,
         (class, member, access): (&str, &str, &str),
@@ -496,7 +519,16 @@ impl Checker {
                 Service::Marketplace => effects.push(Effect::Io("marketplace")),
                 _ => {}
             }
-            if matches!(method, Op::Simulate | Op::Leave | Op::Respawn | Op::Deliver) {
+            if matches!(
+                method,
+                Op::Simulate
+                    | Op::Loading
+                    | Op::Connect
+                    | Op::Despawn
+                    | Op::Leave
+                    | Op::Respawn
+                    | Op::Deliver
+            ) {
                 effects.push(Effect::Yields);
             }
             self.charge_effects(&effects, Context::Serial, locals, span)?;

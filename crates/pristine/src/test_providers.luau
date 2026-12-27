@@ -36,6 +36,8 @@ local function __provide(time: number?): (any, any)
         local players: {any} = {}
         local raw: {[any]: any} = {}
         local added, removing, characters = {}, {}, {}
+        local ready, changed, despawning = {}, {}, {}
+        local current: {[any]: any} = {}
         local function on(list: {any}, owner: any, handler: any)
             local disconnect = task_state.subscribe(function(invoke: any)
                 table.insert(list, invoke)
@@ -52,6 +54,13 @@ local function __provide(time: number?): (any, any)
         end
         function api.playerAdded(owner: any, handler: any) return on(added, owner, handler) end
         function api.playerRemoving(owner: any, handler: any) return on(removing, owner, handler) end
+        function api.connected(player: any) return ready[player] == true end
+        function api.presenceChanged(owner: any, player: any, handler: any)
+            return on(changed[player], owner, function() handler() end)
+        end
+        function api.characterRemoving(owner: any, player: any, handler: any)
+            return on(despawning[player], owner, handler)
+        end
         function api.characterAdded(owner: any, player: any, handler: any)
             return on(characters[player], owner, handler)
         end
@@ -64,31 +73,56 @@ local function __provide(time: number?): (any, any)
             return nil
         end
         function api.kick(_player: any, _message: string) return true end
-        function control.simulate(id: number)
+        local function join(id: number, connected: boolean)
             for _, p in players do assert(api.userId(p) ~= id, "duplicate simulated user") end
             local player = (require :: any)("@lune/roblox").Instance.new("Player")
             player.UserId = id
             local handle = assert(api.wrap(player))
             raw[handle] = player
             characters[handle] = {}
+            ready[handle] = connected
+            changed[handle] = {}
+            despawning[handle] = {}
             table.insert(players, handle)
             fire(added, handle)
             return handle
+        end
+        function control.simulate(id: number) return join(id, true) end
+        function control.loading(id: number) return join(id, false) end
+        function control.connect(player: any)
+            assert(api.underPlayers(player), "simulated player has left")
+            if not ready[player] then
+                ready[player] = true
+                fire(changed[player], player)
+            end
+            return true
+        end
+        function control.despawn(player: any)
+            local model = current[player]
+            if model then
+                current[player] = nil
+                fire(despawning[player], model)
+                if current[player] == nil then raw[player].Character = nil end
+            end
+            return true
         end
         function control.leave(player: any)
             local i = table.find(players, player)
             if i then
                 table.remove(players, i)
+                control.despawn(player)
                 fire(removing, player)
             end
             return true
         end
         function control.respawn(player: any)
             assert(api.underPlayers(player), "simulated player has left")
+            control.despawn(player)
             local model = (require :: any)("@lune/roblox").Instance.new("Model")
             model.Name = "Character"
             raw[player].Character = model
             local handle = assert(api.wrap(model))
+            current[player] = handle
             fire(characters[player], handle)
             return handle
         end

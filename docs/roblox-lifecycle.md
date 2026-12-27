@@ -23,3 +23,9 @@ test "lifetime" {
 - `Map<Instance,T>` uses handle identity. Two chests with the same name remain distinct. Drop entries on removal to release the handles.
 
 The [lifetime tests](../crates/pristine/tests/fixtures/lifetime.pr) include reentrant cleanup, late ownership, identity and a suspended worker.
+
+## Native event sources
+
+On the server, `Engine.connected(player)` checks [Player.Presence](https://create.roblox.com/docs/reference/engine/classes/Player#Presence). `Engine.presenceChanged(owner,player,|| {...})` follows that property. A player can join while their device is still loading. Schedule gameplay once they are connected. `Engine.characterAdded` and `Engine.characterRemoving` deliver the specific model. A deferred callback should check whether its model is still current before updating it.
+
+Register `Engine.tagAdded(owner,tag,|instance| {...})` and `Engine.tagRemoved(owner,tag,|instance| {...})` before iterating `Engine.getTagged(tag)`. Guard additions with `Engine.inDataModel(instance)` and `Engine.hasTag(instance,tag)`. The [CollectionService signals](https://create.roblox.com/docs/reference/engine/classes/CollectionService) also cover entering and leaving the data model. `Engine.onDestroying(owner,instance,|| {...})` covers destruction. Deleting a tag, losing an ancestor or ending the owner can all invalidate the same entity.

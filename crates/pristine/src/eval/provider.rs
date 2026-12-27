@@ -2,6 +2,22 @@ use super::*;
 use crate::providers::Op;
 
 impl Module {
+    async fn despawn_model(&self, player: &ModelInstance, env: &Env) -> Eval<()> {
+        if let Some(model) = player.character_model() {
+            self.deliver_filtered(
+                engine::Operation::CharacterRemoving,
+                &Value::Engine(player.clone()),
+                &[Value::Engine(model.clone())],
+                env,
+            )
+            .await?;
+            if player.character_model().as_ref() == Some(&model) {
+                player.set_character(None);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn provider_op(
         &self,
         op: Op,
@@ -20,7 +36,7 @@ impl Module {
                 }
                 services.clock_seconds = next;
             }
-            (Simulate, [Int(id)]) => {
+            (Simulate | Loading, [Int(id)]) => {
                 if self
                     .model_players
                     .borrow()
@@ -30,17 +46,29 @@ impl Module {
                     return Err(error("E0301", span, "duplicate simulated user").into());
                 }
                 let player = ModelInstance::player(&format!("Player{id}"), *id);
+                player.set_connected(op == Simulate);
                 self.model_players.borrow_mut().push(player.clone());
                 self.deliver_model_player(ModelPlayerEvent::Added, player.clone(), env)
                     .await?;
                 return Ok(Engine(player));
             }
+            (Connect, [Engine(player)]) => {
+                if !self.model_players.borrow().contains(player) {
+                    return Err(error("E0301", span, "simulated player has left").into());
+                }
+                if player.set_connected(true) {
+                    self.deliver_filtered(engine::Operation::PresenceChanged, &args[0], &[], env)
+                        .await?;
+                }
+            }
+            (Despawn, [Engine(player)]) => self.despawn_model(player, env).await?,
             (Leave, [Engine(player)]) => {
                 if let Some(i) = {
                     let list = self.model_players.borrow();
                     list.iter().position(|p| p == player)
                 } {
                     self.model_players.borrow_mut().remove(i);
+                    self.despawn_model(player, env).await?;
                     self.deliver_model_player(ModelPlayerEvent::Removing, player.clone(), env)
                         .await?;
                 }
@@ -49,9 +77,16 @@ impl Module {
                 if !self.model_players.borrow().contains(player) {
                     return Err(error("E0301", span, "simulated player has left").into());
                 }
+                self.despawn_model(player, env).await?;
                 let model = ModelInstance::new("Model", "Character", vec![], false, false);
                 player.set_character(Some(model.clone()));
-                self.deliver_character(player, &model, env).await?;
+                self.deliver_filtered(
+                    engine::Operation::CharacterAdded,
+                    &args[0],
+                    &[Engine(model.clone())],
+                    env,
+                )
+                .await?;
                 return Ok(Engine(model));
             }
             (SetPass, [Int(user), Int(pass), Bool(owned)]) => {

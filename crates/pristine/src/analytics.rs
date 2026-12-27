@@ -33,6 +33,15 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
     }
     let mut methods = String::new();
     let mut services = String::new();
+    if features.world_events {
+        services.push_str(if linked {
+            "local function connectedPlayer(raw: any): boolean return raw.Presence == Enum.PlayerPresence.Connected end\nlocal function inGame(raw: any): boolean return raw:IsDescendantOf(game) end\nlocal function destroyingSignal(raw: any): any return raw.Destroying end\n"
+        } else {
+            include_str!("world_test_events.luau")
+        });
+        services.push_str(include_str!("world_events.luau"));
+        methods.push_str("    characterRemoving = characterRemoving, connected = connected, presenceChanged = presenceChanged, onDestroying = onDestroying, tagAdded = tagEvent(true), tagRemoved = tagEvent(false), inDataModel = inDataModel,\n");
+    }
     if features.lifetimes {
         services.push_str(include_str!("lifetime.luau"));
         methods.push_str("    lifetime = newLifetime, alive = lifetimeAlive, endLifetime = endLifetime, validLifetime = validLifetime, onCleanup = onCleanup,\n");
@@ -68,6 +77,14 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
     }
     code.push_str(
         &include_str!("engine.luau")
+            .replace(
+                "-- @before-destroy",
+                if !linked && features.world_events {
+                    "testDestroy(raw)"
+                } else {
+                    ""
+                },
+            )
             .replace("-- @spatial-init\n", &init)
             .replace("-- @services\n", &services)
             .replace("    -- @analytics-methods", &methods),

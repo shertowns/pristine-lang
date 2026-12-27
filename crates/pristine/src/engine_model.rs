@@ -86,6 +86,7 @@ struct Node {
     user_id: Option<i64>,
     kicks: RwLock<Vec<String>>,
     character: RwLock<Option<ModelInstance>>,
+    connected: AtomicBool,
     disposed: AtomicBool,
     owned: AtomicBool,
 }
@@ -121,6 +122,7 @@ impl ModelInstance {
             user_id: None,
             kicks: Default::default(),
             character: Default::default(),
+            connected: AtomicBool::new(true),
             disposed: AtomicBool::new(false),
             owned: AtomicBool::new(false),
         }));
@@ -138,6 +140,32 @@ impl ModelInstance {
         let mut player = Self::new("Player", name, vec![], false, false);
         Arc::get_mut(&mut player.0).unwrap().user_id = Some(user_id);
         player
+    }
+
+    pub(crate) fn set_connected(&self, ready: bool) -> bool {
+        self.0.connected.swap(ready, Ordering::Relaxed) != ready
+    }
+
+    pub(crate) fn character_model(&self) -> Option<Self> {
+        self.0.character.read().unwrap().clone()
+    }
+
+    pub(crate) fn is_workspace(&self) -> bool {
+        matches!(self.0.class.as_str(), "Workspace" | "PlayerGui")
+    }
+
+    pub(crate) fn model_tags(&self) -> Vec<String> {
+        self.0.tags.read().unwrap().iter().cloned().collect()
+    }
+
+    pub(crate) fn model_tree(&self) -> Vec<Self> {
+        let mut pending = vec![self.clone()];
+        let mut result = Vec::new();
+        while let Some(node) = pending.pop() {
+            pending.extend(node.0.children.read().unwrap().iter().rev().cloned());
+            result.push(node);
+        }
+        result
     }
 
     /// Assign the server host's current character, including a respawn or removal.
@@ -356,6 +384,17 @@ impl Module {
         Ok(handle)
     }
 
+    pub(crate) fn in_model_tree(&self, node: &ModelInstance) -> bool {
+        let under = |root: &ModelInstance| root == node || node.under(root);
+        self.model_scene.borrow().as_ref().is_some_and(under)
+            || self
+                .model_services
+                .borrow()
+                .workspace
+                .as_ref()
+                .is_some_and(under)
+    }
+
     pub(crate) fn model_operation(
         &self,
         op: engine::Operation,
@@ -496,6 +535,12 @@ impl Module {
                 });
                 return Ok(self.option_value(ty, created));
             }
+            InDataModel => {
+                let [Value::Engine(handle)] = args else {
+                    unreachable!()
+                };
+                return Ok(Value::Bool(self.in_model_tree(handle)));
+            }
             GetTagged => {
                 let [Value::String(tag)] = args else {
                     return Err(error("E0301", span, "getTagged requires a tag"));
@@ -511,6 +556,9 @@ impl Module {
                     }
                 }
                 if let Some(root) = self.model_scene.borrow().as_ref() {
+                    walk(root, tag, &mut found);
+                }
+                if let Some(root) = self.model_services.borrow().workspace.as_ref() {
                     walk(root, tag, &mut found);
                 }
                 return Ok(Value::Array(found));
@@ -890,7 +938,7 @@ impl Module {
                 }
                 Ok(Value::Unit)
             }
-            UserId | UnderPlayers | Character | CurrentCharacter | Kick => {
+            UserId | UnderPlayers | Connected | Character | CurrentCharacter | Kick => {
                 if !receiver.valid(HandleClass::Player) {
                     return Err(error("E0301", span, "invalid Player handle"));
                 }
@@ -900,6 +948,7 @@ impl Module {
                             .filter(|n| (-MAX_INT..=MAX_INT).contains(n))
                             .ok_or_else(|| error("E0301", span, "invalid Player.UserId"))?,
                     ),
+                    Connected => Value::Bool(node.connected.load(Ordering::Relaxed)),
                     UnderPlayers => Value::Bool(self.model_players.borrow().contains(receiver)),
                     Character => self.option_value(
                         ty,
@@ -1011,7 +1060,9 @@ impl Module {
                             return Err(error("E0301", span, "unreviewed dynamic access"));
                         }
                         receiver.set_parent(None);
-                        node.disposed.store(true, Ordering::Relaxed);
+                        for child in receiver.model_tree() {
+                            child.0.disposed.store(true, Ordering::Relaxed);
+                        }
                         Value::Unit
                     }
                     _ => unreachable!(),

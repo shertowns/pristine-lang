@@ -1,0 +1,78 @@
+test "joining waits for connected and removal targets only the current character" {
+    provide { Players.simulated() } {
+        let p = Players.loading(42)
+        assert !Engine.connected(p)
+        let other = Players.simulate(99)
+        assert Engine.connected(other)
+        let seen = atom<Array<int>>([])
+        let scope = Scope.new()
+        Engine.presenceChanged(scope,p,|| { seen.update(|v| v.push(1)) })
+        Engine.characterAdded(scope,p,|c| {
+            assert Engine.currentCharacter(p,c)
+            seen.update(|v| v.push(2))
+        })
+        Engine.characterRemoving(scope,p,|c| {
+            assert Engine.currentCharacter(p,c)
+            seen.update(|v| v.push(3))
+        })
+        Players.connect(p)
+        Players.connect(p)
+        assert Engine.connected(p)
+        let first = Players.respawn(p)
+        let second = Players.respawn(p)
+        assert first != second && Engine.currentCharacter(p,second)
+        Players.despawn(p)
+        Players.despawn(p)
+        assert Engine.character(p) == None
+        let _ = Players.respawn(other)
+        Players.leave(other)
+        assert seen.get() == [1,2,3,2,3]
+        let _ = Players.respawn(p)
+        Players.leave(p)
+        assert seen.get() == [1,2,3,2,3,2,3]
+        dispose(scope)
+    }
+}
+
+fn exercise(parent: Instance, chest: Instance) uses reads,writes in no_yield {
+    let events = atom<Array<int>>([])
+    let scope = Scope.new()
+    let life = Engine.lifetime(scope)
+    Engine.tagAdded(life,"Salvage",|h| {
+        assert h == chest && Engine.hasTag(h,"Salvage")
+        events.update(|xs| xs.push(1))
+    })
+    Engine.tagRemoved(life,"Salvage",|h| {
+        assert h == chest && !Engine.hasTag(h,"Salvage")
+        events.update(|xs| xs.push(2))
+    })
+    Engine.onDestroying(life,chest,|| { events.update(|xs| xs.push(3)) })
+    assert Engine.inDataModel(chest)
+    Engine.addTag(chest,"Other")
+    Engine.addTag(chest,"Salvage")
+    Engine.addTag(chest,"Salvage")
+    assert Engine.getTagged("Salvage") == [chest]
+    Engine.removeTag(chest,"Salvage")
+    Engine.removeTag(chest,"Salvage")
+    assert Engine.getTagged("Salvage").len() == 0
+    Engine.addTag(chest,"Salvage")
+    assert events.get() == [1,2,1]
+    Engine.destroy(parent)
+    assert events.get() == [1,2,1,3,2]
+    assert Engine.getTagged("Salvage").len() == 0
+    dispose(scope)
+}
+
+test "tag membership, duplicate delivery and ancestor destruction" {
+    provide { Clock.fixed(1) } {
+        let complete = atom(false)
+        match Engine.create("Folder",Engine.workspace()) {
+            Some(folder) => match Engine.create("Part",folder) {
+                Some(part) => { exercise(folder,part) complete.set(true) },
+                None => {},
+            },
+            None => {},
+        }
+        assert complete.get()
+    }
+}

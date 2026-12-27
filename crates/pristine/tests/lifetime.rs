@@ -36,3 +36,28 @@ fn a_lifetime_is_a_synchronous_owner_and_cannot_submit_work() {
         assert!(!cli("check", p.path(), &[]).status.success(), "{case}");
     }
 }
+
+#[test]
+fn readiness_respawns_and_tag_lifecycle_agree_across_hosts() {
+    let dir = temp_project(MANIFEST, include_str!("fixtures/world_events.pr"));
+    for flags in [
+        &[][..],
+        &["--backend", "lune", "--optimize", "0"],
+        &["--release", "--optimize", "2"],
+    ] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+    let m = compile_input(dir.path()).ok().unwrap();
+    for target in [EmitTarget::Module, EmitTarget::Tests] {
+        let src = m.emit(target, None).unwrap();
+        luau_analyze::check_clean("events", &src);
+    }
+    for source in [
+        "pub fn bad(p: Player) -> bool uses reads { Engine.connected(p) }",
+        "pub fn bad(p: Player, s: Lifetime) uses reads,writes { Engine.presenceChanged(s,p,|| {}) }",
+        "pub fn bad(p: Player, s: Lifetime) uses reads,writes { Engine.characterRemoving(s,p,|c| {}) }",
+    ] {
+        let p=temp_project(&MANIFEST.replace("server","client"),source);
+        assert!(!cli("check",p.path(),&[]).status.success(),"{source}");
+    }
+}

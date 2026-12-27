@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "33554e205117271309db1977be21968b9a95dd304e572527a660244e1934dfad";
+const REVIEW_SHA256: &str = "7d38ab9e9ec736819031a73452e916d6fbc071a0648d894ef216fa402d35aaba";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -413,6 +413,7 @@ impl Binding {
                     | "ReceiptType"
                     | "PlayerPresence"
                     | "InstanceSignal"
+                    | "VoidSignal"
                     | "InputActionType"
                     | "KeyCode"
                     | "GuiButton"

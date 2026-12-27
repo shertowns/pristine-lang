@@ -209,6 +209,13 @@ define_operations! {
     CurrentCharacter => "currentCharacter",
     PlayerFromCharacter => "playerFromCharacter",
     CharacterAdded => "characterAdded" [sub],
+    CharacterRemoving => "characterRemoving" [sub],
+    Connected => "connected",
+    PresenceChanged => "presenceChanged" [sub],
+    OnDestroying => "onDestroying" [sub],
+    TagAdded => "tagAdded" [sub],
+    TagRemoved => "tagRemoved" [sub],
+    InDataModel => "inDataModel",
     Kick => "kick",
     PlayerAdded => "playerAdded" [sub],
     PlayerRemoving => "playerRemoving" [sub],
@@ -296,6 +303,7 @@ impl Operation {
         Some(match self {
             GetPlayers => ("Players", "GetPlayers", "call"),
             UserId => ("Player", "UserId", "read"),
+            Connected => ("Player", "Presence", "read"),
             UnderPlayers => ("Player", "IsDescendantOf", "call"),
             Character | CurrentCharacter => ("Player", "Character", "read"),
             Kick => ("Player", "Kick", "call"),
@@ -343,6 +351,7 @@ pub(crate) struct Features {
     pub ordered: bool,
     pub receipts: bool,
     pub lifetimes: bool,
+    pub world_events: bool,
 }
 
 impl Features {
@@ -350,6 +359,16 @@ impl Features {
         use Operation::*;
         self.ordered |= matches!(op, OrderedBest | OrderedTop);
         self.receipts |= matches!(op, BindReceiptHandler | ProcessReceipt);
+        self.world_events |= matches!(
+            op,
+            CharacterRemoving
+                | Connected
+                | PresenceChanged
+                | OnDestroying
+                | TagAdded
+                | TagRemoved
+                | InDataModel
+        );
         self.lifetimes |= matches!(op, Lifetime | Alive | EndLifetime | OnCleanup);
     }
 
@@ -364,6 +383,7 @@ impl Features {
         self.ordered |= other.ordered;
         self.receipts |= other.receipts;
         self.lifetimes |= other.lifetimes;
+        self.world_events |= other.world_events;
     }
 }
 
