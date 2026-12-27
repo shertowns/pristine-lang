@@ -63,6 +63,10 @@ This example deliberately fails. Expect code `R0002` and input `n` equal to `{"t
 
 `--test-indices 0,3,5` selects strictly increasing graph indices. Each must also match the filter and root setting. Use `'[]'` for an empty selection. The indices are specific to the checked graph.
 
+`--affected` adds a [local selection report](quality-tools.md#rerun-affected-tests) in `result.affected`. `eligible` counts matches before caching, `skipped` counts previously passing cases, and `selected` at the result level counts actual executions. `reason` can be `missing`, `corrupt`, `invalidated`, `changed`, `unchanged`, `disabled`, `unknown` or `unavailable`. `cache` reports `saved`, `hit`, `unchanged` on error, `disabled` or `unavailable`. `shared` counts tests grouped for shared state, `conservative` counts whole-source dependencies and `always` counts cases that must run even on a cache hit. These counts can overlap.
+
+`require_nonempty` records whether `--fail-empty` was requested for the eligible set. A cached nonempty set can have zero executions. The corresponding guarded replay selects `--test-indices '[]'` with `fail_empty = false` and needs no cache.
+
 With `--schedule-seed U64 [--schedule-runs N]`, `result.campaign` counts suites, and `result.tests` describes the last attempted suite. Each row includes `schedule.widths` and `schedule.choices`. `--schedule INDICES` replays a prefix for exactly one selected test. `E0254` reports an invalid selection or prefix. A decision limit yields `R0007`.
 
 When reduction succeeds, `result.reduction` includes the original choices, the reduced `prefix`, `attempts`, `limited` and `seed_replay`. The primary `result.replay` carries the reduced command and its own fingerprint. The top-level result fingerprint identifies the last seeded run. If isolation fails, `status = "requires_suite"` leaves the original replay intact. See [the worked example](quality-tools.md#find-a-lost-award).

@@ -130,7 +130,8 @@ class Qualification:
                       "luau-compile": self.compiler, "rojo": Path(rojo)}
         self.environment = {k: v for k, v in os.environ.items() if not k.startswith("PRISTINE_")}
         self.environment.update(PRISTINE_API_DUMP_OFFLINE="1", PRISTINE_LUNE=str(self.lune),
-                                PRISTINE_ROJO=rojo, PRISTINE_PROOF_CACHE="off", HOME=str(work))
+                                PRISTINE_ROJO=rojo, PRISTINE_PROOF_CACHE="off",
+                                PRISTINE_TEST_CACHE=str(work / "test-cache"), HOME=str(work))
         self.commands = Counter()
         self.version = release_archive.version()
         reported = self.command("--version").strip()
@@ -377,6 +378,27 @@ class Qualification:
             require(passing["campaign"]["passed"] == 8 and passing["passed"] == 4, passing)
         return {"prefix": sample["reduction"]["prefix"], "seeds_per_profile": 8}
 
+    def affected_checks(self):
+        path = self.work / "selection.pr"
+        sample = ('fn bonus()->int { 5 }\nfn pay()->int { bonus()*2 }\n'
+                  'test "reward" { assert pay()==10 }\ntest "control" { assert true }\n')
+        for _, _, _, flags in TEST_PROFILES:
+            path.write_text(sample)
+            args = ("test", path.name, *flags, "--affected", "--fail-empty")
+            fresh = self.report(*args)["result"]
+            require(fresh["passed"] == 2 and fresh["affected"]["cache"] == "saved", fresh)
+            unchanged = self.report(*args)["result"]
+            require(unchanged["selected"] == 0 and unchanged["affected"]["skipped"] == 2, unchanged)
+            path.write_text(sample.replace("{ 5 }", "{ 6 }"))
+            changed = self.report(*args, outcome="failed")["result"]
+            require(changed["failed"] == changed["selected"] == 1
+                    and changed["tests"][0]["index"] == 0 and changed["affected"]["skipped"] == 1, changed)
+            argv = changed["replay"]["argv"]
+            require("--test-indices" in argv and "--affected" not in argv, argv)
+            replay = self.report("test", path.name, *argv[4:], outcome="failed")["result"]
+            require(replay["tests"] == changed["tests"], replay)
+        return {"eligible": 2, "unchanged_skipped": 2, "after_edit": [0]}
+
     def negative_controls(self):
         overflow = self.work / "excess-locals.luau"
         overflow.write_text("".join(f"local v{i} = {i}\n" for i in range(201)))
@@ -406,6 +428,7 @@ class Qualification:
         self.negative_controls()
         models = self.model_checks()
         schedules = self.schedule_checks()
+        affected = self.affected_checks()
         n = self.args.compiler_runs
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
                              timeout=max(120, n * 10))["result"]
@@ -428,7 +451,7 @@ class Qualification:
                 "property_profiles": ["reference vs dev", "reference vs release"],
                 "bytecode_optimizations": list(OPTIMIZATIONS),
                 "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
-                "models": models, "schedules": schedules,
+                "models": models, "schedules": schedules, "affected": affected,
                 "diagnostic_corpus": diagnostic_corpus, "differential": result}
 
 

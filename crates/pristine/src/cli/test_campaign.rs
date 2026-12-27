@@ -14,6 +14,7 @@ use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Arguments {
+    pub affected: bool,
     indices: Option<Vec<usize>>,
     prefix: Option<Vec<usize>>,
     seed: Option<u64>,
@@ -76,13 +77,23 @@ impl Arguments {
     }
 
     pub fn active(&self) -> bool {
-        self.seed.is_some()
+        self.affected
+            || self.seed.is_some()
             || self.prefix.is_some()
             || self.runs.is_some()
             || self.indices.is_some()
     }
 
     pub fn validate(&self, guarded: bool) -> Result<(), String> {
+        if self.affected
+            && (guarded
+                || self.indices.is_some()
+                || self.prefix.is_some()
+                || self.runs.is_some()
+                || self.seed.is_some())
+        {
+            return Err("--affected selects an ordinary test run and cannot be combined with indices, schedules or replay guards".into());
+        }
         if self.prefix.is_some() && self.seed.is_some() {
             return Err("select either --schedule or --schedule-seed".into());
         }
@@ -100,6 +111,9 @@ impl Arguments {
     }
 
     pub fn run(&self, m: &Module, path: &Path, base: Options<'_>) -> Report {
+        if self.affected {
+            return crate::affected::run(m, path, base);
+        }
         let options = Options {
             indices: self.indices.as_deref(),
             schedule: self.prefix.as_deref().map(Schedule::Prefix),
@@ -290,6 +304,15 @@ pub(super) fn render(report: Report) -> Result<(), String> {
             r["passed"],
             r["failed"],
             r["backend"].as_str().unwrap_or("")
+        ))?;
+    }
+    if let Some(eligible) = r["affected"]["eligible"].as_u64() {
+        let a = &r["affected"];
+        crate::write_text(format_args!(
+            "Affected tests: {} of {eligible} skipped ({}, cache {})\n",
+            a["skipped"],
+            a["reason"].as_str().unwrap(),
+            a["cache"].as_str().unwrap()
         ))?;
     }
     if let Some(runs) = r["campaign"]["requested"].as_u64() {

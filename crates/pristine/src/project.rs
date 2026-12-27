@@ -4,6 +4,29 @@ use super::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+/// Default user-owned cache for local test and proof results.
+pub fn user_cache_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = absolute("XDG_CACHE_HOME").or_else(|| {
+        if cfg!(windows) {
+            absolute("LOCALAPPDATA")
+        } else {
+            absolute("HOME").map(|p| {
+                p.join(if cfg!(target_os = "macos") {
+                    "Library/Caches"
+                } else {
+                    ".cache"
+                })
+            })
+        }
+    })?;
+    Some(base.join("pristine"))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SourceSegment {
     pub(crate) start: usize,

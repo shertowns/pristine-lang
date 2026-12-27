@@ -44,7 +44,7 @@ impl<'a> Options<'a> {
         }
     }
 
-    fn settings(&self) -> Value {
+    pub(super) fn settings(&self) -> Value {
         let profile = if !self.use_lune {
             "reference"
         } else if self.emit.release {
@@ -450,6 +450,8 @@ pub(super) fn run(m: &Module, path: &Path, options: Options<'_>) -> Report {
                 json!({"issue":"empty_selection"}),
             ),
         ))
+    } else if suite.expected.is_empty() && options.indices.is_some() {
+        Ok(())
     } else if options.use_lune {
         suite.lune(m, &options)
     } else {

@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::path::Path;
 
-fn digest(path: &Path) -> Result<String, String> {
+pub(super) fn digest(path: &Path) -> Result<String, String> {
     let mut input =
         std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut hash = Sha256::new();

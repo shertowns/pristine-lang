@@ -156,3 +156,18 @@ The middle two commands should fail at the balance assertion. In the reduced sch
 Each decision chooses a zero-based offset into the remaining turns of a ready batch. A single remaining turn needs no decision. Earlier callbacks cannot move new work into the batch. A prefix ends with ordinary FIFO execution. Use `--schedule '[]'` for an entirely FIFO trace. An unavailable or unused choice is an error. Scheduled tests allow 4,096 decisions each. Hitting the limit with choices left reports an incomplete run.
 
 A campaign tries 1 to 1,000 consecutive unsigned 64-bit schedule seeds and stops on the first unsuccessful suite. Each test starts its own decision stream. Use `--seed` separately for property inputs. The reducer takes up to 64 attempts to isolate the first failing test and simplify the trace while keeping its fault, mapped source location and property inputs. It keeps a whole-suite replay if an earlier test supplied necessary state. A sample covers only the observed ready batches. Roblox networking, native task timing and engine races still need separate tests.
+
+## Rerun affected tests
+
+```sh
+pristine test examples/treasure-haul --affected --fail-empty
+pristine test examples/treasure-haul --affected --fail-empty
+pristine test examples/treasure-haul --affected --release --json=v1
+```
+
+With an empty cache the first command runs all eligible tests. The second still checks the project and reports the tests it could skip. The third starts a separate baseline for optimized Luau. Run the ordinary suite without `--affected` before release.
+
+- A test or property depends on its body and the resolved bodies it reaches, including generic instances, function values and cleanup. An indirect invocation or an unknown call edge depends on the entire source graph. Unprovided tests using engine services or signals can share state, so they rerun as a group. Tests with `provide` get fresh service state. Engine entropy requires a fresh run.
+- A change outside a recognized body invalidates the whole baseline. This includes constants, signatures, types, derived schemas, remotes, provider declarations, `mod` layout and even comments between declarations. Changes to package manifests, the resolved lockfile, assets, implicit initializers, resource cleanup, bundled code or compiler and runner binaries also invalidate it. Filter, root setting, property seed, backend and optimization settings have separate baselines.
+- The cache stores hashes and test indices under the user's cache directory at `pristine/affected-v1`. Set `PRISTINE_TEST_CACHE` to a trusted local directory or `off`. Only complete passing runs publish an atomic replacement. Missing, damaged or unreadable cache entries force a full eligible run. The checksum detects corruption. Keep these files private and discard them if their origin is uncertain.
+- `--fail-empty` fails when the filter and root setting match no tests. If the matching tests are unchanged, skipping all of them succeeds. Use `result.replay.argv` to rerun an exact selection without depending on the cache. Use scheduling flags or explicit test indices separately from `--affected`.

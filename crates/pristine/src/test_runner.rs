@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+mod affected;
+pub use affected::TestDependencies;
+
 /// A sparse test selection uses the original, strictly increasing graph
 /// indices. An optional virtual schedule is reset for every selected test.
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,6 +83,8 @@ impl Source {
                 package.verify,
                 package.release,
                 &package.capabilities,
+                package.manifest_digest,
+                package.lock_digest,
                 dependencies,
             )
         );

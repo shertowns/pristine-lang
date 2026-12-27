@@ -40,6 +40,10 @@ pub struct Package {
     pub capabilities: Effects,
     pub dependencies: BTreeMap<String, PathBuf>,
     pub(crate) embedded_source: Option<&'static str>,
+    // Reuse the exact bytes parsed by resolution, even if a concurrent
+    // edit reaches disk before an affected run finishes.
+    pub(crate) manifest_digest: [u8; 32],
+    pub(crate) lock_digest: Option<[u8; 32]>,
 }
 
 impl Package {
@@ -113,9 +117,10 @@ struct LockedPackage {
     dependencies: BTreeMap<String, String>,
 }
 
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<(T, [u8; 32])> {
     let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    toml::from_str(&source).map_err(|e| format!("{}: {e}", path.display()))
+    let data = toml::from_str(&source).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((data, Sha256::digest(source.as_bytes()).into()))
 }
 
 fn canonical(path: &Path) -> Result<PathBuf> {
@@ -215,12 +220,18 @@ pub(crate) fn resolve_graph(project: &Path, mode: ResolveMode) -> Result<Resolut
         Some(lock_cache(&mut cache)?)
     };
     let lockfile = root.join("pristine.lock");
-    let old: Lock = match fs::metadata(&lockfile) {
-        Ok(_) => read(&lockfile)?,
-        Err(e) if e.kind() == ErrorKind::NotFound && !offline => Lock {
-            format: 2,
-            ..Lock::default()
-        },
+    let (old, mut lock_digest) = match fs::metadata(&lockfile) {
+        Ok(_) => {
+            let (data, hash) = read::<Lock>(&lockfile)?;
+            (data, Some(hash))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound && !offline => (
+            Lock {
+                format: 2,
+                ..Lock::default()
+            },
+            None,
+        ),
         Err(e) => return Err(format!("{}: {e}", lockfile.display())),
     };
     if !matches!(old.format, 1 | 2) {
@@ -255,7 +266,13 @@ pub(crate) fn resolve_graph(project: &Path, mode: ResolveMode) -> Result<Resolut
         file.write_all(contents.as_bytes())
             .map_err(|e| e.to_string())?;
         file.persist(lockfile).map_err(|e| e.to_string())?;
+        lock_digest = Some(Sha256::digest(contents.as_bytes()).into());
     }
+    resolver
+        .packages
+        .get_mut(&root)
+        .expect("resolved root")
+        .lock_digest = lock_digest;
     Ok(Resolution {
         root: root.clone(),
         packages: resolver.packages,
@@ -289,7 +306,8 @@ impl Resolver<'_> {
         if self.packages.contains_key(dir) {
             return Ok(());
         }
-        self.add(dir, boundary, read(&manifest)?, None)
+        let (manifest, digest) = read(&manifest)?;
+        self.add(dir, boundary, manifest, digest, None)
     }
 
     fn add(
@@ -297,6 +315,7 @@ impl Resolver<'_> {
         dir: &Path,
         boundary: Option<&Path>,
         manifest: Manifest,
+        manifest_digest: [u8; 32],
         embedded_source: Option<&'static str>,
     ) -> Result<()> {
         if !self.active.insert(dir.to_owned()) {
@@ -364,6 +383,8 @@ impl Resolver<'_> {
                 version: metadata.version,
                 dependencies: aliases,
                 embedded_source,
+                manifest_digest,
+                lock_digest: None,
                 verify: metadata.verify,
                 release: metadata.release,
                 capabilities,
@@ -400,7 +421,13 @@ impl Resolver<'_> {
                 {
                     return Err(format!("invalid bundled manifest for std/{name}"));
                 }
-                self.add(&child, None, manifest, Some(package.source))?;
+                self.add(
+                    &child,
+                    None,
+                    manifest,
+                    Sha256::digest(package.manifest.as_bytes()).into(),
+                    Some(package.source),
+                )?;
             }
             return Ok(child);
         }
@@ -843,7 +870,7 @@ mod tests {
         resolve(&project, false).unwrap();
         let path = project.join("pristine.lock");
         let current = fs::read(&path).unwrap();
-        let mut legacy: Lock = read(&path).unwrap();
+        let (mut legacy, _) = read::<Lock>(&path).unwrap();
         legacy.format = 1;
         let refs = legacy
             .git

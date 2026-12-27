@@ -1,3 +1,5 @@
+#[path = "cli/affected.rs"]
+mod affected;
 #[path = "cli/explore.rs"]
 mod explore;
 #[path = "cli/fuzz/mod.rs"]
@@ -44,7 +46,7 @@ pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|lune] [--release] [--optimize 0|1|2]
 
-pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
+pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--affected | --test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
 
 test --json=v1 also accepts --replay-fingerprint SHA256.
 fuzz checks generated programs across backends or runs a project's root properties.
@@ -406,6 +408,7 @@ fn execute(
             }
             "--root-only" if command == "test" && !root_only => root_only = true,
             "--fail-empty" if command == "test" && !fail_empty => fail_empty = true,
+            "--affected" if command == "test" && !campaign.affected => campaign.affected = true,
             "--schedule" | "--schedule-seed" | "--schedule-runs" | "--test-indices"
                 if command == "test" =>
             {

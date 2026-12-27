@@ -51,34 +51,12 @@ pub(super) struct Cache {
     trace: bool,
 }
 
-fn user_cache_dir() -> Option<PathBuf> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let base = absolute("XDG_CACHE_HOME").or_else(|| {
-        if cfg!(windows) {
-            absolute("LOCALAPPDATA")
-        } else {
-            absolute("HOME").map(|p| {
-                p.join(if cfg!(target_os = "macos") {
-                    "Library/Caches"
-                } else {
-                    ".cache"
-                })
-            })
-        }
-    })?;
-    Some(base.join("pristine/proofs"))
-}
-
 impl Cache {
     pub(super) fn open(module: &Module) -> Option<Self> {
         let directory = match std::env::var_os("PRISTINE_PROOF_CACHE") {
             Some(value) if value == "off" || value.is_empty() => return None,
             Some(path) => PathBuf::from(path),
-            None => user_cache_dir()?,
+            None => crate::project::user_cache_dir()?.join("proofs"),
         };
         let mut inputs = module.proof_inputs.clone();
         inputs.add(b"pristine-declared-proof-v2");

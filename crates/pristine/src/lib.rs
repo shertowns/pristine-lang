@@ -61,7 +61,7 @@ mod test_runner;
 pub use eval::{camera::ModelCamera, ReportedTest, TestOutcome, Value};
 pub use numeric::MAX_INT;
 pub use property::DEFAULT_PROPERTY_SEED;
-pub use test_runner::{TestCase, TestPlan};
+pub use test_runner::{TestCase, TestDependencies, TestPlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Span {

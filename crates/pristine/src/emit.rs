@@ -345,7 +345,7 @@ impl Function {
             }
     }
 
-    fn runtime_clauses(&self) -> impl Iterator<Item = &Expr> + Clone {
+    pub(super) fn runtime_clauses(&self) -> impl Iterator<Item = &Expr> + Clone {
         self.requires
             .iter()
             .filter(|_| self.checked_entry)
