@@ -1,0 +1,25 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "profile-recovery"
+version = "1.0.0"
+
+[packages.".".dependencies]
+sessions = "std:roblox/profile"
+
+[packages."std:leases"]
+source_sha256 = "3d317fb6dedcbea2d25f72e9b9a950d7bde5fe94febd792ec171caf400724327"
+name = "leases"
+version = "0.1.0"
+
+[packages."std:leases".dependencies]
+
+[packages."std:roblox/profile"]
+source_sha256 = "a015ae00866f78b2b586d4bb412d3cd56d6f53f5e20cb20afb3a66323d5cb911"
+name = "roblox-profile"
+version = "0.1.0"
+
+[packages."std:roblox/profile".dependencies]
+leases = "std:leases"

@@ -1,0 +1,61 @@
+// Synthetic awards only. No startup hook, prompt or receipt registration.
+use sessions::{Profiles,profiles,open_profile,open_profile_with_edit,profile_data,commit_purchase,release_profile};
+
+const STORE:string = "PristineReadiness_v1"
+
+fn restore(version:int,raw:string) -> Result<string,string> in no_yield {
+    if version != 1 { return Err("unsupported") }
+    let value = try json_decode_strict<int>(raw)
+    if value < 0 || value > 12 { return Err("invalid wallet") }
+    Ok(int_text(value))
+}
+
+fn service() -> Result<Profiles,string> uses writes in no_yield {
+    profiles(STORE,1,"0",restore,120000)
+}
+
+fn grant(raw:string,product:int,paid:int) -> Result<string,string> in no_yield {
+    if raw != "0" || product != 81 || paid != 7 { return Err("unexpected grant") }
+    Ok("9")
+}
+
+pub fn first(user:int, receipt:string) -> Result<(),string>
+    uses reads,writes,io(entropy),io(datastore),yields
+{
+    let s = try service()
+    let handle = try open_profile(s,user)
+    let other = try service()
+    if open_profile(other,user) != Err("locked") { return Err("concurrent claim") }
+    let fresh = try commit_purchase(s,handle,receipt,81,7,grant)
+    if !fresh || profile_data(s,handle) != Some("9") { return Err("first grant") }
+    release_profile(s,handle)
+}
+
+// The additional three credits model an outstanding game award at rejoin.
+// A repeated recovery must be a no-op, even across a lost claim response.
+fn recover(raw:string) -> Result<string,string> in no_yield {
+    if raw != "9" && raw != "12" { return Err("missing award") }
+    Ok("12")
+}
+
+pub fn restart(user:int, receipt:string) -> Result<(),string>
+    uses reads,writes,io(entropy),io(datastore),yields
+{
+    let s = try service()
+    let handle = try open_profile_with_edit(s,user,recover)
+    let replay = try commit_purchase(s,handle,receipt,81,7,grant)
+    if replay || profile_data(s,handle) != Some("12") { return Err("duplicate grant") }
+    if commit_purchase(s,handle,receipt,81,8,grant) != Err("receipt conflict") {
+        return Err("conflict accepted")
+    }
+    release_profile(s,handle)
+}
+
+test "a fresh session restores all awards and refuses a conflicting price" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        assert first(37,"one") == Ok(())
+        assert restart(37,"one") == Ok(())
+        assert restart(37,"one") == Ok(())
+        assert DataStore.writes() == 7
+    }
+}

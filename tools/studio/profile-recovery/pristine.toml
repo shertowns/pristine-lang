@@ -1,0 +1,8 @@
+[crate]
+name = "profile-recovery"
+version = "1.0.0"
+realm = "server"
+capabilities = ["reads", "writes", "yields", "datastore", "entropy"]
+
+[dependencies]
+sessions = { std = "roblox/profile" }

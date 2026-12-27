@@ -6,6 +6,19 @@ use support::{assert_ok, luau_analyze, lune_bin, repo};
 
 #[test]
 fn generated_studio_probe_checks_its_scope_and_cleans_up_after_failures() {
+    check_probe(&[], "recovery_probe.luau", "scoped and cleaned");
+}
+
+#[test]
+fn profile_probe_preserves_metadata_confirms_commits_and_only_removes_its_own_key() {
+    check_probe(
+        &["--profile"],
+        "profile_recovery_probe.luau",
+        "profile recovery scoped and cleaned",
+    );
+}
+
+fn check_probe(flags: &[&str], fixture: &str, expected: &str) {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first probe.luau");
     let second = dir.path().join("second probe.luau");
@@ -13,6 +26,7 @@ fn generated_studio_probe_checks_its_scope_and_cleans_up_after_failures() {
         Command::new("python3")
             .arg(repo().join("tools/studio/prepare-recovery.py"))
             .arg(env!("CARGO_BIN_EXE_pristine"))
+            .args(flags)
             .args(["--place-id", place, "--universe-id", universe, "-o"])
             .arg(path)
             .current_dir(dir.path())
@@ -33,13 +47,13 @@ fn generated_studio_probe_checks_its_scope_and_cleans_up_after_failures() {
     let output = assert_ok(
         Command::new(lune_bin())
             .arg("run")
-            .arg(repo().join("crates/pristine/tests/fixtures/recovery_probe.luau"))
+            .arg(repo().join("crates/pristine/tests/fixtures").join(fixture))
             .arg(&first)
             .arg(&second)
             .output()
             .unwrap(),
     );
-    assert_eq!(output.trim(), "scoped and cleaned");
+    assert_eq!(output.trim(), expected);
 }
 
 #[test]

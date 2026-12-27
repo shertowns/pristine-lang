@@ -1,0 +1,10 @@
+{
+  "name": "Recovery",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "Boot": {"$className": "Script", "$properties": {"Source": "-- pristine:bootstrap"}},
+      "Recovery": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module profile-recovery"}}
+    }
+  }
+}

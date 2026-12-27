@@ -326,12 +326,13 @@ class Qualification:
                     self.linked(place, level, self.work / root / "immediate.luau", "reef_immediate", {"best": 12, "rank": 1})
                     self.linked(place, level, self.work / root / "play.luau", "reef_relay",
                                 {"corrected": 4, "savedBest": 6, "afterRestart": 1, "other": 2})
-        recovery = Path("tools/studio/recovery")
-        shutil.copytree(ROOT / recovery, self.work / recovery, ignore=ignore)
-        self.locked_package(recovery)
-        for flags in PROFILES:
-            place = "recovery-release.rbxlx" if flags else "recovery-dev.rbxlx"
-            self.build(recovery, "recovery.project.json", place, flags, False)
+        for fixture in ("recovery", "profile-recovery"):
+            recovery = Path("tools/studio", fixture)
+            shutil.copytree(ROOT / recovery, self.work / recovery, ignore=ignore)
+            self.locked_package(recovery)
+            for flags in PROFILES:
+                place = fixture + ("-release.rbxlx" if flags else "-dev.rbxlx")
+                self.build(recovery, "recovery.project.json", place, flags, False)
         for tree in ("templates", "examples", "tools"):
             for manifest in (self.work / tree).rglob("pristine.toml"):
                 relative = manifest.parent.relative_to(self.work)
