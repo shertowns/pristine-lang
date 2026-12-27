@@ -539,6 +539,46 @@ fn lifted_assertions_survive_source_mapping_and_release_optimization() {
     }
 }
 
+#[test]
+fn outlined_and_reordered_sibling_assertions_keep_their_own_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outline.pr");
+    // The second assertion moves into a helper before the first. In
+    // release their bodies are byte-identical except for the indentation.
+    for depth in [26, 53] {
+        let terms = "(a + ".repeat(depth);
+        let close = ")".repeat(depth);
+        for (failing, select) in [("first", "a == 1"), ("second", "a == 0")] {
+            let code = format!(
+                r#"
+fn start()->int {{ 1 }}
+fn choices(s:int)->Array<int> {{ [1] }}
+fn apply(s:int,a:int)->int {{
+    let x = if {select} {{ {{ assert s < 1; a }} }} else {{ {terms}{{ assert s < 1; a }}{close} }}
+    s + x
+}}
+fn valid(s:int)->bool {{ true }}
+model "deep" {{ initial:start,actions:choices,step:apply,invariant:valid }}"#
+            );
+            fs::write(&path, &code).unwrap();
+            let site = if failing == "first" {
+                code.find("s < 1")
+            } else {
+                code.rfind("s < 1")
+            }
+            .unwrap();
+            for flags in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+                let r = command(&path, &flags, "failed");
+                let check = &r["result"]["confirmation"];
+                assert_eq!(r["diagnostics"][0]["span"]["start"], site, "{r}");
+                assert_eq!(check["status"], "confirmed", "{failing} {depth} {r}");
+                assert_eq!(check["diagnostic"]["span"]["start"], site, "{r}");
+            }
+            strict_trace(&checked(&code), "deep");
+        }
+    }
+}
+
 fn strict_trace(m: &Module, name: &str) {
     for profile in [
         pristine::EmitOptions::default(),

@@ -321,47 +321,48 @@ impl Emitter<'_> {
         })
     }
 
-    // A task body, branch or closure is emitted into its own buffer, then
-    // inserted into a statement with a host-specific prefix. Rebase the
-    // child's marks only where that exact block survived lowering. Repeated
-    // identical arms consume distinct occurrences in source order.
-    fn nested_marks(&mut self, out: &str, start: usize, marks: &mut StatementMarks) {
-        let Some(blocks) = &mut self.nested_blocks else {
-            return;
-        };
-        let mut cursor = start;
-        for block in blocks.drain(..) {
-            let Some(offset) = out[cursor..].find(&block.code) else {
-                continue;
-            };
-            let base = cursor + offset;
-            cursor = base + block.code.len();
-            marks.extend(
-                block
-                    .marks
-                    .into_iter()
-                    .map(|(a, b, span)| (base + a, base + b, span)),
-            );
+    // Keep source boundaries with their code. Outlining can indent, reorder
+    // or discard whole subexpressions, including identical release asserts.
+    // User strings are escaped by luau_literal. Raw NUL is reserved for
+    // these temporary delimiters and is removed before mangling or output.
+    fn start_statement(&mut self, out: &mut String, span: Option<Span>) -> bool {
+        if let (Some(spans), Some(span)) = (&mut self.stmt_spans, span) {
+            write!(out, "\0{}\0", spans.len()).unwrap();
+            spans.push(span);
+            true
+        } else {
+            false
         }
     }
 
-    // Flush at the next statement boundary so optimized lowerings that
-    // finish early (lifted values, vector locals, direct inout) also rebase
-    // the child blocks they emitted.
-    fn finish_statement(
-        &mut self,
-        out: &str,
-        marks: &mut Option<StatementMarks>,
-        pending: Option<(usize, &Statement)>,
-    ) {
-        if let (Some(m), Some((start, stmt))) = (marks, pending) {
-            if let Some(span) = statement_span(stmt) {
-                if out.len() > start {
-                    m.push((start, out.len(), span));
-                }
+    pub(super) fn take_statement_marks(&mut self, out: &mut String) -> StatementMarks {
+        let Some(spans) = self.stmt_spans.take() else {
+            return Vec::new();
+        };
+        let mut marks = Vec::with_capacity(spans.len());
+        let mut open = Vec::new();
+        let tagged = std::mem::take(out);
+        out.reserve(tagged.len());
+        let mut parts = tagged.split('\0');
+        out.push_str(parts.next().unwrap());
+        while let Some(tag) = parts.next() {
+            if tag.is_empty() {
+                let index: usize = open.pop().expect("unmatched statement end");
+                // Outlining adds indentation after each newline, including
+                // the one just before this marker. End on the original line.
+                let end = out.trim_end_matches(' ').len();
+                let (_, stop, _) = &mut marks[index];
+                *stop = end;
+            } else {
+                let id = tag.parse::<usize>().expect("statement marker");
+                open.push(marks.len());
+                marks.push((out.len(), out.len(), spans[id]));
             }
-            self.nested_marks(out, start, m);
+            out.push_str(parts.next().expect("unterminated statement marker"));
         }
+        debug_assert!(open.is_empty());
+        marks.retain(|(start, end, _)| end > start);
+        marks
     }
 
     fn scoped_block_inner(
@@ -377,12 +378,6 @@ impl Emitter<'_> {
         let saved_vec3 = self.vec3_locals.clone();
         let mut deferred_mutated: HashSet<String> = HashSet::new();
         let mut deferred_escaped: HashSet<String> = HashSet::new();
-        let mut marks = self.stmt_marks.take();
-        let mut enclosing = self.nested_blocks.take();
-        if enclosing.is_some() {
-            marks = Some(Vec::new());
-        }
-        self.nested_blocks = marks.as_ref().map(|_| Vec::new());
         let tail_returns = b.value.is_some()
             && matches!(mode, BlockMode::Ordinary | BlockMode::Task)
             && !matches!(target, Some(ValueTarget::Assign(_)));
@@ -393,10 +388,13 @@ impl Emitter<'_> {
                 mode
             };
         let parent = self.suspend_outline_for_statements(b);
-        let mut pending = None;
+        let mut pending = false;
         for s in &b.statements {
-            self.finish_statement(&out, &mut marks, pending);
-            pending = Some((out.len(), s));
+            // Close at the next boundary to include early-continue lowerings.
+            if pending {
+                out.push_str("\0\0");
+            }
+            pending = self.start_statement(&mut out, statement_span(s));
             match s {
                 Statement::Channel(tx, rx, item, one) => {
                     let prefix = if tail_returns { "return " } else { "" };
@@ -1273,10 +1271,12 @@ impl Emitter<'_> {
                 }
             }
         }
-        self.finish_statement(&out, &mut marks, pending);
+        if pending {
+            out.push_str("\0\0");
+        }
         self.resume_outline_for_tail(parent, b);
         if let Some(e) = &b.value {
-            let tail_start = out.len();
+            let marked = self.start_statement(&mut out, Some(e.span));
             let tail = match (target, mode) {
                 (None, BlockMode::Ordinary | BlockMode::Task) => Some(ValueTarget::Return),
                 _ => target,
@@ -1307,11 +1307,8 @@ impl Emitter<'_> {
                 }
                 _ => self.discard(&mut out, indent, e, mode),
             }
-            if let Some(m) = &mut marks {
-                if out.len() > tail_start {
-                    m.push((tail_start, out.len(), e.span));
-                }
-                self.nested_marks(&out, tail_start, m);
+            if marked {
+                out.push_str("\0\0");
             }
         }
         let context = if mode == BlockMode::Task {
@@ -1328,18 +1325,6 @@ impl Emitter<'_> {
                 None => emitln!(out, "{indent}end)"),
             }
         }
-        if let Some(parent) = &mut enclosing {
-            let marks = marks.unwrap();
-            if !marks.is_empty() {
-                parent.push(MappedBlock {
-                    code: out.clone(),
-                    marks,
-                });
-            }
-        } else {
-            self.stmt_marks = marks;
-        }
-        self.nested_blocks = enclosing;
         for name in &block_declared {
             self.mutable.remove(name);
             self.mutable_arrays.remove(name);

@@ -263,7 +263,6 @@ fn confirm(
     {
         let d = &r.failure.as_ref().unwrap().diagnostic;
         map.frames(&detail)
-            .into_iter()
             .filter_map(|(_, entry)| m.test_frame(entry))
             .next()
             .is_some_and(|(path, start)| {

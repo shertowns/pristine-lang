@@ -941,7 +941,7 @@ impl Module {
                 }
             }
             emitter.proofs = int_proofs.remove(&f.name.text).unwrap_or_default();
-            emitter.stmt_marks = collect_map.then(Vec::new);
+            emitter.stmt_spans = collect_map.then(Vec::new);
             emitter.direct_return = direct_return;
             emitter.direct_inout_ret = if direct_inout {
                 let ios = f
@@ -981,7 +981,6 @@ impl Module {
                         emitter.mutable_arrays.insert(n.text.clone());
                     }
                 }
-                body_prefix_len += prolog.len();
                 let tail_is_return = matches!(
                     f.body.value.as_deref().map(|e| &e.kind),
                     Some(ExprKind::Return(_))
@@ -1016,7 +1015,7 @@ impl Module {
             emitter.vec3_locals.clear();
             emitter.non_sroa_vec3.clear();
             emitter.vec3_pre = None;
-            let fn_marks = emitter.stmt_marks.take().unwrap_or_default();
+            let fn_marks = emitter.take_statement_marks(&mut body);
             let mut wrap_body = |pre: &str| {
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
@@ -1554,9 +1553,9 @@ impl Module {
                         .source
                         .as_ref()
                         .and_then(|s| self.generated_sources.get(&s.path));
-                    emitter.stmt_marks = collect_map.then(Vec::new);
-                    let code = emitter.block(&t.body, "    ");
-                    let test_marks = emitter.stmt_marks.take().unwrap_or_default();
+                    emitter.stmt_spans = collect_map.then(Vec::new);
+                    let mut code = emitter.block(&t.body, "    ");
+                    let test_marks = emitter.take_statement_marks(&mut code);
                     let test_start = out.len();
                     if plan.schedule.is_some() {
                         out.push_str("__pr_order.start()\n");

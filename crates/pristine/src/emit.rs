@@ -113,11 +113,6 @@ struct IfBranch<'a> {
 
 type StatementMarks = Vec<(usize, usize, Span)>;
 
-struct MappedBlock {
-    code: String,
-    marks: StatementMarks,
-}
-
 #[derive(Default)]
 struct Emitter<'a> {
     applied: &'a [Applied],
@@ -203,8 +198,7 @@ struct Emitter<'a> {
     proofs: release_checks::Proofs,
     float_proofs: release_checks::FloatProofs,
     check_sites: Option<Vec<release_checks::CheckSite>>,
-    stmt_marks: Option<StatementMarks>,
-    nested_blocks: Option<Vec<MappedBlock>>,
+    stmt_spans: Option<Vec<Span>>,
     tmp_counter: usize,
     function: String,
     file: Option<std::path::PathBuf>,
