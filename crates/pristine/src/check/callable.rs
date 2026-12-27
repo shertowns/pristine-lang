@@ -131,7 +131,10 @@ impl Checker {
             return Ok(false);
         }
         let stmt = if let Some(parent) = parent {
-            if locals.types.get(&parent.text) == Some(&Type::Realm(RealmType::AppScope)) {
+            if matches!(
+                locals.types.get(&parent.text),
+                Some(Type::Realm(RealmType::AppScope | RealmType::Lifetime))
+            ) {
                 self.app_own(parent, child, locals, owners)?;
             } else {
                 self.scope_own(parent, child, locals, owners)?;

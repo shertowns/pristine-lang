@@ -1,0 +1,38 @@
+mod support;
+use pristine::{project::compile_input, EmitTarget};
+use support::{assert_ok, cli, luau_analyze, temp_project};
+
+const MANIFEST: &str = "[crate]\nname='lifetime'\nversion='1.0.0'\nrealm='server'\ncapabilities=['reads','writes','yields','marketplace']\n";
+
+#[test]
+fn scoped_cleanup_survives_reentry_late_ownership_and_stale_tasks() {
+    let dir = temp_project(MANIFEST, include_str!("fixtures/lifetime.pr"));
+    for flags in [
+        &[][..],
+        &["--backend", "lune", "--optimize", "0"],
+        &["--release", "--optimize", "2"],
+    ] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+    let m = compile_input(dir.path()).ok().unwrap();
+    for target in [EmitTarget::Module, EmitTarget::Tests] {
+        let src = m.emit(target, None).unwrap();
+        luau_analyze::check_clean("life", &src);
+    }
+}
+
+#[test]
+fn a_lifetime_is_a_synchronous_owner_and_cannot_submit_work() {
+    for case in [
+        "Engine.onCleanup(life,|| { sleep(1.0) })",
+        "let t = TaskScope.new() life.own(t)",
+        "dispose(life)",
+        "let copy = Engine.lifetime(42)",
+        "Engine.endLifetime(owner)",
+        "let result = spawn(life) { () }",
+    ] {
+        let src=format!("test \"bad\" {{ let owner = Scope.new() let life = Engine.lifetime(owner) {case} dispose(owner) }}");
+        let p = temp_project(MANIFEST, &src);
+        assert!(!cli("check", p.path(), &[]).status.success(), "{case}");
+    }
+}

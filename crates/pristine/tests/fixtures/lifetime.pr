@@ -1,0 +1,105 @@
+signal changed: fn(int) uses reads,writes in no_yield;
+pub fn attach(life: Lifetime, events: atom<Array<int>>) uses reads,writes in no_yield {
+    let c = changed.connect(|x| { events.update(|xs| xs.push(x)) })
+    life.own(c)
+    Engine.onCleanup(life,|| {
+        assert !Engine.alive(life)
+        events.update(|xs| xs.push(3))
+    })
+    Engine.playerAdded(life,|p| { events.update(|xs| xs.push(2)) })
+}
+test "scope tree and late cleanup" {
+    provide { Players.simulated() } {
+        let events = atom<Array<int>>([])
+        let scope = Scope.new()
+        let root = Engine.lifetime(scope)
+        let child = Engine.lifetime(root)
+        let saved = atom(child)
+        attach(child,events)
+        changed.emit(1)
+        let player = Players.simulate(42)
+        assert events.get() == [1,2]
+        Engine.onCleanup(child,|| { events.update(|xs| xs.push(4)) })
+        Engine.endLifetime(saved.get())
+        assert !Engine.alive(child) && Engine.alive(root)
+        Engine.endLifetime(child)
+        changed.emit(5)
+        let other = Players.simulate(43)
+        assert events.get() == [1,2,4,3] && player != other
+        Engine.onCleanup(child,|| { events.update(|xs| xs.push(6)) })
+        let expired = Engine.lifetime(child)
+        assert !Engine.alive(expired)
+        let tail = Engine.lifetime(root)
+        Engine.onCleanup(tail,|| { events.update(|xs| xs.push(7)) })
+        dispose(scope)
+        assert !Engine.alive(root) && !Engine.alive(tail)
+        assert events.get() == [1,2,4,3,6,7]
+    }
+}
+
+test "expired owners reject registration and retained views are inert" {
+    provide { Marketplace.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let active = atom(0)
+        let leaf = Engine.lifetime(root)
+        Engine.onCleanup(leaf,|| {
+            active.update(|n| n + 1)
+            Engine.endLifetime(leaf)
+            Engine.onCleanup(leaf,|| { active.update(|n| n + 1) })
+        })
+        Engine.endLifetime(root)
+        assert !Engine.alive(leaf) && active.get() == 2
+        let result = Engine.bindReceiptHandler(leaf,|a,b,id,c| { true })
+        assert result == Err("receipt owner already closed")
+        assert !Marketplace.deliver(42,1,"noop",1)
+        dispose(owner)
+    }
+}
+
+test "instance map keys preserve identity across equal names and local snapshots" {
+    provide { Clock.fixed(1) } {
+        let root = Engine.workspace()
+        let complete = atom(false)
+        match Engine.create("Part",root) {
+            Some(a) => match Engine.create("Part",root) {
+                Some(b) => {
+                    let owner = Scope.new()
+                    var sessions: Map<Instance,Lifetime> = Map.new()
+                    sessions.set(a,Engine.lifetime(owner))
+                    sessions.set(b,Engine.lifetime(owner))
+                    let published = atom(sessions)
+                    assert published.get().len() == 2 && sessions.get(a) != sessions.get(b)
+                    for (handle,session) in published.get() {
+                        if handle == a { Engine.endLifetime(session) }
+                    }
+                    if let first = sessions[a] { assert !Engine.alive(first) } else { assert false }
+                    if let other = sessions[b] { assert Engine.alive(other) } else { assert false }
+                    dispose(owner)
+                    Engine.destroy(a)
+                    Engine.destroy(b)
+                    complete.set(true)
+                },
+                None => {},
+            },
+            None => {},
+        }
+        assert complete.get()
+    }
+}
+
+test "a suspended worker observes cancellation before it can publish" {
+    provide { Clock.fixed(2) } {
+        let owner = Scope.new()
+        let life = Engine.lifetime(owner)
+        let published = atom(false)
+        let tasks = TaskScope.new()
+        spawn(tasks) {
+            sleep(0.01)
+            if Engine.alive(life) { published.set(true) }
+        }
+        dispose(owner)
+        join(tasks)
+        assert !published.get()
+    }
+}

@@ -857,6 +857,26 @@ impl Module {
                     ty: e.ty.unwrap(),
                 })))
             }),
+            ExprKind::Engine(
+                op @ (engine::Operation::Lifetime
+                | engine::Operation::Alive
+                | engine::Operation::EndLifetime),
+                args,
+            ) => Box::pin(async move {
+                let scope = self.scope_view(&args[0], env).await?;
+                Ok(match *op {
+                    engine::Operation::Lifetime => {
+                        scheduler::SourceTaskValue::lifetime(self, scope, e.span)?
+                    }
+                    engine::Operation::Alive => Value::Bool(scope.is_some()),
+                    _ => {
+                        if let Some(scope) = scope {
+                            Box::pin(scope.drain(self, &env.task, true)).await?;
+                        }
+                        Value::Unit
+                    }
+                })
+            }),
             ExprKind::Engine(engine::Operation::Provider(op), args) => Box::pin(async move {
                 let args = self.eval_args(args, env).await?;
                 self.provider_op(*op, &args, env, e.span).await
@@ -878,8 +898,11 @@ impl Module {
                         if self.receipt_handler().is_some() {
                             self.service_error(e.ty.unwrap(), "receipt handler already installed")
                         } else {
-                            self.register_player_handler(*op, args, env, e.span).await?;
-                            self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
+                            match self.register_player_handler(*op, args, env, e.span).await? {
+                                Value::Bool(false) => self
+                                    .service_error(e.ty.unwrap(), "receipt owner already closed"),
+                                _ => self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit)),
+                            }
                         }
                     }
                     engine::Operation::MessagingSubscribe => {

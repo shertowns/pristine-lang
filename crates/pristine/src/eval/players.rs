@@ -68,6 +68,21 @@ impl Module {
         Ok(Value::Bool(accepted))
     }
 
+    pub(super) async fn scope_view(&self, owner: &Expr, env: &Env) -> Eval<Option<Scope>> {
+        if let ExprKind::Name(n) = &owner.kind {
+            if let Some(scope) = env.scopes.get(&n.text) {
+                return Ok(Some(scope.clone()));
+            }
+        }
+        if owner.ty == Some(Type::Realm(RealmType::Lifetime)) {
+            let Value::SourceTask(view) = self.eval(owner, env).await? else {
+                unreachable!()
+            };
+            return Ok(view.live_scope());
+        }
+        Err(error("E0301", owner.span, "AppScope requires a linked place").into())
+    }
+
     pub(super) async fn register_player_handler(
         &self,
         op: engine::Operation,
@@ -75,13 +90,7 @@ impl Module {
         env: &Env,
         span: Span,
     ) -> Eval<Value> {
-        let ExprKind::Name(n) = &args[0].kind else {
-            return Err(error("E0301", span, "AppScope requires a linked place").into());
-        };
-        let scope = env
-            .scopes
-            .get(&n.text)
-            .ok_or_else(|| error("E0301", span, "AppScope requires a linked place"))?;
+        let scope = self.scope_view(&args[0], env).await?;
         let character = if op == engine::Operation::CharacterAdded {
             let Value::Engine(player) = self.eval(&args[1], env).await? else {
                 unreachable!()
@@ -99,6 +108,22 @@ impl Module {
             0
         };
         let handler = self.event_handler(args.last().unwrap(), env).await?;
+        let Some(scope) = scope.filter(Scope::active) else {
+            if matches!(
+                op,
+                engine::Operation::BindReceiptHandler | engine::Operation::ProcessReceipt
+            ) {
+                return Ok(Value::Bool(false));
+            }
+            if op == engine::Operation::OnCleanup {
+                self.deliver_handler(handler, &[], env).await?;
+            }
+            return Ok(Value::Unit);
+        };
+        if op == engine::Operation::OnCleanup {
+            scope.own_cleanup(handler);
+            return Ok(Value::Unit);
+        }
         let mut handlers = self.player_handlers.borrow_mut();
         let id = handlers.next;
         handlers.next += 1;

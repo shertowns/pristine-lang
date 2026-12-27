@@ -206,7 +206,9 @@ impl Value {
             Self::Aggregate(v) => v.fields.iter().any(|(_, v)| v.contains_engine()),
             Self::Array(items) => items.iter().any(Self::contains_engine),
             Self::Map(m) => m.entries.iter().any(|(key, v)| {
-                key.iter().any(|k| matches!(k, maps::Component::Player(_))) || v.contains_engine()
+                key.iter()
+                    .any(|k| matches!(k, maps::Component::Instance(_)))
+                    || v.contains_engine()
             }),
             _ => false,
         }

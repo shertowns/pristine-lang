@@ -213,13 +213,15 @@ impl Checker {
                             | Type::I32
                             | Type::U32
                             | Type::Bool
-                            | Type::Engine(engine::HandleClass::Player)
+                            | Type::Engine(
+                                engine::HandleClass::Player | engine::HandleClass::Instance
+                            )
                     ) || matches!(key_ty, Type::Nominal(id) if self.declarations.get(&id).is_some_and(|d| !d.resource && matches!(&d.shape, Shape::Enum(vs) if vs.iter().all(|v| v.1.is_empty()))));
                     if !flat_key {
                         return Err(error(
                             "E0201",
                             source.span,
-                            "pair iteration requires a scalar, Player, or payload-free enum key",
+                            "pair iteration requires a scalar, Player, Instance, or payload-free enum key",
                         ));
                     }
                     let mut inner = locals.clone();
@@ -282,8 +284,10 @@ impl Checker {
                     locals.introduce_owner(new, locals.owner_types[&old.text], &mut owned)?;
                 }
                 Statement::Own(parent, child)
-                    if locals.types.get(&parent.text)
-                        == Some(&Type::Realm(RealmType::AppScope)) =>
+                    if matches!(
+                        locals.types.get(&parent.text),
+                        Some(Type::Realm(RealmType::AppScope | RealmType::Lifetime))
+                    ) =>
                 {
                     self.app_own(parent, child, &mut locals, &owned)?;
                 }

@@ -16,6 +16,18 @@ impl Checker {
         }
         self.realm_write(parent.span, locals)?;
         consume_owner(child, owners, locals)?;
+        if locals.types.get(&parent.text) == Some(&Type::Realm(RealmType::Lifetime))
+            && !matches!(
+                locals.owner_types[&child.text],
+                OwnerKind::Connection | OwnerKind::Scope
+            )
+        {
+            return Err(error(
+                "E0232",
+                child.span,
+                "a Lifetime owns synchronous scopes and connections",
+            ));
+        }
         let cleanup = locals.owner_types[&child.text].contract();
         if cleanup.authority.contains(&Effect::Awaits) {
             return Err(error("E0232", child.span, "root cleanup cannot await"));

@@ -277,6 +277,7 @@ pub enum UiType {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RealmType {
+    Lifetime,
     AppScope,
     Spawner(u16),
     Work,

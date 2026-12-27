@@ -33,6 +33,10 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
     }
     let mut methods = String::new();
     let mut services = String::new();
+    if features.lifetimes {
+        services.push_str(include_str!("lifetime.luau"));
+        methods.push_str("    lifetime = newLifetime, alive = lifetimeAlive, endLifetime = endLifetime, validLifetime = validLifetime, onCleanup = onCleanup,\n");
+    }
     if features.receipts {
         services.push_str(if linked {
             "local function receiptEnums(): any return Enum end\n"

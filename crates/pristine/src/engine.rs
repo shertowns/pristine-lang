@@ -197,6 +197,10 @@ define_operations! {
     GameplaySeed => "gameplaySeed",
     Guid => "guid",
     LogCustomEvent => "logCustomEvent",
+    Lifetime => "lifetime",
+    Alive => "alive",
+    EndLifetime => "endLifetime",
+    OnCleanup => "onCleanup" [sub],
     GetPlayers => "getPlayers",
     UserId => "userId",
     UnderPlayers => "underPlayers",
@@ -338,6 +342,7 @@ pub(crate) struct Features {
     pub has_ui: bool,
     pub ordered: bool,
     pub receipts: bool,
+    pub lifetimes: bool,
 }
 
 impl Features {
@@ -345,6 +350,7 @@ impl Features {
         use Operation::*;
         self.ordered |= matches!(op, OrderedBest | OrderedTop);
         self.receipts |= matches!(op, BindReceiptHandler | ProcessReceipt);
+        self.lifetimes |= matches!(op, Lifetime | Alive | EndLifetime | OnCleanup);
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -357,6 +363,7 @@ impl Features {
         self.has_ui |= other.has_ui;
         self.ordered |= other.ordered;
         self.receipts |= other.receipts;
+        self.lifetimes |= other.lifetimes;
     }
 }
 

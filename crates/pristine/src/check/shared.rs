@@ -26,6 +26,7 @@ impl Checker {
             }
             seen.push(t);
             match t {
+                Type::Realm(RealmType::Lifetime) => kind == Payload::Atom,
                 Type::Engine(_) if kind == Payload::Transaction => false,
                 Type::Ui(_)
                 | Type::Realm(_)

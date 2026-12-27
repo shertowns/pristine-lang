@@ -1333,6 +1333,7 @@ impl Emitter<'_> {
             Type::Realm(RealmType::Spawner(mask)) => {
                 format!("task_state.valid({v}, 'spawner:{mask}')")
             }
+            Type::Realm(RealmType::Lifetime) => format!("engine.validLifetime({v})"),
             Type::Realm(RealmType::AppScope) => {
                 self.need_realm_host = true;
                 format!("(realm_host ~= nil and {v} == realm_host.app)")

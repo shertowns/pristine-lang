@@ -345,11 +345,10 @@ impl Checker {
             owner.ty = Some(Type::Owner(OwnerKind::Scope));
             Ok(())
         } else {
-            matches_type(
-                self.expr(owner, locals, None)?,
-                Type::Realm(RealmType::AppScope),
-                owner.span,
-            )
+            match self.expr(owner, locals, None)? {
+                Type::Realm(RealmType::AppScope | RealmType::Lifetime) => Ok(()),
+                actual => matches_type(actual, Type::Realm(RealmType::AppScope), owner.span),
+            }
         }
     }
 

@@ -157,6 +157,54 @@ impl Checker {
                 self.charge_binding(class, member, "call", locals, span)?;
                 ret
             }
+            Lifetime | Alive | EndLifetime => {
+                let [target] = args else {
+                    return Err(error("E0205", span, "expected one lifetime or owner"));
+                };
+                if op == Lifetime {
+                    self.acquires = true;
+                    self.check_scope_owner(target, locals)?;
+                    self.charge_effects(&[Effect::Writes], Context::NoYield, locals, span)?;
+                    Type::Realm(RealmType::Lifetime)
+                } else {
+                    self.check_arg(target, Type::Realm(RealmType::Lifetime), locals)?;
+                    if op == Alive {
+                        self.charge_effects(&[Effect::Reads], Context::NoYield, locals, span)?;
+                        Type::Bool
+                    } else {
+                        self.charge_effects(
+                            &[Effect::Reads, Effect::Writes],
+                            Context::NoYield,
+                            locals,
+                            span,
+                        )?;
+                        Type::Unit
+                    }
+                }
+            }
+            OnCleanup => {
+                let [owner, handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "onCleanup requires an owner and handler",
+                    ));
+                };
+                self.check_scope_owner(owner, locals)?;
+                self.realm_write(span, locals)?;
+                let target = Callable {
+                    params: vec![],
+                    result: Type::Unit,
+                    effects: EffectContract {
+                        invocation: [Effect::Reads, Effect::Writes].into(),
+                        authority: Effect::ALL.into_iter().collect(),
+                        context: Context::NoYield,
+                    },
+                };
+                let effects = self.handler(handler, &target, locals)?;
+                self.authority.extend(effects);
+                Type::Unit
+            }
             CharacterAdded => {
                 self.require_server(span, "characterAdded requires a server crate")?;
                 let [owner, target_player, handler] = args else {

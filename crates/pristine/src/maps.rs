@@ -36,7 +36,7 @@ impl KeyPaths {
             }
             seen.push(ty);
             let fields: Vec<(String, Type)> = match ty {
-                Type::Engine(HandleClass::Player)
+                Type::Engine(HandleClass::Player | HandleClass::Instance)
                 | Type::Int
                 | Type::U32
                 | Type::I32
@@ -118,7 +118,7 @@ impl KeyPaths {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Component {
-    Player(PlayerKey),
+    Instance(InstanceKey),
     Integer(i64),
     Bool(bool),
     Text(String),
@@ -127,14 +127,14 @@ pub(super) enum Component {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct PlayerKey(pub ModelInstance);
-impl Eq for PlayerKey {}
-impl Ord for PlayerKey {
+pub(super) struct InstanceKey(pub ModelInstance);
+impl Eq for InstanceKey {}
+impl Ord for InstanceKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.identity().cmp(&other.0.identity())
     }
 }
-impl PartialOrd for PlayerKey {
+impl PartialOrd for InstanceKey {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
@@ -142,7 +142,7 @@ impl PartialOrd for PlayerKey {
 impl Component {
     pub fn luau(&self) -> String {
         match self {
-            Self::Player(_) => unreachable!("engine keys cannot be emitted as literals"),
+            Self::Instance(_) => unreachable!("engine keys cannot be emitted as literals"),
             Self::Integer(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
             Self::Bytes(b) => strings::luau_bytes_literal(b),

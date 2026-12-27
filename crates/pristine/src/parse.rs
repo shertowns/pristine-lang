@@ -439,6 +439,10 @@ impl<'a> Parser<'a> {
             self.features.has_scopes = true;
             self.features.has_scheduler = true;
             Ok(Type::Ui(kind))
+        } else if self.take("Lifetime") {
+            self.features.has_engine = true;
+            self.features.lifetimes = true;
+            Ok(Type::Realm(RealmType::Lifetime))
         } else if self.take("AppScope") {
             self.has_realm = true;
             Ok(Type::Realm(RealmType::AppScope))

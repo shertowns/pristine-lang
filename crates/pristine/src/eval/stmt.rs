@@ -29,7 +29,7 @@ impl Module {
                         _ => unreachable!("checked integer map key"),
                     },
                     [maps::Component::Bool(b)] => Value::Bool(*b),
-                    [maps::Component::Player(p)] => Value::Engine(p.0.clone()),
+                    [maps::Component::Instance(p)] => Value::Engine(p.0.clone()),
                     [maps::Component::Tag(t)] => {
                         let Type::Nominal(id) = key_ty else {
                             unreachable!()
@@ -191,7 +191,9 @@ impl Module {
                 value = &v.fields.iter().find(|f| f.0 == *field).unwrap().1;
             }
             components.push(match value {
-                Value::Engine(player) => maps::Component::Player(maps::PlayerKey(player.clone())),
+                Value::Engine(player) => {
+                    maps::Component::Instance(maps::InstanceKey(player.clone()))
+                }
                 Value::Aggregate(v) if tag => maps::Component::Tag(v.tag.clone().unwrap()),
                 Value::Int(n) => maps::Component::Integer(*n),
                 Value::I32(n) => maps::Component::Integer((*n).into()),
@@ -295,7 +297,23 @@ impl Module {
                         .insert(new.text.clone(), env.scopes[&old.text].clone());
                 }
                 Statement::Own(parent, child) => {
-                    env.scopes[&parent.text].own(&env.scopes[&child.text])
+                    let child = &env.scopes[&child.text];
+                    if let Some(owner) = env.scopes.get(&parent.text) {
+                        owner.own(child)
+                    } else if let Value::SourceTask(handle) = env.slots[&parent.text].read() {
+                        if let Some(owner) = handle.live_scope() {
+                            owner.own(child)
+                        } else {
+                            child.drain(self, &env.task, true).await?;
+                        }
+                    } else {
+                        return Err(error(
+                            "E0301",
+                            parent.span,
+                            "AppScope requires a linked place",
+                        )
+                        .into());
+                    }
                 }
                 Statement::PassOwner(op, n) => {
                     let owner = &env.scopes[&n.text];

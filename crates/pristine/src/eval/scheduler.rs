@@ -90,6 +90,9 @@ struct Children {
     fields: Vec<(String, Value)>,
     entries: Vec<(Vec<maps::Component>, Value, Value)>,
     resources: Vec<Scope>,
+    lifetime_depth: u8,
+    parent: Option<std::rc::Weak<RefCell<Children>>>,
+    on_cleanup: Option<players::Handler>,
     endpoint: Option<channel::Channel>,
     cleanup: Option<(String, Vec<Value>)>,
     lexical_deinit: Option<(Block, Env)>,
@@ -162,6 +165,16 @@ impl Scope {
                 .signal
                 .as_ref()
                 .is_some_and(|(_, _, identity)| Arc::ptr_eq(identity, module))
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.0.borrow().consumed
+    }
+
+    pub(super) fn own_cleanup(&self, handler: players::Handler) {
+        let token = Scope::default();
+        token.0.borrow_mut().on_cleanup = Some(handler);
+        self.own(&token);
     }
 
     pub(super) fn own_connection(&self, id: usize) {
@@ -357,6 +370,13 @@ impl Scope {
     }
 
     pub(super) async fn drain(&self, module: &Module, task: &Task, cancel: bool) -> Eval<()> {
+        let parent = self.0.borrow_mut().parent.take().and_then(|p| p.upgrade());
+        if let Some(parent) = parent {
+            parent
+                .borrow_mut()
+                .resources
+                .retain(|child| !child.identical(self));
+        }
         {
             let mut children = self.0.borrow_mut();
             children.consumed = true;
@@ -415,6 +435,16 @@ impl Scope {
         }
         for child in owners.into_iter().rev().filter(|c| c.needs_cleanup()) {
             if let Err(failure) = Box::pin(child.drain(module, task, true)).await {
+                attach(&mut first, failure.diagnostic());
+            }
+        }
+        let callback = self.0.borrow_mut().on_cleanup.take();
+        if let Some(callback) = callback {
+            let frame = Env {
+                task: task.clone(),
+                ..Env::default()
+            };
+            if let Err(failure) = Box::pin(module.deliver_handler(callback, &[], &frame)).await {
                 attach(&mut first, failure.diagnostic());
             }
         }

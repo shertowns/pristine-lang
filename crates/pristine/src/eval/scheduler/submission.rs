@@ -26,6 +26,7 @@ pub struct SourceTaskValue {
 }
 
 enum SourceTask {
+    Lifetime(std::rc::Weak<RefCell<Children>>),
     Spawner(std::rc::Weak<RefCell<Children>>, u16),
     Work(Box<RefCell<Option<(Block, Env)>>>),
     Completion(Type, Completion),
@@ -61,11 +62,44 @@ impl SourceTaskValue {
     pub(in crate::eval) fn valid(&self, module: &Module, ty: Type) -> bool {
         Arc::ptr_eq(&self.module, &module.identity)
             && match &*self.inner {
+                SourceTask::Lifetime(_) => ty == Type::Realm(RealmType::Lifetime),
                 SourceTask::Spawner(_, mask) => ty == Type::Realm(RealmType::Spawner(*mask)),
                 SourceTask::Completion(expected, _) => ty == *expected,
                 SourceTask::Work(_) => false,
                 SourceTask::Panic(_) => ty == Type::Realm(RealmType::Panic),
             }
+    }
+
+    pub(in crate::eval) fn lifetime(
+        module: &Module,
+        parent: Option<Scope>,
+        span: Span,
+    ) -> Eval<Value> {
+        let child = Scope::default();
+        if let Some(parent) = parent {
+            let depth = parent.0.borrow().lifetime_depth + 1;
+            if depth > 64 {
+                return Err(error("E0301", span, "lifetime nesting exceeds 64").into());
+            }
+            child.0.borrow_mut().lifetime_depth = depth;
+            child.0.borrow_mut().parent = Some(Rc::downgrade(&parent.0));
+            parent.own(&child);
+        }
+        Ok(Self::into_value(
+            module,
+            SourceTask::Lifetime(Rc::downgrade(&child.0)),
+        ))
+    }
+
+    pub(in crate::eval) fn live_scope(&self) -> Option<Scope> {
+        let SourceTask::Lifetime(link) = &*self.inner else {
+            return None;
+        };
+        let state = link.upgrade()?;
+        if state.borrow().consumed {
+            return None;
+        }
+        Some(Scope(state, Default::default()))
     }
 
     pub(in crate::eval) fn submit(

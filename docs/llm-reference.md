@@ -77,7 +77,7 @@ Operators, low to high, group left to right.
 - `bool`, `()`, `int` (±9007199254740991), `u32` (0..2³²−1), `i32` (−2³¹..2³¹−1), `number` (finite binary64). Integer overflow or nonfinite arithmetic raises `R0001` except wrapping word operations.
 - `string` is UTF-8. Use `as_bytes(s)` for ordering. Raw `bytes` support equality and ordering, with CLI form `0x...`.
 - Refine `number` in aliases, fields or parameters. `Health[x] ?? 0` catches out-of-range values. A refined value widens to `number` except through `inout`.
-- Dense `Array<T>` uses zero-based indices. `Array<Option<T>>` keeps absent slots via a sentinel. `Map<K,V>` distinguishes missing keys from stored `None`. Keys can be `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, payload-free enums or tuples/records of keys. `Set<T>` uses these key types. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
+- Dense `Array<T>` uses zero-based indices. `Array<Option<T>>` keeps absent slots via a sentinel. `Map<K,V>` distinguishes missing keys from stored `None`. Keys can be `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, `Instance`, payload-free enums or tuples/records of keys. `Set<T>` uses these key types. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
 - `fn(A,B) -> R uses ... in ... authority(...)` excludes `uses fails` as a function value.
 - Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. Options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
 
@@ -149,6 +149,8 @@ Operators, low to high, group left to right.
 - `Engine.numberSequence(points)` takes 2..20 `Engine.numberKeypoint(time,value,envelope)` values ordered from time 0 to 1 inclusive.
 - `Engine.vector(x,y,z)`, `Engine.x/y/z(v)`, `Engine.delta(a,b)`, `Engine.add(a,b)`, `Engine.cross(a,b)`, `Engine.scale(v,s)`, `Engine.dot(a,b)`, `Engine.magnitude(v)`, `Engine.distance(a,b)`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a,b,t)`.
 - `Engine.pose(pos,rx,ry,rz)`, `Engine.position(cf)`, `Engine.lookAt(pos,target) -> Option<CFrame>`, `Engine.lerpPose(a,b,t)`, `Engine.rightVector(cf)`, `Engine.upVector(cf)`, `Engine.lookVector(cf)`. Convert frames with `Engine.toWorld/toLocal(base,cf)` and vectors with `Engine.pointToWorld/directionToWorld/pointToLocal/directionToLocal(cf,v)`.
+
+`Engine.lifetime(scope_or_app)` creates a copyable `Lifetime`. Guard work after a yield with `Engine.alive(life)`. `life.own(connection)` and `Engine.onCleanup(life,|| {...})` drain on parent disposal or `Engine.endLifetime(life)`. See [scopes](roblox-lifecycle.md).
 
 ### World and time
 - Read monotonic `Engine.clock()` or synchronized `Engine.serverTime()` in frame code. `Engine.workspace()` returns a read-only root. `Engine.asInstance(h)` widens ordinary handles.
