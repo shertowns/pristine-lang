@@ -24,6 +24,11 @@ test "equal deadlines advance the shared clock once" {
     assert Engine.clock() == Engine.serverTime()
 }
 
+test "overflow in one test does not leak to later tests" {
+    sleep(1e308)
+    sleep(1e308)
+}
+
 test "a provided clock and sleeps do not affect the outer host" {
     provide { Clock.fixed(30) } {
         sleep(70)
@@ -35,7 +40,7 @@ test "a provided clock and sleeps do not affect the outer host" {
 
 test "relative timers, cancellation and repeated waits" {
     let start = Engine.serverTime()
-    assert start < 2.0
+    assert start == 0.0
     let won = race { sleep(1) 1 } { sleep(20) 2 }
     assert won == 1 && Engine.serverTime() - start == 1.0
     let jobs = TaskScope.new()

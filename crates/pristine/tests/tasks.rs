@@ -250,7 +250,9 @@ fn headless_timers_use_fifo_virtual_deadlines_and_retract_cancelled_wakes() {
 fn clocks_advance_once_per_deadline_and_report_nonfinite_observations() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tasks/virtual.pr");
     for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
-        assert!(support::assert_ok(support::cli("test", &file, flags)).contains("3 tests passed"));
+        assert!(support::assert_ok(support::cli("test", &file, flags)).contains("4 tests passed"));
+        let filtered = [&["--filter", "relative timers"][..], flags].concat();
+        assert!(support::assert_ok(support::cli("test", &file, &filtered)).contains("1 test"));
         for (name, code) in [
             ("bad_deadline", "R0002"),
             ("overflow", "R0001"),
@@ -320,5 +322,22 @@ test "cleanup" {
             message.contains("attached cleanup failure") && message.matches("R0002").count() >= 2,
             "{message}"
         );
+    }
+}
+
+#[test]
+fn test_clock_isolation_preserves_an_embedding_hosts_configured_baseline() {
+    let module = pristine::compile(
+        r#"
+test "first" { sleep(1e308) sleep(1e308) assert false }
+test "second" { assert Engine.clock()==23.0 && Engine.serverTime()==70.0 }
+"#,
+    )
+    .unwrap();
+    module.set_model_clock(23.0);
+    module.set_model_server_time(70.0);
+    for _ in 0..2 {
+        let results = module.run_tests_filtered(1, None);
+        assert!(!results[0].passed && results[1].passed);
     }
 }

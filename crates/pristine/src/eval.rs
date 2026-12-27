@@ -773,7 +773,12 @@ impl Module {
         let result = if let Some(config) = &t.providers {
             self.with_providers(config, run)
         } else {
-            run()
+            // Each case starts at the configured model time. A failed
+            // case or even overflow must not change a sibling's baseline.
+            let initial = self.model_services.borrow().clock_seconds;
+            let outcome = run();
+            self.model_services.borrow_mut().clock_seconds = initial;
+            outcome
         };
         result.map_err(|exit| {
             let mut d = exit.diagnostic();

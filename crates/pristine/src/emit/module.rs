@@ -1528,6 +1528,9 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
+                    if features.has_scopes {
+                        out.push_str("task_state.virtualTime = 0\n");
+                    }
                     if let Some(config) = &t.providers {
                         let time = config
                             .time
