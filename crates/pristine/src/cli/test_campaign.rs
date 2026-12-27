@@ -227,15 +227,19 @@ fn reduce(m: &Module, path: &Path, options: Options<'_>, report: &mut Report) {
                     ..options
                 },
             );
-            // Earlier choices can reach the same failure before the old
-            // suffix is consumed. Keep explicit replays strict by retrying
-            // only the prefix the runner actually used, with its own guard.
+            // A changed branch may use fewer choices, or replace a batch
+            // with a narrower one. Retry the actual (FIFO-normalized)
+            // choices under a fresh guard. An invalid replay never counts.
             let schedule = &run.result["tests"][0]["schedule"];
-            if schedule["issue"] == "unused_turns" {
-                let used = schedule["choices"].as_array()?.len();
-                if used < turns.len() {
-                    turns.truncate(used);
-                    trim(turns);
+            if matches!(
+                schedule["issue"].as_str(),
+                Some("unused_turns" | "unavailable_turn")
+            ) {
+                let mut used: Vec<usize> =
+                    serde_json::from_value(schedule["choices"].clone()).ok()?;
+                trim(&mut used);
+                if (used.len(), &used) < (turns.len(), &*turns) {
+                    *turns = used;
                     continue;
                 }
             }

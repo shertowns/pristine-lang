@@ -462,9 +462,7 @@ fn scheduled_output_requires_the_extra_field_and_valid_seed_choice() {
 fn lowering_a_choice_can_make_the_same_schedule_failure_happen_sooner() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sooner.pr");
-    fs::write(
-        &path,
-        r#"fn fail_here(cond: bool) { assert cond }
+    let source = r#"fn fail_here(cond: bool) { assert cond }
 fn pick2() -> int uses reads, writes, yields {
     let first = atom(0); let s = TaskScope.new()
     spawn(s) { if first.get() == 0 { first.set(1) } }
@@ -478,35 +476,61 @@ fn pick3() -> int uses reads, writes, yields {
     spawn(s) { if first.get() == 0 { first.set(3) } }
     join(s); first.get()
 }
-test "lower triggers same failure sooner" {
-    if pick2() == 2 {
-        let a = pick3()
-        if a == 2 { fail_here(false) }
-        else if a == 3 { let b = pick3(); if b == 3 { fail_here(false) } }
-    }
-}"#,
-    )
-    .unwrap();
-    for settings in [&[][..], &["--backend", "lune"], &["--release"]] {
-        let r = report(
-            cli(&path, settings).args(["--schedule-seed", "44"]),
-            "failed",
+fn pick4() -> int uses reads, writes, yields {
+    let first = atom(0); let s = TaskScope.new()
+    spawn(s) { if first.get() == 0 { first.set(1) } }
+    spawn(s) { if first.get() == 0 { first.set(2) } }
+    spawn(s) { if first.get() == 0 { first.set(3) } }
+    spawn(s) { if first.get() == 0 { first.set(4) } }
+    join(s); first.get()
+}
+"#;
+    // In the first branch the old suffix is no longer needed. In the
+    // second it contains a choice of 3 that no longer fits the new pair.
+    for (branch, seed, original, issue) in [
+        (
+            "if a == 2 { fail_here(false) }
+          else if a == 3 { if pick3() == 3 { fail_here(false) } }",
+            "44",
+            json!([1, 2, 1, 2, 0]),
+            "unused_turns",
+        ),
+        (
+            "if a == 2 { let _ = pick2(); fail_here(false) }
+          else if a == 3 { if pick4() == 4 { fail_here(false) } }",
+            "3",
+            json!([1, 2, 1, 3, 1, 1]),
+            "unavailable_turn",
+        ),
+    ] {
+        let test = format!(
+            r#"{source}
+test "lower triggers same failure sooner" {{
+    if pick2() == 2 {{ let a = pick3(); {branch} }}
+}}"#
         );
-        let s = &r["result"];
-        assert_eq!(s["reduction"]["original"], json!([1, 2, 1, 2, 0]));
-        assert_eq!(s["reduction"]["prefix"], json!([1, 1]));
-        assert_eq!(s["reduction"]["limited"], false);
-        let compact = report(&mut replay(&s["replay"]["argv"]), "failed");
-        assert_eq!(compact["result"]["fingerprint"], s["replay"]["fingerprint"]);
-        assert_eq!(
-            compact["diagnostics"][0]["span"],
-            r["diagnostics"][0]["span"]
-        );
-        let strict = report(
-            cli(&path, settings).args(["--schedule", "1,1,0,2"]),
-            "invalid_input",
-        );
-        assert_eq!(strict["diagnostics"][0]["facts"]["issue"], "unused_turns");
+        fs::write(&path, test).unwrap();
+        for settings in [&[][..], &["--backend", "lune"], &["--release"]] {
+            let r = report(
+                cli(&path, settings).args(["--schedule-seed", seed]),
+                "failed",
+            );
+            let s = &r["result"];
+            assert_eq!(s["reduction"]["original"], original);
+            assert_eq!(s["reduction"]["prefix"], json!([1, 1]));
+            assert_eq!(s["reduction"]["limited"], false);
+            let compact = report(&mut replay(&s["replay"]["argv"]), "failed");
+            assert_eq!(compact["result"]["fingerprint"], s["replay"]["fingerprint"]);
+            assert_eq!(
+                compact["diagnostics"][0]["span"],
+                r["diagnostics"][0]["span"]
+            );
+            let strict = report(
+                cli(&path, settings).args(["--schedule", "1,1,0,2"]),
+                "invalid_input",
+            );
+            assert_eq!(strict["diagnostics"][0]["facts"]["issue"], issue);
+        }
     }
 }
 
