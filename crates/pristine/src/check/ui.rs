@@ -186,7 +186,13 @@ impl Checker {
                 authority,
                 ..Default::default()
             };
-            return self.transform_body(param, body, item, expected, locals, contract);
+            // Match named renderers. UI invokes these callbacks in the
+            // caller's acquisition context. Atom and DataStore transforms
+            // separately require a proof of no acquisition.
+            let (ty, acquired) =
+                self.callback_body(param, body, item, expected, locals, contract)?;
+            self.acquires |= acquired;
+            return Ok(ty);
         }
         let ty = self.expr(expr, locals, None)?;
         let Some((bound, callback)) = self.callable_type(ty) else {

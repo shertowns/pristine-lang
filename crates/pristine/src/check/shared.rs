@@ -167,6 +167,27 @@ impl Checker {
         locals: &Locals,
         contract: EffectContract,
     ) -> Result<Type> {
+        let (actual, acquired) =
+            self.callback_body(param, body, item, expected, locals, contract)?;
+        if acquired {
+            return Err(error(
+                "E0222",
+                body.span,
+                "transformation may acquire a resource or register a callback",
+            ));
+        }
+        Ok(actual)
+    }
+
+    pub(super) fn callback_body(
+        &mut self,
+        param: &Name,
+        body: &mut Expr,
+        item: Type,
+        expected: Option<Type>,
+        locals: &Locals,
+        contract: EffectContract,
+    ) -> Result<(Type, bool)> {
         let mut scope = self.callback_capture(locals);
         bind(&mut scope, param, item)?;
         let saved = std::mem::replace(&mut self.context, contract);
@@ -180,13 +201,6 @@ impl Checker {
         self.context = saved;
         self.enclosing_result = outer_result;
         let actual = result?;
-        if acquired {
-            return Err(error(
-                "E0222",
-                body.span,
-                "transformation may acquire a resource or register a callback",
-            ));
-        }
         if !authorized {
             return Err(error(
                 "E0222",
@@ -194,7 +208,7 @@ impl Checker {
                 "transformation exceeds its permitted effects",
             ));
         }
-        Ok(actual)
+        Ok((actual, acquired))
     }
 
     pub(super) fn shared_method(

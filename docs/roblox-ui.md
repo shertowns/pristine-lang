@@ -46,6 +46,8 @@ Use one atom for fields that change together. Pass a stable unique ID to `keyed_
 - `screen` persists through respawns by default. `.reset_on_spawn(true)` permits a fresh screen. A reactive mount waits for `LocalPlayer` and `PlayerGui` without blocking and redraws from the latest atom if Roblox replaces its screen. An imperative `surface.mount()` needs an explicit `surface.update(view)`.
 - `is_mounted()` checks ownership. `is_current()` additionally requires an attached screen and a valid latest frame. Duplicate sibling keys, more than 8,192 views, depth above 96 or a fade on a non-canvas view reject the whole frame. The previous attached tree stays visible with handlers suspended until a valid update.
 
+Render functions and key selectors must run without yielding or performing service effects. Named functions, local aliases and inline callbacks follow the same rules. A callback can create a local resource with effect-free cleanup if it consumes the resource before returning. Calling it still counts as acquisition, so a property or an atom transform cannot use that callback. Put gameplay changes in event handlers.
+
 ## Transitions
 
 `fade_row` wraps a fixed-height child in a [CanvasGroup](https://create.roblox.com/docs/reference/engine/classes/CanvasGroup). Use small groups because they clip descendants and use texture memory. Screens use sibling Z ordering. On a custom `UiCore.canvas()`, set `.fade(seconds)` to animate entry and changes to `.group_transparency(number)`. Durations clamp to 0–10 seconds. Zero disables animation.

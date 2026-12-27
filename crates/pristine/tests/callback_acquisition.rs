@@ -122,7 +122,12 @@ test "ordinary comparator" {
 
 #[test]
 fn keyed_rows_charges_the_key_and_view_at_the_point_of_invocation() {
-    for pair in ["bad_key,view", "key,bad_view"] {
+    for pair in [
+        "bad_key,view",
+        "key,bad_view",
+        "|x|bad_key(x),view",
+        "key,|x|bad_view(x)",
+    ] {
         let dir = temp_project(
             "[crate]\nname='app'\nversion='1.0.0'\nrealm='client'\ncapabilities=[]",
             &format!(
@@ -140,5 +145,50 @@ property "rows"(n:int) {{ let _=UiCore.column().keyed_rows([n],{pair}) }}"#
             !out.status.success() && message.contains("E0250"),
             "{pair}: {message}"
         );
+    }
+}
+
+#[test]
+fn mounting_a_renderer_applies_the_same_rules_to_named_and_inline_callbacks() {
+    let manifest =
+        "[crate]\nname='app'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes']";
+    for renderer in [
+        "render",
+        "cb",
+        "|x| { let t=Token.new() dispose(t) UiCore.text(int_text(x)) }",
+    ] {
+        let alias = if renderer == "cb" {
+            "let cb:fn(int)->UiView in no_yield=render"
+        } else {
+            ""
+        };
+        let dir = temp_project(
+            manifest,
+            &format!(
+                r#"{TOKEN}
+fn render(x:int) -> UiView in no_yield {{ {MAKE} UiCore.text(int_text(x)) }}
+pub fn bind(s:UiSurface,a:atom<int>)->Connection uses reads,writes {{
+    {alias}
+    s.mount_state(a,{renderer})
+}}"#
+            ),
+        );
+        support::assert_ok(cli("check", dir.path(), &[]));
+        for opts in [vec![], vec!["--release"]] {
+            let code = support::assert_ok(cli("emit", dir.path(), &opts));
+            support::luau_analyze::check_clean("mount_acquisitions", &code);
+        }
+    }
+    for body in ["let t=Token.new()", "let _=s.display_order(x)", "a.set(x)"] {
+        let dir = temp_project(
+            manifest,
+            &format!(
+                r#"{TOKEN}
+fn bind(s:UiSurface,a:atom<int>)->Connection uses reads,writes {{
+    s.mount_state(a,|x| {{ {body} UiCore.text(int_text(x)) }})
+}}"#
+            ),
+        );
+        assert!(!cli("check", dir.path(), &[]).status.success(), "{body}");
     }
 }
