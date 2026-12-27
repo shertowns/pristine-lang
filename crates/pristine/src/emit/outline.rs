@@ -6,16 +6,6 @@ use super::*;
 pub(super) const EXPR_CHUNK: usize = 24;
 const MAX_OUTLINE_INPUTS: usize = 32;
 
-// Start multiline returns on their own line. A continuation after a nested
-// closure's `end` otherwise appears to start to the left of the statement.
-fn return_body(value: &str) -> String {
-    if value.contains('\n') {
-        format!("\n  return {}\n", value.replace('\n', "\n  "))
-    } else {
-        format!(" return {value} ")
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Outlines {
     depth: usize,

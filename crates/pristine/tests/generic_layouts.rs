@@ -353,3 +353,56 @@ pub fn nested_call(a:bool,b:bool,c:bool,n:int)->int {
         support::luau_analyze::check_clean("nested_closure", &code);
     }
 }
+
+#[test]
+fn multiline_arguments_keep_their_indent_inside_short_wrappers() {
+    let source = r#"
+record Holder { m:Map<string, fn(int)->int> }
+fn apply(a:int, f:fn(int)->int) -> int { f(a) }
+fn wrap(f:fn(int)->int) -> Option<fn(int)->int> { Some(f) }
+
+pub fn if_let_closure(n:int) -> int {
+    if let f = wrap(|x| x + n)[] { return f(2) }
+    0
+}
+pub fn if_let_sort(xs:Array<Option<int>>) -> int {
+    if let v = xs.sort_by(|x, y| (x[] ?? 0) - (y[] ?? 0)).get(0)[] { return v[] ?? 0 }
+    0
+}
+pub fn default_attempt_closure(n:int, opt:Option<int>) -> int {
+    apply(opt[], |x| x + n) ?? 0
+}
+pub fn default_extract_sort(xs:Array<Option<int>>) -> int {
+    (xs.sort_by(|x, y| (x[] ?? 0) - (y[] ?? 0)).get(0)[] ?? None)[] ?? 0
+}
+pub fn if_let_expr_sort(xs:Array<Option<int>>) -> int {
+    1 + if let v = xs.sort_by(|x, y| (x[] ?? 0) - (y[] ?? 0)).get(0)[] { v[] ?? 0 } else { 0 }
+}
+pub fn field_map_set_closure(h:Holder, n:int) -> Holder {
+    var cur = h
+    cur.m.set("k", |x| x + n)
+    cur
+}
+test "calls in embedded statements preserve values and fallback behavior" {
+    assert if_let_closure(5) == 7
+    let values:Array<Option<int>> = [Some(9),Some(2)]
+    assert if_let_sort(values) == 2 && if_let_sort([]) == 0
+    assert default_attempt_closure(7,Some(3)) == 10 && default_attempt_closure(7,None) == 0
+    assert default_extract_sort(values) == 2 && default_extract_sort([]) == 0
+    assert if_let_expr_sort(values) == 3 && if_let_expr_sort([]) == 1
+    let h = field_map_set_closure(Holder { m:Map.new() },7)
+    if let f = h.m["k"] { assert f(3) == 10 } else { assert false }
+}
+"#;
+    let module = compile(source).unwrap();
+    for opts in [EmitOptions::dev(None), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, opts).unwrap();
+        let (mapped, _) = module
+            .emit_with_sourcemap_options(EmitTarget::Module, opts)
+            .unwrap();
+        assert_eq!(code, mapped);
+        support::luau_analyze::check_clean("inline_closure", &code);
+        let tests = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        support::run_lune(&tests);
+    }
+}

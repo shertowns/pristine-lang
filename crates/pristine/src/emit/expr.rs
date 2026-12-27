@@ -854,8 +854,9 @@ impl Emitter<'_> {
                 let label_s = self.expr(label);
                 let body_s = self.expr_no_pre(body);
                 format!(
-                    "profile_scope({label_s}, function(): {} return {body_s} end)",
-                    body.ty.unwrap().annotation(self.applied)
+                    "profile_scope({label_s}, function(): {}{}end)",
+                    body.ty.unwrap().annotation(self.applied),
+                    return_body(&body_s)
                 )
             }
             ExprKind::ReleaseRecord(n) => format!(
@@ -1015,9 +1016,9 @@ impl Emitter<'_> {
             ExprKind::Transform(param, body) => self.with_vec3_boundary(|this| {
                 this.with_vec3_shadow(&[&param.text], |this| {
                     format!(
-                        "function(v_{}: any): any return {} end",
+                        "function(v_{}: any): any{}end",
                         param.text,
-                        this.expr(body)
+                        return_body(&this.expr(body))
                     )
                 })
             }),
@@ -1391,7 +1392,16 @@ impl Emitter<'_> {
                         "value".into()
                     };
                     let prior = self.emit_expr_after(&mut prefix_pure, base);
-                    format!("(function() local edits = {{{}}}; local value = table.clone({prior}); {assignments}; return {finish} end)()", fields.join(", "))
+                    let body = wrapper_body(
+                        "",
+                        &[
+                            &format!("local edits = {{{}}}", fields.join(", ")),
+                            &format!("local value = table.clone({prior})"),
+                            &assignments,
+                            &format!("return {finish}"),
+                        ],
+                    );
+                    format!("(function(){body}end)()")
                 } else if need_seal {
                     format!("seal({id}, {{{}}})", fields.join(", "))
                 } else {
@@ -1423,11 +1433,23 @@ impl Emitter<'_> {
                     (init_s, a_s, b_s)
                 });
                 let hint = self.singleton_hint(init.ty.unwrap());
-                format!(
-                    "(function(): {} local ok, value = attempt(function() return {init_s} end); if ok then local v_{}{hint} = value :: {}; return {a_s} else return {b_s} end end)()",
-                    e.ty.unwrap().annotation(self.applied),
+                let binding = format!(
+                    "local v_{}{hint} = value :: {}",
                     n.text,
                     init.ty.unwrap().annotation(self.applied)
+                );
+                let yes = wrapper_body("", &[&binding, &format!("return {a_s}")]);
+                let no = return_body(&b_s);
+                let body = wrapper_body(
+                    "",
+                    &[
+                        &format!("local ok, value = {}", attempt_call("", &init_s)),
+                        &format!("if ok then{yes}else{no}end"),
+                    ],
+                );
+                format!(
+                    "(function(): {}{body}end)()",
+                    e.ty.unwrap().annotation(self.applied)
                 )
             }
             ExprKind::OptionBlock(body) => {
@@ -1439,7 +1461,14 @@ impl Emitter<'_> {
                     format!("(value :: {})", body.ty.unwrap().annotation(self.applied)),
                 );
                 let hint = self.singleton_hint(e.ty.unwrap());
-                format!("(function(){hint} local ok, value = attempt(function() return {expr} end); return if ok then {present} else nil end)()")
+                let body = wrapper_body(
+                    "",
+                    &[
+                        &format!("local ok, value = {}", attempt_call("", &expr)),
+                        &format!("return if ok then {present} else nil"),
+                    ],
+                );
+                format!("(function(){hint}{body}end)()")
             }
             ExprKind::Default(a, b) => self.emit_expr_default(a, b),
             ExprKind::Bracket(n, args) => {
@@ -2083,6 +2112,10 @@ impl Emitter<'_> {
         let ty = a.ty.unwrap();
         let ann = ty.annotation(self.applied);
         let optional_hint = if ty == Type::Unit { ": true?" } else { "" };
+        let fallback = |binding: String, guard: &str, otherwise: &str| {
+            let body = wrapper_body("", &[&binding, guard, &format!("return {otherwise}")]);
+            format!("(function(): {ann}{body}end)()")
+        };
         let cheap_b = self.is_cheap_pure(b);
         let eval_fb = |this: &mut Self| this.with_retain_freeze(|this| this.expr_no_pre(b));
         let bool_short = |expr_s: &str| -> Option<String> {
@@ -2105,8 +2138,10 @@ impl Emitter<'_> {
                 if sent {
                     self.need_arr_dec = true;
                     let fb = eval_fb(self);
-                    return format!(
-                        "(function(): {ann} local _a, _i = {base_s}, {idx_s}; if _i >= 0 and _i < #_a then return arr_dec(_a[_i + 1]) end; return {fb} end)()"
+                    return fallback(
+                        format!("local _a, _i = {base_s}, {idx_s}"),
+                        "if _i >= 0 and _i < #_a then return arr_dec(_a[_i + 1]) end",
+                        &fb,
                     );
                 }
                 if let Some(s) = bool_short(&access) {
@@ -2119,8 +2154,10 @@ impl Emitter<'_> {
                     self.need_arr_at_or = true;
                     return format!("(arr_at_or({base_s}, {idx_s}, {fb}) :: {ann})");
                 }
-                return format!(
-                    "(function(): {ann} local _v{optional_hint} = {access}; if _v ~= nil then return _v end; return {fb} end)()"
+                return fallback(
+                    format!("local _v{optional_hint} = {access}"),
+                    "if _v ~= nil then return _v end",
+                    &fb,
                 );
             }
             ExprKind::MapGet(base, key, _)
@@ -2141,8 +2178,13 @@ impl Emitter<'_> {
                     let get = self.map_helper("map_get_scalar_or");
                     return format!("({get}({base_s}, {key_s}, {fb}) :: {ann})");
                 }
-                return format!(
-                    "(function(): {ann} local _v = {access}; if _v == nil then return {fb} end; if _v == present_none then return nil :: any end; return _v end)()"
+                return fallback(
+                    format!("local _v = {access}"),
+                    &format!(
+                        "if _v == nil then{}end; if _v == present_none then return nil :: any end",
+                        return_body(&fb)
+                    ),
+                    "_v",
                 );
             }
             ExprKind::Primitive(op, args) if !args.iter().any(expr_can_fail) => {
@@ -2154,8 +2196,10 @@ impl Emitter<'_> {
                 if cheap_b {
                     return format!("({call} or {fb})");
                 }
-                return format!(
-                    "(function(): {ann} local _v = {call}; if _v ~= nil then return _v end; return {fb} end)()"
+                return fallback(
+                    format!("local _v = {call}"),
+                    "if _v ~= nil then return _v end",
+                    &fb,
                 );
             }
             ExprKind::ExtractOption(base) if !expr_can_fail(base) => {
@@ -2174,8 +2218,10 @@ impl Emitter<'_> {
                     return format!("(({base_s}) or {fb})");
                 }
                 let unwrap = if boxed { "_v.p_0" } else { "_v" };
-                return format!(
-                    "(function(): {ann} local _v{optional_hint} = {base_s}; if _v ~= nil then return {unwrap} end; return {fb} end)()"
+                return fallback(
+                    format!("local _v{optional_hint} = {base_s}"),
+                    &format!("if _v ~= nil then return {unwrap} end"),
+                    &fb,
                 );
             }
             _ => {}
@@ -2183,9 +2229,14 @@ impl Emitter<'_> {
         self.need_attempt = true;
         let a_s = self.with_retain_freeze(|this| this.expr_no_pre(a));
         let fb = eval_fb(self);
-        format!(
-            "(function() local ok, value = attempt(function() return {a_s} end); return if ok then (value :: {ann}) else {fb} end)()"
-        )
+        let body = wrapper_body(
+            "",
+            &[
+                &format!("local ok, value = {}", attempt_call("", &a_s)),
+                &format!("return if ok then (value :: {ann}) else {fb}"),
+            ],
+        );
+        format!("(function(){body}end)()")
     }
 
     #[inline(never)]

@@ -159,6 +159,10 @@ fn emit_with_pre(out: &mut String, indent: &str, pre: &str, body: impl FnOnce(&m
     }
 }
 
+fn emit_do(out: &mut String, indent: &str, statements: &[&str]) {
+    emitln!(out, "{indent}do{}end", wrapper_body(indent, statements));
+}
+
 fn simple_places_lhs(io_places: &[&Place]) -> String {
     io_places
         .iter()
@@ -1002,7 +1006,15 @@ impl Emitter<'_> {
                             );
                         } else {
                             let store = self.store(place, &format!("{set}({root}, key, assigned)"));
-                            emitln!(out, "{indent}do local key = {key_s}; local assigned = {value_s}; {store} end");
+                            emit_do(
+                                &mut out,
+                                indent,
+                                &[
+                                    &format!("local key = {key_s}"),
+                                    &format!("local assigned = {value_s}"),
+                                    &store,
+                                ],
+                            );
                         }
                         self.copies.push(format!(
                             "{} {}: map set clones a published root on first write",
@@ -1022,9 +1034,14 @@ impl Emitter<'_> {
                     ));
                     let set = self.map_helper("map_set");
                     let store = self.store(place, &format!("{set}({root}, path, assigned)"));
-                    emitln!(
-                        out,
-                        "{indent}do local path = {path}; local assigned = {value}; {store} end"
+                    emit_do(
+                        &mut out,
+                        indent,
+                        &[
+                            &format!("local path = {path}"),
+                            &format!("local assigned = {value}"),
+                            &store,
+                        ],
                     );
                 }
                 Statement::MapRemove(place, key, paths) => {
@@ -1042,7 +1059,7 @@ impl Emitter<'_> {
                             );
                         } else {
                             let store = self.store(place, &format!("{remove}({root}, key)"));
-                            emitln!(out, "{indent}do local key = {key_s}; {store} end");
+                            emit_do(&mut out, indent, &[&format!("local key = {key_s}"), &store]);
                         }
                         continue;
                     }
@@ -1051,7 +1068,7 @@ impl Emitter<'_> {
                     self.unfrozen_locals.remove(&place.root.text);
                     let remove = self.map_helper("map_remove");
                     let store = self.store(place, &format!("{remove}({root}, path)"));
-                    emitln!(out, "{indent}do local path = {path}; {store} end");
+                    emit_do(&mut out, indent, &[&format!("local path = {path}"), &store]);
                 }
                 Statement::IndexSet(..) => unreachable!("index writes are lowered during checking"),
                 Statement::ArraySet(place, index, value) => {
@@ -1104,7 +1121,12 @@ impl Emitter<'_> {
                                     "array index out of bounds",
                                 );
                                 if !self.is_cheap_pure(value) {
-                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"{fault}\", 0) end; {root}[_i] = _v end");
+                                    emit_do(&mut out,&w_indent,&[
+        &format!("local _i = ({idx}) + 1"),
+        &format!("local _v = {val}"),
+        &format!("if {root}[_i] == nil then error(\"{fault}\", 0) end"),
+        &format!("{root}[_i] = _v"),
+    ]);
                                 } else if !idx.is_empty()
                                     && idx.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                                 {
@@ -1128,9 +1150,14 @@ impl Emitter<'_> {
                         self.need_arr_set_local = true;
                         let store =
                             self.store(place, &format!("arr_set_local({root}, idx, assigned)"));
-                        emitln!(
-                            out,
-                            "{w_indent}do local idx = {idx}; local assigned = {val}; {store} end"
+                        emit_do(
+                            &mut out,
+                            &w_indent,
+                            &[
+                                &format!("local idx = {idx}"),
+                                &format!("local assigned = {val}"),
+                                &store,
+                            ],
                         );
                     }
                     if wrapped {
@@ -1768,7 +1795,8 @@ impl Emitter<'_> {
                 let value = self.fresh_tmp();
                 emitln!(
                     out,
-                    "{inner}local {ok}, {value} = attempt(function() return {a_s} end)"
+                    "{inner}local {ok}, {value} = {}",
+                    attempt_call(&inner, &a_s)
                 );
                 emitln!(out, "{inner}if {ok} then");
                 self.emit_leaf_to(out, &branch_indent, &format!("({value} :: {ann})"), target);
@@ -2072,7 +2100,8 @@ impl Emitter<'_> {
             emitln!(out, "{indent}do");
             emitln!(
                 out,
-                "{inner}local {ok}, {value} = attempt(function() return {init_s} end)"
+                "{inner}local {ok}, {value} = {}",
+                attempt_call(&inner, &init_s)
             );
             let (yes_body, no_body) = self.with_branch_freeze(
                 |this| {
@@ -2396,12 +2425,19 @@ impl Emitter<'_> {
         } else {
             format!("\n{pre} ")
         };
-        Some(format!(
-            "(function(): {ann}{pre_inline} local {} = {callee}({}); {}; return {ret} end)()",
-            tmps.join(", "),
-            arg_vals.join(", "),
-            stores.join("; ")
-        ))
+        let body = wrapper_body(
+            "",
+            &[
+                &format!(
+                    "local {} = {callee}({})",
+                    tmps.join(", "),
+                    arg_vals.join(", ")
+                ),
+                &stores.join("; "),
+                &format!("return {ret}"),
+            ],
+        );
+        Some(format!("(function(): {ann}{pre_inline}{body}end)()"))
     }
 
     #[inline(never)]

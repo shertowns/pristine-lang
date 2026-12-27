@@ -19,6 +19,41 @@ mod realm;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
+// Short generated wrappers stay on one line unless a statement contains a
+// closure or other multiline expression. Start each such statement on its
+// own line so a continuation after `end,` stays to its right. This runs
+// before source marks are removed, without parsing or rewriting literals.
+fn wrapper_body(indent: &str, statements: &[&str]) -> String {
+    if !statements.iter().any(|s| s.contains('\n')) {
+        return format!(" {} ", statements.join("; "));
+    }
+    let mut body = String::new();
+    let continuation = format!("\n{indent}    ");
+    for (index, statement) in statements.iter().enumerate() {
+        // Preserve the delimiter if the next expression starts with '('.
+        if index != 0 {
+            body.push(';');
+        }
+        write!(
+            body,
+            "\n{indent}  {}",
+            statement.replace('\n', &continuation)
+        )
+        .unwrap();
+    }
+    write!(body, "\n{indent}").unwrap();
+    body
+}
+
+fn return_body(value: &str) -> String {
+    wrapper_body("", &[&format!("return {value}")])
+}
+
+fn attempt_call(indent: &str, value: &str) -> String {
+    let body = wrapper_body(indent, &[&format!("return {value}")]);
+    format!("attempt(function(){body}end)")
+}
+
 pub(super) fn err_msg(release: bool, code: &str, detail: &str) -> String {
     if release {
         code.to_owned()
