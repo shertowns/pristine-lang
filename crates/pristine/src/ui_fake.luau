@@ -8,7 +8,7 @@ local ui_host = (function()
         return raw
     end
     local COPY_KEYS: {string} = {
-        "text", "gap", "size", "spacerSize", "position", "anchor", "visible", "zIndex", "clips",
+        "text", "gap", "size", "aspect", "maxSize", "textLimits", "spacerSize", "position", "anchor", "visible", "zIndex", "clips",
         "background", "corner", "textColor", "textSize", "font", "textAlign", "textYAlign",
         "textWrapped", "textScaled", "textTransparency", "image", "imageColor", "imageTransparency",
         "scaleType", "groupTransparency", "alignH", "alignV", "placeholder", "value", "clearOnFocus",

@@ -43,6 +43,48 @@ local ui_host = (function()
             m[prop] = nil
         end
     end
+    local function applyConstraints(raw: any, m: any, spec: any)
+        if spec.aspect then
+            local inst: any = m.aspect
+            if not inst then
+                inst = Instance.new("UIAspectRatioConstraint")
+                inst.AspectType = Enum.AspectType.FitWithinMaxSize
+                inst.Parent = raw
+                m.aspect = inst
+            end
+            inst.AspectRatio = spec.aspect
+        elseif m.aspect then
+            m.aspect:Destroy()
+            m.aspect = nil
+        end
+        if spec.maxSize then
+            local inst: any = m.maxSize
+            if not inst then
+                inst = Instance.new("UISizeConstraint")
+                inst.Parent = raw
+                m.maxSize = inst
+            end
+            inst.MaxSize = Vector2.new(spec.maxSize[1],spec.maxSize[2])
+        elseif m.maxSize then
+            m.maxSize:Destroy()
+            m.maxSize = nil
+        end
+        if spec.textLimits then
+            local inst: any = m.textLimits
+            if not inst then
+                inst = Instance.new("UITextSizeConstraint")
+                inst.Parent = raw
+                m.textLimits = inst
+            end
+            -- A new ceiling can be below the previous floor.
+            if inst.MinTextSize > spec.textLimits[2] then inst.MinTextSize = 1 end
+            inst.MaxTextSize = spec.textLimits[2]
+            inst.MinTextSize = spec.textLimits[1]
+        elseif m.textLimits then
+            m.textLimits:Destroy()
+            m.textLimits = nil
+        end
+    end
     local function conn1(sig: any, cb: (...any) -> ()): () -> ()
         local c = sig:Connect(cb)
         return function() c:Disconnect() end
@@ -231,6 +273,7 @@ local ui_host = (function()
                 m.pad = nil
             end
 
+            applyConstraints(raw,m,spec)
             if spec.corner then
                 local inst: any = m.corner
                 if not inst then

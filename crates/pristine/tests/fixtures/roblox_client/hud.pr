@@ -16,7 +16,12 @@ fn paint(data: atom<ModelState>, state: ModelState) -> UiView in no_yield author
         .child(counter(style,"Coins",state.clicks))
         .child(meter(style,"Oxygen",6,10))
         .child(rows)
-    panel(style,Engine.px(260,240),stack)
+    let panel_view = panel(style,Engine.px(260,240),stack)
+    if state.clicks == 2 { return panel_view }
+    let size = if state.clicks == 0 { 24 } else { 12 }
+    let heading = UiCore.text("Cargo").name("Heading").text_scaled(true)
+        .text_limits(size-2,size)
+    panel_view.max_size(400,350).child(UiCore.box().name("Square").aspect_ratio(1.0).child(heading))
 }
 
 pub fn show(app: AppScope) -> PanelState uses reads,writes in no_yield {

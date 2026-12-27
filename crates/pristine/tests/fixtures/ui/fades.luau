@@ -32,6 +32,15 @@ runtime.withPayload(api.watch(s,a), function(owner)
     host.advance(1)
     assert(near(raw.groupTransparency,0.2) and host.live[raw.id] == raw)
     assert(not api.invalid(s) and not api.current(s) and host.live[raw.id])
+    assert(api.layout(s,1.25,340,9,15))
+    local label
+    for _, node in host.live do if node.kind == "text" then label = node end end
+    assert(label.aspect == 1.25 and label.maxSize[1] == 340 and label.maxSize[2] == 250)
+    assert(label.textLimits[1] == 9 and label.textLimits[2] == 15)
+    for _, settings in {{0,1,1,5}, {1001,1,1,5}, {1,0,1,5}, {1,1,5,4}, {1,1,0,10}, {1,1,1,1001}} do
+        assert(not api.layout(s,table.unpack(settings)) and not api.current(s) and host.live[label.id])
+    end
+    assert(not api.invalid_limits(s,true) and not api.invalid_limits(s,false) and host.live[label.id])
     assert(api.tree(s,96) and count(host.live) == 97)
     assert(not api.tree(s,97) and count(host.live) == 97)
 

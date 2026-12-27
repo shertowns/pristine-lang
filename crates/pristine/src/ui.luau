@@ -80,6 +80,12 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.padding_xy = function(base: any, x: number, y: number): any
         return api.padding_edges(base, y, x, y, x)
     end
+    api.max_size = function(base: any, width: number, height: number): any
+        return withField(base, "maxSize", table.freeze({width,height}))
+    end
+    api.text_limits = function(base: any, lo: number, hi: number): any
+        return withField(base, "textLimits", table.freeze({lo,hi}))
+    end
     api.background = function(base: any, color: any, transparency: number): any
         return withField(base, "background", table.freeze({color = color, transparency = math.clamp(transparency, 0, 1)}))
     end
@@ -93,7 +99,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         }))
     end
     for method, field in ({
-        name = "name", size = "size", position = "position", anchor = "anchor",
+        name = "name", size = "size", position = "position", anchor = "anchor", aspect_ratio = "aspect",
         visible = "visible", z_index = "zIndex", clips = "clips", corner = "corner",
         stroke_name = "strokeName", text_color = "textColor", font = "font",
         text_align = "textAlign", text_y_align = "textYAlign", text_wrapped = "textWrapped",
@@ -125,12 +131,22 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
 
     -- Validate the complete immutable description before touching the live
     -- tree. A repeated key or an excessive tree leaves the last frame intact.
+    local function supportsText(kind: string): boolean
+        return kind == "text" or kind == "button" or kind == "text_input"
+    end
     local function validTree(root: any): boolean
         local remaining = 8192
         local function visit(spec: any, depth: number): boolean
             remaining -= 1
             if remaining < 0 or depth > 96 then return false end
             if spec.fade and spec.kind ~= "canvas" then return false end
+            if spec.aspect and not (spec.aspect >= 0.001 and spec.aspect <= 1000) then return false end
+            if spec.maxSize and (spec.maxSize[1] < 1 or spec.maxSize[2] < 1) then return false end
+            if spec.textLimits then
+                if not supportsText(spec.kind) then return false end
+                local lo, hi = spec.textLimits[1], spec.textLimits[2]
+                if not spec.textScaled or lo < 1 or hi < lo or hi > 1000 then return false end
+            end
             local seen: {[any]: boolean} = {}
             for _, entry in ipairs(spec.children) do
                 if entry.key ~= nil then

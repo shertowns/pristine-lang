@@ -55,3 +55,23 @@ Render functions and key selectors must run without yielding or performing servi
 A removed keyed canvas disconnects its event handlers immediately, then fades out via [TweenService](https://create.roblox.com/docs/reference/engine/classes/TweenService). Reintroducing the key during exit reverses the fade from the current opacity. A surface retains at most 64 retiring rows with 2,048 views combined. Excess removals and unmounts destroy their views immediately. Stale [completion events](https://create.roblox.com/docs/reference/engine/classes/TweenBase#Completed) cannot destroy a reclaimed row.
 
 Run `cargo test --locked --test ui --test roblox_client` for deterministic clock tests and linked Luau tests with Roblox datatypes and simulated services. Native view rendering requires the Luau client runtime. Test pure formatting and game decisions on either backend.
+
+## Responsive sizing
+
+Use [Roblox size constraints](https://create.roblox.com/docs/ui/size-modifiers) to fit a board and its labels inside a scrolling or resizable view.
+
+```pristine
+fn board() -> UiView {
+    let title = UiCore.text("Inventory").text_scaled(true).text_limits(10,26)
+        .size(Engine.udim2(1.0,0,0.12,0))
+    let grid = UiCore.box().size(Engine.fill()).aspect_ratio(1.0)
+        .anchor(Engine.center()).position(Engine.udim2(0.5,0,0.5,0)).child(title)
+    UiCore.box().size(Engine.fill()).max_size(780,780).child(grid)
+}
+```
+
+- `aspect_ratio(width / height)` fits a rectangle inside the object's requested size. The accepted ratio is 0.001 through 1,000. Use 1.0 for a square.
+- `max_size(width,height)` sets a ceiling in positive integer pixels.
+- `text_limits(min,max)` bounds scaled text on a label, button or text input. Set `text_scaled(true)` and use ordered integer sizes from 1 through 1,000.
+
+Invalid constraints reject the whole frame before any live properties change. A later valid frame can change or remove a constraint on the same widget.

@@ -649,6 +649,13 @@ pub fn watch(s:UiSurface, a:atom<Array<int>>) -> Connection uses reads,writes {
 pub fn set(a:atom<Array<int>>, rows:Array<int>) uses writes { a.set(rows) }
 pub fn current(s:UiSurface) -> bool uses reads { s.is_current() }
 pub fn invalid(s:UiSurface) -> bool uses writes { s.update(UiCore.text("invalid").fade(1.0)) }
+pub fn layout(s:UiSurface, ratio:number, width:int, lo:int, hi:int) -> bool uses writes {
+    s.update(UiCore.text("Dock").text_scaled(true).aspect_ratio(ratio).max_size(width,250).text_limits(lo,hi))
+}
+pub fn invalid_limits(s:UiSurface, plain:bool) -> bool uses writes {
+    if plain { s.update(UiCore.button("Dive").text_limits(1,18)) }
+    else { s.update(UiCore.box().text_scaled(true).text_limits(1,18)) }
+}
 pub fn tree(s:UiSurface, depth:int) -> bool uses writes {
     var view = UiCore.canvas()
     for _i in range(1,depth) { view = UiCore.box().child(view) }
