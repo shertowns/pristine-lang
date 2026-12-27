@@ -15,9 +15,7 @@ end
 local clientApi: any = nil
 
 local function wrap(raw: any): EngineHandle?
-    if typeof(raw) ~= nativeType then return nil end
-    -- A deferred tag removal may still need the old identity.
-    if disposed[raw] then return handleByRaw[raw] end
+    if typeof(raw) ~= nativeType or disposed[raw] then return nil end
     local ok = if clientApi ~= nil then
         (raw.ClassName == "Player" or clientApi.canWrap(raw))
     else

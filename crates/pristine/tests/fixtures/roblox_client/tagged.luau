@@ -68,4 +68,45 @@ local ok,fault=pcall(m.cleanup_failures,m["$realm"].app)
 assert(not ok and type(fault)=="table" and #fault.attached==1,tostring(fault))
 assert(string.find(fault.cause,"R0002") and #fault.traceback>0)
 assert(string.find(fault.attached[1].cause,"R0002") and #fault.attached[1].traceback>0)
+-- Stale service references must not authorize new work. A delayed removal
+-- still identifies a handle the subscriber previously received.
+local function subtree()
+    local folder = part(world)
+    folder.ClassName = "Folder"
+    local target, avatar = part(folder),part(folder)
+    avatar.ClassName = "Model"
+    local human = part(avatar)
+    human.ClassName = "Humanoid"
+    function avatar:FindFirstChildOfClass(class)
+        assert(not self.dead,"queried a destroyed character")
+        assert(class=="Humanoid")
+        return human
+    end
+    function folder:GetDescendants() return {avatar,human,target} end
+    function folder:Destroy()
+        for _,raw in {self,avatar,human,target} do
+            raw.Parent=nil
+            raw.dead=true
+            function raw:IsDescendantOf(_) error("queried destroyed ancestry") end
+        end
+    end
+    player.Character=avatar
+    world.CurrentCamera=part(world)
+    world.CurrentCamera.ClassName="Camera"
+    world.CurrentCamera.CameraSubject=target
+    return folder,target
+end
+local wrap=m["$engineHandle"]
+local folder,target=subtree()
+local cam=assert(wrap(world.CurrentCamera))
+local avatar, human, subject=m.character(),m.humanoid(),m.subject(cam)
+assert(avatar and human and subject and subject==wrap(target))
+local count=m.teardown(m["$realm"].app,wrap(folder),subject)
+assert(not m.character() and not m.humanoid() and not m.subject(cam))
+assert(not wrap(folder) and not wrap(target))
+removed:fire(target)
+assert(m.removals(count)==1)
+local second=subtree()
+local assigned,reason=pcall(m.reset_subject,wrap(second),wrap(world.CurrentCamera))
+assert(not assigned and string.find(tostring(reason),"detached or invalid client handle",1,true),tostring(reason))
 print("confirmed")

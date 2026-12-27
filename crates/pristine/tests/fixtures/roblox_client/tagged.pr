@@ -28,3 +28,25 @@ pub fn cleanup_failures(app: AppScope) uses reads,writes in no_yield {
     Engine.onCleanup(life,|| { assert 14 == 15 })
     Engine.endLifetime(life)
 }
+
+// Host properties can still point at an object after its parent is destroyed.
+pub fn character() -> Option<Model> uses reads { Engine.localCharacter() }
+pub fn humanoid() -> Option<Humanoid> uses reads { Engine.localHumanoid() }
+pub fn subject(cam:Camera) -> Option<CameraSubject> uses reads { Engine.cameraSubject(cam) }
+pub fn teardown(app:AppScope,parent:Instance,child:Instance) -> atom<int> uses reads,writes {
+    let count = atom(0)
+    Engine.tagRemoved(app,"Salvage",|object| {
+        if object == child && !Engine.inDataModel(object) {
+            count.update(|n| n+1)
+        }
+    })
+    Engine.destroy(parent)
+    count
+}
+pub fn removals(count:atom<int>) -> int uses reads { count.get() }
+pub fn reset_subject(parent:Instance,cam:Camera) uses reads,writes {
+    if let target = Engine.cameraSubject(cam)[] {
+        Engine.destroy(parent)
+        Engine.setCameraSubject(cam,target)
+    }
+}

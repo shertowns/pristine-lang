@@ -3,10 +3,9 @@ local function ownSignal(owner: any, signal: any, handler: any, withInstance: bo
         local connection = signal:Connect(function(value: any)
             if withInstance then
                 local handle = wrap(value)
-                -- Streaming can remove an instance from the client's tree
-                -- before its removal callback runs. Retain the identity of
-                -- an existing handle without granting access to a new one.
-                if removed and clientApi and handle == nil then
+                -- Late tag removals on either realm retain identity after
+                -- destruction or streaming. Lookups must still return None.
+                if removed and handle == nil then
                     handle = handleByRaw[value]
                 end
                 if handle ~= nil then invoke(handle) end

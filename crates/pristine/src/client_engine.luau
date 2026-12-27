@@ -2,13 +2,19 @@ local function clientBindings(
     service: (string) -> any,
     cameraCustomEnum: () -> any,
     rawByHandle: {[any]: any},
+    disposed: {[any]: boolean},
     wrapRaw: (any) -> EngineHandle?,
     isClass: (any, string) -> boolean
 )
     local api = {} :: any
     local nativeType: string = "Instance"
+    -- Properties and deferred signals may retain a detached subtree. Never
+    -- perform native lookups on a value already destroyed through Engine.
+    local function live(raw: any): any
+        return if raw and not disposed[raw] then raw else nil
+    end
     local function is(raw: any, class: string): boolean
-        return typeof(raw) == nativeType and isClass(raw, class)
+        return typeof(raw) == nativeType and not disposed[raw] and isClass(raw, class)
     end
     local function subject(raw: any): any
         return if is(raw, "BasePart") or is(raw, "Humanoid") then raw else nil
@@ -18,19 +24,19 @@ local function clientBindings(
     end
     local function localGuiRaw(): any
         local p = service("Players").LocalPlayer
-        return if p then p:FindFirstChildOfClass("PlayerGui") else nil
+        return if p then live(p:FindFirstChildOfClass("PlayerGui")) else nil
     end
     local function localCharacterRaw(): any
         local p = service("Players").LocalPlayer
-        return if p then p.Character else nil
+        return if p then live(p.Character) else nil
     end
     local function localHumanoidRaw(): any
         local char = localCharacterRaw()
-        return if char then char:FindFirstChildOfClass("Humanoid") else nil
+        return if char then live(char:FindFirstChildOfClass("Humanoid")) else nil
     end
     local function localGuiMember(raw: any): boolean
         local gui = localGuiRaw()
-        return gui ~= nil and (raw == gui or raw:IsDescendantOf(gui))
+        return gui ~= nil and not disposed[raw] and (raw == gui or raw:IsDescendantOf(gui))
     end
     local GUI_CLASSES: {[string]: boolean} = {
         GuiObject = true, GuiButton = true, Frame = true, ScreenGui = true,
@@ -49,7 +55,7 @@ local function clientBindings(
             or subject(raw) ~= nil
     end
     local function node(raw: any): boolean
-        if not raw or typeof(raw) ~= nativeType then return false end
+        if not raw or typeof(raw) ~= nativeType or disposed[raw] then return false end
         local world = workspaceRaw()
         if raw == world then return true end
         if raw:IsDescendantOf(world) then return isWorldClientClass(raw) end
@@ -57,7 +63,7 @@ local function clientBindings(
     end
     api.node = node
     api.validFor = function(raw: any, class: string): boolean
-        if typeof(raw) ~= nativeType then return false end
+        if typeof(raw) ~= nativeType or disposed[raw] then return false end
         if class == "CameraSubject" then
             return subject(raw) ~= nil and raw:IsDescendantOf(workspaceRaw())
         elseif class == "Camera" then
@@ -73,7 +79,7 @@ local function clientBindings(
         return false
     end
     api.canWrap = function(raw: any): boolean
-        if typeof(raw) ~= nativeType then return false end
+        if typeof(raw) ~= nativeType or disposed[raw] then return false end
         if node(raw) then return true end
         local world = workspaceRaw()
         if is(raw, "Camera") and (raw == world.CurrentCamera or raw:IsDescendantOf(world)) then
@@ -216,12 +222,12 @@ local function clientBindings(
             while dirty do
                 dirty = false
                 local active = follows[#follows]
-                local camera = workspaceRaw().CurrentCamera
+                local camera = live(workspaceRaw().CurrentCamera)
                 if baseline and (not active or baseline.camera ~= camera) then
                     local saved = baseline
                     baseline = nil
-                    if saved.camera.Parent then
-                        local previous = saved.subject
+                    if live(saved.camera) and saved.camera.Parent then
+                        local previous = live(saved.subject)
                         if not previous or not previous:IsDescendantOf(workspaceRaw()) then previous = localHumanoidRaw() end
                         if previous then saved.camera.CameraSubject = previous end
                         saved.camera.CameraType = saved.kind
@@ -230,7 +236,7 @@ local function clientBindings(
                 if active and camera and camera == workspaceRaw().CurrentCamera and active == follows[#follows] then
                     if not baseline then baseline = {camera=camera, subject=camera.CameraSubject, kind=camera.CameraType} end
                     camera.CameraType = cameraCustomEnum()
-                    if camera == workspaceRaw().CurrentCamera and active == follows[#follows] and active.subject:IsDescendantOf(workspaceRaw()) then
+                    if camera == workspaceRaw().CurrentCamera and active == follows[#follows] and live(active.subject) and active.subject:IsDescendantOf(workspaceRaw()) then
                         camera.CameraSubject = active.subject
                     end
                 end

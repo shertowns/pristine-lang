@@ -47,7 +47,8 @@ local function playerBindings(playersService: (() -> any)?, wrap: (any) -> Engin
                 return function() connection:Disconnect() end
             end, function(raw: any)
                 if typeof(raw) == nativeType and raw.ClassName == "Model" then
-                    handler(assert(wrap(raw)))
+                    local model = wrap(raw)
+                    if model then handler(model) end
                 end
             end, nil)
             owner.own(disconnect)

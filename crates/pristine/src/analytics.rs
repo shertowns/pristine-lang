@@ -27,7 +27,7 @@ pub(super) fn emit_engine(
     }
     let mut init = String::new();
     if client && (linked || standalone) {
-        init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, wrap, isClass)\n");
+        init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, disposed, wrap, isClass)\n");
     }
     if spatial {
         init.push_str(
