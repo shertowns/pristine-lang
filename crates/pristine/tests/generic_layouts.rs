@@ -323,3 +323,18 @@ test "table fields keep a common opaque identity" {
 "#,
     );
 }
+
+#[test]
+fn guarded_closures_inside_a_match_arm_emit_clean_luau() {
+    let source = r#"
+fn map(n:int, f:fn(int)->int)->int { f(n) }
+pub fn outer(y:Option<int>) {
+    match y { Some(n) => { let _ = map(n,|x| x+n) }, None => {}, }
+}
+"#;
+    let module = compile(source).unwrap();
+    for opts in [EmitOptions::dev(None), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, opts).unwrap();
+        support::luau_analyze::check_clean("nested_closure", &code);
+    }
+}

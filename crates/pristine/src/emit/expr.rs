@@ -712,7 +712,7 @@ impl Emitter<'_> {
             Some(kind) => module::wrap_spatial_value(&call, kind),
             None => call,
         };
-        format!("seal_closure(-{}, {func}, function({signature}): any\n{guards}    return {result}\nend)", id + 1)
+        format!("seal_closure(-{}, ({func}), function({signature}): any\n{guards}    return {result}\nend)", id + 1)
     }
 
     #[inline(never)]
