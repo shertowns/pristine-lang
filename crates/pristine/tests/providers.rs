@@ -230,6 +230,18 @@ test "shadow" {
         assert Clock.len() == 4
     }
 }
+test "local affine bindings shadow services too" {
+    provide { Clock.fixed(1) } {
+        let (Clock, rx) = oneshot<int>()
+        let sent = Clock.send(5)
+        let received = rx.finish()
+        assert sent == Ok(()) && received == Some(5)
+        let Players = Scope.new()
+        let child = Scope.new()
+        Players.own(child)
+        dispose(Players)
+    }
+}
 "#,
     );
     for flags in [&[][..], &["--backend", "lune"], &["--release"]] {

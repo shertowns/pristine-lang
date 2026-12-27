@@ -26,7 +26,7 @@ local function characterRemoving(owner: any, player: EngineHandle, handler: any)
     end, true)
 end
 local function connected(player: EngineHandle): boolean
-    return connectedPlayer(adapterRaw(player, "Player"))
+    return players.underPlayers(player) and connectedPlayer(adapterRaw(player, "Player"))
 end
 local function presenceChanged(owner: any, player: EngineHandle, handler: any): true
     local raw = adapterRaw(player, "Player")
@@ -52,6 +52,7 @@ local function tagEvent(added: boolean): any
 end
 local function inDataModel(target: EngineHandle): boolean
     -- Liveness remains safe to query after a client handle is detached.
+    if disposed[rawByHandle[target]] then return false end
     if not valid(target, "Instance") and not valid(target, "Model") then return false end
     return inGame(rawByHandle[target])
 end

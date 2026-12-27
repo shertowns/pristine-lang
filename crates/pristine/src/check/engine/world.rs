@@ -191,7 +191,14 @@ impl Checker {
                     ));
                 };
                 self.check_scope_owner(owner, locals)?;
-                self.realm_write(span, locals)?;
+                self.acquires = true;
+                // An already-ended owner runs this handler synchronously.
+                self.charge_effects(
+                    &[Effect::Reads, Effect::Writes],
+                    Context::NoYield,
+                    locals,
+                    span,
+                )?;
                 let target = Callable {
                     params: vec![],
                     result: Type::Unit,

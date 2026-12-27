@@ -80,7 +80,15 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
             .replace(
                 "-- @before-destroy",
                 if !linked && features.world_events {
-                    "testDestroy(raw)"
+                    "if luneRobloxHost() ~= nil then testDestroy(raw); return true end"
+                } else {
+                    ""
+                },
+            )
+            .replace(
+                "-- @after-parent",
+                if !linked && features.world_events {
+                    "if luneRobloxHost() ~= nil then testParent(raw) end"
                 } else {
                     ""
                 },

@@ -76,3 +76,103 @@ test "tag membership, duplicate delivery and ancestor destruction" {
         assert complete.get()
     }
 }
+
+fn teardown(parent: Instance, part: Instance) uses reads,writes in no_yield {
+    let owner = Scope.new()
+    let events = atom<Array<int>>([])
+    Engine.addTag(parent,"Gold")
+    Engine.addTag(part,"Gold")
+    Engine.onDestroying(owner,parent,|| {
+        assert Engine.inDataModel(parent) && Engine.inDataModel(part)
+        events.update(|xs| xs.push(1))
+        if events.get().len() < 4 { Engine.destroy(parent) }
+    })
+    Engine.onDestroying(owner,part,|| {
+        assert Engine.inDataModel(part)
+        events.update(|xs| xs.push(2))
+        Engine.destroy(part)
+    })
+    Engine.tagRemoved(owner,"Gold",|node| {
+        assert !Engine.inDataModel(node) && !Engine.hasTag(node,"Gold")
+        events.update(|xs| xs.push(3))
+    })
+    Engine.destroy(parent)
+    Engine.destroy(parent)
+    Engine.destroy(part)
+    assert !Engine.inDataModel(part) && !Engine.hasTag(parent,"Gold")
+    assert events.get() == [1,2,3,3] && Engine.getTagged("Gold").len() == 0
+    dispose(owner)
+}
+
+test "destroying a script-created model is idempotent and removes the subtree after destruction signals" {
+    provide { Clock.fixed(1) } {
+        match Engine.create("Model",Engine.workspace()) {
+            Some(parent) => match Engine.create("Part",parent) {
+                Some(child) => teardown(parent,child),
+                None => { assert false },
+            },
+            None => { assert false },
+        }
+    }
+}
+
+fn copy_tagged(root: Instance, source: Instance, item: Instance) uses reads,writes in no_yield {
+    let owner = Scope.new()
+    let events = atom(0)
+    Engine.tagAdded(owner,"Buoy",|node| {
+        assert Engine.inDataModel(node) && Engine.hasTag(node,"Buoy")
+        events.update(|n| n + 1)
+    })
+    Engine.addTag(source,"Buoy")
+    Engine.addTag(item,"Buoy")
+    match Engine.clone(source) {
+        Some(copy) => {
+            let placed = parent_to(copy,root)
+            assert Engine.hasTag(placed,"Buoy")
+            assert Engine.getTagged("Buoy").len() == 4 && events.get() == 4
+            Engine.destroy(placed)
+            assert Engine.getTagged("Buoy").len() == 2
+        },
+        None => { assert false },
+    }
+    Engine.destroy(source)
+    dispose(owner)
+}
+
+test "parenting a clone publishes inherited tags for its entire subtree" {
+    provide { Clock.fixed(1) } {
+        let home = Engine.workspace()
+        match Engine.create("Folder",home) {
+            Some(folder) => match Engine.create("Part",folder) {
+                Some(item) => copy_tagged(home,folder,item),
+                None => { assert false },
+            },
+            None => { assert false },
+        }
+    }
+}
+
+test "removal handlers can identify a player and their character before departure" {
+    provide { Players.simulated() } {
+        let owner = Scope.new()
+        let visits = atom<Array<int>>([])
+        let p = Players.simulate(42)
+        Engine.characterRemoving(owner,p,|model| {
+            assert Engine.underPlayers(p) && Engine.inDataModel(model)
+            assert Engine.playerFromCharacter(model) == Some(p)
+            visits.update(|xs| xs.push(1))
+        })
+        Engine.playerRemoving(owner,|who| {
+            assert Engine.underPlayers(who) && who == p
+            visits.update(|xs| xs.push(2))
+        })
+        let character = Players.respawn(p)
+        assert Engine.inDataModel(character)
+        Engine.onDestroying(owner,character,|| { visits.update(|xs| xs.push(3)) })
+        Players.leave(p)
+        assert visits.get() == [1,3,2]
+        assert !Engine.connected(p) && !Engine.underPlayers(p) && !Engine.inDataModel(character)
+        assert Engine.playerFromCharacter(character) == None && !Engine.currentCharacter(p,character)
+        dispose(owner)
+    }
+}

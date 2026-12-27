@@ -286,7 +286,11 @@ impl Checker {
         let ExprKind::Name(name) = &base.kind else {
             return Ok(());
         };
-        if locals.types.contains_key(&name.text) || self.constants.contains_key(&name.text) {
+        if locals.types.contains_key(&name.text)
+            || locals.endpoints.contains_key(&name.text)
+            || locals.scopes.contains_key(&name.text)
+            || self.constants.contains_key(&name.text)
+        {
             return Ok(());
         }
         // Only local enum variants are constructible. An imported alias

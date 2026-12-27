@@ -87,6 +87,8 @@ struct Node {
     kicks: RwLock<Vec<String>>,
     character: RwLock<Option<ModelInstance>>,
     connected: AtomicBool,
+    created_model: AtomicBool,
+    destroying: AtomicBool,
     disposed: AtomicBool,
     owned: AtomicBool,
 }
@@ -123,6 +125,8 @@ impl ModelInstance {
             kicks: Default::default(),
             character: Default::default(),
             connected: AtomicBool::new(true),
+            created_model: AtomicBool::new(false),
+            destroying: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
             owned: AtomicBool::new(false),
         }));
@@ -152,6 +156,24 @@ impl ModelInstance {
 
     pub(crate) fn is_workspace(&self) -> bool {
         matches!(self.0.class.as_str(), "Workspace" | "PlayerGui")
+    }
+
+    pub(crate) fn begin_destroy(&self) -> bool {
+        !self.0.disposed.load(Ordering::Relaxed) && !self.0.destroying.swap(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn can_destroy(&self) -> bool {
+        !self.is_workspace()
+            && (self.valid(HandleClass::Instance)
+                || (self.valid(HandleClass::Model) && self.0.created_model.load(Ordering::Relaxed)))
+    }
+
+    pub(crate) fn detach_model(&self) {
+        self.set_parent(None);
+        for child in self.model_tree() {
+            child.0.disposed.store(true, Ordering::Relaxed);
+            child.0.tags.write().unwrap().clear();
+        }
     }
 
     pub(crate) fn model_tags(&self) -> Vec<String> {
@@ -385,6 +407,9 @@ impl Module {
     }
 
     pub(crate) fn in_model_tree(&self, node: &ModelInstance) -> bool {
+        if node.0.disposed.load(Ordering::Relaxed) {
+            return false;
+        }
         let under = |root: &ModelInstance| root == node || node.under(root);
         self.model_scene.borrow().as_ref().is_some_and(under)
             || self
@@ -468,7 +493,7 @@ impl Module {
                 let [Value::Engine(model)] = args else {
                     return Err(error("E0301", span, "playerFromCharacter requires a Model"));
                 };
-                if !model.valid(HandleClass::Model) {
+                if model.0.class != "Model" || model.is_owned() {
                     return Err(error("E0301", span, "invalid character model"));
                 }
                 let found = self
@@ -530,6 +555,9 @@ impl Module {
                     || class_name == "Model";
                 let created = allowed.then(|| {
                     let inst = ModelInstance::new(class_name, class_name, vec![], false, true);
+                    if class_name == "Model" {
+                        inst.0.created_model.store(true, Ordering::Relaxed);
+                    }
                     inst.set_parent(Some(parent));
                     Value::Engine(inst)
                 });
@@ -820,6 +848,9 @@ impl Module {
                 Ok(Value::Unit)
             }
             HasTag | AddTag | RemoveTag => {
+                if op == HasTag && node.disposed.load(Ordering::Relaxed) {
+                    return Ok(Value::Bool(false));
+                }
                 Self::require_instance_or_model(receiver, span)?;
                 let [Value::String(tag)] = rest else {
                     unreachable!()
@@ -958,7 +989,7 @@ impl Module {
                         let [Value::Engine(model)] = rest else {
                             unreachable!()
                         };
-                        if !model.valid(HandleClass::Model) {
+                        if model.0.class != "Model" || model.is_owned() {
                             return Err(error("E0301", span, "invalid character model"));
                         }
                         let current = node.character.read().unwrap();
@@ -1006,7 +1037,12 @@ impl Module {
                 Ok(Value::Engine(receiver.clone()))
             }
             Under | WaitForChild | Clone | Destroy => {
-                if !receiver.valid(HandleClass::Instance) {
+                if op == Destroy && node.disposed.load(Ordering::Relaxed) {
+                    return Ok(Value::Unit);
+                }
+                if !receiver.valid(HandleClass::Instance)
+                    && !(op == Destroy && receiver.can_destroy())
+                {
                     return Err(error("E0301", span, "invalid or protected engine receiver"));
                 }
                 Ok(match op {
@@ -1059,10 +1095,7 @@ impl Module {
                         if matches!(node.class.as_str(), "Workspace" | "PlayerGui") {
                             return Err(error("E0301", span, "unreviewed dynamic access"));
                         }
-                        receiver.set_parent(None);
-                        for child in receiver.model_tree() {
-                            child.0.disposed.store(true, Ordering::Relaxed);
-                        }
+                        receiver.detach_model();
                         Value::Unit
                     }
                     _ => unreachable!(),

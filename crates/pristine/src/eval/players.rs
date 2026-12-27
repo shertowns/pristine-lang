@@ -244,6 +244,51 @@ impl Module {
         Ok(())
     }
 
+    // Mark the whole subtree before firing synchronous callbacks. A callback
+    // can destroy the same instance or an ancestor. No node is announced twice.
+    pub(super) async fn destroy_tree(&self, target: &ModelInstance, env: &Env) -> Eval<()> {
+        use engine::Operation::*;
+        let nodes: Vec<_> = target
+            .model_tree()
+            .into_iter()
+            .filter(ModelInstance::begin_destroy)
+            .collect();
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut failure = None;
+        for node in &nodes {
+            if let Err(fault) = self
+                .deliver_filtered(OnDestroying, &Value::Engine(node.clone()), &[], env)
+                .await
+            {
+                failure.get_or_insert(fault);
+            }
+        }
+        let removed = nodes
+            .iter()
+            .filter(|n| n.is_instance_or_model() && self.in_model_tree(n))
+            .map(|n| (Value::Engine(n.clone()), n.model_tags()))
+            .collect::<Vec<_>>();
+        target.detach_model();
+        for (handle, tags) in removed {
+            for tag in tags {
+                if let Err(fault) = self
+                    .deliver_filtered(
+                        TagRemoved,
+                        &Value::String(tag),
+                        std::slice::from_ref(&handle),
+                        env,
+                    )
+                    .await
+                {
+                    failure.get_or_insert(fault);
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     pub(super) async fn world_edit(
         &self,
         op: engine::Operation,
@@ -256,32 +301,32 @@ impl Module {
             unreachable!()
         };
         if op == Destroy {
-            if target.valid(HandleClass::Instance) && !target.is_workspace() {
-                for node in target.model_tree() {
-                    let handle = Value::Engine(node.clone());
-                    self.deliver_filtered(OnDestroying, &handle, &[], env)
+            if target.can_destroy() {
+                self.destroy_tree(target, env).await?;
+                return Ok(Value::Unit);
+            }
+            return Ok(self.model_operation(op, args, Type::Unit, span)?);
+        }
+        if op == ParentTo {
+            let placed =
+                self.model_operation(op, args, Type::Engine(HandleClass::Instance), span)?;
+            for node in target.model_tree() {
+                if !node.is_instance_or_model() {
+                    continue;
+                }
+                for tag in node.model_tags() {
+                    if self.in_model_tree(&node) {
+                        self.deliver_filtered(
+                            TagAdded,
+                            &Value::String(tag),
+                            &[Value::Engine(node.clone())],
+                            env,
+                        )
                         .await?;
-                    for tag in node.model_tags() {
-                        let name = Value::String(tag);
-                        self.model_operation(
-                            RemoveTag,
-                            &[handle.clone(), name.clone()],
-                            Type::Unit,
-                            span,
-                        )?;
-                        if self.in_model_tree(&node) {
-                            self.deliver_filtered(
-                                TagRemoved,
-                                &name,
-                                std::slice::from_ref(&handle),
-                                env,
-                            )
-                            .await?;
-                        }
                     }
                 }
             }
-            return Ok(self.model_operation(op, args, Type::Unit, span)?);
+            return Ok(placed);
         }
         let prior = self.model_operation(HasTag, args, Type::Bool, span)?;
         let result = self.model_operation(op, args, Type::Unit, span)?;

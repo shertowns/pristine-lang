@@ -2,6 +2,7 @@
 -- passes through the production subscription and disconnect guards.
 local function connectedPlayer(_raw: any): boolean return true end
 local function inGame(raw: any): boolean
+    if disposed[raw] then return false end
     local workspace = engineService("Workspace")
     return raw == workspace or raw:IsDescendantOf(workspace)
 end
@@ -26,37 +27,64 @@ local function eventFor(registry: any, key: any): any
 end
 local destroying: any = setmetatable({}, {__mode="k"})
 local function destroyingSignal(raw: any): any return eventFor(destroying, raw) end
-local worldTags: any = setmetatable({}, {__mode="k"})
 local worldService = engineService("CollectionService")
-do
-    local added, removed = {}, {}
-    local add, remove = worldService.AddTag, worldService.RemoveTag
-    function worldService:GetInstanceAddedSignal(tag: string) return eventFor(added, tag) end
-    function worldService:GetInstanceRemovedSignal(tag: string) return eventFor(removed, tag) end
-    function worldService:AddTag(raw: any, tag: string)
-        if self:HasTag(raw, tag) then return end
-        add(self, raw, tag)
-        if not worldTags[raw] then worldTags[raw] = {} end
-        worldTags[raw][tag] = true
-        if inGame(raw) and added[tag] then added[tag].fire(raw) end
-    end
-    function worldService:RemoveTag(raw: any, tag: string)
-        if not self:HasTag(raw, tag) then return end
-        remove(self, raw, tag)
-        worldTags[raw][tag] = nil
-        if inGame(raw) and removed[tag] then removed[tag].fire(raw) end
-    end
+local added, removed = {}, {}
+function worldService:GetInstanceAddedSignal(tag: string) return eventFor(added, tag) end
+function worldService:GetInstanceRemovedSignal(tag: string) return eventFor(removed, tag) end
+function worldService:AddTag(raw: any, tag: string)
+    if raw:HasTag(tag) then return end
+    raw:AddTag(tag)
+    if inGame(raw) and added[tag] then added[tag].fire(raw) end
 end
-local function testDestroy(raw: any)
+function worldService:RemoveTag(raw: any, tag: string)
+    if not raw:HasTag(tag) then return end
+    raw:RemoveTag(tag)
+    if inGame(raw) and removed[tag] then removed[tag].fire(raw) end
+end
+local function subtree(raw: any): {any}
     local nodes = raw:GetDescendants()
     table.insert(nodes, 1, raw)
-    for _, node in nodes do
-        if destroying[node] then destroying[node].fire(nil) end
-        if worldTags[node] then
-            local tags = {}
-            for tag in worldTags[node] do table.insert(tags, tag) end
+    return nodes
+end
+local function testParent(raw: any)
+    for _, node in subtree(raw) do
+        if inGame(node) then
+            local tags = node:GetTags()
             table.sort(tags)
-            for _, tag in tags do worldService:RemoveTag(node, tag) end
+            for _, tag in tags do
+                if added[tag] and inGame(node) and node:HasTag(tag) then added[tag].fire(node) end
+            end
         end
     end
 end
+local function testDestroy(raw: any)
+    if disposing[raw] or disposed[raw] then return end
+    local nodes: {any} = {}
+    local failed, reason = false, nil :: any
+    local function notify(signal: any, value: any)
+        if not signal then return end
+        local ok, err = pcall(signal.fire, value)
+        if not ok and not failed then failed, reason = true, err end
+    end
+    for _, node in subtree(raw) do
+        if not disposing[node] and not disposed[node] then
+            disposing[node] = true
+            table.insert(nodes,node)
+        end
+    end
+    for _, node in nodes do notify(destroying[node],nil) end
+    local removals: {any} = {}
+    for _, node in nodes do
+        if inGame(node) then
+            local tags = node:GetTags()
+            table.sort(tags)
+            for _, tag in tags do table.insert(removals,{node,tag}) end
+        end
+    end
+    raw.Parent = nil
+    for _, node in nodes do disposed[node], disposing[node] = true, nil end
+    for _, item in removals do notify(removed[item[2]], item[1]) end
+    raw:Destroy()
+    if failed then error(reason,0) end
+end
+if testWorld then testWorld.destroyCharacter = testDestroy end

@@ -1,6 +1,9 @@
 local rawByHandle: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
 local handleByRaw: {[any]: any} = setmetatable({}, {__mode = "kv"}) :: any
 local owners: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+local createdModels: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+local disposed: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+local disposing: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 
 local counts = { acquired = 0, released = 0, transferred = 0 }
 
@@ -226,6 +229,7 @@ return table.freeze({
         if not ((row ~= nil and row.writeParent) or cls == "Model") then return nil end
         local parentRaw = anyInstanceRaw(parent)
         local created = engineInstanceNew(cls)
+        if cls == "Model" then createdModels[created] = true end
         created.Parent = parentRaw
         local wrapped = wrap(created)
         if wrapped == nil then
@@ -235,9 +239,21 @@ return table.freeze({
         return wrapped
     end,
     destroy = function(h: EngineHandle): true
-        local raw = access(h, "Instance", "callDestroy")
+        local raw = rawByHandle[h]
+        if raw and (disposing[raw] or disposed[raw]) then return true end
+        -- Only expose destruction of Models created through this adapter.
+        -- Character models and engine-owned roots remain protected.
+        if createdModels[raw] then
+            assert(valid(h, "Model"), "invalid model")
+        else
+            raw = access(h, "Instance", "callDestroy")
+        end
         -- @before-destroy
-        raw:Destroy()
+        disposing[raw] = true
+        local ok, err = pcall(function() raw:Destroy(); return true end)
+        disposing[raw] = nil
+        if not ok then error(err, 0) end
+        disposed[raw] = true
         return true
     end,
     getAttrString = function(h: EngineHandle, attr: string): string?
@@ -270,6 +286,8 @@ return table.freeze({
         return true
     end,
     hasTag = function(h: EngineHandle, tag: string): boolean
+        local raw = rawByHandle[h]
+        if raw and (disposed[raw] or (clientApi and not clientApi.canWrap(raw))) then return false end
         return engineService("CollectionService"):HasTag(anyInstanceRaw(h), text(tag)) == true
     end,
     addTag = function(h: EngineHandle, tag: string): true
@@ -503,6 +521,7 @@ return table.freeze({
             error(handle, 0)
         end
         counts.transferred += 1
+        -- @after-parent
         return handle
     end,
 })

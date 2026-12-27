@@ -1754,6 +1754,11 @@ impl Emitter<'_> {
     }
 
     pub(super) fn discard(&mut self, out: &mut String, indent: &str, e: &Expr, mode: BlockMode) {
+        // An implicit unit at the end of a statement arm has no side effects.
+        // Emitting it after a failing assertion creates unreachable Luau.
+        if matches!(e.kind, ExprKind::Unit) {
+            return;
+        }
         if self.direct_return {
             if let ExprKind::Return(arg) = &e.kind {
                 self.emit_direct_return(out, indent, arg.as_deref());

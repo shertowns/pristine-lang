@@ -13,6 +13,7 @@ impl Module {
             .await?;
             if player.character_model().as_ref() == Some(&model) {
                 player.set_character(None);
+                self.destroy_tree(&model, env).await?;
             }
         }
         Ok(())
@@ -67,10 +68,13 @@ impl Module {
                     let list = self.model_players.borrow();
                     list.iter().position(|p| p == player)
                 } {
-                    self.model_players.borrow_mut().remove(i);
+                    // Both removal notifications run while the player is still
+                    // in Players, even if the device never finished loading.
                     self.despawn_model(player, env).await?;
                     self.deliver_model_player(ModelPlayerEvent::Removing, player.clone(), env)
                         .await?;
+                    self.model_players.borrow_mut().remove(i);
+                    player.set_connected(false);
                 }
             }
             (Respawn, [Engine(player)]) => {
@@ -79,6 +83,16 @@ impl Module {
                 }
                 self.despawn_model(player, env).await?;
                 let model = ModelInstance::new("Model", "Character", vec![], false, false);
+                let Engine(workspace) = self.model_operation(
+                    engine::Operation::Workspace,
+                    &[],
+                    Type::Engine(HandleClass::Instance),
+                    span,
+                )?
+                else {
+                    unreachable!()
+                };
+                model.set_parent(Some(&workspace));
                 player.set_character(Some(model.clone()));
                 self.deliver_filtered(
                     engine::Operation::CharacterAdded,

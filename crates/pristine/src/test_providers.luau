@@ -38,6 +38,7 @@ local function __provide(time: number?): (any, any)
         local added, removing, characters = {}, {}, {}
         local ready, changed, despawning = {}, {}, {}
         local current: {[any]: any} = {}
+        local models: {[any]: any} = {}
         local function on(list: {any}, owner: any, handler: any)
             local disconnect = task_state.subscribe(function(invoke: any)
                 table.insert(list, invoke)
@@ -103,15 +104,19 @@ local function __provide(time: number?): (any, any)
                 current[player] = nil
                 fire(despawning[player], model)
                 if current[player] == nil then raw[player].Character = nil end
+                local previous = models[model]
+                models[model] = nil
+                if world.destroyCharacter then world.destroyCharacter(previous) else previous:Destroy() end
             end
             return true
         end
         function control.leave(player: any)
             local i = table.find(players, player)
             if i then
-                table.remove(players, i)
                 control.despawn(player)
                 fire(removing, player)
+                table.remove(players, i)
+                ready[player] = false
             end
             return true
         end
@@ -120,8 +125,10 @@ local function __provide(time: number?): (any, any)
             control.despawn(player)
             local model = (require :: any)("@lune/roblox").Instance.new("Model")
             model.Name = "Character"
+            model.Parent = world.service("Workspace")
             raw[player].Character = model
             local handle = assert(api.wrap(model))
+            models[handle] = model
             current[player] = handle
             fire(characters[player], handle)
             return handle

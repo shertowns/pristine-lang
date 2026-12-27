@@ -38,6 +38,21 @@ fn a_lifetime_is_a_synchronous_owner_and_cannot_submit_work() {
 }
 
 #[test]
+fn cleanup_authority_does_not_replace_immediate_read_effects() {
+    let source = r#"
+        fn register(life: Lifetime, state: atom<int>, output: atom<int>)
+            uses writes in no_yield authority(reads,writes)
+        {
+            Engine.onCleanup(life,|| { output.set(state.get()) })
+        }
+    "#;
+    let project = temp_project(MANIFEST, source);
+    let failure = cli("check", project.path(), &[]);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("reads"));
+}
+
+#[test]
 fn readiness_respawns_and_tag_lifecycle_agree_across_hosts() {
     let dir = temp_project(MANIFEST, include_str!("fixtures/world_events.pr"));
     for flags in [

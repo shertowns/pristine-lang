@@ -921,6 +921,7 @@ impl Module {
                     op,
                     engine::Operation::AddTag
                         | engine::Operation::RemoveTag
+                        | engine::Operation::ParentTo
                         | engine::Operation::Destroy
                 ) {
                     return self.world_edit(*op, &args, env, e.span).await;

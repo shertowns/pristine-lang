@@ -4,8 +4,7 @@ local testServiceHost = (function()
     local serial = 0
     local ordered: {[string]: {[string]: number}} = {}
     local topics: {[string]: {(any) -> ()}} = {}
-    local tagsByInst: {[any]: {[string]: boolean}} = setmetatable({}, {__mode = "k"}) :: any
-    local taggedByName: {[string]: {any}} = {}
+    local mockWorkspace: any = nil
     local function beforeRead()
         if testWorld and testWorld.failRead then
             testWorld.failRead = false
@@ -143,32 +142,22 @@ local testServiceHost = (function()
         },
         CollectionService = {
             HasTag = function(_self: any, inst: any, tag: string): boolean
-                local t = tagsByInst[inst]
-                return t ~= nil and t[tag] == true
+                -- Lune rejects property access after an ancestor was destroyed.
+                local ok, tagged = pcall(function() return inst:HasTag(tag) end)
+                return ok and tagged == true
             end,
-            AddTag = function(_self: any, inst: any, tag: string)
-                local t = tagsByInst[inst]
-                if t == nil then t = {}; tagsByInst[inst] = t end
-                if not t[tag] then
-                    t[tag] = true
-                    local list = taggedByName[tag]
-                    if list == nil then list = {}; taggedByName[tag] = list end
-                    table.insert(list, inst)
-                end
-            end,
-            RemoveTag = function(_self: any, inst: any, tag: string)
-                local t = tagsByInst[inst]
-                if t ~= nil and t[tag] then
-                    t[tag] = nil
-                    local list = taggedByName[tag]
-                    if list ~= nil then
-                        local idx = table.find(list, inst)
-                        if idx ~= nil then table.remove(list, idx) end
+            AddTag = function(_self: any, inst: any, tag: string) inst:AddTag(tag) end,
+            RemoveTag = function(_self: any, inst: any, tag: string) inst:RemoveTag(tag) end,
+            GetTagged = function(_self: any, tag: string): {any}
+                local found = {}
+                local workspace = mockWorkspace
+                if workspace then
+                    if workspace:HasTag(tag) then table.insert(found, workspace) end
+                    for _, node in workspace:GetDescendants() do
+                        if node:HasTag(tag) then table.insert(found, node) end
                     end
                 end
-            end,
-            GetTagged = function(_self: any, tag: string): {any}
-                return taggedByName[tag] or {}
+                return found
             end,
         },
         TweenService = {
@@ -189,7 +178,6 @@ local testServiceHost = (function()
             end,
         },
     }
-    local mockWorkspace: any = nil
     return function(name: string): any
         if name == "Workspace" then
             if mockWorkspace == nil then
@@ -204,6 +192,7 @@ local testServiceHost = (function()
     end
 end)()
 local function engineService(name: string): any return testServiceHost(name) end
+if testWorld then testWorld.service = engineService end
 local function engineInstanceNew(className: string): any
     if className == "DataStoreGetOptions" then return {UseCache = true} end
     local rbx = luneRobloxHost()
