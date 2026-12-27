@@ -94,6 +94,14 @@ fn check_scenarios(
                 assert_eq!(sessions["schedule"]["pending"], 0);
                 assert_eq!(sessions["omitted"], 0);
                 reports.push(sessions["schedule"]["actions"].clone());
+            } else if name == "prediction" {
+                let timing = run_linked_scenario(&path, level, &fixtures.join("timing.luau"));
+                assert_eq!(timing["result"], json!({"confirmed":3,"rejoined":50}));
+                assert_eq!(timing["requests"], 10);
+                assert_eq!(timing["responses"], 6);
+                assert_eq!(timing["schedule"]["pending"], 0);
+                assert_eq!(timing["omitted"], 0);
+                reports.push(timing["schedule"]["actions"].clone());
             }
             let trace: Vec<_> = reports
                 .iter()
@@ -158,8 +166,8 @@ fn placement_requires_events_only_for_reachable_transport_functions() {
 
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    prepare(root, "replica");
-    for endpoint in ["PristineReplica", "PristineReady"] {
+    prepare(root, "prediction");
+    for endpoint in ["PristineReplica", "PristineReady", "PristineCommand"] {
         let template = fs::read_to_string(root.join("test.project.json")).unwrap();
         fs::write(
             root.join("missing.project.json"),

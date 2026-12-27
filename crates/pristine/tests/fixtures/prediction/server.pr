@@ -23,6 +23,9 @@ pub fn position(s:Server,p:Player) -> Option<int> uses reads {
 pub fn collision(s:Server,p:Player,n:int) -> bool uses reads,writes {
     correct_player(s,p,boat_at(n)) == Ok(())
 }
+pub fn reject_huge_correction(s:Server,p:Player) -> bool uses reads,writes {
+    correct_player(s,p,large_state()) == Err("correction capacity")
+}
 pub fn issue(s:Server,p:Player) -> string uses reads { correction_issue(s,p) }
 pub fn flush(s:Server) -> int uses reads,writes,io(remotes) { flush_game(s) }
 pub fn alive(life:Lifetime) -> bool uses reads { Engine.alive(life) }

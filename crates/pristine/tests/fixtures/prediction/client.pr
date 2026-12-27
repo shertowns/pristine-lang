@@ -1,5 +1,5 @@
 use transport::{Controller,play_game,watch_game,pump_inputs,reconcile_player,
-    submit_input,display,pending_inputs,leave_game};
+    submit_input,display,pending_inputs,leave_game,resync_player};
 use protocol::{State,Input,tile,course,move_by,large_command};
 
 type Client = Controller<State,Input>
@@ -19,6 +19,7 @@ pub fn oversized(c:Client) -> Result<int,string> uses reads,writes in no_yield {
     submit_input(c,large_command())
 }
 pub fn pending(c:Client) -> int uses reads { pending_inputs(c) }
+pub fn reconnect(c:Client) -> bool uses reads,writes,io(remotes) { resync_player(c) }
 pub fn refresh(c:Client) -> bool uses reads,writes { reconcile_player(c) == Ok(()) }
 pub fn pump(c:Client) -> bool uses reads,writes,io(remotes) { pump_inputs(c) == Ok(()) }
 pub fn stop(c:Client) uses reads,writes { leave_game(c) }
