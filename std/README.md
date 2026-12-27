@@ -1,6 +1,6 @@
 # Pristine standard library
 
-The compiler bundles these ordinary, shared Pristine packages. They require no capabilities. Run `pristine std` to list them or `pristine std arrays` to read a package’s source, including signatures and executable examples. These commands are available in builds from this checkout.
+The compiler bundles these ordinary, shared Pristine packages. They require no capabilities. Run `pristine std` to list them or `pristine std arrays` to read a package’s source, including signatures and executable examples. These commands are included in [Pristine 0.5.0](../../../releases/tag/0.5.0).
 
 ## Start a project
 

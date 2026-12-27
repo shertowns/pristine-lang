@@ -1,6 +1,6 @@
 # Pristine 0.5.0 release decision
 
-**Ready for controlled production use of the tested Roblox game-logic workflows.** Use the bundled packages, pin the CLI and toolchain, and test the linked place in Studio before rollout. This is a local build. There is no public 0.5.0 tag, distribution signature or notarization.
+**Ready for controlled production use of the tested Roblox game-logic workflows.** Use the bundled packages, pin the CLI and toolchain, and test the linked place in Studio before rollout. The [0.5.0 release](../../../releases/tag/0.5.0) includes the verified archive and its checksum. The binary has an ad hoc signature and has not been notarized by Apple.
 
 The checks cover the reference interpreter, emitted Luau, linked places and selected Studio integrations. For a live economy, validate concurrent servers, service limits, migration and recovery in a dedicated staging experience. The sample receipt policies have bounded histories and do not provide a complete player-data lifecycle.
 
