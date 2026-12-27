@@ -98,31 +98,37 @@ end
 
 -- Opt-in deterministic delivery for linked tests. A tick is simulated time.
 -- Only the scenario can release work. The server and clients stay synchronous.
-local function newQueue()
+local function newQueue(limit)
     local log = {tick = 0, pending = 0, actions = {}}
     local pending = {}
     report.schedule = log
     local queue = {}
     local entries, lastId = {}, 0
 
-    local function step(action, id, fields)
-        assert(#log.actions < 512, "delivery schedule exceeds 512 steps")
+    -- Reserve a log entry before changing the queue. An adapter may catch
+    -- the immediate error, but a truncated schedule can never pass finish().
+    local overflow
+    local function step(action, id, fields, tick)
+        if #log.actions >= limit then
+            overflow = "delivery schedule exceeds " .. limit .. " steps"
+            error(overflow)
+        end
         local record = fields or {}
-        record.action, record.id, record.tick = action, id, log.tick
+        record.action, record.id, record.tick = action, id, tick or log.tick
         if instruction then record.instruction = instruction.index end
         table.insert(log.actions, record)
     end
 
     local function add(event, send, source)
-        lastId += 1
-        local id = lastId
+        local id = lastId + 1
+        local fields = table.clone(event)
+        fields.source = source
+        step(if source then "duplicate" else "queue", id, fields)
+        lastId = id
         entries[id] = {event = event, send = send, due = log.tick}
         table.insert(pending, id)
         log.pending = #pending
         log.pending_ids = pending
-        local fields = table.clone(event)
-        fields.source = source
-        step(if source then "duplicate" else "queue", id, fields)
         return id
     end
 
@@ -158,8 +164,8 @@ local function newQueue()
         local entry = get(id)
         assert(type(ticks) == "number" and ticks > 0 and ticks % 1 == 0
             and ticks <= 9007199254740991 - entry.due, "invalid delay")
+        step("delay", id, {due = entry.due + ticks})
         entry.due += ticks
-        step("delay", id, {due = entry.due})
     end
 
     function queue:duplicate(id)
@@ -168,8 +174,9 @@ local function newQueue()
     end
 
     function queue:drop(id)
-        remove(id)
+        get(id)
         step("drop", id)
+        remove(id)
     end
 
     -- Inspect the next event without exposing frozen bytes or mutable
@@ -191,13 +198,14 @@ local function newQueue()
         assert(event.remote == remote and event.player == userId, "unexpected recipient or event " .. tostring(id))
         local nextId = self:peek()
         assert(id == nextId, "event " .. tostring(nextId) .. " is due before " .. tostring(id))
+        step("deliver", id, nil, entry.due)
         remove(id)
         log.tick = entry.due
-        step("deliver", id)
         entry.send()
     end
 
     local function finish()
+        if overflow then error(overflow) end
         assert(log.pending == 0, "scenario left pending events")
         log.digest = serde.hash("sha256", serde.encode("json", log.actions))
     end
@@ -428,8 +436,13 @@ local function run(tree, scenario, args, program)
     function ctx:signal() return signal() end
     local objects, playerIndex, generations = {}, {}, {}
     local enqueue, finish, step
+    local scheduleLimit = scenario.scheduleLimit
+    if scheduleLimit ~= nil then
+        assert(scenario.queued and not program and type(scheduleLimit) == "number"
+            and scheduleLimit >= 1 and scheduleLimit <= 4096 and scheduleLimit % 1 == 0, "invalid scheduleLimit")
+    end
     if scenario.queued then
-        ctx.queue, enqueue, finish, step = newQueue()
+        ctx.queue, enqueue, finish, step = newQueue(scheduleLimit or 512)
     end
     function ctx:instance(object)
         objects[object] = true

@@ -59,7 +59,9 @@ Set `queued = true` in the scenario table to enable `ctx.queue`. The queue snaps
 - `ctx.queue:deliver(id, remote, userId)` checks the next ID, endpoint and player before invoking the callback. `ctx:restart(index)` boots a fresh client for the same user. A delayed response still targets its original session.
 - `ctx.queue:completion(name, fn)` queues a fixture callback. Deliver it by ID and name with no player. Capture the intended snapshot in the fixture. The simulator makes no storage calls.
 
-Queued transcripts add `schedule` with ordered actions, payload hashes, client generations, the current tick, pending count and an action digest. On failure, `pending_ids` identifies work still in the queue. Unknown IDs, unexpected recipients, out-of-order deliveries, more than 512 actions or a nonempty queue at completion fail the run. Replay the same command with the same files to compare `schedule.actions` and the resulting state. The action digest covers the event trace only.
+Queued transcripts add `schedule` with ordered actions, payload hashes, client generations, the current tick, pending count and an action digest. On failure, `pending_ids` identifies work still in the queue. Unknown IDs, unexpected recipients, out-of-order deliveries, exceeding the action limit or a nonempty queue at completion fail the run. Replay the same command with the same files to compare `schedule.actions` and the resulting state. The action digest covers the event trace only.
+
+The default limit is 512 recorded actions. A queued Luau scenario with `run(ctx, args)` can set `scheduleLimit` to an integer from 1 to 4,096. Count both queueing and delivery, plus drops, delays, duplicates and restarts. An overflow fails the run even if a callback catches the error. The separate `traceLimit` controls how many remote events are included in the report. Scripted JSON schedules retain their 256-instruction and 512-action limits and reject `scheduleLimit`.
 
 ## Consume a transcript
 

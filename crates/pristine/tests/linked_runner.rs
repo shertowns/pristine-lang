@@ -380,6 +380,66 @@ end}"#,
 }
 
 #[test]
+fn longer_local_schedules_stay_bounded_even_when_a_handler_catches_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    prepare(root);
+    assert_ok(link(root, "build", &["-o", "shop.rbxlx", "--release"]));
+    let place = root.join("shop.rbxlx");
+    let scenario = root.join("limits.luau");
+    let write = |limit: &str, count: usize| {
+        fs::write(
+            &scenario,
+            format!(
+                r#"
+return {{name="bounded", queued=true, scheduleLimit={limit}, run=function(ctx)
+    local q = ctx.queue
+    for i=1,{count} do
+        local id = q:completion("test", function() end)
+        pcall(function() q:drop(id) end)
+    end
+    ctx:shutdown()
+    return {{done=true}}
+end}}"#
+            ),
+        )
+        .unwrap();
+    };
+    for limit in [
+        "0",
+        "-1",
+        "1.5",
+        "4097",
+        "false",
+        "'514'",
+        "math.huge",
+        "0/0",
+    ] {
+        write(limit, 1);
+        let report = run_failure(&place, &scenario);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid scheduleLimit"),
+            "{limit}: {report}"
+        );
+    }
+    write("514", 257);
+    let passed = run_linked_scenario(&place, "1", &scenario);
+    assert_eq!(passed["schedule"]["actions"].as_array().unwrap().len(), 514);
+    assert_eq!(passed["schedule"]["pending"], 0);
+    write("513", 257);
+    let failed = run_failure(&place, &scenario);
+    assert!(failed["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("exceeds 513 steps"));
+    assert_eq!(failed["schedule"]["actions"].as_array().unwrap().len(), 513);
+    assert_eq!(failed["schedule"]["pending"], 1);
+}
+
+#[test]
 fn queued_deliveries_reject_unknown_out_of_order_misrouted_and_unfinished_work() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -582,6 +642,19 @@ end}"#;
             "{row}"
         );
     }
+    fs::write(
+        &scenario,
+        script.replace("queued=true", "queued=true, scheduleLimit=4096"),
+    )
+    .unwrap();
+    let restricted = run(json!([["coins", "x", 10], ["shutdown"]]));
+    assert!(
+        restricted["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid scheduleLimit"),
+        "{restricted}"
+    );
     fs::write(
         &scenario,
         script.replace("queued=true", "queued=true, traceLimit=0"),
