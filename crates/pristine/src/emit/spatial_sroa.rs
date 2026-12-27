@@ -588,7 +588,11 @@ impl Emitter<'_> {
     fn spatial_err(&self) -> String {
         format!(
             "\"{}\"",
-            err_msg(self.release, "R0001", "nonfinite spatial component")
+            err_msg(
+                self.release && !self.model_trace,
+                "R0001",
+                "nonfinite spatial component"
+            )
         )
     }
 

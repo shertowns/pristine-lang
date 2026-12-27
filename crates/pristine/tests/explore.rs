@@ -785,6 +785,65 @@ model "edge" {{initial:start,actions:choices,step:apply,invariant:valid}}"#
 }
 
 #[test]
+fn spatial_model_failures_keep_their_cause_in_scalar_and_boxed_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("motion.pr");
+    for (body, id, emitted) in [
+        ("let x = if a > 0 { 1e300 } else { 1.0 } let v = Engine.vector(x,0.0,0.0) let _ = Engine.dot(v,v)", "nonfinite spatial result", "nonfinite spatial component"),
+        ("let v = Engine.vector(1e300,0.0,0.0) let _ = Engine.scale(v,1e300)", "nonfinite spatial result", "nonfinite spatial component"),
+        ("let _=Engine.udim(0.0, 2147483647+a)", "UDim offset exceeds signed 32-bit range", "UDim offset exceeds signed 32-bit range"),
+        ("let _=Engine.vector2(1e300,0.0)", "layout component exceeds native range", "layout component exceeds native range"),
+        ("let _=Engine.rgb(a+255,0,0)", "RGB channel must be an integer in 0..255", "RGB channel must be an integer in 0..255"),
+        ("let _=Engine.numberSequence([Engine.numberKeypoint(0.0,0.0,0.0)])","NumberSequence requires 2..20 keypoints","NumberSequence requires 2..20 keypoints"),
+    ] {
+        let code=COUNTER.replace("if a==0 { 0 } else { if s < 3 { s+1 } else { s } }",&format!("{body} s"));
+        fs::write(&path, &code).unwrap();
+        for args in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+            let r = command(&path, &args, "failed");
+            assert_eq!(r["result"]["failure"]["id"], id, "{body} {r}");
+            let check=&r["result"]["confirmation"];
+            assert_eq!(check["status"], "confirmed", "{body} {r}");
+            assert!(check["diagnostic"]["message"].as_str().unwrap().ends_with(emitted), "{r}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Z3 for the verified dependency"]
+fn contract_fault_across_a_verified_dependency_keeps_the_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    support::write_package(
+        &dir.path().join("guard"),
+        "[crate]\nname='guard'\nversion='1.0.0'\nverify=true",
+        "pub fn small(x:int)->int requires x<1 { x+1 }",
+    );
+    let game = COUNTER.replace(
+        "if a==0 { 0 } else { if s < 3 { s+1 } else { s } }",
+        "small(a)",
+    );
+    support::write_package(
+        &root,
+        "[crate]\nname='game'\nversion='1.0.0'\n[dependencies]\nguard={path='../guard'}",
+        &format!("use guard::small;{game}"),
+    );
+    support::assert_ok(support::cli("resolve", &root, &[]));
+    for args in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+        let r = command(&root, &args, "failed");
+        let check = &r["result"]["confirmation"];
+        assert_eq!(check["code"], "R0003", "{r}");
+        assert_eq!(check["status"], "confirmed", "{r}");
+        assert!(
+            check["diagnostic"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("R0003: precondition false"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
 fn pure_witness_in_a_production_service_does_not_boot_unrelated_subsystems() {
     for (name, realm, package) in [
         ("server", "server", "commerce"),

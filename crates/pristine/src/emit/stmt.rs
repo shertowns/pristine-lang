@@ -1293,7 +1293,7 @@ impl Emitter<'_> {
                 Statement::Assert(e) => {
                     let cond = self.expr(e);
                     let msg = err_msg(
-                        self.release,
+                        self.release && !self.model_trace,
                         "R0002",
                         &format!("assertion failed at {}", self.location(e.span.start)),
                     );

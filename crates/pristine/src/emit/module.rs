@@ -933,7 +933,7 @@ impl Module {
                 for pre in &f.requires {
                     let cond = emitter.expr(pre);
                     let msg = err_msg(
-                        options.release,
+                        options.release && !model_trace,
                         "R0003",
                         &format!("precondition false at {}", emitter.location(pre.span.start)),
                     );
@@ -1351,7 +1351,7 @@ impl Module {
                     }
                     let cond = emitter.expr(post);
                     let msg = err_msg(
-                        options.release,
+                        options.release && !model_trace,
                         "R0006",
                         &format!(
                             "postcondition false at {}",
@@ -1894,7 +1894,10 @@ impl Module {
             );
         }
         if !emitter.need_spatial_helpers.is_empty() {
-            let sp_code = emit_spatial_helpers(&emitter.need_spatial_helpers, options.release);
+            let sp_code = emit_spatial_helpers(
+                &emitter.need_spatial_helpers,
+                options.release && !model_trace,
+            );
             insert_rt(&mut out, mutation_offset, &sp_code);
         }
         if emitter.need_parallel {

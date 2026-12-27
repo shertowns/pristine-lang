@@ -185,17 +185,22 @@ impl Options {
 // retain the cause even with release optimizations enabled. An assert is
 // compared by mapped source location below.
 fn cause_matches(code: &str, id: &str, detail: &str) -> bool {
+    if code == "R0011" {
+        return detail == id;
+    }
+    // A runtime error may have a Luau file/line prefix. Never accept a
+    // missing or different cause, including for newly added runtime faults.
+    let Some((_, cause)) = detail.split_once(&format!("{code}: ")) else {
+        return false;
+    };
     match (code, id) {
-        ("R0011", _) => detail == id,
-        (
-            "R0001",
-            "integer overflow" | "non-finite numeric result" | "array index out of bounds",
-        ) => detail.ends_with(&format!("R0001: {id}")),
-        ("R0002", "assertion failed") => !detail.contains("R0002: constructor field "),
-        ("R0002", s) if s.starts_with("constructor field ") => {
-            detail.ends_with(&format!("R0002: {id}"))
-        }
-        _ => true,
+        ("R0001", "nonfinite spatial result") => cause == "nonfinite spatial component",
+        ("R0002", "assertion failed")
+        | ("R0003", "precondition false")
+        | ("R0006", "postcondition false") => cause
+            .strip_prefix(id)
+            .is_some_and(|suffix| suffix.starts_with(" at ")),
+        _ => cause == id,
     }
 }
 
@@ -507,6 +512,27 @@ mod tests {
             "R0001",
             "array index out of bounds",
             "script:2: R0001: array index out of bounds"
+        ));
+        for (code, id) in [
+            ("R0001", "nonfinite spatial result"),
+            ("R0001", "layout component exceeds native range"),
+            ("R0001", "JSON nesting exceeds maximum depth"),
+            ("R0003", "precondition false"),
+            ("R0006", "postcondition false"),
+            ("R0002", "assertion failed"),
+        ] {
+            assert!(!cause_matches(code, id, code));
+            assert!(!cause_matches(code, id, &format!("{code}: another error")));
+        }
+        assert!(cause_matches(
+            "R0003",
+            "precondition false",
+            "stdin:9: R0003: precondition false at byte 37"
+        ));
+        assert!(!cause_matches(
+            "R0003",
+            "precondition false",
+            "stdin:9: R0003: postcondition false at byte 37"
         ));
         let field = "R0002: constructor field x outside refinement interval";
         assert!(!cause_matches("R0002", "assertion failed", field));
