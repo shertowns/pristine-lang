@@ -1,6 +1,6 @@
 # Treasure haul
 
-A diver opens a chest and loses the reply. The next request for that chest should return the same item, with one XP grant. Run the [example](src/lib.pr) entirely offline.
+A diver opens a chest and loses the reply. The next request for that chest should return the same item, with one XP grant. Run the [example](src/lib.pr) offline from the repository root with [Pristine and Lune](../../README.md#tool-setup) on `PATH`.
 
 ```sh
 pristine resolve examples/treasure-haul --offline

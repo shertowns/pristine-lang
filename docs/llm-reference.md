@@ -318,6 +318,7 @@ In any Rojo `.project.json` script or mapped `.luau` file:
 
 ### CLI Commands
 ```sh
+pristine COMMAND --help
 pristine init DIR [--realm shared|server|client|dual]
 pristine check PATH [--json|--json=v1]
 pristine check PROJECT [--client CLIENT] --rojo FILE [--json=v1]

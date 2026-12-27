@@ -25,7 +25,40 @@ The synthetic examples cover purchases delivered before profile loading, saves w
 
 ## Reproduce the local checks
 
-Prepare the dependencies before going offline. Build with Rust and a C toolchain. Install [Lune](../tools/setup-lune.sh) and [the Luau analyzer and bytecode compiler](../tools/setup-luau-analyze.sh). Run the Luau setup again if an earlier installation contains only the analyzer. Place Rojo 7 and Z3 on `PATH`. Use Python 3.10 or later. Set `BASELINE` to the compiler built from tag `0.4.0`. For each run, use a fresh evidence directory.
+Run from the repository root in Bash or Zsh. Use Rust with rustfmt and Clippy, a C toolchain and Python 3.10 or later. Put Rojo 7 and Z3 on `PATH`. See the [tool versions used for 0.6.0](results-0.6.0.md#installed-compiler).
+
+Before going offline, fetch the locked dependencies and install [Lune](../tools/setup-lune.sh) and [both Luau tools](../tools/setup-luau-analyze.sh). The setup scripts verify their downloads and install into `tools/.bin`.
+
+```sh
+cargo fetch --locked
+tools/setup-lune.sh
+tools/setup-luau-analyze.sh
+export PATH="$PWD/tools/.bin:$PATH"
+```
+
+### Check an installed compiler
+
+For a quick check, build the compiler and run the installed suite with one seed. This also runs the linked examples, analyzes strict Luau and compiles bytecode at three optimization levels. The suite copies the executable to a temporary directory. It leaves Studio and Roblox services untouched.
+
+```sh
+cargo build --locked --offline --release -p pristine
+python3 tools/qualify.py target/release/pristine --seed 20261228
+```
+
+### Reproduce the full release checks
+
+The field and policy comparisons use the compiler at tag `0.4.0`. If you already have that executable, set `BASELINE` to its absolute path. Otherwise, build the tag in a temporary directory before going offline. This keeps your current checkout in place.
+
+```sh
+baseline_dir=$(mktemp -d)
+git archive 0.4.0 | tar -xf - -C "$baseline_dir"
+cargo build --locked --release -p pristine \
+  --manifest-path "$baseline_dir/Cargo.toml" --target-dir "$baseline_dir/target"
+BASELINE="$baseline_dir/target/release/pristine"
+"$BASELINE" --version
+```
+
+Use the same shell for the offline run. Stop if a command fails. The full qualification uses a newly packaged archive and writes its report and the control results to a fresh directory.
 
 ```sh
 export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true PRISTINE_PROOF_CACHE=off
@@ -46,6 +79,7 @@ python3 tools/benchmarks/field.py "$BASELINE" "$out/tag" --baseline
 python3 tools/benchmarks/field.py "$candidate" "$out/field"
 python3 tools/benchmarks/delivery.py "$candidate" "$out/delivery"
 python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate "$candidate" > "$out/policies.json"
+printf 'Evidence directory %s\n' "$out"
 ```
 
 [The packaging tool](../tools/release_archive.py) creates a new directory containing a single-executable archive and `SHA256SUMS`. It uses the target you supply. The example assumes a native host build. Use trusted local builds only. The adjacent checksum detects mismatched bytes and does not authenticate the publisher.

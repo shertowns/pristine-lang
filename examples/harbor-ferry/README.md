@@ -2,7 +2,7 @@
 
 A ferry can reach Pier 3 directly in ten seconds. A route through piers 2 and 1 takes only six. [The example](src/lib.pr) chooses the cheaper route, cancels the first departure and starts a second crossing. A late cancellation from the first animation must leave the new trip intact.
 
-Run from the repository root with a local build on your path.
+Run from the repository root with [Pristine and Lune](../../README.md#tool-setup) on `PATH`.
 
 ```sh
 pristine resolve examples/harbor-ferry --offline

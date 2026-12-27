@@ -2,19 +2,38 @@
 
 Pristine is a statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
 
-[What's new in 0.6.0](CHANGELOG.md) · [Validation and limits](docs/results-0.6.0.md)
+[What's new in 0.6.0](CHANGELOG.md) · [All examples](examples/README.md) · [Validation and limits](docs/results-0.6.0.md)
 
 ## Try it
 
-Build 0.6.0 from this checkout with Rust and a C toolchain.
+Build 0.6.0 from the repository root with Rust and a C toolchain. The shell examples use Bash or Zsh.
 
 ```sh
 cargo build --locked --release -p pristine
 export PATH="$PWD/target/release:$PATH"
 pristine --version
+pristine init --help
 ```
 
-Use the matching source tag for projects pinned to 0.5.0.
+Check for `pristine 0.6.0`. Each command accepts `--help` or `-h`. Use the matching source tag for projects pinned to 0.5.0.
+
+The compiler alone can [run your first function](#write-a-function), test game rules and explore finite models. See [tool setup](#tool-setup) for Luau, Studio builds and verification.
+
+## Start a Roblox project
+
+Run these commands in a directory where you want to create a new `harbor` folder. The dual template creates a shared `Ping` remote, a server listener, a client sender and a Rojo project. It starts without a game screen.
+
+```sh
+pristine init harbor --realm dual
+pristine check harbor/server --client harbor/client --rojo harbor/default.project.json
+for realm in shared server client; do
+  pristine test "harbor/$realm" --root-only --fail-empty
+done
+pristine build harbor/server --client harbor/client \
+  --rojo harbor/default.project.json --release -o harbor/game.rbxlx
+```
+
+Expect one passing test in each package. Open `harbor/game.rbxlx` in Studio. Edit `shared/src/lib.pr` for the protocol, `server/src/lib.pr` for authority and `client/src/lib.pr` for input and UI. Commit each package's `pristine.lock` with its source. See [input actions](docs/roblox-input.md) and [reactive UI](docs/roblox-ui.md) for client controls and a HUD.
 
 ## Write a function
 
@@ -53,7 +72,7 @@ The CLI includes 53 [bundled packages](std/README.md). The 13 under `roblox/` co
 | Multiplayer synchronization | [Owner-specific snapshots and patches](docs/roblox-replication.md), [input prediction and correction](docs/roblox-prediction.md) |
 | Controls and screens | [Keyboard, controller and touch](docs/roblox-input.md), [reactive HUDs](docs/roblox-ui.md) |
 
-Use these commands from the source checkout.
+Run these commands from the repository root. The release test uses Lune.
 
 ```sh
 pristine std
@@ -65,13 +84,11 @@ pristine test examples/daily-rewards --release
 
 Add `seq = { std = "arrays" }` under `[dependencies]` in `pristine.toml`, run `pristine resolve .` and import `use seq::{filter, map};`. The [expense report](examples/expense-report/README.md) groups CSV and tab-separated amounts and checks totals. The [daily rewards](examples/daily-rewards/README.md) tests daily claims, request limits, retries and reconnects with injected times and saved snapshots.
 
-[Reef patrol](examples/reef-patrol/README.md) moves two divers through a shared flow field with a fixed-step clock. [Treasure haul](examples/treasure-haul/README.md) shows how a chest award, XP, inventory and a retry receipt can commit together.
-
-[Harbor ferry](examples/harbor-ferry/README.md) chooses a weighted route, handles late animation callbacks and localizes the arrival sign. [Reef relay](examples/reef-relay/README.md) reconciles two clients with server corrections after dropped or reordered input.
+See the [example index](examples/README.md) for pathfinding, inventory, two-client prediction, UI, collision checks and map validation.
 
 ## Test, lint and fuzz
 
-The [quality tools](docs/quality-tools.md) measure code size, cyclomatic complexity, nesting and parameter counts. Fuzz a project's pure properties or compare generated programs with development and release Luau. Failures include replay commands. Both tools support `--json=v1`.
+The [quality tools](docs/quality-tools.md) measure code size, cyclomatic complexity, nesting and parameter counts. Fuzz a project's pure properties or compare generated programs with development and release Luau. The compiler comparison uses Lune. Failures include replay commands. Both tools support `--json=v1`.
 
 ```sh
 pristine test examples/reef-relay/server --root-only --affected
@@ -81,16 +98,21 @@ pristine fuzz --seed 20261204 --runs 1
 pristine explore examples/treasure-haul --require-exhaustive
 ```
 
+## Tool setup
+
+| Task | Additional tools |
+|---|---|
+| Build a place with `pristine build` | Rojo 7 on `PATH`. Open the resulting `.rbxlx` in Roblox Studio. |
+| Run emitted code, compare backends or run linked scenarios | Lune 0.11.2. Run [`tools/setup-lune.sh`](tools/setup-lune.sh) from the repository root. |
+| Verify contracts with `pristine verify` | Z3 on `PATH`. |
+| Run the full repository checks | The tools above, Python 3.10+ and the [pinned Luau analyzer and bytecode compiler](tools/setup-luau-analyze.sh). See [release checks](docs/production-readiness.md#reproduce-the-local-checks). |
+
+Both setup scripts install into `tools/.bin`. After installation, run `export PATH="$PWD/tools/.bin:$PATH"` from the repository root. See [Studio integration checks](tools/studio/README.md) for real RemoteEvents and the separate, optional DataStore recovery test.
+
 ## Language and tools
 
 - [Isolated Roblox tests](docs/quality-tools.md#test-roblox-services-in-isolation) — control time, players, input, saves and receipts in a test. Replay [task scheduling](docs/quality-tools.md#reproduce-timer-interleavings) or rerun [affected tests](docs/quality-tools.md#rerun-affected-tests).
 - [Model exploration](docs/models.md) — check save and retry sequences, shrink failures and replay them in emitted Luau.
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
-- [Release checks](docs/production-readiness.md) — reproduce the offline checks and run the Studio fixtures.
-- [0.4.0 validation](docs/results-0.4.0.md) — release checks, evaluation controls and measured snapshot costs.
+- [0.6.0 validation](docs/results-0.6.0.md) — game scenarios, Studio coverage, performance and deployment limits. Earlier reports cover [0.5.0](docs/results-0.5.0.md) and [0.4.0](docs/results-0.4.0.md).
 - [Language and API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — syntax, effects, builtins, package exports, engine APIs, remotes, Rojo linking and diagnostics.
-- [Interactive native UI HUD](examples/native-ui/README.md) — build a styled, state-driven client HUD with `UiCore`, inline event closures, in-place `UIStroke` updates, and affine `Connection` cleanup.
-- [Keyed client scoreboard](examples/keyed-ui/README.md) — keyed reactive reconciliation on `UiCore` with retryable mount handling.
-- [Two-realm steering example](examples/dive-steering/README.md) — build a place where a client sends poses, the server checks collisions, and the same player receives a correction.
-
-Install Lune 0.11.2 for `--backend lune`, Rojo 7 for place builds, or Z3 for contract verification. From a source checkout, [the Lune setup script](tools/setup-lune.sh) installs the pinned runner. The Roblox integration suite runs generated places under Lune with simulated services. For real RemoteEvents and a separate, optional DataStore recovery check, see [Studio integration checks](tools/studio/README.md).

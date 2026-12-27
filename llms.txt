@@ -5,6 +5,8 @@
 ## Reference
 
 - [Language and API reference](docs/llm-reference.md) — compact syntax, effects, standard package exports, Roblox APIs, remotes, linking, CLI and diagnostics.
+- [Start a Roblox project](README.md#start-a-roblox-project) — create, check, test and build a Pristine 0.6.0 server, client and shared protocol.
+- [Example index](examples/README.md) — choose a place, a game rule or a single-file test.
 
 ## Top Rules Before Writing Pristine Code
 
@@ -17,7 +19,7 @@
 7. **Use realm-specific packages.** Add `widgets = { std = "roblox/ui" }` on the client or `profiles = { std = "roblox/profile" }` on the server. Use `Engine`, `UiCore` and `UiView` directly for lower-level calls. Inspect required capabilities in the manifest.
 8. **Closures capture immutable bindings.** Give `|x| expr` an expected function type. Use an `atom<T>` for shared mutable data. Scope engine callbacks with a `Lifetime`. Recheck `Engine.alive(life)` after a yield.
 9. **Multi-file crates & grouped imports.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr` (duplicate private helpers in sibling submodules stay file-scoped); `use dep::item;` or `use dep::{a, b, c};` imports from `pristine.toml` dependencies.
-10. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json=v1`, and `pristine test PROJECT --filter SUBSTR --root-only --fail-empty --json=v1`. Parse structured errors and replay arguments with the [v1 CLI guide](docs/cli-v1.md).
+10. **CLI discovery and scaffolding.** Use `pristine COMMAND --help`, `pristine init DIR --realm dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json=v1` and `pristine test PROJECT --filter SUBSTR --root-only --fail-empty --json=v1`. Parse structured errors and replay arguments with the [v1 CLI guide](docs/cli-v1.md).
 
 ## Standard library
 
@@ -38,10 +40,9 @@
 ## Supporting files
 
 - [Lint and fuzz](docs/quality-tools.md) — source metrics, root properties, backend comparisons and replay.
-
 - [Linked runner](docs/linked-runner.md) — test linked places in Lune with two isolated clients.
 - [Studio integration](tools/studio/README.md) — local Play with real RemoteEvents and a separate, optional DataStore test.
 - [Release checks](docs/production-readiness.md) — installation, coverage, verification controls and reproduction commands.
-
-- [README.md](README.md): Quickstart and CLI installation.
-- [crates/pristine/bindings/README.md](crates/pristine/bindings/README.md): Roblox API dump extraction and Luau host geometry conversion details.
+- [Validation and limits](docs/results-0.6.0.md) — tested workflows, reproduction results and deployment checks.
+- [Tool setup](README.md#tool-setup) — requirements for Studio builds, Luau tests and contract verification.
+- [Bindings](crates/pristine/bindings/README.md) — Roblox API dump extraction and Luau host geometry conversion.

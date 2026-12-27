@@ -2,16 +2,15 @@
 
 This standalone example uses [bundled packages](../../std/README.md), a simulated clock and synthetic player data.
 
-```sh
-cargo build --locked -p pristine
-target/debug/pristine run examples/daily-rewards demo
-target/debug/pristine test examples/daily-rewards --json=v1 --root-only --fail-empty
-target/debug/pristine test examples/daily-rewards --release
-target/debug/pristine lint examples/daily-rewards
-target/debug/pristine fuzz examples/daily-rewards --seed 42 --runs 10 --backend both --release
-```
+Run from the repository root with [Pristine and Lune](../../README.md#tool-setup) on `PATH`. The preview prints `Day 2 balance 1,150 coins, next claim in 00:01:30`.
 
-The preview prints `Day 2 balance 1,150 coins, next claim in 00:01:30`. The release test requires Lune.
+```sh
+pristine run examples/daily-rewards demo
+pristine test examples/daily-rewards --json=v1 --root-only --fail-empty
+pristine test examples/daily-rewards --release
+pristine lint examples/daily-rewards
+pristine fuzz examples/daily-rewards --seed 42 --runs 10 --backend both --release
+```
 
 | Game rule | Pristine example | Packages |
 | --- | --- | --- |
@@ -38,6 +37,6 @@ Run the relevant service tests offline from the repository root with Lune instal
 
 ```sh
 for pkg in profile commerce leaderboard lifecycle entities replica_server replica_client prediction_server prediction_client; do
-  target/debug/pristine test "std/roblox/$pkg" --root-only --fail-empty --release || exit 1
+  pristine test "std/roblox/$pkg" --root-only --fail-empty --release || exit 1
 done
 ```

@@ -2,15 +2,15 @@
 
 In eight turns, two swimmers try to reach cell 12. Each paddle command requests one or two cells. The client predicts immediately. Only the server knows that a strong stroke at cell two advances just one cell.
 
-Build the project and run both scenarios from the repository root with Rojo and Lune installed.
+Build the project and run both scenarios from the repository root with [Rojo and Lune](../../README.md#tool-setup) on `PATH`.
 
 ```sh
-cargo build --locked --offline -p pristine
-target/debug/pristine build examples/reef-relay/server \
+mkdir -p target
+pristine build examples/reef-relay/server \
   --client examples/reef-relay/client --rojo examples/reef-relay/relay.project.json \
-  --release -o target/relay.rbxlx
-tools/.bin/lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay/play.luau"
-tools/.bin/lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay/immediate.luau"
+  --release --optimize 2 -o target/relay.rbxlx
+lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay/play.luau"
+lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay/immediate.luau"
 ```
 
 The place exports gameplay modules. The scenarios supply player lifecycle, turns and transport. To use the modules with your own host, call `open_contest` and `attach` once on the server, `watch` once on each client, then `admit` on the server for each ready player. Retry a lost admission with `resync`. Supply a real player via the server's `$engineHandle` adapter. Call `leave` on disconnect and give each new session a fresh view. Connect input to `paddle`, render `position`, and schedule `retry` within your transport budget when `pending` stays positive.
