@@ -1,5 +1,5 @@
-use transport::{Distributor,bind_owner,listen,flush,delivery_issue,serve,close_server};
-use protocol::{Wallet,codec,make_wallet,oversized};
+use transport::{Distributor,bind_owner,listen,flush,delivery_issue,serve,close_server,owns_stream};
+use protocol::{Wallet,codec,channel_codec,make_wallet,oversized};
 
 type Server = Distributor<Wallet>
 pub fn start_sync(app:AppScope, auto:bool) -> Result<Server,string> uses reads,writes,io(remotes),yields {
@@ -21,3 +21,21 @@ pub fn pump(s:Server) -> int uses reads,writes,io(remotes) { flush(s) }
 pub fn drop_owner(life:Lifetime) uses reads,writes { Engine.endLifetime(life) }
 pub fn shutdown(s:Server) uses reads,writes { close_server(s) }
 pub fn alive(life:Lifetime) -> bool uses reads { Engine.alive(life) }
+
+pub fn listen_topic(app:AppScope, topic:string) -> Result<Server,string> uses reads,writes,io(remotes) {
+    listen(Engine.lifetime(app),channel_codec(topic))
+}
+pub fn can_drive(s:Server,p:Player,id:string) -> bool uses reads in no_yield {
+    owns_stream(s,p,id,1)
+}
+pub fn observe_close(life:Lifetime,s:Server,p:Player,id:string) -> atom<bool> uses reads,writes {
+    let owned = atom(true)
+    Engine.onCleanup(life,|| { owned.set(can_drive(s,p,id)) })
+    owned
+}
+pub fn delayed_close() -> atom<bool> uses writes {
+    let finished = atom(false)
+    let _ = game.bind_to_close(|| { sleep(2.6) finished.set(true) })
+    finished
+}
+pub fn flag(b:atom<bool>) -> bool uses reads { b.get() }

@@ -28,14 +28,14 @@ version = "0.1.0"
 syncing = "std:roblox/replica"
 
 [packages."std:roblox/replica"]
-source_sha256 = "39cdc6e2e39d4e8f27b3b55c64ecd94adeadbdcbc461fb3854fd297c0353e7c8"
+source_sha256 = "6538433deb11ab69fabf8a2bdbe29dcd25c36d950ca3f256f435bcd5dbcc13d7"
 name = "roblox-replica"
 version = "0.1.0"
 
 [packages."std:roblox/replica".dependencies]
 
 [packages."std:roblox/replica_server"]
-source_sha256 = "f36cce23042e3933f5fc2cd57de3437f862998d3bac821d677bccbb78a1df76c"
+source_sha256 = "08f8b86a25592694e9beb78b431cc6aa82c391f16724eb13a4a55705c96872c4"
 name = "roblox-replica_server"
 version = "0.1.0"
 

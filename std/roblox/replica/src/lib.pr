@@ -35,19 +35,30 @@ pub fn valid_codec<T>(codec:Codec<T>) -> bool in no_yield {
 // cannot immediately displace the replacement controller.
 record SenderState {
     session:string, retired:Array<string>, generation:int, revision:int,
-    pending:bool, next_full:number, next_send:number
+    pending:bool, changed_owner:bool, next_full:number, next_send:number
 }
 pub type Peer<T> = (SenderState,Option<T>)
 
 pub fn peer<T>() -> Peer<T> in no_yield {
     (SenderState { session:"", retired:[], generation:0, revision:0,
-        pending:false, next_full:0.0, next_send:0.0 },None)
+        pending:false, changed_owner:false, next_full:0.0, next_send:0.0 },None)
 }
 
 // Gate commands using the same controller that received the snapshot.
 pub fn active_session<T>(p:Peer<T>, session:string, generation:int) -> bool in no_yield {
     let s = p.0
-    s.session == session && s.generation == generation && s.revision > 0
+    s.session == session && s.generation == generation && s.revision > 0 && p.1 != None && !s.changed_owner
+}
+
+// A source can be replaced before its unload is flushed, even with an
+// identical value. Require a new full revision before accepting commands.
+pub fn replace_owner<T>(p:Peer<T>) -> Peer<T> in no_yield {
+    if p.1 == None { return p }
+    (SenderState { ..p.0, changed_owner:true, pending:true },p.1)
+}
+
+pub fn caught_up<T>(p:Peer<T>, current:Option<T>) -> bool in no_yield {
+    !p.0.pending && current == p.1
 }
 
 fn valid_session(session:string) -> bool in no_yield {
@@ -59,7 +70,7 @@ fn next_session(s:SenderState, r:Ready) -> Option<SenderState> in no_yield {
     var retired = s.retired
     if retired.len() >= 8 { retired = retired.slice(1,8) }
     if s.session != "" { retired = retired.push(s.session) }
-    Some(SenderState { ..s, session:r.session, retired, generation:r.generation, revision:0, pending:true })
+    Some(SenderState { ..s, session:r.session, retired, generation:r.generation, revision:0, changed_owner:false, pending:true })
 }
 
 pub fn valid_ready<T>(c:Codec<T>, r:Ready) -> bool in no_yield {
@@ -76,7 +87,7 @@ pub fn accept_ready<T>(p:inout Peer<T>, c:Codec<T>, r:Ready) -> bool in no_yield
     }
     if r.generation < s.generation { return false }
     if r.generation > s.generation {
-        p = (SenderState { ..s, generation:r.generation, revision:0, pending:true },None)
+        p = (SenderState { ..s, generation:r.generation, revision:0, changed_owner:false, pending:true },None)
     } else if r.revision != s.revision {
         p = (SenderState { ..s, pending:true },p.1)
     }
@@ -121,7 +132,7 @@ pub fn next_packet<T>(p:inout Peer<T>, c:Codec<T>, current:Option<T>, now:number
     if !needs_send(p,current,now) { return Ok(None) }
     let s = p.0
     var revision = s.revision
-    if current != p.1 {
+    if s.changed_owner || current != p.1 {
         if revision == LAST { return Err("revision exhausted") }
         revision = revision + 1
     }
@@ -129,7 +140,7 @@ pub fn next_packet<T>(p:inout Peer<T>, c:Codec<T>, current:Option<T>, now:number
     if let value = current[] { message = try choose(c,p.1,value,s.pending) }
     let full = message.0
     let next_full = if full { now + 0.25 } else { s.next_full }
-    p = (SenderState { ..s, pending:false, revision, next_send:now+0.05, next_full },current)
+    p = (SenderState { ..s, pending:false, changed_owner:false, revision, next_send:now+0.05, next_full },current)
     Ok(Some(PristineReplica.Request { topic:c.0.topic, session:s.session, generation:s.generation,
         revision, version:c.0.version, full, payload:message.1 }))
 }
@@ -230,6 +241,7 @@ test "readiness can precede load, and a lost final patch is repairable" {
     assert receive_packet(inout v,c,initial)
     assert !receive_packet(inout v,c,initial)
     assert current(v) == Some(balance(1))
+    assert !caught_up(s,Some(balance(2)))
     assert next_packet(inout s,c,Some(balance(2)),0.01) == Ok(None)
     let delta = sent(next_packet(inout s,c,Some(balance(3)),0.1))
     assert !delta.full && delta.revision == 2 && !str_contains(delta.payload,"equipment")
@@ -239,7 +251,9 @@ test "readiness can precede load, and a lost final patch is repairable" {
     assert repair.full && repair.revision == 2
     assert receive_packet(inout v,c,repair) && current(v) == Some(balance(3))
     assert !receive_packet(inout v,c,delta)
+    assert active_session(s,FIRST,1) && caught_up(s,Some(balance(3)))
     let removed = sent(next_packet(inout s,c,None,1.0))
+    assert !active_session(s,FIRST,1)
     assert receive_packet(inout v,c,removed) && current(v) == None && !waiting(v)
 }
 

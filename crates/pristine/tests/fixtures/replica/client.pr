@@ -1,6 +1,6 @@
 use transport::{Subscriber,watch,latest,restart,unsubscribe,poll,subscribe};
-use protocol::{Wallet,codec,coins};
-use syncing::{PristineReady};
+use protocol::{Wallet,codec,channel_codec,coins};
+use syncing::{PristineReady,request};
 
 type Client = Subscriber<Wallet>
 pub fn start_sync(app:AppScope, auto:bool) -> Result<Client,string>
@@ -22,3 +22,10 @@ pub fn spam() uses io(remotes) {
         PristineReady.send(PristineReady.Request { topic:"wallet",session:"",generation:-1,revision:0 })
     }
 }
+
+pub fn watch_topic(app:AppScope, topic:string) -> Result<Client,string>
+    uses reads,writes,io(remotes),io(entropy)
+{
+    watch(Engine.lifetime(app),channel_codec(topic))
+}
+pub fn identity(c:Client) -> string uses reads { request(c.2.get(),c.1).session }

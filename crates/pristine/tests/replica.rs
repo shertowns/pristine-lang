@@ -82,8 +82,21 @@ fn check_scenarios(
             assert_eq!(queued["schedule"]["pending"], 0);
             assert_eq!(queued["requests"], delayed.1);
             assert_eq!(queued["responses"], delayed.2);
-            let trace: Vec<_> = [&immediate["events"], &queued["schedule"]["actions"]]
-                .into_iter()
+            let mut reports = vec![
+                immediate["events"].clone(),
+                queued["schedule"]["actions"].clone(),
+            ];
+            if name == "replica" {
+                let sessions = run_linked_scenario(&path, level, &fixtures.join("sessions.luau"));
+                assert_eq!(sessions["result"], json!({"wallet":15,"gear":52}));
+                assert_eq!(sessions["requests"], 3);
+                assert_eq!(sessions["responses"], 7);
+                assert_eq!(sessions["schedule"]["pending"], 0);
+                assert_eq!(sessions["omitted"], 0);
+                reports.push(sessions["schedule"]["actions"].clone());
+            }
+            let trace: Vec<_> = reports
+                .iter()
                 .flat_map(|events| events.as_array().unwrap())
                 .collect();
             let previous =

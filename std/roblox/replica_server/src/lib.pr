@@ -1,7 +1,7 @@
 // One server per topic. Index by Player identity, including readiness that
 // arrived before a profile loaded. A reused user ID never inherits a stream.
 use syncing::{Codec, replica, Ready, Peer, PristineReady, PristineReplica,
-    peer, active_session, valid_codec, valid_ready, accept_ready, next_packet};
+    peer, active_session, replace_owner, caught_up, valid_codec, valid_ready, accept_ready, next_packet};
 
 type Source<T> = (Lifetime,atom<T>)
 type Stream<T> = (Peer<T>,Option<Source<T>>,string)
@@ -70,7 +70,7 @@ pub fn bind_owner<T:data>(s:Distributor<T>, p:Player, state:atom<T>)
     let stream = slot.get()
     if stream.1 != None { return Err("owner already bound") }
     let life = Engine.lifetime(s.0)
-    slot.set((stream.0,Some((life,state)),""))
+    slot.set((replace_owner(stream.0),Some((life,state)),""))
     Engine.onCleanup(life,|| {
         let latest = slot.get()
         slot.set((latest.0,None,""))
@@ -84,9 +84,18 @@ pub fn owns_stream<T:data>(s:Distributor<T>, p:Player, session:string, generatio
     if !Engine.alive(s.0) || !Engine.connected(p) { return false }
     if let slot = s.2.get().0[p] {
         let v = slot.get()
-        return v.1 != None && active_session(v.0,session,generation)
+        if let source = v.1[] {
+            return Engine.alive(source.0) && active_session(v.0,session,generation)
+        }
     }
     false
+}
+
+fn projection<T:data>(stream:Stream<T>) -> Option<T> uses reads in no_yield {
+    if let source = stream.1[] {
+        if Engine.alive(source.0) { return Some(source.1.get()) }
+    }
+    None
 }
 
 pub fn delivery_issue<T:data>(s:Distributor<T>, p:Player) -> string uses reads in no_yield {
@@ -96,15 +105,13 @@ pub fn delivery_issue<T:data>(s:Distributor<T>, p:Player) -> string uses reads i
 fn deliver<T:data>(p:Player, slot:Entry<T>, codec:Codec<T>, now:number)
     -> bool uses reads,writes,io(remotes) in no_yield
 {
-    if !Engine.connected(p) { return true }
     let stream = slot.get()
+    if !Engine.connected(p) { return stream.2 == "" }
     var cursor = stream.0
-    var latest:Option<T> = None
-    if let source = stream.1[] {
-        if Engine.alive(source.0) { latest = Some(source.1.get()) }
-    }
+    let latest = projection(stream)
     match next_packet(inout cursor,codec,latest,now) {
         Ok(frame) => {
+            if frame == None && stream.2 != "" && !caught_up(cursor,latest) { return false }
             if frame != None || stream.2 != "" { slot.set((cursor,stream.1,"")) }
             if let packet = frame[] { PristineReplica.sendTo(p,packet) }
             true

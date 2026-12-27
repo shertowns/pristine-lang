@@ -262,8 +262,9 @@ local function virtualTasks(ctx)
         local entry = table.remove(ready, i)
         coroutine.close(entry.thread)
     end
-    local function host(session)
+    local function host(session, unsupported)
         return {
+            spawn=unsupported, wait=unsupported,
             defer=function(fn, ...) return schedule(session, 0, fn, ...) end,
             delay=function(t, fn, ...) return schedule(session, t, fn, ...) end,
             cancel=function(thread)
@@ -450,11 +451,16 @@ local function run(tree, scenario, args, program)
     end
     function ctx:shutdown()
         assert(shutdown and not report.shutdown, "expected exactly one server shutdown")
+        -- Server close handlers can yield across a client heartbeat.
+        -- Retire client timers and endpoints before advancing that clock.
+        if timers then
+            for _, session in self.players do endSession(session) end
+        end
         if timers then self:runTask(shutdown) else shutdown() end
         for name, pair in channels do
             assert(pair.inbound:empty(), "server listener survived shutdown on " .. name)
         end
-        if program or timers then
+        if program and not timers then
             for _, session in self.players do endSession(session) end
         end
         report.shutdown = true
@@ -514,7 +520,7 @@ local function run(tree, scenario, args, program)
         end
         env.task = {defer = unsupported, delay = unsupported, spawn = unsupported, wait = unsupported}
         if timers then
-            env.task = timers.host(session)
+            env.task = timers.host(session, unsupported)
             env.os = table.clone(os)
             env.os.clock = ctx.clock
         end

@@ -4,8 +4,9 @@ record PublicWallet { balance:int, title:string }
 pub type Wallet = PublicWallet
 derive PublicWallet as wallet version 1
 
-pub fn codec() -> Codec<Wallet> in no_yield {
-    replica("wallet",wallet_version(),wallet_encode,wallet_decode,wallet_diff,wallet_patch)
+pub fn codec() -> Codec<Wallet> in no_yield { channel_codec("wallet") }
+pub fn channel_codec(topic:string) -> Codec<Wallet> in no_yield {
+    replica(topic,wallet_version(),wallet_encode,wallet_decode,wallet_diff,wallet_patch)
 }
 pub fn make_wallet(balance:int) -> Wallet {
     PublicWallet { balance,title:"Pearly lagoon • Treasure expedition • Unlocked diving equipment" }
