@@ -1,0 +1,33 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-input"
+version = "0.1.0"
+
+[packages.".".dependencies]
+controls = "std:input"
+
+[packages."std:geometry"]
+source_sha256 = "d22df6049d15fab0c1fafcfac741f13ef6a520a75e9a5e9c2f4d70b8a740d3d9"
+name = "geometry"
+version = "0.1.0"
+
+[packages."std:geometry".dependencies]
+math = "std:math"
+
+[packages."std:input"]
+source_sha256 = "d511c0d89ab9ea9e5cb0a503e47933fd4e6370f83b3a7c4dd9890bda0a69a647"
+name = "input"
+version = "0.1.0"
+
+[packages."std:input".dependencies]
+geometry = "std:geometry"
+
+[packages."std:math"]
+source_sha256 = "75d5b12521ec17566f2bc4dbad700b04f0f72ea35c6c1932fb90f2ccf1cb6acc"
+name = "math"
+version = "0.1.0"
+
+[packages."std:math".dependencies]

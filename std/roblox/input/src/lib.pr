@@ -1,0 +1,142 @@
+use controls::{stick};
+
+record Configuration { name: string, priority: int, sink: bool }
+pub type ActionContext = Configuration
+pub type ButtonChanged = fn(bool) uses reads,writes in no_yield
+pub type DirectionChanged = fn((number,number)) uses reads,writes in no_yield
+
+// Give each live action a distinct name. Higher priority contexts can sink
+// their inputs before Roblox dispatches them to lower priority contexts.
+pub fn action_context(name: string, priority: int, sink: bool) -> ActionContext {
+    Configuration { name, priority, sink }
+}
+
+fn installed(life: Lifetime, registration: Result<(),string>) -> Result<Lifetime,string> uses reads,writes in no_yield {
+    match registration {
+        Ok(_) => Ok(life),
+        Err(why) => {
+            Engine.endLifetime(life)
+            Err(why)
+        },
+    }
+}
+
+// One action aggregates keyboard, gamepad and a local player's touch button.
+// Closing the binding releases an active button exactly once.
+pub fn bind_button(parent: Lifetime, context: ActionContext, keys: Array<KeyCode>,
+    touch: Option<GuiButton>, changed: ButtonChanged) -> Result<Lifetime,string> uses reads,writes in no_yield
+{
+    let life = Engine.lifetime(parent)
+    let held = atom(false)
+    Engine.onCleanup(life,|| {
+        if held.get() { changed(false) }
+    })
+    let result = Engine.bindAction(life,context.name,context.priority,context.sink,keys,touch,|down| {
+        if held.get() != down {
+            held.set(down)
+            changed(down)
+        }
+    })
+    installed(life,result)
+}
+
+// A four-key composite is ordered up, down, left, right. Either the keys
+// or the stick may be omitted. Convert Roblox's positive-up axis into the
+// positive-down screen convention used by std/input and apply a radial
+// dead zone before notifying the caller.
+pub fn bind_direction(parent: Lifetime, context: ActionContext, keys: Array<KeyCode>,
+    thumbstick: Option<KeyCode>, deadzone: number, changed: DirectionChanged)
+    -> Result<Lifetime,string> uses reads,writes in no_yield
+{
+    if deadzone < 0.0 || deadzone >= 1.0 { return Err("invalid dead zone") }
+    let life = Engine.lifetime(parent)
+    let zero = (0.0,0.0)
+    let position = atom(zero)
+    Engine.onCleanup(life,|| {
+        if position.get() != zero { changed(zero) }
+    })
+    let result = Engine.bindDirection(life,context.name,context.priority,context.sink,keys,thumbstick,|x,y| {
+        let next = stick((x,-y),deadzone)[] ?? zero
+        if next != position.get() {
+            position.set(next)
+            changed(next)
+        }
+    })
+    installed(life,result)
+}
+
+fn installed_or_fail(result: Result<Lifetime,string>, fallback: Lifetime) -> Lifetime {
+    match result {
+        Ok(life) => life,
+        Err(_) => { assert false fallback },
+    }
+}
+
+test "button edges, focus loss and rebinding after teardown" {
+    provide { Input.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let log = atom<Array<bool>>([])
+        let keys = [Enum.KeyCode.E,Enum.KeyCode.ButtonX]
+        let config = action_context("collect",2000,true)
+        let one = bind_button(root,config,keys,None,|down| { log.update(|xs| xs.push(down)) })
+        let life = installed_or_fail(one,root)
+        assert bind_button(root,config,keys,None,|_| {}) == Err("action already bound")
+        Input.press("collect")
+        Input.press("collect")
+        Input.release("other")
+        Input.blur()
+        Input.press("collect")
+        Input.focus()
+        Input.release("collect")
+        Input.press("collect")
+        Engine.endLifetime(life)
+        Input.press("collect")
+        assert log.get() == [true,false,true,false]
+        let two = bind_button(root,config,keys,None,|down| { log.update(|xs| xs.push(down)) })
+        let _ = installed_or_fail(two,root)
+        Input.press("collect")
+        dispose(owner)
+        Input.press("collect")
+        assert log.get() == [true,false,true,false,true,false]
+        assert bind_button(root,config,keys,None,|_| {}) == Err("action lifetime ended")
+    }
+}
+
+test "composite movement, radial deadzone and neutral on controller loss" {
+    provide { Input.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let log = atom<Array<(number,number)>>([])
+        let keys = [Enum.KeyCode.W,Enum.KeyCode.S,Enum.KeyCode.A,Enum.KeyCode.D]
+        let config = action_context("move",0,false)
+        let response = bind_direction(root,config,keys,Some(Enum.KeyCode.Thumbstick1),0.25,|v| { log.update(|xs| xs.push(v)) })
+        let _ = installed_or_fail(response,root)
+        Input.move("move",0.0,0.2)
+        Input.move("move",0.0,0.625)
+        Input.move("move",0.0,0.625)
+        Input.blur()
+        Input.focus()
+        Input.move("move",2.0,0.0)
+        dispose(owner)
+        assert log.get() == [(0.0,-0.5),(0.0,0.0),(1.0,0.0),(0.0,0.0)]
+    }
+}
+
+test "invalid bindings roll back without reserving the name" {
+    provide { Input.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let c = action_context("map",10,false)
+        let bad = "invalid action binding"
+        assert bind_button(root,c,[],None,|_| {}) == Err(bad)
+        assert bind_button(root,c,[Enum.KeyCode.Unknown],None,|_| {}) == Err(bad)
+        assert bind_button(root,c,[Enum.KeyCode.E,Enum.KeyCode.E],None,|_| {}) == Err(bad)
+        assert bind_direction(root,c,[Enum.KeyCode.A],None,0.5,|_| {}) == Err(bad)
+        assert bind_direction(root,c,[],Some(Enum.KeyCode.E),0.1,|_| {}) == Err(bad)
+        assert bind_direction(root,c,[],Some(Enum.KeyCode.Thumbstick2),1.0,|_| {}) == Err("invalid dead zone")
+        let last = bind_button(root,c,[Enum.KeyCode.M],None,|_| {})
+        let _ = installed_or_fail(last,root)
+        dispose(owner)
+    }
+}

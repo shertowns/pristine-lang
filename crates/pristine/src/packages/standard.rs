@@ -53,6 +53,7 @@ packages!(
     "retry",
     "roblox/commerce",
     "roblox/entities",
+    "roblox/input",
     "roblox/leaderboard",
     "roblox/lifecycle",
     "roblox/profile",

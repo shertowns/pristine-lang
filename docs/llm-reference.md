@@ -163,6 +163,7 @@ Operators, low to high, group left to right.
 - `Engine.onTouched(scope,part,|instance| {...})` and server `Engine.onPromptTriggered(scope,prompt,|player| {...})` require `writes`. Non-yielding handlers can submit `spawn(app)` or `detach(app)`.
 
 ### Client
+- [`roblox/input`](roblox-input.md) binds typed `KeyCode` arrays, optional `GuiButton` touch controls and thumbsticks. `bind_button` and `bind_direction` return `Result<Lifetime,string>`. Test via `provide { Input.simulated() }`.
 - Optional roots (`reads in no_yield`) include `Engine.localGui()`, `Engine.localUserId()`, `Engine.localCharacter()`, `Engine.localHumanoid()` and `Engine.currentCamera()`.
 - Narrow with `Engine.asCamera/asGuiObject/asGuiButton/asFrame/asScreenGui/asTextLabel/asTextButton/asImageLabel/asImageButton/asTextBox/asCanvasGroup/asScrollingFrame(h) -> Option<Class>`.
 - `Engine.cameraSubject(cam) -> Option<CameraSubject>`, `Engine.partSubject(part)`, `Engine.humanoidSubject(h)`, `Engine.setCameraSubject(cam,subj)`, `Engine.followCameraSubject(subj) -> Connection`.
@@ -238,6 +239,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
 - `roblox/commerce` — `ResolveSession ReceiptSaved Products products settle install_products install_legacy_products has_pass prompt_pass prompt_product`
 - `roblox/entities` — `watch_instance Attach watch_tagged Scene scene scene_world entity_for instance_for bind_entity`
+- `roblox/input` — `ActionContext ButtonChanged DirectionChanged action_context bind_button bind_direction`
 - `roblox/leaderboard` — `submit_best top_scores`
 - `roblox/lifecycle` — `PlayerReady CharacterReady watch_players watch_character`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`

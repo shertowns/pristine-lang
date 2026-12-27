@@ -34,7 +34,12 @@ fn linked_client(deps: &str, name: &str) {
             .into_iter()
             .find(|code| code.contains("local function newEngine("))
             .unwrap();
-        assert!(!source.contains("testServiceHost") && !source.contains("worldTags"));
+        assert!(
+            !source.contains("testServiceHost")
+                && !source.contains("worldTags")
+                && !source.contains("input simulation not provided")
+                && !source.contains("control.press")
+        );
         let module = root.join("client.luau");
         fs::write(&module, source).unwrap();
         let out = assert_ok(
@@ -53,4 +58,9 @@ fn linked_client(deps: &str, name: &str) {
 #[test]
 fn streamed_out_instances_end_their_scope_before_reattachment() {
     linked_client("entities = { std = 'roblox/entities' }", "tagged");
+}
+
+#[test]
+fn logical_actions_install_native_controls_and_rollback_partial_contexts() {
+    linked_client("actions = { std = 'roblox/input' }", "actions");
 }

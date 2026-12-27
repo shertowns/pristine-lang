@@ -1,0 +1,33 @@
+use actions::{action_context,bind_button,bind_direction};
+
+pub record State { scope: Lifetime, events: atom<Array<int>>, watching: bool }
+fn touch() -> Option<GuiButton> uses reads in no_yield {
+    if let gui = Engine.localGui()[] {
+        if let n = Engine.findChild(gui,"Salvage")[] { return Engine.asGuiButton(n) }
+    }
+    None
+}
+
+pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
+    let root = Engine.lifetime(app)
+    let events = atom<Array<int>>([])
+    let button = touch()
+    assert button != None
+    let buttons = bind_button(root,action_context("dive",2000,true),[Enum.KeyCode.E,Enum.KeyCode.ButtonX],button,|down| {
+        events.update(|xs| xs.push(if down { 1 } else { 2 }))
+    })
+    let axes = [Enum.KeyCode.W,Enum.KeyCode.S,Enum.KeyCode.A,Enum.KeyCode.D]
+    let movement = bind_direction(root,action_context("swim",50,false),axes,Some(Enum.KeyCode.Thumbstick1),0.25,|v| {
+        events.update(|xs| xs.push(if v.1 < 0.0 { 3 } else { 4 }))
+    })
+    let ok = match buttons {
+        Ok(_) => match movement { Ok(_) => true, Err(_) => false },
+        Err(_) => false,
+    }
+    if !ok { Engine.endLifetime(root) }
+    State { scope:root, events, watching:ok }
+}
+
+pub fn ready(state: State) -> bool { state.watching }
+pub fn log(state: State) -> string uses reads { json_encode(state.events.get()) }
+pub fn stop(state: State) uses reads,writes { Engine.endLifetime(state.scope) }
