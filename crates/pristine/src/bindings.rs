@@ -516,7 +516,228 @@ fn property_contract(property: &Property, read: bool) -> Correction {
     }
 }
 
-fn generate(api: &[u8], review: &[u8]) -> Result<Catalog> {
+// A declaration can be inherited by dozens of receivers. Validate its
+// signature once. The receiver's policy is applied before exposing any row.
+struct BindingIndex {
+    build: String,
+    api_sha256: String,
+    declarations: Vec<Binding>,
+    receivers: BTreeMap<String, Receiver>,
+}
+
+struct Receiver {
+    adapter: Option<String>,
+    rows: Vec<Slot>,
+}
+
+struct Slot {
+    declaration: usize,
+    binding: OnceLock<Box<Binding>>,
+}
+
+impl Binding {
+    fn key(&self) -> (&str, &str) {
+        (&self.member, &self.access)
+    }
+
+    fn for_receiver(&self, receiver: &str, policy: &Receiver) -> Self {
+        let mut row = self.clone();
+        receiver.clone_into(&mut row.receiver);
+        row.adapter.clone_from(&policy.adapter);
+        match row.adapter.as_deref() {
+            Some("store" | "players" | "analytics" | "marketplace") => {
+                "server".clone_into(&mut row.realm)
+            }
+            Some("input") => "client".clone_into(&mut row.realm),
+            _ => {}
+        }
+        row
+    }
+}
+
+fn declare(
+    ancestor: &str,
+    member: &Member,
+    review: &Review,
+    declarations: &mut Vec<Binding>,
+) -> Result<()> {
+    let key = format!("{ancestor}.{}", member.name);
+    let signal_type = EngineType {
+        category: "DataType".into(),
+        name: "RBXScriptSignal".into(),
+    };
+    let engine_type = member
+        .return_type
+        .as_ref()
+        .or(member.value_type.as_ref())
+        .or_else(|| (member.member_type == "Event").then_some(&signal_type))
+        .ok_or_else(|| format!("missing engine type for {key}"))?;
+    let accessors = match (&*member.member_type, &member.security) {
+        ("Function", Security::Method(security)) => {
+            let method = review
+                .methods
+                .get(&key)
+                .ok_or_else(|| format!("missing method review for {key}"))?;
+            let parameters = member
+                .parameters
+                .as_deref()
+                .ok_or_else(|| format!("missing parameters for {key}"))?;
+            for overload in &method.overloads {
+                if parameters.len() != overload.arguments.len() {
+                    return Err(format!("unreviewed argument count for {key}"));
+                }
+                if overload.returns.len() != 1
+                    && !(engine_type.name == "null" && overload.returns.is_empty())
+                    && engine_type.name != "Tuple"
+                {
+                    return Err(format!("non-tuple dump return for {key}"));
+                }
+            }
+            let transform = parameters.iter().position(|p| p.ty.name == "Function");
+            if transform != method.callback.as_ref().map(|callback| callback.argument) {
+                return Err(format!("missing or mismatched callback contract for {key}"));
+            }
+            let yields = member.tags.iter().any(|t| t == "Yields" || t == "CanYield");
+            if yields != method.effects.iter().any(|e| e == "yields") {
+                return Err(format!("yield contract disagrees with dump for {key}"));
+            }
+            vec![("call", security, method.clone())]
+        }
+        ("Callback", Security::Method(security)) => {
+            let callback = review
+                .callbacks
+                .get(&key)
+                .ok_or_else(|| format!("unreviewed engine callback {key}"))?;
+            let params = member.parameters.as_deref().unwrap_or_default();
+            if key != "MarketplaceService.ProcessReceipt"
+                || engine_type.name != "ProductPurchaseDecision"
+                || !params
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.ty.name.as_str()))
+                    .eq([("receiptInfo", "Dictionary")])
+                || callback.callback.is_none()
+            {
+                return Err(format!("callback signature mismatch for {key}"));
+            }
+            vec![("install", security, callback.clone())]
+        }
+        ("Event", Security::Method(security)) => {
+            let event = review
+                .events
+                .get(&key)
+                .ok_or_else(|| format!("unreviewed event {key}"))?;
+            let expected = match key.as_str() {
+                "Player.CharacterAdded" | "Player.CharacterRemoving" => {
+                    vec![("character", "Model")]
+                }
+                "Instance.AncestryChanged" => {
+                    vec![("child", "Instance"), ("parent", "Instance")]
+                }
+                "InputAction.StateChanged" => vec![("value", "Variant")],
+                "UserInputService.TextBoxFocused" => {
+                    vec![("textboxFocused", "TextBox")]
+                }
+                "UserInputService.TextBoxFocusReleased" => {
+                    vec![("textboxReleased", "TextBox")]
+                }
+                "UserInputService.GamepadDisconnected" => {
+                    vec![("gamepadNum", "UserInputType")]
+                }
+                "UserInputService.WindowFocused"
+                | "UserInputService.WindowFocusReleased"
+                | "Instance.Destroying"
+                | "InputAction.Pressed"
+                | "InputAction.Released" => vec![],
+                "RunService.Heartbeat" => vec![("deltaTime", "double")],
+                "Players.PlayerAdded" => vec![("player", "Player")],
+                "Players.PlayerRemoving" => {
+                    vec![("player", "Player"), ("reason", "PlayerExitReason")]
+                }
+                "BasePart.Touched" => vec![("otherPart", "BasePart")],
+                "ProximityPrompt.Triggered" => vec![("playerWhoTriggered", "Player")],
+                _ => return Err(format!("unknown event {key}")),
+            };
+            if !member
+                .parameters
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|p| (p.name.as_str(), p.ty.name.as_str()))
+                .eq(expected)
+                || event.callback.is_none()
+            {
+                return Err(format!("event signature mismatch for {key}"));
+            }
+            vec![("connect", security, event.clone())]
+        }
+        ("Property", Security::Property { read, write }) => {
+            let property = review
+                .properties
+                .get(&key)
+                .ok_or_else(|| format!("missing property review for {key}"))?;
+            if engine_type.name
+                != property
+                    .engine_type
+                    .as_ref()
+                    .unwrap_or(&property.value_type)
+                    .as_str()
+            {
+                return Err(format!("unreviewed property type for {key}"));
+            }
+            if property.result_handling.as_deref() == Some("owned_parent_transfer") {
+                vec![("write", write, property_contract(property, false))]
+            } else if matches!(
+                key.as_str(),
+                "Player.Character"
+                    | "Player.Presence"
+                    | "Workspace.CurrentCamera"
+                    | "ObjectValue.Value"
+            ) {
+                vec![("read", read, property_contract(property, true))]
+            } else {
+                vec![
+                    ("read", read, property_contract(property, true)),
+                    ("write", write, property_contract(property, false)),
+                ]
+            }
+        }
+        _ => return Err(format!("unreviewed member or security shape for {key}")),
+    };
+    for (access, security, contract) in accessors {
+        let capabilities = match &member.capabilities {
+            serde_json::Value::Object(directions) => directions
+                .get(if access == "read" { "Read" } else { "Write" })
+                .cloned()
+                .unwrap_or_default(),
+            value => value.clone(),
+        };
+        let binding = Binding {
+            receiver: ancestor.into(),
+            declared_on: ancestor.into(),
+            member: member.name.clone(),
+            access: access.into(),
+            security: security.clone(),
+            read_only: member.tags.iter().any(|t| t == "ReadOnly"),
+            thread_safety: member.thread_safety.clone(),
+            engine_parameters: member.parameters.clone().unwrap_or_default(),
+            engine_type: engine_type.clone(),
+            engine_capabilities: capabilities,
+            adapter: None,
+            realm: contract.realm,
+            context: contract.context,
+            effects: contract.effects,
+            overloads: contract.overloads,
+            callback: contract.callback,
+            result_handling: contract.result_handling,
+            source: contract.source,
+        };
+        binding.validate()?;
+        declarations.push(binding);
+    }
+    Ok(())
+}
+
+fn generate(api: &[u8], review: &[u8]) -> Result<BindingIndex> {
     let verify_digest = |data: &[u8], expected: &str, name: &str| {
         if format!("{:x}", Sha256::digest(data)) == expected {
             Ok(())
@@ -531,10 +752,12 @@ fn generate(api: &[u8], review: &[u8]) -> Result<Catalog> {
 }
 
 // The digest pins source identity. These structural checks also apply when reviewing a new pin.
-fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
+fn assemble(api: &[u8], review: Review) -> Result<BindingIndex> {
     let dump: Dump = serde_json::from_slice(api).map_err(|e| e.to_string())?;
     let classes: BTreeMap<_, _> = dump.classes.iter().map(|c| (c.name.as_str(), c)).collect();
-    let mut bindings = Vec::new();
+    let mut declarations = Vec::new();
+    let mut members: BTreeMap<_, std::ops::Range<usize>> = BTreeMap::new();
+    let mut receivers = BTreeMap::new();
     for (receiver, route) in &review.classes {
         let adapter = match route.as_str() {
             "unprotected" => None,
@@ -542,6 +765,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
             | "http" | "messaging" | "input" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
+        let mut rows = Vec::new();
         let mut ancestor = receiver.as_str();
         let mut seen = BTreeSet::new();
         let mut inherited = BTreeSet::new();
@@ -566,222 +790,84 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                 if !inherited.insert(&member.name) {
                     continue;
                 }
-                let key = format!("{ancestor}.{}", member.name);
-                let signal_type = EngineType {
-                    category: "DataType".into(),
-                    name: "RBXScriptSignal".into(),
+                let key = (ancestor, member.name.as_str());
+                let slots = match members.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let start = declarations.len();
+                        declare(ancestor, member, &review, &mut declarations)?;
+                        entry.insert(start..declarations.len()).clone()
+                    }
                 };
-                let engine_type = member
-                    .return_type
-                    .as_ref()
-                    .or(member.value_type.as_ref())
-                    .or_else(|| (member.member_type == "Event").then_some(&signal_type))
-                    .ok_or_else(|| format!("missing engine type for {key}"))?;
-                let accessors = match (&*member.member_type, &member.security) {
-                    ("Function", Security::Method(security)) => {
-                        let method = review
-                            .methods
-                            .get(&key)
-                            .ok_or_else(|| format!("missing method review for {key}"))?;
-                        let parameters = member
-                            .parameters
-                            .as_deref()
-                            .ok_or_else(|| format!("missing parameters for {key}"))?;
-                        for overload in &method.overloads {
-                            if parameters.len() != overload.arguments.len() {
-                                return Err(format!("unreviewed argument count for {key}"));
-                            }
-                            if overload.returns.len() != 1
-                                && !(engine_type.name == "null" && overload.returns.is_empty())
-                                && engine_type.name != "Tuple"
-                            {
-                                return Err(format!("non-tuple dump return for {key}"));
-                            }
-                        }
-                        let transform = parameters.iter().position(|p| p.ty.name == "Function");
-                        if transform != method.callback.as_ref().map(|callback| callback.argument) {
-                            return Err(format!(
-                                "missing or mismatched callback contract for {key}"
-                            ));
-                        }
-                        let yields = member.tags.iter().any(|t| t == "Yields" || t == "CanYield");
-                        if yields != method.effects.iter().any(|e| e == "yields") {
-                            return Err(format!("yield contract disagrees with dump for {key}"));
-                        }
-                        vec![("call", security, method.clone())]
-                    }
-                    ("Callback", Security::Method(security)) => {
-                        let callback = review
-                            .callbacks
-                            .get(&key)
-                            .ok_or_else(|| format!("unreviewed engine callback {key}"))?;
-                        let params = member.parameters.as_deref().unwrap_or_default();
-                        if key != "MarketplaceService.ProcessReceipt"
-                            || engine_type.name != "ProductPurchaseDecision"
-                            || !params
-                                .iter()
-                                .map(|p| (p.name.as_str(), p.ty.name.as_str()))
-                                .eq([("receiptInfo", "Dictionary")])
-                            || callback.callback.is_none()
-                        {
-                            return Err(format!("callback signature mismatch for {key}"));
-                        }
-                        vec![("install", security, callback.clone())]
-                    }
-                    ("Event", Security::Method(security)) => {
-                        let event = review
-                            .events
-                            .get(&key)
-                            .ok_or_else(|| format!("unreviewed event {key}"))?;
-                        let expected = match key.as_str() {
-                            "Player.CharacterAdded" | "Player.CharacterRemoving" => {
-                                vec![("character", "Model")]
-                            }
-                            "Instance.AncestryChanged" => {
-                                vec![("child", "Instance"), ("parent", "Instance")]
-                            }
-                            "InputAction.StateChanged" => vec![("value", "Variant")],
-                            "UserInputService.TextBoxFocused" => {
-                                vec![("textboxFocused", "TextBox")]
-                            }
-                            "UserInputService.TextBoxFocusReleased" => {
-                                vec![("textboxReleased", "TextBox")]
-                            }
-                            "UserInputService.GamepadDisconnected" => {
-                                vec![("gamepadNum", "UserInputType")]
-                            }
-                            "UserInputService.WindowFocused"
-                            | "UserInputService.WindowFocusReleased"
-                            | "Instance.Destroying"
-                            | "InputAction.Pressed"
-                            | "InputAction.Released" => vec![],
-                            "RunService.Heartbeat" => vec![("deltaTime", "double")],
-                            "Players.PlayerAdded" => vec![("player", "Player")],
-                            "Players.PlayerRemoving" => {
-                                vec![("player", "Player"), ("reason", "PlayerExitReason")]
-                            }
-                            "BasePart.Touched" => vec![("otherPart", "BasePart")],
-                            "ProximityPrompt.Triggered" => vec![("playerWhoTriggered", "Player")],
-                            _ => return Err(format!("unknown event {key}")),
-                        };
-                        if !member
-                            .parameters
-                            .as_deref()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|p| (p.name.as_str(), p.ty.name.as_str()))
-                            .eq(expected)
-                            || event.callback.is_none()
-                        {
-                            return Err(format!("event signature mismatch for {key}"));
-                        }
-                        vec![("connect", security, event.clone())]
-                    }
-                    ("Property", Security::Property { read, write }) => {
-                        let property = review
-                            .properties
-                            .get(&key)
-                            .ok_or_else(|| format!("missing property review for {key}"))?;
-                        if engine_type.name
-                            != property
-                                .engine_type
-                                .as_ref()
-                                .unwrap_or(&property.value_type)
-                                .as_str()
-                        {
-                            return Err(format!("unreviewed property type for {key}"));
-                        }
-                        if property.result_handling.as_deref() == Some("owned_parent_transfer") {
-                            vec![("write", write, property_contract(property, false))]
-                        } else if matches!(
-                            key.as_str(),
-                            "Player.Character"
-                                | "Player.Presence"
-                                | "Workspace.CurrentCamera"
-                                | "ObjectValue.Value"
-                        ) {
-                            vec![("read", read, property_contract(property, true))]
-                        } else {
-                            vec![
-                                ("read", read, property_contract(property, true)),
-                                ("write", write, property_contract(property, false)),
-                            ]
-                        }
-                    }
-                    _ => return Err(format!("unreviewed member or security shape for {key}")),
-                };
-                for (access, security, contract) in accessors {
-                    let realm = if matches!(
-                        adapter.as_deref(),
-                        Some("store" | "players" | "analytics" | "marketplace")
-                    ) {
-                        "server".into()
-                    } else if adapter.as_deref() == Some("input") {
-                        "client".into()
-                    } else {
-                        contract.realm
-                    };
-                    let capabilities = match &member.capabilities {
-                        serde_json::Value::Object(directions) => directions
-                            .get(if access == "read" { "Read" } else { "Write" })
-                            .cloned()
-                            .unwrap_or_default(),
-                        value => value.clone(),
-                    };
-                    let mut binding = Binding {
-                        receiver: receiver.clone(),
-                        declared_on: ancestor.into(),
-                        member: member.name.clone(),
-                        access: access.into(),
-                        security: security.clone(),
-                        read_only: member.tags.iter().any(|t| t == "ReadOnly"),
-                        thread_safety: member.thread_safety.clone(),
-                        engine_parameters: member.parameters.clone().unwrap_or_default(),
-                        engine_type: engine_type.clone(),
-                        engine_capabilities: capabilities,
-                        adapter: adapter.clone(),
-                        realm,
-                        context: contract.context,
-                        effects: contract.effects,
-                        overloads: contract.overloads,
-                        callback: contract.callback,
-                        result_handling: contract.result_handling,
-                        source: contract.source,
-                    };
+                for mut declaration in slots {
+                    // Ordered stores inherit the API name but narrow the value
+                    // type and callback. Validate that distinct signature too.
                     if receiver == "OrderedDataStore" && ancestor == "GlobalDataStore" {
-                        binding.ordered_store()?;
+                        let mut ordered = declarations[declaration].clone();
+                        ordered.ordered_store()?;
+                        ordered.validate()?;
+                        declaration = declarations.len();
+                        declarations.push(ordered);
                     }
-                    binding.validate()?;
-                    bindings.push(binding);
+                    rows.push(Slot {
+                        declaration,
+                        binding: OnceLock::new(),
+                    });
                 }
             }
             ancestor = &class.superclass;
         }
+        rows.sort_unstable_by_key(|slot| declarations[slot.declaration].key());
+        receivers.insert(receiver.clone(), Receiver { adapter, rows });
     }
-    bindings.sort_by(|a, b| {
-        (&a.receiver, &a.member, &a.access).cmp(&(&b.receiver, &b.member, &b.access))
-    });
-    Ok(Catalog {
+    Ok(BindingIndex {
         build: review.build,
         api_sha256: review.api_sha256,
-        review_sha256: REVIEW_SHA256.into(),
-        bindings,
+        declarations,
+        receivers,
     })
 }
 
-pub fn catalog() -> Result<&'static Catalog> {
-    static DATA: OnceLock<Result<Catalog>> = OnceLock::new();
+fn index() -> Result<&'static BindingIndex> {
+    static DATA: OnceLock<Result<BindingIndex>> = OnceLock::new();
     DATA.get_or_init(|| generate(API, REVIEW))
         .as_ref()
         .map_err(Clone::clone)
 }
 
+pub fn catalog() -> Result<&'static Catalog> {
+    static FULL: OnceLock<Catalog> = OnceLock::new();
+    let index = index()?;
+    Ok(FULL.get_or_init(|| {
+        let mut bindings = Vec::new();
+        for (name, receiver) in &index.receivers {
+            for slot in &receiver.rows {
+                bindings.push(index.declarations[slot.declaration].for_receiver(name, receiver));
+            }
+        }
+        Catalog {
+            build: index.build.clone(),
+            api_sha256: index.api_sha256.clone(),
+            review_sha256: REVIEW_SHA256.into(),
+            bindings,
+        }
+    }))
+}
+
 pub fn lookup(receiver: &str, member: &str, access: &str) -> Result<&'static Binding> {
-    catalog()?
-        .bindings
-        .iter()
-        .find(|row| row.receiver == receiver && row.member == member && row.access == access)
-        .ok_or_else(|| format!("no reviewed binding for {receiver}.{member} ({access})"))
+    let index = index()?;
+    let missing = || format!("no reviewed binding for {receiver}.{member} ({access})");
+    let policy = index.receivers.get(receiver).ok_or_else(missing)?;
+    let position = policy
+        .rows
+        .binary_search_by_key(&(member, access), |slot| {
+            index.declarations[slot.declaration].key()
+        })
+        .map_err(|_| missing())?;
+    let slot = &policy.rows[position];
+    Ok(slot.binding.get_or_init(|| {
+        Box::new(index.declarations[slot.declaration].for_receiver(receiver, policy))
+    }))
 }
 
 pub fn cli(args: Vec<String>) -> Result<()> {

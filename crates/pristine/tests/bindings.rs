@@ -1,6 +1,6 @@
 mod support;
 
-use pristine::bindings::lookup;
+use pristine::bindings::{catalog, lookup};
 use pristine::packages::effects::{Context, Effect, Effects};
 use pristine::packages::Realm;
 use std::fs;
@@ -94,6 +94,40 @@ fn inheritance_security_and_effects_are_checked_separately() {
         .is_ok());
     assert!(lookup("Folder", "UpdateAsync", "call").is_err());
     assert!(lookup("Unknown", "Clone", "call").is_err());
+}
+
+#[test]
+fn indexed_lookups_match_the_complete_sorted_catalog() {
+    let rows = &catalog().unwrap().bindings;
+    let mut previous = None;
+    for row in rows {
+        let key = (&row.receiver, &row.member, &row.access);
+        assert!(previous.is_none_or(|prior| prior < key), "{key:?}");
+        previous = Some(key);
+        let found = lookup(&row.receiver, &row.member, &row.access).unwrap();
+        assert_eq!(
+            serde_json::to_value(found).unwrap(),
+            serde_json::to_value(row).unwrap(),
+            "{key:?}"
+        );
+    }
+    // All inherit Instance.Name. The first lookup for any receiver must
+    // never choose the realm or authority of any of the others.
+    for (receiver, realm, adapter) in [
+        ("InputAction", "client", Some("input")),
+        ("Folder", "shared", None),
+        ("Model", "server", Some("players")),
+        ("Workspace", "shared", Some("world")),
+        ("OrderedDataStore", "server", Some("store")),
+        ("Instance", "shared", None),
+    ] {
+        let row = lookup(receiver, "Name", "read").unwrap();
+        assert_eq!(row.declared_on, "Instance");
+        assert_eq!(row.receiver, receiver);
+        assert_eq!(row.realm, realm);
+        assert_eq!(row.adapter.as_deref(), adapter);
+        assert_eq!(row.check_ordinary(Realm::Shared).is_ok(), adapter.is_none());
+    }
 }
 
 #[test]
