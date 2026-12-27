@@ -260,3 +260,21 @@ test "a callable data alias is still a callable bound" {{ assert call(|x| x+1) =
         );
     }
 }
+
+#[test]
+fn sort_comparators_keep_their_callable_layout_after_specialization() {
+    run_both_backends(
+        "generic_sort",
+        r#"
+pub fn sort_with<T, C: fn(T, T) -> int>(xs: Array<T>, cmp: C) -> Array<T> {
+    xs.sort_by(cmp)
+}
+fn descending(a:int,b:int) -> int { b-a }
+test "compare through a callable bound" {
+    assert sort_with([3,1,2],|a,b| a-b) == [1,2,3]
+    assert sort_with([1,1,3],descending) == [3,1,1]
+    assert sort_with(["abc","z"],|a,b| byte_len(a)-byte_len(b)) == ["z","abc"]
+}
+"#,
+    );
+}

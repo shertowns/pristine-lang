@@ -808,7 +808,9 @@ impl Checker {
                 let outer_auth = std::mem::take(&mut self.authority);
                 let outer_acquires = std::mem::take(&mut self.acquires);
                 let body_res = self.block(body, capture, result_hint);
-                let acquired = std::mem::replace(&mut self.acquires, outer_acquires);
+                // Building a closure carries latent authority. The caller
+                // charges resource acquisition when invoking the callable.
+                self.acquires = outer_acquires;
                 let inner_auth = std::mem::replace(&mut self.authority, outer_auth);
                 self.propagates = saved_propagates;
                 self.early_returns = saved_early;
@@ -831,7 +833,6 @@ impl Checker {
                     ));
                 }
                 self.authority.extend(inner_auth);
-                self.acquires |= acquired;
                 if open_result {
                     Applied::intern(
                         &mut self.applied,
@@ -1153,13 +1154,15 @@ impl Checker {
                                 )
                             });
                             let actual = self.expr(cmp, locals, cmp_hint)?;
-                            let (_, callable) = self.callable_type(actual).ok_or_else(|| {
-                                error(
-                                    "E0224",
-                                    cmp.span,
-                                    "sort_by requires a fn(T, T) -> int comparator",
-                                )
-                            })?;
+                            let (bound, callable) =
+                                self.callable_type(actual).ok_or_else(|| {
+                                    error(
+                                        "E0224",
+                                        cmp.span,
+                                        "sort_by requires a fn(T, T) -> int comparator",
+                                    )
+                                })?;
+                            cmp.ty = Some(bound);
                             callable.fits(&target, cmp.span)?;
                             self.charge(&callable.effects, locals, method.span)?;
                             ty

@@ -64,7 +64,9 @@ pub fn toolbar(hud:PanelState) uses reads,writes in no_yield {
         UiCore.column().keyed_rows(items,|n| n,|n| {
             UiCore.button("Raise").name("Raise").on_click(|| {
                 let _ = hud.layer.display_order(30+n)
-            })
+            }).child(action_button(ocean(),"Lower",true,|| {
+                let _ = hud.layer.display_order(20-n)
+            }).name("Lower"))
         })
     })
     let life = hud.life
