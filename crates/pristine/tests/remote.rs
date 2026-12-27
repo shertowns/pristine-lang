@@ -767,3 +767,61 @@ pub fn answer() -> int { 42 }
     let why = String::from_utf8_lossy(&error.stderr);
     assert!(!error.status.success() && why.contains("Remotes"), "{why}");
 }
+
+#[test]
+fn headless_event_owners_connect_and_validate_sends_without_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    package(&dir.path().join("schema"), "shared", "", "", SCHEMA);
+    for (realm, body) in [
+        (
+            "client",
+            r#"test "local client" {
+            let handler = BuyItem.onClient(|req| { assert false })
+            BuyItem.send(BuyItem.Request { item:7, request_id:-1 })
+            dispose(handler)
+        }"#,
+        ),
+        (
+            "server",
+            r#"test "local server" {
+            provide { Players.simulated() } {
+                let root = Scope.new()
+                let p = Players.simulate(42)
+                let handler = BuyItem.onServer(|who,req| { assert false })
+                root.own(handler)
+                BuyItem.sendTo(p,BuyItem.Request {item:7,request_id:-1})
+                dispose(root)
+            }
+        }"#,
+        ),
+    ] {
+        let path = dir.path().join(realm);
+        package(
+            &path,
+            realm,
+            "'reads','writes','remotes','yields'",
+            "[dependencies]\nschema={path='../schema'}",
+            &format!("use schema::BuyItem; {body}"),
+        );
+        for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+            support::assert_ok(support::cli("test", &path, flags));
+        }
+        let m = pristine::project::compile_input(&path).ok().unwrap();
+        let tests = m.emit(pristine::EmitTarget::Tests, None).unwrap();
+        luau_analyze::check_clean("headless_events", &tests);
+        let lib = m.emit(pristine::EmitTarget::Module, None).unwrap();
+        assert!(!lib.contains("wire_model_events"));
+
+        let schema = dir.path().join("schema/src/lib.pr");
+        fs::write(&schema, SCHEMA.replace("bytes: 12", "bytes: 11")).unwrap();
+        for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+            let out = support::cli("test", &path, flags);
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && why.contains("R0025"),
+                "{realm} {flags:?}: {why}"
+            );
+        }
+        fs::write(schema, SCHEMA).unwrap();
+    }
+}

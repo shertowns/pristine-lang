@@ -262,7 +262,9 @@ pub(super) fn emit(
         "local wire_spatial: any = nil\n"
     });
     out.push_str(include_str!("remote.luau"));
-    if m.transport_realm == Some(packages::Realm::Client) {
+    if model && events {
+        out.push_str(include_str!("remote_model_events.luau"));
+    } else if m.transport_realm == Some(packages::Realm::Client) {
         out.push_str(include_str!("remote_client_events.luau"));
     }
     match m.transport_realm {
@@ -287,7 +289,7 @@ pub(super) fn emit(
         }
         Some(packages::Realm::Server) => {
             out.push_str(include_str!("remote_receiver.luau"));
-            if events {
+            if events && !model {
                 out.push('\n');
                 out.push_str(include_str!("remote_server_events.luau"));
             }
@@ -311,7 +313,7 @@ pub(super) fn emit(
         writeln!(out,"local function encode(req: {ty}): buffer return codec.encode(req) end\nlocal function decode(data: buffer): {ty} return codec.decode(data) end").unwrap();
         let name = &r.name.text;
         if model {
-            writeln!(out,"wire_senders[{name:?}] = function(req: {ty}): true local _ = encode(req); return true end").unwrap();
+            writeln!(out,"wire_senders[{name:?}] = function(req: {ty}): true local ok, issue = pcall(encode, req); if not ok then error('R0025: ' .. tostring(issue), 2) end; return true end").unwrap();
         } else if m.transport_realm == Some(packages::Realm::Client) {
             let lookup = if linked { "wire_lookup" } else { "nil" };
             writeln!(
@@ -335,7 +337,14 @@ pub(super) fn emit(
             }
             _ => String::new(),
         };
-        let hook = if events {
+        let hook = if events && model {
+            writeln!(
+                out,
+                "wire_transport[{name:?}] = wire_model_events(wire_senders[{name:?}])"
+            )
+            .unwrap();
+            hook
+        } else if events {
             let resolve = if linked {
                 format!("return wire_lookup({name:?})")
             } else {
