@@ -2,8 +2,8 @@
 
 ## 1. Rules and common pitfalls
 
-- A trailing expression returns its value. `return expr` and bare `return` run cleanup and `inout` writeback. No early return in speculative code or for affine results.
-- Loops require bounded iteration or `while cond max(bound)`. Recursion is forbidden.
+- A trailing expression returns its value. `return expr` and `return` run cleanup and `inout` writeback. No early return in speculative code or for affine results.
+- Use bounded loops or `while cond max(bound)`. No recursion.
 - Use `mod[a,b] ?? 0` for remainder. Convert numbers explicitly with `to_number(n)`, `floor[x]`, `round[x]` or `trunc[x]`.
 - Pass a mutable place to `fn inc(x: inout int)` as `inc(inout count)`. Evaluation is left to right with short-circuit `&&`, `||`.
 - Read `h.Prop`, write `h.setProp(v)`. Closures need an expected callable type and immutable captures.
@@ -246,7 +246,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/prediction` — `Command Update Simulation<S,C> simulation valid_simulation stamp correction restore_state input_capacity command_frame command_text read_command`
 - `roblox/prediction_client` — `Controller<S,C> reconcile_player resync_player display pending_inputs submit_input pump_inputs watch_game leave_game play_game`
 - `roblox/prediction_server` — `Authority<S,C> listen_game listen_observed_game host_game host_observed_game admit_player authoritative correction_issue correct_player flush_game close_game`
-- `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
+- `roblox/profile` — `Restore GrantProduct Profile FinalSave Profiles profiles profiles_with_final_save profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
 - `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer active_session replace_owner caught_up valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
 - `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`
 - `roblox/replica_server` — `Distributor<T> listen bind_owner owns_stream delivery_issue flush close_server serve`

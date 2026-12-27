@@ -13,10 +13,11 @@ record Ticket { user: int, owner: string, fence: int, ended: atom<Option<Result<
 pub type Profile = Ticket
 record Slot {
     ticket: Ticket, data: Document, previous: string,
-    due: int, busy: bool, retiring: bool
+    due: int, busy: bool, retiring: bool, finalized: bool
 }
+pub type FinalSave = fn(Profile,string) -> Result<string,string> uses reads in no_yield
 record Service {
-    name: string, version: int, initial: string, restore: Restore, ttl: int,
+    name: string, version: int, initial: string, restore: Restore, ttl: int, final_save: FinalSave,
     active: atom<Map<int,Slot>>, opening: atom<Set<int>>, stopping: atom<bool>, drained: atom<bool>
 }
 pub type Profiles = Service
@@ -24,10 +25,18 @@ pub type Profiles = Service
 pub fn profiles(name: string, version: int, initial: string, restore: Restore, ttl_ms: int)
     -> Result<Profiles,string> uses writes in no_yield
 {
+    profiles_with_final_save(name,version,initial,restore,ttl_ms,|_ticket,raw| Ok(raw))
+}
+
+// Resolve late gameplay edits against the latest payload after any current
+// save or receipt finishes. The callback has no writes, I/O or yields.
+pub fn profiles_with_final_save(name: string, version: int, initial: string, restore: Restore,
+    ttl_ms: int, final_save: FinalSave) -> Result<Profiles,string> uses writes in no_yield
+{
     if name == "" || byte_len(name) > 50 || version <= 0 { return Err("invalid store") }
     if ttl_ms < 3000 || ttl_ms > 86400000 { return Err("invalid lease duration") }
     let seed = try restore(version,initial)
-    Ok(Service { name, version, initial:seed, restore, ttl:ttl_ms,
+    Ok(Service { name, version, initial:seed, restore, ttl:ttl_ms, final_save,
         active:atom<Map<int,Slot>>(Map.new()), opening:atom<Set<int>>(Set.new()), stopping:atom(false), drained:atom(false) })
 }
 
@@ -183,15 +192,21 @@ fn validated(s: Profiles, payload: string) -> Result<string,string> in no_yield 
     restore(s.version,payload)
 }
 
+fn replace_payload(s: Profiles, before: Slot, raw: string) -> Result<Slot,string> in no_yield {
+    var slot = before
+    slot.data.payload = try validated(s,raw)
+    let _ = try fits(slot.data)
+    Ok(slot)
+}
+
 // Local edits are synchronous and excluded during a save. An oversized
 // candidate never poisons the last good session or its autosave.
 pub fn stage_profile(s: Profiles, ticket: Profile, payload: string) -> Result<(),string>
     uses reads, writes in no_yield
 {
-    var slot = try editable(s,ticket)
-    slot.data.payload = try validated(s,payload)
-    let _ = try fits(slot.data)
-    publish(s,slot)
+    let slot = try editable(s,ticket)
+    let next = try replace_payload(s,slot,payload)
+    publish(s,next)
     Ok(())
 }
 
@@ -262,6 +277,20 @@ pub fn autosave(s: Profiles, ticket: Profile) -> Result<bool,string>
     Ok(true)
 }
 
+// Seal a valid final payload before the first I/O. A confirmed storage
+// outage may leave the retiring slot available for another release attempt.
+// Retrying must not apply the same award twice, even during shutdown.
+fn finalize_slot(s: Profiles, slot: Slot) -> Result<Slot,string> uses reads,writes in no_yield {
+    if slot.finalized { return Ok(slot) }
+    let finish = s.final_save
+    let raw = try finish(slot.ticket,slot.data.payload)
+    var next = slot
+    if raw != slot.data.payload { next = try replace_payload(s,slot,raw) }
+    next.finalized = true
+    publish(s,next)
+    Ok(next)
+}
+
 // Closing stops new edits before the first yield. A concurrent save finishes
 // before release. The waiting caller never writes a stale captured snapshot.
 pub fn release_profile(s: Profiles, ticket: Profile) -> Result<(),string>
@@ -272,7 +301,8 @@ pub fn release_profile(s: Profiles, ticket: Profile) -> Result<(),string>
         if let next = current(s,ticket)[] {
             if !next.busy {
                 if !authorized(next,now_ms()) { revoke(s,ticket,Err("inactive")) return Err("inactive") }
-                return write_slot(s,next,true)
+                let last = try finalize_slot(s,next)
+                return write_slot(s,last,true)
             }
         } else { return ticket.ended.get()[] ?? Err("inactive") }
         sleep(0.05)
@@ -294,7 +324,7 @@ fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: st
     doc.revision = doc.revision + 1
     let encoded = try packed(doc)
     let ticket = Ticket { user, owner, fence, ended:atom<Option<Result<(),string>>>(None) }
-    Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(stamp,s.ttl), busy:false, retiring:false })
+    Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(stamp,s.ttl), busy:false, retiring:false, finalized:false })
 }
 
 fn load(s: Profiles, user: int) -> Result<Profile,string>
@@ -463,49 +493,6 @@ test "session ownership, renewal, stale fences and shutdown" {
                 assert shutdown_profiles(service) == 0
                 assert active_profile(service,42) == None
                 assert open_profile(service,43) == Err("closing")
-            },
-            Err(_) => { assert false },
-        }
-    }
-}
-
-fn takeover(old: Profiles, next: Profiles) -> Result<(),string>
-    uses reads, writes, io(datastore), io(entropy), yields
-{
-    let a = try open_profile(old,12)
-    let _ = try stage_profile(old,a,"8")
-    let _ = try save_profile(old,a)
-    assert open_profile(next,12) == Err("locked")
-    let _ = try stage_profile(old,a,"9")
-    // Deadline is half open. The old unsaved balance must not win.
-    assert profile_data(old,a) == Some("9")
-    Ok(())
-}
-
-test "expired owners cannot supersede a fresh generation" {
-    provide { Clock.fixed(1), DataStore.simulated() } {
-        match profiles("race",1,"0",restore_counter,6000) {
-            Ok(old) => match profiles("race",2,"0",restore_counter,6000) {
-                Ok(next) => {
-                    DataStore.lose_next_reply()
-                    assert takeover(old,next) == Ok(())
-                    if let a = active_profile(old,12)[] {
-                        Clock.advance(6.0)
-                        DataStore.stale_next_read("corrupt cached value")
-                        match open_profile(next,12) {
-                            Ok(b) => {
-                                assert profile_generation(b) == 2 && profile_data(next,b) == Some("8")
-                                assert save_profile(old,a) == Err("inactive")
-                                assert profile_data(old,a) == None
-                                assert release_profile(old,a) == Err("inactive")
-                                assert release_profile(next,b) == Ok(())
-                                assert open_profile(old,12) == Err("incompatible profile")
-                            },
-                            Err(_) => { assert false },
-                        };
-                    } else { assert false }
-                },
-                Err(_) => { assert false },
             },
             Err(_) => { assert false },
         }

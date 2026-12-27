@@ -100,6 +100,6 @@ fn profiles_preserve_recovery_headroom_and_stop_prompting_at_capacity() {
         args.extend_from_slice(flags);
         let report: serde_json::Value =
             serde_json::from_str(&assert_ok(cli("test", project.path(), &args))).unwrap();
-        assert_eq!(report["result"]["passed"], 5);
+        assert_eq!(report["result"]["passed"], 8);
     }
 }

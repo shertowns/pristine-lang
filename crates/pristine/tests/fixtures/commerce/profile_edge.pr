@@ -1,5 +1,5 @@
 use shop::{products, prompt_product};
-use profile_store::{Profiles, Profile, shutdown_profiles, profiles, open_profile, save_profile, release_profile, stage_profile, profile_data,
+use profile_store::{Profiles, Profile, active_profile, profiles_with_final_save, profile_generation, profile_user, shutdown_profiles, profiles, open_profile, save_profile, release_profile, stage_profile, profile_data,
     purchase_ready, purchase_usage, commit_purchase, autosave_due};
 
 record Sale { product: int, spent: int }
@@ -129,6 +129,122 @@ test "expiry after the scan is revoked and counted exactly once" {
                     assert autosave_due(s) == 0
                     assert release_profile(s,t) == Err("inactive")
                     assert DataStore.writes() == 1
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+fn restore_counter(version: int, raw: string) -> Result<string,string> {
+    if version != 1 && version != 2 { return Err("bad version") }
+    let n = try json_decode_strict<int>(raw)
+    if n < 0 { return Err("corrupt") }
+    Ok(int_text(n))
+}
+
+fn bonus(raw: string, product: int, paid: int) -> Result<string,string> {
+    let n = try json_decode_strict<int>(raw)
+    if n > 9007199254740891 || product != 7 { return Err("refused") }
+    Ok(int_text(n + 100))
+}
+
+fn takeover(old: Profiles, next: Profiles) -> Result<(),string>
+    uses reads, writes, io(datastore), io(entropy), yields
+{
+    let a = try open_profile(old,12)
+    let _ = try stage_profile(old,a,"8")
+    let _ = try save_profile(old,a)
+    assert open_profile(next,12) == Err("locked")
+    let _ = try stage_profile(old,a,"9")
+    // Deadline is half open. The old unsaved balance must not win.
+    assert profile_data(old,a) == Some("9")
+    Ok(())
+}
+
+test "expired owners cannot supersede a fresh generation" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        match profiles("race",1,"0",restore_counter,6000) {
+            Ok(old) => match profiles("race",2,"0",restore_counter,6000) {
+                Ok(next) => {
+                    DataStore.lose_next_reply()
+                    assert takeover(old,next) == Ok(())
+                    if let a = active_profile(old,12)[] {
+                        Clock.advance(6.0)
+                        DataStore.stale_next_read("corrupt cached value")
+                        match open_profile(next,12) {
+                            Ok(b) => {
+                                assert profile_generation(b) == 2 && profile_data(next,b) == Some("8")
+                                assert save_profile(old,a) == Err("inactive")
+                                assert profile_data(old,a) == None
+                                assert release_profile(old,a) == Err("inactive")
+                                assert release_profile(next,b) == Ok(())
+                                assert open_profile(old,12) == Err("incompatible profile")
+                            },
+                            Err(_) => { assert false },
+                        };
+                    } else { assert false }
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "the final edit sees a durable receipt and stays sealed across release retries" {
+    provide { DataStore.simulated(), Clock.fixed(1) } {
+        let late = atom(3)
+        match profiles_with_final_save("last",1,"0",restore_counter,60000,|ticket,raw| {
+            if profile_user(ticket) != 42 { return Err("wrong session") }
+            let n = try json_decode_strict<int>(raw)
+            Ok(int_text(n+late.get()))
+        }) {
+            Ok(s) => {
+                match open_profile(s,42) {
+                    Ok(t) => {
+                        assert stage_profile(s,t,"5") == Ok(())
+                        assert commit_purchase(s,t,"first",7,1,bonus) == Ok(true)
+                        DataStore.fail_next_write()
+                        DataStore.fail_next_write()
+                        assert release_profile(s,t) == Err("unavailable")
+                        assert profile_data(s,t) == None && DataStore.writes() == 2
+                        assert stage_profile(s,t,"9") == Err("closing")
+                        late.set(99)
+                        assert shutdown_profiles(s) == 0 && DataStore.writes() == 3
+                        assert release_profile(s,t) == Ok(())
+                    },
+                    Err(_) => { assert false },
+                }
+                match profiles("last",1,"0",restore_counter,60000) {
+                    Ok(fresh) => match open_profile(fresh,42) {
+                        Ok(t) => {
+                            assert profile_data(fresh,t) == Some("108")
+                            assert commit_purchase(fresh,t,"first",7,1,bonus) == Ok(false)
+                            assert DataStore.writes() == 4 && release_profile(fresh,t) == Ok(())
+                        },
+                        Err(_) => { assert false },
+                    },
+                    Err(_) => { assert false },
+                }
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "a rejected final payload never silently releases the old document" {
+    provide { DataStore.simulated(), Clock.fixed(1) } {
+        let result = atom("-1")
+        match profiles_with_final_save("reject",1,"0",restore_counter,60000,|_ticket,_raw| Ok(result.get())) {
+            Ok(s) => match open_profile(s,21) {
+                Ok(t) => {
+                    assert release_profile(s,t) == Err("corrupt")
+                    assert DataStore.writes() == 1 && profile_data(s,t) == None
+                    assert open_profile(s,21) == Err("locked")
+                    result.set("8")
+                    assert shutdown_profiles(s) == 0 && DataStore.writes() == 2
                 },
                 Err(_) => { assert false },
             },
