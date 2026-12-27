@@ -1800,7 +1800,6 @@ enum PrevToken {
     DotOrColon,
     FunctionKw,
     LocalKw,
-    ForKw,
 }
 
 struct IdentSpan {
@@ -1852,6 +1851,7 @@ fn next_short_name(counter: &mut usize, forbidden: &HashSet<&str>) -> String {
 fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
     let bytes = src.as_bytes();
     let mut prev = PrevToken::Other;
+    let mut for_bindings = false;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -1907,6 +1907,13 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
                 k += 1;
             }
             let before_lparen = bytes.get(k) == Some(&b'(');
+            // All names in a generic for list are bindings, including the
+            // value in `for _, value in items`. The iterator expression and
+            // numeric range bounds are ordinary reads.
+            let token = &src[start..i];
+            if token == "in" {
+                for_bindings = false;
+            }
             visit(IdentSpan {
                 start,
                 end: i,
@@ -1914,15 +1921,18 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
                 after_local_kw: prev == PrevToken::LocalKw,
                 // Emitted function parameters always carry a type annotation.
                 // A method access or a type cast is a read, not a binding.
-                param_or_iterator: prev == PrevToken::ForKw || bytes[k..].starts_with(b": "),
+                param_or_iterator: for_bindings || bytes[k..].starts_with(b": "),
                 assignment: bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'='),
                 after_function_kw: prev == PrevToken::FunctionKw,
                 before_lparen,
             });
-            prev = match &src[start..i] {
+            prev = match token {
                 "function" => PrevToken::FunctionKw,
                 "local" => PrevToken::LocalKw,
-                "for" => PrevToken::ForKw,
+                "for" => {
+                    for_bindings = true;
+                    PrevToken::Other
+                }
                 _ => PrevToken::Other,
             };
             continue;
@@ -1950,6 +1960,9 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
                 prev = PrevToken::DotOrColon;
             }
             continue;
+        }
+        if b == b'=' {
+            for_bindings = false;
         }
         i += 1;
         prev = PrevToken::Other;

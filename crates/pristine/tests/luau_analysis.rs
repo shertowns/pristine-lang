@@ -163,6 +163,37 @@ test "read and ignored" {
 }
 
 #[test]
+fn iterator_bindings_cannot_read_earlier_locals_of_the_same_name() {
+    check_profiles(
+        r#"
+record Cell { n:int }
+fn bump(n:inout int) -> int { n = n+1; n }
+pub fn sum(xs:Array<int>, flags:Set<int>, cells:Set<Cell>, flag:bool) -> int {
+    var c = 0
+    if flag {
+        let item = bump(inout c)
+        let mark = 0
+        let cell = 1
+        let index = 2
+    }
+    for item in xs { c = c + 1 }
+    for mark in flags { c = c + mark }
+    for cell in cells { c = c + cell.n }
+    for index in range(0,c) { c = c + index }
+    c
+}
+test "later iterators" {
+    let xs:Set<int> = Set.new().insert(3)
+    let cells:Set<Cell> = Set.new().insert(Cell{n:2})
+    assert sum([5,7],xs,cells,true) == 36
+    assert sum([5,7],xs,cells,false) == 28
+}
+"#,
+        "iterator_bindings",
+    )
+}
+
+#[test]
 fn parallel_workers_have_independent_local_names() {
     check_profiles(
         r#"
