@@ -359,6 +359,24 @@ class Qualification:
         require(repeated["trace"] == sample["trace"] and repeated["failure"] == sample["failure"], repeated)
         return {"chest_recovery": full["stats"], "shrunk_failure": repeated["trace"]["choices"]}
 
+    def schedule_checks(self):
+        path = self.work / "ordering.pr"
+        shutil.copyfile(FIXTURES / "tasks/ordering.pr", path)
+        for _, _, _, flags in TEST_PROFILES:
+            self.report("test", path.name, *flags)
+            sample = self.report("test", path.name, *flags, "--schedule-seed", "1",
+                                 "--schedule-runs", "8", outcome="failed")["result"]
+            require(sample["reduction"]["original"] == [0, 0, 1, 0, 1]
+                    and sample["reduction"]["prefix"] == [0, 0, 1], sample)
+            argv = sample["replay"]["argv"]
+            require(argv[:4] == ["pristine", "test", path.name, "--json=v1"], argv)
+            replay = self.report("test", path.name, *argv[4:], outcome="failed")["result"]
+            require(replay["selected"] == replay["failed"] == 1 and replay["tests"][0]["index"] == 2, replay)
+            passing = self.report("test", path.name, *flags, "--test-indices", "0,1,3,4",
+                                  "--schedule-seed", "1", "--schedule-runs", "8")["result"]
+            require(passing["campaign"]["passed"] == 8 and passing["passed"] == 4, passing)
+        return {"prefix": sample["reduction"]["prefix"], "seeds_per_profile": 8}
+
     def negative_controls(self):
         overflow = self.work / "excess-locals.luau"
         overflow.write_text("".join(f"local v{i} = {i}\n" for i in range(201)))
@@ -387,6 +405,7 @@ class Qualification:
         diagnostic_corpus = self.diagnostic_corpus()
         self.negative_controls()
         models = self.model_checks()
+        schedules = self.schedule_checks()
         n = self.args.compiler_runs
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
                              timeout=max(120, n * 10))["result"]
@@ -409,7 +428,7 @@ class Qualification:
                 "property_profiles": ["reference vs dev", "reference vs release"],
                 "bytecode_optimizations": list(OPTIMIZATIONS),
                 "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
-                "models": models,
+                "models": models, "schedules": schedules,
                 "diagnostic_corpus": diagnostic_corpus, "differential": result}
 
 

@@ -1494,8 +1494,12 @@ impl Module {
             Target::Tests
             | Target::SeededTests(_)
             | Target::FilteredTests(..)
+            | Target::PlannedTests { .. }
             | Target::ReportedTests { .. } => {
-                let structured = matches!(target, Target::ReportedTests { .. });
+                let structured = matches!(
+                    target,
+                    Target::ReportedTests { .. } | Target::PlannedTests { .. }
+                );
                 let root_only = matches!(
                     target,
                     Target::ReportedTests {
@@ -1504,12 +1508,24 @@ impl Module {
                     }
                 );
                 let (seed, filter, collect_outcomes) = match target {
+                    Target::PlannedTests { seed, plan } => (seed, plan.filter, true),
                     Target::Tests => (property::DEFAULT_PROPERTY_SEED, None, false),
                     Target::SeededTests(seed) => (seed, None, false),
                     Target::FilteredTests(seed, filter)
                     | Target::ReportedTests { seed, filter, .. } => (seed, filter, true),
                     _ => unreachable!(),
                 };
+                let plan = match target {
+                    Target::PlannedTests { plan, .. } => plan,
+                    _ => TestPlan {
+                        filter,
+                        root_only,
+                        ..TestPlan::default()
+                    },
+                };
+                if let Some(schedule) = plan.schedule {
+                    schedule.emit(&mut out, task_entry)?;
+                }
                 if collect_outcomes {
                     out.push_str(
                         "local function __pr_escape(s: string): string\n    return (string.gsub(string.gsub(string.gsub(string.gsub(s, '\\\\', '\\\\\\\\'), '\\n', '\\\\n'), '\\r', '\\\\r'), '\\t', '\\\\t'))\nend\n",
@@ -1518,7 +1534,7 @@ impl Module {
                 if structured {
                     out.push_str(include_str!("../test_report.luau"));
                 }
-                for (index, t) in self.selected_tests(filter, root_only) {
+                for (index, t) in self.planned_tests(plan) {
                     if report {
                         emitter.function.clone_from(&t.name.text);
                         emitter.file = t.source.as_ref().map(|s| s.path.clone());
@@ -1542,6 +1558,9 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
+                    if plan.schedule.is_some() {
+                        out.push_str("__pr_order.start()\n");
+                    }
                     if features.has_scopes {
                         out.push_str("task_state.virtualTime = 0\n");
                     }
@@ -1593,7 +1612,12 @@ impl Module {
                         "function(e: any): string return debug.traceback(tostring(e), 2) end"
                     };
                     if structured {
-                        emitln!(out, "    end, {describe})\n    __pr_report({index}, {}, __ok, __err, __pr_row)\nend", strings::luau_literal(&t.name.text));
+                        let schedule = if plan.schedule.is_some() {
+                            ", __pr_order.report()"
+                        } else {
+                            ""
+                        };
+                        emitln!(out, "    end, {describe})\n    __pr_report({index}, {}, __ok, __err, __pr_row{schedule})\nend", strings::luau_literal(&t.name.text));
                     } else if collect_outcomes {
                         emitln!(
                             out,

@@ -284,6 +284,8 @@ fn properties(o: &Options, m: &Module, report: &mut Envelope) {
                 m,
                 path,
                 test_v1::Options {
+                    indices: None,
+                    schedule: None,
                     seed,
                     filter,
                     root_only: true,

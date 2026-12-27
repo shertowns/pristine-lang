@@ -1,0 +1,49 @@
+// Omitting --schedule-seed uses FIFO. The first three tests illustrate
+// timers, channels and an intentionally fragile load/award sequence.
+test "concurrent results use declaration order and tied races pick the first arm" {
+    let (a,b,c) = sync { sleep(1.0); 11 } { sleep(1.0); 22 } { sleep(1.5); 33 }
+    assert a == 11 && b == 22 && c == 33
+    let win = race { sleep(1.0); 1 } { sleep(1.0); 2 } { sleep(2.0); 3 }
+    assert win == 1
+    let tied = race { 1 } { 2 } { 3 }
+    assert tied == 1
+}
+
+test "all three channel messages arrive once" {
+    let (tx,rx) = channel<int>()
+    let work = TaskScope.new()
+    spawn(work) { tx.send(11); }
+    spawn(work) { tx.send(22); }
+    spawn(work) { sleep(0.0) tx.send(33); }
+    let one = rx.receive()
+    let two = rx.receive()
+    let three = rx.receive()
+    join(work)
+    let rest = rx.finish()
+    for extra in rest { assert extra == 0 }
+    assert (one[] ?? 0) + (two[] ?? 0) + (three[] ?? 0) == 66
+}
+
+test "a late load can overwrite an award" {
+    let (coins,bonus,award) = sync { 10 } { 20 } { 30 }
+    let balance = atom(0)
+    let jobs = TaskScope.new()
+    spawn(jobs) { balance.set(coins + bonus) }
+    spawn(jobs) { balance.set(balance.get() + award) }
+    join(jobs)
+    let ready = race { 1 } { 2 } { 3 }
+    assert ready == 1
+    assert balance.get() == 60
+}
+
+test "wait for load before applying an award" {
+    let (coins,bonus,award) = sync { 10 } { 20 } { 30 }
+    let balance = atom(0)
+    let load = TaskScope.new()
+    spawn(load) { balance.set(coins + bonus) }
+    join(load)
+    balance.set(balance.get() + award)
+    assert balance.get() == 60
+}
+
+test "no choice here" { assert true }

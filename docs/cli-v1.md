@@ -51,7 +51,7 @@ Use `code` and `facts` to decide on a repair. Keep `message` for context. A diag
 
 ## Test selection and replay
 
-Tests include dependencies by default. `--filter` matches substrings. The v1-only flags `--root-only` and `--fail-empty` combine to require a nonempty root selection. Without the latter, an empty selection can succeed. Check the identities under `result.tests` and compare `selected`, `root_selected`, `completed`, `passed` and `failed`. Stalled or unrun tests do not count as completed.
+Tests include dependencies by default. `--filter` matches substrings. The flags `--root-only` and `--fail-empty` combine to require a nonempty root selection. Without the latter, an empty selection can succeed. Check the identities under `result.tests` and compare `selected`, `root_selected`, `completed`, `passed` and `failed`. Stalled or unrun tests do not count as completed.
 
 Rows carry a graph-wide `index`, `package` (null for a file), `root`, `file`, `name`, `kind` and `status`. Use `diagnostic_index` to look up failures in the top-level array. A failed property can include minimized `inputs` keyed by parameter with typed values. The seed is a decimal string so all 64 bits survive a JSON round trip.
 
@@ -60,6 +60,12 @@ pristine test crates/pristine/tests/fixtures/properties/seeded.pr --json=v1 --se
 ```
 
 This example deliberately fails. Expect code `R0002` and input `n` equal to `{"type":"int","value":2646645908401725}`. To repeat it, execute `result.replay.argv` as an argument vector in the original working directory when `supported` is true. The vector includes the program name. Use the same trusted executable and tool versions. A moved project can supply its new input path. Seeded replay reruns the selection, including shrinking. It checks the source, compiler version and resolved settings against `--replay-fingerprint`. Changed inputs yield `facts.issue == "stale_replay"` if loading and checking still succeed. External tool versions and environmental side effects must be controlled separately.
+
+`--test-indices 0,3,5` selects strictly increasing graph indices. Each must also match the filter and root setting. Use `'[]'` for an empty selection. The indices are specific to the checked graph.
+
+With `--schedule-seed U64 [--schedule-runs N]`, `result.campaign` counts suites, and `result.tests` describes the last attempted suite. Each row includes `schedule.widths` and `schedule.choices`. `--schedule INDICES` replays a prefix for exactly one selected test. `E0254` reports an invalid selection or prefix. A decision limit yields `R0007`.
+
+When reduction succeeds, `result.reduction` includes the original choices, the reduced `prefix`, `attempts`, `limited` and `seed_replay`. The primary `result.replay` carries the reduced command and its own fingerprint. The top-level result fingerprint identifies the last seeded run. If isolation fails, `status = "requires_suite"` leaves the original replay intact. See [the worked example](quality-tools.md#find-a-lost-award).
 
 ## Model exploration
 

@@ -113,17 +113,45 @@ impl Module {
     /// The entire test owns a fresh host. Restore even after an assertion or
     /// runtime error, so test order, filters and repeated runs agree.
     pub(crate) fn with_providers<T>(&self, config: &Providers, body: impl FnOnce() -> T) -> T {
+        self.with_test_host(Some(config), body)
+    }
+
+    // A scheduled campaign must start each attempted run, including shrink
+    // attempts, from the same unconfigured host as a fresh CLI invocation.
+    pub(crate) fn with_test_host<T>(
+        &self,
+        config: Option<&Providers>,
+        body: impl FnOnce() -> T,
+    ) -> T {
         let saved = self.model_services.take();
-        self.model_services.borrow_mut().fixed_clock = true;
-        self.model_services.borrow_mut().clock_seconds = config.time.unwrap_or_default();
+        if let Some(config) = config {
+            self.model_services.borrow_mut().fixed_clock = true;
+            self.model_services.borrow_mut().clock_seconds = config.time.unwrap_or_default();
+        }
         let players = self.model_players.take();
         let handlers = self.player_handlers.take();
         self.player_handlers.borrow_mut().simulated_input =
-            config.services.contains(&Service::Input);
+            config.is_some_and(|c| c.services.contains(&Service::Input));
         let signals = self.signal_handlers.take();
         let events = self.analytics_events.take();
         let scene = self.model_scene.take();
+        let extra = config.is_none().then(|| {
+            (
+                self.remote_targets.take(),
+                self.remote_outbox.take(),
+                self.profile_events.take(),
+                self.resource_counts.take(),
+                self.gameplay_seeds.take(),
+            )
+        });
         let out = body();
+        if let Some((targets, outbox, profiles, counts, seeds)) = extra {
+            self.remote_targets.replace(targets);
+            self.remote_outbox.replace(outbox);
+            self.profile_events.replace(profiles);
+            self.resource_counts.replace(counts);
+            self.gameplay_seeds.replace(seeds);
+        }
         self.model_scene.replace(scene);
         self.analytics_events.replace(events);
         self.signal_handlers.replace(signals);

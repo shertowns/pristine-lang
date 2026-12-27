@@ -38,3 +38,16 @@ pub(super) fn lune() -> Result<String, String> {
     }
     Err(format!("cannot find {} in PATH", runner.display()))
 }
+
+// A multi-seed test campaign and its reductions share the very same tools.
+// Hash each executable once per CLI process, not once per candidate.
+pub(super) fn test_tools(use_lune: bool) -> Result<serde_json::Value, String> {
+    use std::sync::OnceLock;
+    static COMPILER: OnceLock<Result<String, String>> = OnceLock::new();
+    static LUNE: OnceLock<Result<String, String>> = OnceLock::new();
+    let compiler = COMPILER.get_or_init(compiler).clone()?;
+    let runner = use_lune
+        .then(|| LUNE.get_or_init(lune).clone())
+        .transpose()?;
+    Ok(serde_json::json!([compiler, runner]))
+}

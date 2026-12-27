@@ -655,6 +655,11 @@ impl Task {
             // Anything made ready during this batch runs in the next one.
             // Returning from run leaves no boundary marker in a reused queue.
             std::mem::swap(&mut batch, &mut self.queue.borrow_mut().ready);
+            if batch.len() > 1 {
+                if let Some(driver) = module.test_schedule.borrow_mut().as_mut() {
+                    driver.reorder(&mut batch);
+                }
+            }
             for turn in batch.drain(..) {
                 let (id, mut work) = match turn {
                     Turn::Resume(id) if id == self.id => {

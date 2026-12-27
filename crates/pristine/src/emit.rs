@@ -66,6 +66,10 @@ pub enum Target<'a> {
     Tests,
     SeededTests(u64),
     FilteredTests(u64, Option<&'a str>),
+    PlannedTests {
+        seed: u64,
+        plan: TestPlan<'a>,
+    },
     ReportedTests {
         seed: u64,
         filter: Option<&'a str>,
@@ -84,6 +88,7 @@ impl Target<'_> {
             Self::Tests
                 | Self::SeededTests(_)
                 | Self::FilteredTests(..)
+                | Self::PlannedTests { .. }
                 | Self::ReportedTests { .. }
         )
     }

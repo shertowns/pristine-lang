@@ -738,6 +738,7 @@ pub struct TestOutcome {
 #[derive(Debug)]
 pub struct ReportedTest {
     pub index: usize,
+    pub schedule: Option<schedule::Trace>,
     pub error: Option<Diagnostic>,
     pub inputs: Option<serde_json::Value>,
 }
@@ -809,17 +810,40 @@ impl Module {
         filter: Option<&str>,
         root_only: bool,
     ) -> Vec<ReportedTest> {
-        self.selected_tests(filter, root_only)
-            .map(|(index, t)| {
-                let mut inputs = None;
-                let error = self.run_one_test(t, seed, Some(&mut inputs)).err();
-                ReportedTest {
-                    index,
-                    error,
-                    inputs,
-                }
-            })
-            .collect()
+        self.run_test_plan(
+            seed,
+            TestPlan {
+                filter,
+                root_only,
+                ..TestPlan::default()
+            },
+        )
+    }
+
+    pub fn run_test_plan(&self, seed: u64, plan: TestPlan<'_>) -> Vec<ReportedTest> {
+        let run = || {
+            self.planned_tests(plan)
+                .map(|(index, t)| {
+                    let mut inputs = None;
+                    let prior = self
+                        .test_schedule
+                        .replace(plan.schedule.map(|s| s.driver()));
+                    let error = self.run_one_test(t, seed, Some(&mut inputs)).err();
+                    let schedule = self.test_schedule.replace(prior).map(|d| d.finish());
+                    ReportedTest {
+                        index,
+                        schedule,
+                        error,
+                        inputs,
+                    }
+                })
+                .collect()
+        };
+        if plan.schedule.is_some() {
+            self.with_test_host(None, run)
+        } else {
+            run()
+        }
     }
 }
 

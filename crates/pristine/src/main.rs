@@ -6,6 +6,8 @@ mod fuzz;
 mod identity;
 #[path = "cli/lint.rs"]
 mod lint;
+#[path = "cli/test_campaign.rs"]
+mod test_campaign;
 #[path = "cli/test_v1.rs"]
 mod test_v1;
 #[path = "cli/v1.rs"]
@@ -42,7 +44,9 @@ pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT]
 pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
 pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|lune] [--release] [--optimize 0|1|2]
 
-test --json=v1 also accepts --root-only, --fail-empty and --replay-fingerprint SHA256.
+pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
+
+test --json=v1 also accepts --replay-fingerprint SHA256.
 fuzz checks generated programs across backends or runs a project's root properties.
 run and test default to the reference interpreter. --release selects Lune.
 Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
@@ -376,6 +380,7 @@ fn execute(
     let mut filter = None;
     let mut root_only = false;
     let mut fail_empty = false;
+    let mut campaign = test_campaign::Arguments::default();
     let mut replay_fingerprint = None;
     let mut backend = None;
     let mut optimize = None;
@@ -399,8 +404,13 @@ fn execute(
             {
                 json = true
             }
-            "--root-only" if v1.is_some() && command == "test" && !root_only => root_only = true,
-            "--fail-empty" if v1.is_some() && command == "test" && !fail_empty => fail_empty = true,
+            "--root-only" if command == "test" && !root_only => root_only = true,
+            "--fail-empty" if command == "test" && !fail_empty => fail_empty = true,
+            "--schedule" | "--schedule-seed" | "--schedule-runs" | "--test-indices"
+                if command == "test" =>
+            {
+                campaign.set(&arg, args.next())?;
+            }
             "--replay-fingerprint"
                 if v1.is_some() && command == "test" && replay_fingerprint.is_none() =>
             {
@@ -488,6 +498,12 @@ fn execute(
             _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
         }
     }
+    campaign.validate(replay_fingerprint.is_some())?;
+    if json && (campaign.active() || root_only || fail_empty) {
+        return Err(
+            "advanced test selection and scheduling require --json=v1 for JSON output".into(),
+        );
+    }
     if release && backend.as_deref() == Some("reference") {
         return Err("--release requires the Lune backend".into());
     }
@@ -564,6 +580,23 @@ fn execute(
         .map_err(input_error);
     }
     let compiled = compile_input(&path);
+    let tests = |m: &pristine::Module| {
+        campaign.run(
+            m,
+            &path,
+            test_v1::Options {
+                seed: seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED),
+                filter: filter.as_deref(),
+                root_only,
+                fail_empty,
+                replay_fingerprint: replay_fingerprint.as_deref(),
+                indices: None,
+                schedule: None,
+                use_lune,
+                emit: options(m),
+            },
+        )
+    };
     if let Some(report) = v1 {
         match compiled {
             Err(why) => report.input_error(&path, why),
@@ -571,19 +604,7 @@ fn execute(
                 "check" => report.result = serde_json::json!({"checked":true}),
                 "verify" => report.proofs(&path, &path, Some(&m), m.verify_contracts()),
                 "test" => {
-                    let tests = test_v1::run(
-                        &m,
-                        &path,
-                        test_v1::Options {
-                            seed: seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED),
-                            filter: filter.as_deref(),
-                            root_only,
-                            fail_empty,
-                            replay_fingerprint: replay_fingerprint.as_deref(),
-                            use_lune,
-                            emit: options(&m),
-                        },
-                    );
+                    let tests = tests(&m);
                     report.outcome = tests.outcome;
                     report.diagnostics = tests.diagnostics;
                     report.result = tests.result;
@@ -594,6 +615,9 @@ fn execute(
         return Ok(());
     }
     let m = compiled.map_err(input_error)?;
+    if command == "test" && (campaign.active() || root_only || fail_empty) {
+        return test_campaign::render(tests(&m));
+    }
     let emit_options = options(&m);
     match command.as_str() {
         "verify" => {
@@ -862,7 +886,7 @@ fn main() -> ExitCode {
         .first()
         .and_then(|arg| arg.to_str())
         .unwrap_or_default();
-    if matches!(command, "std" | "lint" | "fuzz" | "explore")
+    if matches!(command, "std" | "lint" | "fuzz" | "explore" | "test")
         && args.len() == 2
         && (args[1] == "--help" || args[1] == "-h")
     {
@@ -871,6 +895,7 @@ fn main() -> ExitCode {
             println!("{line}");
         }
         match command {
+            "test"=>println!("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
             "lint" => println!("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
             "explore" => println!("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
             "fuzz" => println!("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),

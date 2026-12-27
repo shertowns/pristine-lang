@@ -40,6 +40,7 @@ pub mod parallel;
 mod quantity;
 pub mod release_checks;
 mod remote;
+pub mod schedule;
 mod specialize;
 pub use quantity::Bounds;
 mod parse;
@@ -60,7 +61,7 @@ mod test_runner;
 pub use eval::{camera::ModelCamera, ReportedTest, TestOutcome, Value};
 pub use numeric::MAX_INT;
 pub use property::DEFAULT_PROPERTY_SEED;
-pub use test_runner::TestCase;
+pub use test_runner::{TestCase, TestPlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Span {
@@ -976,6 +977,7 @@ pub struct Module {
     // Generic source declarations and the (possibly empty) range of concrete
     // bodies replacing each declaration in functions, in source order.
     templates: Vec<(std::ops::Range<usize>, Function)>,
+    test_schedule: std::cell::RefCell<Option<schedule::Driver>>,
     model_budget: std::cell::Cell<Option<usize>>,
     models: Vec<explore::Model>,
     tests: Vec<Test>,

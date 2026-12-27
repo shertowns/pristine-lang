@@ -53,6 +53,7 @@ local task_state, task_entry = (function()
             if #ready == 0 then coroutine.yield() end
             local batch = ready
             ready = {}
+            if state.orderBatch then state.orderBatch(batch) end
             for _, step in batch do step() end
         end
     end

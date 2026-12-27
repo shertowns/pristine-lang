@@ -138,3 +138,21 @@ Headless `run` and `test` use virtual timers in both the interpreter and emitted
 Each headless test starts with `Engine.clock()` and `Engine.serverTime()` at zero or the clock configured by its embedding host. Elapsed time in one test never carries into the next, even after an error. Two concurrent one-second sleeps advance the clock one second. A fixed clock only changes when you call `Clock.advance`. Leaving a `provide` block restores the outer clock. Reading a clock that overflows reports `R0001`.
 
 When a child task or a `race` arm fails, the Luau runner reports the original fault and its source location. If cleanup also fails, inspect the attached failures in the diagnostic.
+
+### Find a lost award
+
+Run the five [ordering tests](../crates/pristine/tests/fixtures/tasks/ordering.pr) in their default order, then vary the schedule. The third test intentionally lets a late load overwrite an award. The fourth waits for loading to finish.
+
+```sh
+file=crates/pristine/tests/fixtures/tasks/ordering.pr
+pristine test "$file"
+pristine test "$file" --schedule-seed 1 --schedule-runs 8 --json=v1
+pristine test "$file" --test-indices 2 --schedule 0,0,1 --release
+pristine test "$file" --test-indices 0,1,3,4 --schedule-seed 1 --schedule-runs 96
+```
+
+The middle two commands should fail at the balance assertion. In the reduced schedule, two zeroes run the first batch in order. The one then picks the award before the load. Use `result.replay.argv` from the report to check the source, compiler, settings and runner before replay. A manually typed prefix has no such guard.
+
+Each decision chooses a zero-based offset into the remaining turns of a ready batch. A single remaining turn needs no decision. Earlier callbacks cannot move new work into the batch. A prefix ends with ordinary FIFO execution. Use `--schedule '[]'` for an entirely FIFO trace. An unavailable or unused choice is an error. Scheduled tests allow 4,096 decisions each. Hitting the limit with choices left reports an incomplete run.
+
+A campaign tries 1 to 1,000 consecutive unsigned 64-bit schedule seeds and stops on the first unsuccessful suite. Each test starts its own decision stream. Use `--seed` separately for property inputs. The reducer takes up to 64 attempts to isolate the first failing test and simplify the trace while keeping its fault, mapped source location and property inputs. It keeps a whole-suite replay if an earlier test supplied necessary state. A sample covers only the observed ready batches. Roblox networking, native task timing and engine races still need separate tests.

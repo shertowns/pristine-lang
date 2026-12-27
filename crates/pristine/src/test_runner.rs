@@ -5,6 +5,23 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// A sparse test selection uses the original, strictly increasing graph
+/// indices. An optional virtual schedule is reset for every selected test.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TestPlan<'a> {
+    pub filter: Option<&'a str>,
+    pub root_only: bool,
+    pub indices: Option<&'a [usize]>,
+    pub schedule: Option<schedule::Schedule<'a>>,
+}
+
+impl TestPlan<'_> {
+    pub fn includes(&self, index: usize) -> bool {
+        self.indices
+            .is_none_or(|selected| selected.binary_search(&index).is_ok())
+    }
+}
+
 /// Test indices are assigned before filtering, in dependency order. Different
 /// packages, and even tests in the same file, may share a display name.
 #[derive(Debug)]
@@ -116,6 +133,14 @@ impl Module {
             filter.is_none_or(|f| t.name.text.contains(f))
                 && (!root_only || self.test_source(t).is_none_or(|s| s.root))
         })
+    }
+
+    pub(super) fn planned_tests<'a>(
+        &'a self,
+        plan: TestPlan<'a>,
+    ) -> impl Iterator<Item = (usize, &'a Test)> + 'a {
+        self.selected_tests(plan.filter, plan.root_only)
+            .filter(move |(i, _)| plan.includes(*i))
     }
 
     pub fn test_cases(&self, filter: Option<&str>, root_only: bool) -> Vec<TestCase> {
