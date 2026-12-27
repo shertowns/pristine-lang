@@ -325,6 +325,90 @@ pub(super) fn collect_expr_info(
     e.walk(|n| collect_node_info(n, callees, table_only));
 }
 
+impl Function {
+    // A linked place exposes exports from every authored ModuleScript.
+    // Bundled packages are only reachable through imports or initializers.
+    fn emission_root(&self, linked: bool) -> bool {
+        self.public
+            || match self.emission {
+                Emission::Always => true,
+                Emission::Linked => linked,
+                Emission::OnUse => false,
+            }
+    }
+
+    fn runtime_clauses(&self) -> impl Iterator<Item = &Expr> + Clone {
+        self.requires
+            .iter()
+            .filter(|_| self.checked_entry)
+            .chain(self.ensures.iter().filter(|_| self.checked_return))
+    }
+}
+
+impl Module {
+    fn reachable_functions<'a>(
+        &'a self,
+        linked: bool,
+        entry: Option<&'a str>,
+        callees: &'a HashMap<String, HashSet<String>>,
+    ) -> HashSet<&'a str> {
+        let mut pending: Vec<_> = self
+            .functions
+            .iter()
+            .filter(|f| f.emission_root(linked))
+            .map(|f| f.name.text.as_str())
+            .chain(self.initializers.values().map(String::as_str))
+            .chain(entry)
+            .collect();
+        let mut required = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if required.insert(name) {
+                if let Some(next) = callees.get(name) {
+                    pending.extend(next.iter().map(String::as_str));
+                }
+            }
+        }
+        required
+    }
+
+    // Preload exactly the endpoints used by code retained in a linked place.
+    // Run after specialization, when callbacks and generated calls have their
+    // final identities. A package test or an unused template requires no slot.
+    pub(super) fn linked_remote_uses(&self) -> BTreeSet<String> {
+        if self.remotes.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut graph = HashMap::new();
+        let mut table_only = HashSet::new();
+        for f in &self.functions {
+            let mut called = HashSet::new();
+            collect_block_info(&f.body, &mut called, &mut table_only);
+            for e in f.runtime_clauses() {
+                collect_expr_info(e, &mut called, &mut table_only);
+            }
+            graph.insert(f.name.text.clone(), called);
+        }
+        let reachable = self.reachable_functions(true, None, &graph);
+        let mut endpoints = BTreeSet::new();
+        for f in self
+            .functions
+            .iter()
+            .filter(|f| reachable.contains(f.name.text.as_str()))
+        {
+            f.body.walk(|node| {
+                if let AstNode::Expr(e) = node {
+                    if let ExprKind::RemoteEvent(name, ..) | ExprKind::RemoteSend(name, ..) =
+                        &e.kind
+                    {
+                        endpoints.insert(name.text.clone());
+                    }
+                }
+            });
+        }
+        endpoints
+    }
+}
+
 fn node_has_extern(
     node: AstNode<'_>,
     extern_fns: &HashSet<String>,

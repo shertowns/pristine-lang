@@ -558,11 +558,7 @@ impl Module {
             let f = &self.functions[idx];
             let mut body_callees = HashSet::new();
             collect_block_info(&f.body, &mut body_callees, &mut table_only);
-            let runtime_clauses = f
-                .requires
-                .iter()
-                .filter(|_| f.checked_entry)
-                .chain(f.ensures.iter().filter(|_| f.checked_return));
+            let runtime_clauses = f.runtime_clauses();
             for clause in runtime_clauses.clone() {
                 collect_expr_info(clause, &mut body_callees, &mut table_only);
             }
@@ -620,36 +616,12 @@ impl Module {
             _ => None,
         };
         let include_tests = target.is_tests();
-        // A path dependency may export helpers unreachable from the
-        // application. A standalone module only exposes root exports. A
-        // linked build also needs exports on each authored module. Walk
-        // the entire graph even when emitting just one linked module.
-        let is_root = |f: &Function| {
-            f.public
-                || match f.emission {
-                    Emission::Always => true,
-                    Emission::Linked => part.is_some(),
-                    Emission::OnUse => false,
-                }
+        let is_root = |f: &Function| f.emission_root(part.is_some());
+        let required = if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
+            self.reachable_functions(part.is_some(), external_entry, &fn_callees)
+        } else {
+            HashSet::new()
         };
-        let mut required = HashSet::new();
-        if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
-            let mut pending: Vec<_> = self
-                .functions
-                .iter()
-                .filter(|f| is_root(f))
-                .map(|f| f.name.text.as_str())
-                .chain(self.initializers.values().map(String::as_str))
-                .chain(external_entry)
-                .collect();
-            while let Some(name) = pending.pop() {
-                if required.insert(name) {
-                    if let Some(callees) = fn_callees.get(name) {
-                        pending.extend(callees.iter().map(String::as_str));
-                    }
-                }
-            }
-        }
         let mut int_proofs =
             release_checks::Proofs::for_module(self, external_entry, include_tests);
         let parallel_worker_prefix = part

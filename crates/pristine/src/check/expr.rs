@@ -845,12 +845,10 @@ impl Checker {
                     bound_ty
                 }
             }
-            ExprKind::RemoteEvent(name, request, op, args) => {
-                self.remote_uses.insert(name.text.clone());
+            ExprKind::RemoteEvent(_, request, op, args) => {
                 self.remote_event(*request, *op, args, locals, e.span)?
             }
-            ExprKind::RemoteSend(name, request, payload) => {
-                self.remote_uses.insert(name.text.clone());
+            ExprKind::RemoteSend(_, request, payload) => {
                 if self.realm != packages::Realm::Client {
                     return Err(error(
                         "E0252",

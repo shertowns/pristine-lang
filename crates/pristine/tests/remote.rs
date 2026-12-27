@@ -712,3 +712,58 @@ pub fn init(app: AppScope) uses reads, writes, io(remotes) {
     }
     assert!(luau_analyze::check_rbxlx("spatial_remote_linked", &place) > 0);
 }
+
+#[test]
+fn unused_private_and_test_only_senders_do_not_require_live_instances() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    package(&path.join("schema"), "shared", "", "", SCHEMA);
+    let source = r#"
+use schema::BuyItem;
+fn send() uses io(remotes) {
+    BuyItem.send(BuyItem.Request {item:7,request_id:1})
+}
+test "sender" { send() }
+pub fn answer() -> int { 42 }
+"#;
+    let root = path.join("consumer");
+    package(
+        &root,
+        "client",
+        "'remotes'",
+        "[dependencies]\nschema={path='../schema'}",
+        source,
+    );
+    let template = r#"{"name":"Local","tree":{"$className":"DataModel","ReplicatedFirst":{
+        "Consumer":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module consumer"}},
+        "Schema":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module schema"}},
+        "Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}}}}}"#;
+    fs::write(root.join("app.project.json"), template).unwrap();
+    let build = || {
+        support::cli_in(
+            &root,
+            &[
+                "build",
+                ".",
+                "--rojo",
+                "app.project.json",
+                "-o",
+                "app.rbxlx",
+            ],
+        )
+    };
+    support::assert_ok(cli(&root, "resolve"));
+    support::assert_ok(cli(&root, "test"));
+    support::assert_ok(build());
+    let place = root.join("app.rbxlx");
+    assert_eq!(luau_analyze::check_rbxlx("unused_sender", &place), 3);
+    fs::remove_file(place).unwrap();
+    fs::write(
+        root.join("src/lib.pr"),
+        format!("{source}\npub fn start() uses io(remotes) {{ send() }}"),
+    )
+    .unwrap();
+    let error = build();
+    let why = String::from_utf8_lossy(&error.stderr);
+    assert!(!error.status.success() && why.contains("Remotes"), "{why}");
+}

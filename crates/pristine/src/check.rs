@@ -396,7 +396,6 @@ struct Checker {
     uses_roblox_enum: bool,
     constants: HashMap<String, constants::Constant>,
     constant_records: HashSet<usize>,
-    remote_uses: std::collections::BTreeSet<String>,
     references: Vec<(Span, String)>,
     address_taken: HashSet<String>,
     acquires: bool,
@@ -1002,7 +1001,6 @@ pub(super) fn module(
         uses_roblox_enum: false,
         constants,
         constant_records,
-        remote_uses: Default::default(),
         references: vec![],
         address_taken: HashSet::new(),
         acquires: false,
@@ -1233,7 +1231,6 @@ pub(super) fn module(
     c.bounds.clear();
     c.data_bounds = generic::DataBounds::default();
     let mut names = HashSet::new();
-    m.remote_uses = std::mem::take(&mut c.remote_uses);
     m.features.has_engine |= c.uses_roblox_enum;
     m.features.has_spatial |= std::mem::take(&mut c.uses_roblox_enum);
     // Tests have ordinary serial entry points and no BindToClose handler.

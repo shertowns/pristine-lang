@@ -614,7 +614,6 @@ impl Build<'_> {
         self.output.features.merge(module.features);
         self.output.test_features.merge(module.test_features);
         self.output.has_asset_types |= module.has_asset_types;
-        self.output.remote_uses.append(&mut module.remote_uses);
         if root && package.capabilities.contains(&Effect::Io("remotes")) {
             self.output.transport_realm = Some(package.realm);
         }
@@ -736,6 +735,7 @@ pub(crate) fn compile_graph(
     build.package(&graph.root, &root.logical_id())?;
     build.output.set_argument_guards(&build.address_taken);
     specialize::lower(&mut build.output).map_err(InputError::Source)?;
+    build.output.remote_uses = build.output.linked_remote_uses();
     build
         .output
         .verify_packages()
