@@ -18,20 +18,29 @@ local function ours(info)
     return info and info:GetMetadata().pristine_probe == token
 end
 
-local touched, written, confirmed = false, 0, 0
-local missing
+local written, confirmed = 0, 0
+local proposed, missing
+local function confirmationRequired(revision)
+    return revision == 2 or revision == 4
+end
 local proxy = {}
 function proxy:GetAsync(k, opts)
     assert(k == key and opts.UseCache == false)
     local raw, info = db:GetAsync(k, opts)
     assert(raw == nil or ours(info), "unrelated profile")
-    -- A real response can also be lost before the wrapper sees it.
-    -- Count durable revisions, including commits discovered by a fresh read.
-    if raw then written = json:JSONDecode(raw).revision end
     if missing then
         assert(raw == missing, "wrong confirmation")
-        confirmed += 1
         missing = nil
+    end
+    -- If the host lost the reply before our wrapper could drop it, this is
+    -- still the first observation of the exact proposal. Count it once.
+    if raw then
+        local revision = json:JSONDecode(raw).revision
+        if revision ~= written then
+            assert(revision == written + 1 and raw == proposed, "unexpected profile change")
+            if confirmationRequired(revision) then confirmed += 1 end
+            written = revision
+        end
     end
     return raw, info
 end
@@ -49,17 +58,19 @@ function proxy:UpdateAsync(k, transform)
         assert(metadata.pristine_probe == token, "metadata lost")
         -- Cleanup is required from the first proposal. A call may commit
         -- without returning or retry the transform with a different value.
-        touched = true
+        proposed = value
         return value, ids, metadata
     end)
     if saved ~= nil then
-        written = json:JSONDecode(saved).revision
+        local revision = json:JSONDecode(saved).revision
+        assert(revision == written + 1 and saved == proposed, "unexpected saved profile")
         -- Lose the grant response, then the recovery claim response. Require
         -- each result to be confirmed through an uncached read before any write.
-        if written == 2 or written == 4 then
+        if confirmationRequired(revision) then
             missing = saved
             error("simulated lost response")
         end
+        written = revision
     end
     return saved
 end
@@ -102,7 +113,7 @@ local drained = true
 for _, hook in hooks do
     if not pcall(hook) then drained = false end
 end
-if touched then
+if proposed then
     local removed = false
     for attempt = 1, 3 do
         removed = pcall(function()

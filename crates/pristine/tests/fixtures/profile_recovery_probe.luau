@@ -31,7 +31,8 @@ local function check(fault, expected, commits, deletes)
         assert(k == expectedKey and options.UseCache == false)
         if fault == "denied" then error("preflight denied") end
         if fault == "tombstone" then return nil, info end
-        if fault == "unconfirmed" and writes == 2 and failures < 2 then
+        if writes == 2 and ((fault == "unconfirmed" and failures < 2)
+            or (fault == "lost-and-retry" and failures == 0)) then
             failures += 1
             error("confirmation unavailable")
         end
@@ -53,10 +54,13 @@ local function check(fault, expected, commits, deletes)
         local doc = json.decode("json", value)
         assert(doc.revision == writes+1 and doc.user == tonumber(id))
         if doc.revision == 4 then assert(doc.payload == "12" and doc.generation.owner ~= "") end
+        if fault == "cancel" and attempts == 2 then error("before commit") end
         raw, ids, meta = value, users, fields
         writes += 1
         if fault == "overwrite" and writes == 3 then foreign() end
-        if fault == "error" and writes == 1 then error("host response lost") end
+        if fault == "lost"..writes or fault == "all-lost" or (fault == "lost-and-retry" and writes == 2) then
+            error("host response lost")
+        end
         return value, info
     end
     function db:RemoveAsync(k)
@@ -109,7 +113,8 @@ local function check(fault, expected, commits, deletes)
     elseif fault=="residual" then assert(raw ~= nil and waits == 2)
     else assert(raw == nil) end
     if not expected then
-        assert(guid == 3 and attempts == 5)
+        local retried = fault == "cancel" or fault == "lost-and-retry"
+        assert(guid == 3 and attempts == (if retried then 6 else 5))
         assert(waits == (if fault=="throttled" or fault=="removed" then 1 else 0))
     end
 end
@@ -126,7 +131,10 @@ check("overwrite","CHECK CLEANUP",3,0)
 check("fail","profile recovery failed",1,1)
 check("unconfirmed","unconfirmed",2,1)
 check("none",nil,5,1)
-check("error",nil,5,1)
+check("cancel",nil,5,1)
+for revision = 1, 5 do check("lost"..revision,nil,5,1) end
+check("all-lost",nil,5,1)
+check("lost-and-retry",nil,5,1)
 check("throttled",nil,5,2)
 check("removed",nil,5,1)
 check("residual","CHECK CLEANUP p_" .. token .. " User_" .. id,5,3)
