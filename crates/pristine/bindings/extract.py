@@ -7,15 +7,15 @@ import re
 import urllib.request
 from pathlib import Path
 
-BUILD = "version-7f4fdf0456f844a4"
+BUILD = "version-f5b76192db064e09"
 URL = f"https://setup.rbxcdn.com/{BUILD}-API-Dump.json"
 LIVE_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE"
-DIGEST = "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d"
+DIGEST = "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3"
 MEMBERS = {
     "Object": {"ClassName"},
-    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "FindFirstChild", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy"},
+    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "FindFirstChild", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy", "Destroying"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
-    "Player": {"Kick", "UserId", "Character"},
+    "Player": {"Kick", "UserId", "Character", "CharacterAdded", "CharacterRemoving", "Presence"},
     "PVInstance": {"GetPivot", "PivotTo"},
     "BasePart": {"Touched"},
     "FormFactorPart": set(),
@@ -39,16 +39,23 @@ MEMBERS = {
     "Workspace": {"CurrentCamera"},
     "ValueBase": set(),
     "ObjectValue": {"Value"},
-    "MarketplaceService": {"ProcessReceipt", "UserOwnsGamePassAsync", "PromptProductPurchase", "PromptGamePassPurchase"},
+    "MarketplaceService": {"BindReceiptHandler", "ProcessReceipt", "UserOwnsGamePassAsync", "PromptProductPurchase", "PromptGamePassPurchase"},
     "WorldRoot": {"Blockcast", "Raycast", "GetPartBoundsInBox", "GetPartBoundsInRadius"},
     "RunService": {"Heartbeat", "BindToRenderStep", "UnbindFromRenderStep"},
     "AnalyticsService": {"LogCustomEvent"},
-    "CollectionService": {"HasTag", "AddTag", "RemoveTag", "GetTagged"},
+    "CollectionService": {"HasTag", "AddTag", "RemoveTag", "GetTagged", "GetInstanceAddedSignal", "GetInstanceRemovedSignal"},
     "TweenService": {"Create"},
     "HttpService": {"GetAsync", "PostAsync", "JSONEncode", "JSONDecode"},
     "MessagingService": {"PublishAsync", "SubscribeAsync"},
     "GlobalDataStore": {"UpdateAsync", "GetAsync", "SetAsync", "RemoveAsync"},
     "DataStore": set(),
+    "DataStoreService": {"GetOrderedDataStore"},
+    "OrderedDataStore": {"GetSortedAsync"},
+    "Pages": {"GetCurrentPage"},
+    "DataStorePages": set(),
+    "InputContext": {"Priority", "Enabled", "Sink"},
+    "InputAction": {"Type", "Pressed", "Released"},
+    "InputBinding": {"KeyCode", "UIButton"},
 }
 ENUM_FAMILIES = {
     "EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",

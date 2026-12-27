@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "2e4cc108b06b06e3f1c4d89eb3c9aae2c87bd0c0c95e0d7f9e8294cd59594514";
+const REVIEW_SHA256: &str = "d0a594f9011d30629cd17e1f441977a91743a90798551023a3b8648ac5d4f49a";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -256,6 +256,21 @@ impl Binding {
                     ),
                     "marketplace receipt",
                 )
+            } else if self.declared_on == "MarketplaceService"
+                && self.member == "BindReceiptHandler"
+            {
+                (
+                    check(
+                        1,
+                        "serial",
+                        &["io(datastore)", "yields"],
+                        "redelivered_receipt",
+                        "defer_until_confirmed",
+                        &[&["ReceiptInfo"]],
+                        &["ReceiptDecision"],
+                    ),
+                    "marketplace receipt handler",
+                )
             } else if self.declared_on == "RunService" {
                 let pos = if self.member == "BindToRenderStep" {
                     2
@@ -282,7 +297,13 @@ impl Binding {
                         &["reads", "writes"],
                         "signal",
                         "unit",
-                        &[&["Player"], &["Instance"]],
+                        match (self.declared_on.as_str(), self.member.as_str()) {
+                            ("Player", "CharacterAdded" | "CharacterRemoving") => &[&["Model"]],
+                            ("InputAction", "Pressed" | "Released")
+                            | ("Instance", "Destroying") => &[&[]],
+                            ("BasePart", "Touched") => &[&["Instance"]],
+                            _ => &[&["Player"]],
+                        },
                         &[],
                     ),
                     "event",
@@ -357,6 +378,17 @@ impl Binding {
                     | "Option<Camera>"
                     | "CameraType"
                     | "ReceiptInfo"
+                    | "OrderedDataStore"
+                    | "DataStorePages"
+                    | "Array<ScoreEntry>"
+                    | "ReceiptDecision"
+                    | "ReceiptType"
+                    | "PlayerPresence"
+                    | "InstanceSignal"
+                    | "InputActionType"
+                    | "KeyCode"
+                    | "GuiButton"
+                    | "Model"
                     | "ProductPurchaseDecision"
                     | "handler"
                     | "Connection"
@@ -463,7 +495,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
         let adapter = match route.as_str() {
             "unprotected" => None,
             "store" | "players" | "analytics" | "marketplace" | "world" | "frames" | "camera"
-            | "http" | "messaging" => Some(route.clone()),
+            | "http" | "messaging" | "input" => Some(route.clone()),
             _ => return Err(format!("unknown receiver policy for {receiver}")),
         };
         let mut ancestor = receiver.as_str();
@@ -558,6 +590,12 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             .get(&key)
                             .ok_or_else(|| format!("unreviewed event {key}"))?;
                         let expected = match key.as_str() {
+                            "Player.CharacterAdded" | "Player.CharacterRemoving" => {
+                                vec![("character", "Model")]
+                            }
+                            "Instance.Destroying"
+                            | "InputAction.Pressed"
+                            | "InputAction.Released" => vec![],
                             "RunService.Heartbeat" => vec![("deltaTime", "double")],
                             "Players.PlayerAdded" => vec![("player", "Player")],
                             "Players.PlayerRemoving" => {
@@ -598,7 +636,10 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             vec![("write", write, property_contract(property, false))]
                         } else if matches!(
                             key.as_str(),
-                            "Player.Character" | "Workspace.CurrentCamera" | "ObjectValue.Value"
+                            "Player.Character"
+                                | "Player.Presence"
+                                | "Workspace.CurrentCamera"
+                                | "ObjectValue.Value"
                         ) {
                             vec![("read", read, property_contract(property, true))]
                         } else {
@@ -616,6 +657,8 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         Some("store" | "players" | "analytics" | "marketplace")
                     ) {
                         "server".into()
+                    } else if adapter.as_deref() == Some("input") {
+                        "client".into()
                     } else {
                         contract.realm
                     };

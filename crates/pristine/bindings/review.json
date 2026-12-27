@@ -1,8 +1,15 @@
 {
-  "build": "version-7f4fdf0456f844a4",
-  "api_sha256": "87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d",
-  "excerpt_sha256": "e56f6429b485c95b3d0b70df12b8951dea6f161467e84b878196c7b801a481a4",
+  "build": "version-f5b76192db064e09",
+  "api_sha256": "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3",
+  "excerpt_sha256": "1c801ef1fdf2a1592db96c4d66281f241215a74cec7a14628e62d507cbd7c7e6",
   "classes": {
+    "DataStoreService": "store",
+    "OrderedDataStore": "store",
+    "Pages": "store",
+    "DataStorePages": "store",
+    "InputAction": "input",
+    "InputBinding": "input",
+    "InputContext": "input",
     "ValueBase": "unprotected",
     "ObjectValue": "world",
     "WorldRoot": "world",
@@ -51,6 +58,11 @@
     }
   },
   "events": {
+    "Player.CharacterAdded": {"realm": "server", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Model"], "returns": [[]], "nil": "unit"}, "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#CharacterAdded"},
+    "Player.CharacterRemoving": {"realm": "server", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Model"], "returns": [[]], "nil": "unit"}, "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#CharacterRemoving"},
+    "InputAction.Pressed": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#Pressed"},
+    "InputAction.Released": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#Released"},
+    "Instance.Destroying": {"realm": "shared", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#Destroying"},
     "RunService.Heartbeat": {"realm": "shared", "context": "frame", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "frame", "effects": ["reads", "writes"], "invocation": "frame", "arguments": ["number"], "returns": [[]], "nil": "unit"}, "result_handling": "spatial_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/RunService#Heartbeat"},
     "Players.PlayerAdded": {
       "realm": "server", "context": "no_yield", "effects": ["writes"],
@@ -82,6 +94,12 @@
     }
   },
   "methods": {
+    "MarketplaceService.BindReceiptHandler": {"realm": "server", "context": "no_yield", "effects": ["io(marketplace)", "writes"], "overloads": [{"arguments": ["ReceiptType", "handler", "nil"], "returns": ["Connection"]}], "callback": {"argument": 1, "context": "serial", "effects": ["io(datastore)", "yields"], "invocation": "redelivered_receipt", "arguments": ["ReceiptInfo"], "returns": [["ReceiptDecision"]], "nil": "defer_until_confirmed"}, "result_handling": "receipt_confirmation", "source": "https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler"},
+    "DataStoreService.GetOrderedDataStore": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": ["string", "string"], "returns": ["OrderedDataStore"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/DataStoreService#GetOrderedDataStore"},
+    "OrderedDataStore.GetSortedAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["bool", "int", "nil", "nil"], "returns": ["DataStorePages"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore#GetSortedAsync"},
+    "Pages.GetCurrentPage": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": [], "returns": ["Array<ScoreEntry>"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Pages#GetCurrentPage"},
+    "CollectionService.GetInstanceAddedSignal": {"realm": "shared", "context": "no_yield", "effects": ["reads"], "overloads": [{"arguments": ["string"], "returns": ["InstanceSignal"]}], "callback": null, "result_handling": "world_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/CollectionService#GetInstanceAddedSignal"},
+    "CollectionService.GetInstanceRemovedSignal": {"realm": "shared", "context": "no_yield", "effects": ["reads"], "overloads": [{"arguments": ["string"], "returns": ["InstanceSignal"]}], "callback": null, "result_handling": "world_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/CollectionService#GetInstanceRemovedSignal"},
     "Instance.GetAttribute": {"realm":"shared","context":"frame","effects":["reads"],"overloads":[{"arguments":["string"],"returns":["Option<Vector3>"]}],"callback":null,"result_handling":"spatial_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#GetAttribute"},
     "Instance.SetAttribute": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":["string","AttributeValue"],"returns":[]}],"callback":null,"result_handling":"world_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#SetAttribute"},
     "Instance.Destroy": {"realm":"shared","context":"no_yield","effects":["writes"],"overloads":[{"arguments":[],"returns":[]}],"callback":null,"result_handling":"owned_destroy","source":"https://create.roblox.com/docs/reference/engine/classes/Instance#Destroy"},
@@ -171,6 +189,13 @@
     }
   },
   "properties": {
+    "Player.Presence": {"realm": "server", "type": "PlayerPresence", "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#Presence"},
+    "InputAction.Type": {"realm": "client", "type": "InputActionType", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#Type"},
+    "InputBinding.KeyCode": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#KeyCode"},
+    "InputBinding.UIButton": {"realm": "client", "type": "GuiButton", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#UIButton"},
+    "InputContext.Priority": {"realm": "client", "type": "int", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputContext#Priority"},
+    "InputContext.Enabled": {"realm": "client", "type": "bool", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputContext#Enabled"},
+    "InputContext.Sink": {"realm": "client", "type": "bool", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputContext#Sink"},
     "ObjectValue.Value": {"realm":"shared","type":"Option<Model>","engine_type":"Instance","result_handling":"spatial_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/ObjectValue#Value"},
     "Workspace.CurrentCamera": {"realm":"client","type":"Option<Camera>","engine_type":"Camera","result_handling":"camera_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Workspace#CurrentCamera"},
     "Camera.CameraType": {"realm":"client","type":"CameraType","result_handling":"camera_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/Camera#CameraType"},

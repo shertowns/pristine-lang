@@ -116,3 +116,46 @@ fn offline_cli_builds_reproducibly_and_lune_exercises_its_contracts() {
     let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/mock.luau");
     support::run_lune_file(&mock, &[path.to_str().unwrap()]);
 }
+
+#[test]
+fn game_service_catalog_keeps_native_authority_and_receipt_decisions_distinct() {
+    for (receiver, member, access, realm) in [
+        ("OrderedDataStore", "GetSortedAsync", "call", "server"),
+        ("DataStorePages", "GetCurrentPage", "call", "server"),
+        ("Player", "Presence", "read", "server"),
+        ("Player", "CharacterRemoving", "connect", "server"),
+        ("InputBinding", "UIButton", "write", "client"),
+        ("InputAction", "Pressed", "connect", "client"),
+        ("InputContext", "Priority", "write", "client"),
+        ("Instance", "Destroying", "connect", "shared"),
+        (
+            "CollectionService",
+            "GetInstanceAddedSignal",
+            "call",
+            "shared",
+        ),
+        (
+            "CollectionService",
+            "GetInstanceRemovedSignal",
+            "call",
+            "shared",
+        ),
+    ] {
+        let row = lookup(receiver, member, access).unwrap();
+        assert_eq!(row.realm, realm);
+        assert!(row.check_ordinary(Realm::Server).is_err());
+        assert!(row.check_ordinary(Realm::Client).is_err());
+    }
+    assert!(lookup("Player", "Presence", "write").is_err());
+    for (member, access, index, result) in [
+        ("ProcessReceipt", "install", 0, "ProductPurchaseDecision"),
+        ("BindReceiptHandler", "call", 1, "ReceiptDecision"),
+    ] {
+        let row = lookup("MarketplaceService", member, access).unwrap();
+        assert_eq!(row.realm, "server");
+        let cb = row.callback.as_ref().unwrap();
+        assert_eq!(cb.argument, index);
+        assert_eq!(cb.returns, [vec![result]]);
+        assert_eq!(cb.nil, "defer_until_confirmed");
+    }
+}

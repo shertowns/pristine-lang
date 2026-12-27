@@ -315,6 +315,7 @@ prop Sound Volume number rw
 prop ProximityPrompt ActionText string rw
 prop ProximityPrompt AutoLocalize bool rw
 prop ProximityPrompt ClickablePrompt bool rw
+prop ProximityPrompt CollisionGroup string rw
 prop ProximityPrompt Enabled bool rw
 prop ProximityPrompt GamepadKeyCode Enum.KeyCode rw
 prop ProximityPrompt HoldDuration number rw

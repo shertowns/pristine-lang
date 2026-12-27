@@ -19,10 +19,10 @@ The catalog carries raw Studio parameter names and types alongside the checked s
 
 ## Pin and reproduction
 
-Studio for Windows 64-bit build `0.749.0.7491426`, deployment `version-7f4fdf0456f844a4`, was identified by Roblox's live channel response. The full API dump has SHA-256 `87d2254558b271f700130cceaf05d77486a7821c6b1c5504997eaa0253bbb50d`. The offline build embeds the reviewed class headers and member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json)
+Studio for Windows 64-bit build `0.751.0.7511605`, deployment `version-f5b76192db064e09`, was identified by Roblox's live channel response. The full API dump has SHA-256 `a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3`. The offline build embeds the reviewed class headers and member records. [Roblox build endpoint](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and [pinned official dump](https://setup.rbxcdn.com/version-f5b76192db064e09-API-Dump.json)
 
 ```sh
-curl -fsSL https://setup.rbxcdn.com/version-7f4fdf0456f844a4-API-Dump.json -o /tmp/pristine-api.json
+curl -fsSL https://setup.rbxcdn.com/version-f5b76192db064e09-API-Dump.json -o /tmp/pristine-api.json
 python3 crates/pristine/bindings/extract.py /tmp/pristine-api.json --check
 ```
 
