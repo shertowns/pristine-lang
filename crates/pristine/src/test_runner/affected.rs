@@ -128,13 +128,11 @@ fn body<'a>(
     calls.sort_unstable();
     for name in calls {
         hash.add(&name);
-        if let Some(callee) = known.get(name.as_str()) {
-            hash.add(&callee.hash);
-            usage.include(callee.usage);
-        } else {
-            // A new lowering with an unfamiliar edge cannot justify a skip.
-            usage.opaque = true;
-        }
+        // A missing edge could hide volatile inputs even in a provided
+        // host. Discard the whole selection instead of caching that case.
+        let callee = known.get(name.as_str())?;
+        hash.add(&callee.hash);
+        usage.include(callee.usage);
     }
     Some(Body {
         hash: hash.finish(),
@@ -261,5 +259,27 @@ impl Module {
             snapshot.always.clone_from(&snapshot.shared);
         }
         Some(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_unknown_callee_disables_selection_even_with_a_provided_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unknown.pr");
+        std::fs::write(
+            &path,
+            r#"fn one()->int { 1 }
+fn answer()->int { one() }
+test "uses clock" { provide { Clock.fixed(1) } { assert answer() == 1 } }"#,
+        )
+        .unwrap();
+        let mut m = crate::project::compile_input(&path).ok().unwrap();
+        assert!(m.test_dependencies(None, false).is_some());
+        // Simulate a future lowering that introduces a call absent from the
+        // accumulated dependency table, without changing the source snapshot.
+        m.order.reverse();
+        assert!(m.test_dependencies(None, false).is_none());
     }
 }
