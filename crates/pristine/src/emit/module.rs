@@ -1843,15 +1843,7 @@ impl Module {
             }
             out.insert_str(mutation_offset, &ops);
         }
-        let json_aot_code = json_aot::emit_aot_codecs(
-            &emitter.json_enc_order,
-            &emitter.json_dec_order,
-            &self.applied,
-            &self.declarations,
-            &emitter.sealed_nominals,
-            emitter.seal_all,
-            has_present_none,
-        );
+        let json_aot_code = json_aot::emit_aot_codecs(&mut emitter, has_present_none);
         if !json_aot_code.is_empty() {
             out.insert_str(mutation_offset, &json_aot_code);
         }

@@ -1094,15 +1094,13 @@ _j_skip_val = function(src: string, buf: buffer, len: number, pos: number, depth
 end
 "#;
 
-pub(super) fn emit_aot_codecs(
-    enc_roots: &[Type],
-    dec_roots: &[Type],
-    applied: &[Applied],
-    declarations: &[Declaration],
-    sealed_nominals: &HashSet<usize>,
-    seal_all: bool,
-    has_present_none: bool,
-) -> String {
+pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool) -> String {
+    let enc_roots = &emitter.json_enc_order;
+    let dec_roots = &emitter.json_dec_order;
+    let applied = emitter.applied;
+    let declarations = emitter.declarations;
+    let sealed_nominals = &emitter.sealed_nominals;
+    let seal_all = emitter.seal_all;
     if enc_roots.is_empty() && dec_roots.is_empty() {
         return String::new();
     }
@@ -1142,11 +1140,11 @@ pub(super) fn emit_aot_codecs(
         for (fid, &ty) in gen.dec_fn_order.iter().enumerate() {
             gen.emit_dec_fn(&mut out, ty, fid);
         }
-        let mut schemas = json_codec::Schemas::default();
+        // The slow fallback and strict decoders share one runtime table.
+        // Allocate IDs from the module interner so neither can overwrite
+        // a descriptor referenced by the other, including nested types.
         for (rid, &ty) in dec_roots.iter().enumerate() {
-            let schema = schemas.intern(ty, applied, declarations);
-            out.push_str(&schemas.definitions);
-            schemas.definitions.clear();
+            let schema = emitter.json_schemas.intern(ty, applied, declarations);
             let fn_id = gen.dec_id(ty);
             emitln!(
                 out,

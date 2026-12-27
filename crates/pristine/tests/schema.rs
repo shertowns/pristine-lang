@@ -81,3 +81,31 @@ test "a string inside a patch does not hide an oversized field" {
 "#,
     );
 }
+
+#[test]
+fn release_fast_fallback_and_strict_decoders_share_distinct_schema_ids() {
+    let source = r#"
+record User { coins:int, badges:Array<string> }
+record Lease { owner:string, epoch:int }
+pub derive User as player version 2
+pub fn lease(raw:string) -> Result<Lease,string> { json_decode<Lease>(raw) }
+pub fn strict(raw:string) -> Result<int,string> { json_decode_strict<int>(raw) }
+test "interleaved strict, permissive and derived codecs" {
+    let user = User { coins:3, badges:["a","b"] }
+    let raw = json_encode(user)
+    assert player_encode(user) == Ok(raw)
+    assert player_decode(raw) == Ok(user)
+    assert strict("9") == Ok(9)
+    assert strict("\"a\"") == Err("invalid schema document")
+    assert lease("{\"owner\":\"A\",\"epoch\":5,\"extension\":false}") == Ok(Lease {owner:"A",epoch:5})
+    assert lease("{\"owner\":\"\\u0041\",\"epoch\":5}") == Ok(Lease {owner:"A",epoch:5})
+    assert player_decode("{\"owner\":\"A\",\"epoch\":5}") == Err("invalid schema document")
+    let next = User { ..user,coins:7 }
+    match player_diff(user,next) {
+        Ok(delta) => { assert player_patch(user,delta) == Ok(next) },
+        Err(_) => { assert false },
+    }
+}
+"#;
+    run_both_backends("json_decoders", source);
+}
