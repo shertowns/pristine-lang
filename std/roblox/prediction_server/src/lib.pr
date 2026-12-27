@@ -6,6 +6,7 @@ use net::{Inbox,inbox,acknowledged,advance_inbox};
 use transport::{Distributor,serve,listen,flush,bind_owner,owns_stream,close_server};
 
 type Judge<S,C> = fn(Player,S,C)->S uses reads in no_yield
+type Observer<S,C> = fn(Player,S,C,S) uses reads,writes in no_yield
 type Slot<S> = (Lifetime,atom<Update>,atom<(Inbox,S,string)>)
 type Roster<S> = atom<Map<Player,Slot<S>>>
 pub type Authority<S,C> = (Distributor<Update>,Simulation<S,C>,Roster<S>,atom<int>,Judge<S,C>)
@@ -21,7 +22,7 @@ fn publish<S:data,C:data>(sim:Simulation<S,C>, owner:Slot<S>, after:Inbox, value
     Ok(())
 }
 
-fn process<S:data,C:data>(server:Authority<S,C>, p:Player, packet:Command)
+fn process<S:data,C:data>(server:Authority<S,C>, p:Player, packet:Command, observe:Observer<S,C>)
     -> Result<(),string> uses reads,writes in no_yield
 {
     if !owns_stream(server.0,p,packet.session,packet.controller) { return Err("inactive") }
@@ -32,7 +33,9 @@ fn process<S:data,C:data>(server:Authority<S,C>, p:Player, packet:Command)
         let decide = server.4
         let next = decide(p,old.1,input)
         match publish(server.1,owner,after,next,"") {
-            Ok(_) => Ok(()),
+            // The input, its ACK and the encodable state have all been
+            // published. Retries and corrections cannot repeat this event.
+            Ok(_) => { observe(p,old.1,input,next) Ok(()) },
             // Reject an unencodable result but still consume this command
             // so that it cannot wedge every later input behind it.
             Err(reason) => publish(server.1,owner,after,old.1,reason),
@@ -40,14 +43,14 @@ fn process<S:data,C:data>(server:Authority<S,C>, p:Player, packet:Command)
     } else { Err("absent") }
 }
 
-fn install<S:data,C:data>(dist:Distributor<Update>, sim:Simulation<S,C>, decide:Judge<S,C>)
+fn install<S:data,C:data>(dist:Distributor<Update>, sim:Simulation<S,C>, decide:Judge<S,C>, observe:Observer<S,C>)
     -> Authority<S,C> uses reads,writes,io(remotes) in no_yield
 {
     var installed = false
     defer { if !installed { close_server(dist) } }
     let players:Roster<S> = atom<Map<Player,Slot<S>>>(Map.new())
     let server = (dist,sim,players,atom(0),decide)
-    let link = PristineCommand.onServer(|p,packet| { let _ = process(server,p,packet) })
+    let link = PristineCommand.onServer(|p,packet| { let _ = process(server,p,packet,observe) })
     let life = dist.0
     life.own(link)
     installed = true
@@ -57,17 +60,29 @@ fn install<S:data,C:data>(dist:Distributor<Update>, sim:Simulation<S,C>, decide:
 pub fn listen_game<S:data,C:data>(parent:Lifetime, sim:Simulation<S,C>, decide:Judge<S,C>)
     -> Result<Authority<S,C>,string> uses reads,writes,io(remotes) in no_yield
 {
+    listen_observed_game(parent,sim,decide,|_p,_before,_command,_after| {})
+}
+
+pub fn listen_observed_game<S:data,C:data>(parent:Lifetime, sim:Simulation<S,C>, decide:Judge<S,C>,
+    observe:Observer<S,C>) -> Result<Authority<S,C>,string> uses reads,writes,io(remotes) in no_yield
+{
     if !valid_simulation(sim) { return Err("invalid simulation") }
     let dist = try listen(parent,sim.0)
-    Ok(install(dist,sim,decide))
+    Ok(install(dist,sim,decide,observe))
 }
 
 pub fn host_game<S:data,C:data>(app:AppScope, sim:Simulation<S,C>, decide:Judge<S,C>)
     -> Result<Authority<S,C>,string> uses reads,writes,io(remotes),yields
 {
+    host_observed_game(app,sim,decide,|_p,_before,_command,_after| {})
+}
+
+pub fn host_observed_game<S:data,C:data>(app:AppScope, sim:Simulation<S,C>, decide:Judge<S,C>,
+    observe:Observer<S,C>) -> Result<Authority<S,C>,string> uses reads,writes,io(remotes),yields
+{
     if !valid_simulation(sim) { return Err("invalid simulation") }
     let dist = try serve(app,sim.0)
-    Ok(install(dist,sim,decide))
+    Ok(install(dist,sim,decide,observe))
 }
 
 fn forget<S:data>(roster:Roster<S>, p:Player, life:Lifetime) uses reads,writes in no_yield {

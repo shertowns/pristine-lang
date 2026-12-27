@@ -1,4 +1,4 @@
-use transport::{Authority,host_game,listen_game,admit_player,correct_player,flush_game,
+use transport::{Authority,host_observed_game,listen_observed_game,admit_player,correct_player,flush_game,
     authoritative,correction_issue,close_game};
 use protocol::{State,Input,tile,course,delta,boat_at,large_state};
 
@@ -11,8 +11,15 @@ fn decide(player:Player,previous:State,input:Input) -> State uses reads in no_yi
     boat_at(min(100,tile(previous)+min(limit,n)))
 }
 
-pub fn begin_game(app:AppScope, auto:bool) -> Result<Server,string> uses reads,writes,io(remotes),yields {
-    if auto { host_game(app,course(),decide) } else { listen_game(Engine.lifetime(app),course(),decide) }
+pub fn ledger() -> atom<int> uses writes { atom(0) }
+pub fn visits(count:atom<int>)->int uses reads { count.get() }
+pub fn begin_game(app:AppScope, auto:bool, count:atom<int>) -> Result<Server,string> uses reads,writes,io(remotes),yields {
+    let observe:fn(Player,State,Input,State) uses reads,writes in no_yield = |p,before,cmd,after| {
+        assert delta(cmd) != 77 && Engine.userId(p) > 0 && tile(after) >= tile(before)
+        count.update(|n| n+1)
+    }
+    if auto { host_observed_game(app,course(),decide,observe) }
+    else { listen_observed_game(Engine.lifetime(app),course(),decide,observe) }
 }
 pub fn load(s:Server,p:Player,n:int) -> Result<Lifetime,string> uses reads,writes {
     admit_player(s,p,boat_at(n))

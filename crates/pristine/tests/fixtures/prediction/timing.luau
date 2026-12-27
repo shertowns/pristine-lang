@@ -9,7 +9,7 @@ local function run(ctx)
     local function start(m)
         return ok(m.begin_game(m["$realm"].app,false))
     end
-    local game = start(server)
+    local game = ok(server.begin_game(server["$realm"].app,false,server.ledger()))
     local function flush(dt)
         ctx:advance(dt)
         assert(server.flush(game)==0)
