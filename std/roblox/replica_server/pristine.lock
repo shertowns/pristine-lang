@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-replica_server"
+version = "0.1.0"
+
+[packages.".".dependencies]
+syncing = "std:roblox/replica"
+
+[packages."std:roblox/replica"]
+source_sha256 = "85d6705dacac9dabc99a91efa53483c0d1b791d1a1a2deed213ed823e9987c24"
+name = "roblox-replica"
+version = "0.1.0"
+
+[packages."std:roblox/replica".dependencies]

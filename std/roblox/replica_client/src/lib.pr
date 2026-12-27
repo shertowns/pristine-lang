@@ -1,0 +1,109 @@
+// Install the listener before sending readiness. The server may immediately
+// return a snapshot on a synchronous host.
+use syncing::{Codec, replica, ReplicaView, Packet, PristineReady, PristineReplica, valid_codec,
+    begin_view, restart_view, request, receive_packet, waiting, current};
+
+pub type Subscriber<T> = (Lifetime,Codec<T>,atom<ReplicaView<T>>,atom<number>)
+
+pub fn replica_state<T:data>(s:Subscriber<T>) -> atom<ReplicaView<T>> in no_yield { s.2 }
+
+pub fn latest<T:data>(s:Subscriber<T>) -> Option<T> uses reads in no_yield {
+    if Engine.alive(s.0) { current(s.2.get()) } else { None }
+}
+
+// A periodic revision check detects loss of the very last update, when
+// there is no later packet to reveal the gap. A lost request is retried.
+pub fn poll<T:data>(s:Subscriber<T>) uses reads,writes,io(remotes) in no_yield {
+    if !Engine.alive(s.0) { return }
+    let now = Engine.clock()
+    let v = s.2.get()
+    let interval = if waiting(v) { 0.5 } else { 2.0 }
+    if now - s.3.get() < interval { return }
+    s.3.set(now)
+    PristineReady.send(request(v,s.1))
+}
+
+fn arrived<T:data>(s:Subscriber<T>, packet:Packet) uses reads,writes,io(remotes) in no_yield {
+    if !Engine.alive(s.0) { return }
+    var v = s.2.get()
+    if receive_packet(inout v,s.1,packet) {
+        s.2.set(v)
+        if waiting(v) { poll(s) }
+    }
+}
+
+pub fn restart<T:data>(s:Subscriber<T>) -> bool uses reads,writes,io(remotes) in no_yield {
+    if !Engine.alive(s.0) { return false }
+    var v = s.2.get()
+    if !restart_view(inout v) { return false }
+    s.2.set(v)
+    poll(s)
+    true
+}
+
+pub fn watch<T:data>(parent:Lifetime, codec:Codec<T>)
+    -> Result<Subscriber<T>,string> uses reads,writes,io(remotes),io(entropy) in no_yield
+{
+    if !valid_codec(codec) { return Err("invalid replica") }
+    if !Engine.alive(parent) { return Err("closed") }
+    let nonce = Engine.guid()
+    let life = Engine.lifetime(parent)
+    var installed = false
+    defer { if !installed { Engine.endLifetime(life) } }
+    let view = atom(begin_view<T>(nonce))
+    let listener = (life,codec,view,atom(-2.0))
+    Engine.onCleanup(life,|| { view.set(begin_view<T>(nonce)) })
+    let connection = PristineReplica.onClient(|p| { arrived(listener,p) })
+    life.own(connection)
+    poll(listener)
+    installed = true
+    Ok(listener)
+}
+
+pub fn unsubscribe<T:data>(s:Subscriber<T>) uses reads,writes in no_yield {
+    Engine.endLifetime(s.0)
+}
+
+pub fn subscribe<T:data>(app:AppScope, codec:Codec<T>)
+    -> Result<Subscriber<T>,string> uses reads,writes,yields,io(remotes),io(entropy)
+{
+    let root = Engine.lifetime(app)
+    var accepted = false
+    defer { if !accepted { Engine.endLifetime(root) } }
+    let listener = match watch(root,codec) {
+        Ok(client) => client,
+        Err(reason) => { return Err(reason) },
+    }
+    match detach(app) {
+        defer { Engine.endLifetime(root) }
+        while Engine.alive(listener.0) max(9007199254740991) {
+            sleep(0.5)
+            poll(listener)
+        }
+    } {
+        Ok(_) => { accepted = true },
+        Err(work) => dispose(work),
+    }
+    if accepted { Ok(listener) } else { Err("shutting down") }
+}
+
+test "unsubscribed views cannot send another handshake or process stale packets" {
+    let owner = Scope.new()
+    let life = Engine.lifetime(owner)
+    let codec = replica<int>("coins",1,|_n| Ok("1"),|_s| Ok(1),|_a,_b| Ok(""),|_a,_d| Ok(1))
+    let state = atom(begin_view<int>("00000000-0000-4000-8000-000000000123"))
+    let client = (life,codec,state,atom(0.0))
+    let packet = PristineReplica.Request { topic:"coins", session:"00000000-0000-4000-8000-000000000123",
+        generation:1, revision:1, version:1, full:true, payload:"1" }
+    arrived(client,packet)
+    assert latest(client) == Some(1)
+    unsubscribe(client)
+    assert latest(client) == None && !restart(client)
+    let before = replica_state(client).get()
+    var later = packet
+    later.revision = 2
+    arrived(client,later)
+    assert before == replica_state(client).get()
+    poll(client)
+    dispose(owner)
+}

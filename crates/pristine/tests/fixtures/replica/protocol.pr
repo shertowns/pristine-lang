@@ -1,0 +1,16 @@
+use syncing::{Codec,replica};
+
+record PublicWallet { balance:int, title:string }
+pub type Wallet = PublicWallet
+derive PublicWallet as wallet version 1
+
+pub fn codec() -> Codec<Wallet> in no_yield {
+    replica("wallet",wallet_version(),wallet_encode,wallet_decode,wallet_diff,wallet_patch)
+}
+pub fn make_wallet(balance:int) -> Wallet {
+    PublicWallet { balance,title:"Pearly lagoon • Treasure expedition • Unlocked diving equipment" }
+}
+pub fn oversized() -> Wallet {
+    PublicWallet { balance:0,title:str_join(Array.repeat("a",32768),"") }
+}
+pub fn coins(v:Wallet) -> int { v.balance }

@@ -1,0 +1,180 @@
+// One server per topic. Index by Player identity, including readiness that
+// arrived before a profile loaded. A reused user ID never inherits a stream.
+use syncing::{Codec, replica, Ready, Peer, PristineReady, PristineReplica,
+    peer, valid_codec, valid_ready, accept_ready, next_packet};
+
+type Source<T> = (Lifetime,atom<T>)
+type Stream<T> = (Peer<T>,Option<Source<T>>,string)
+type Entry<T> = atom<Stream<T>>
+type Registry<T> = atom<Map<Player,Entry<T>>>
+pub type Distributor<T> = (Lifetime,Codec<T>,Registry<T>)
+
+fn entry<T:data>(s:Distributor<T>, p:Player) -> Entry<T> uses reads,writes in no_yield {
+    var slots = s.2.get()
+    if let old = slots[p] { return old }
+    let fresh = atom<Stream<T>>((peer<T>(),None,""))
+    slots.set(p,fresh)
+    s.2.set(slots)
+    fresh
+}
+
+fn forget<T:data>(s:Distributor<T>, p:Player) uses reads,writes in no_yield {
+    var slots = s.2.get()
+    if let slot = slots[p] {
+        slots.remove(p)
+        s.2.set(slots)
+        if let source = slot.get().1[] { Engine.endLifetime(source.0) }
+    }
+}
+
+fn handshake<T:data>(s:Distributor<T>, p:Player, r:Ready) uses reads,writes in no_yield {
+    if !Engine.alive(s.0) || !valid_ready(s.1,r) || !Engine.underPlayers(p) { return }
+    let cell = entry(s,p)
+    let stream = cell.get()
+    var cursor = stream.0
+    if accept_ready(inout cursor,s.1,r) { cell.set((cursor,stream.1,stream.2)) }
+}
+
+pub fn listen<T:data>(parent:Lifetime, codec:Codec<T>)
+    -> Result<Distributor<T>,string> uses reads,writes,io(remotes) in no_yield
+{
+    if !valid_codec(codec) { return Err("invalid replica") }
+    if !Engine.alive(parent) { return Err("closed") }
+    let life = Engine.lifetime(parent)
+    var installed = false
+    defer { if !installed { Engine.endLifetime(life) } }
+    let slots:Registry<T> = atom<Map<Player,Entry<T>>>(Map.new())
+    let server = (life,codec,slots)
+    Engine.onCleanup(life,|| { slots.set(Map.new()) })
+    Engine.playerRemoving(life,|p| { forget(server,p) })
+    let connection = PristineReady.onServer(|p,r| { handshake(server,p,r) })
+    life.own(connection)
+    installed = true
+    Ok(server)
+}
+
+pub fn bind_owner<T:data>(s:Distributor<T>, p:Player, state:atom<T>)
+    -> Result<Lifetime,string> uses reads,writes in no_yield
+{
+    if !Engine.alive(s.0) || !Engine.underPlayers(p) { return Err("absent") }
+    let slot = entry(s,p)
+    let stream = slot.get()
+    if stream.1 != None { return Err("owner already bound") }
+    let life = Engine.lifetime(s.0)
+    slot.set((stream.0,Some((life,state)),""))
+    Engine.onCleanup(life,|| {
+        let latest = slot.get()
+        slot.set((latest.0,None,""))
+    })
+    Ok(life)
+}
+
+pub fn delivery_issue<T:data>(s:Distributor<T>, p:Player) -> string uses reads in no_yield {
+    if let slot = s.2.get()[p] { slot.get().2 } else { "" }
+}
+
+fn deliver<T:data>(p:Player, slot:Entry<T>, codec:Codec<T>, now:number)
+    -> bool uses reads,writes,io(remotes) in no_yield
+{
+    if !Engine.connected(p) { return true }
+    let stream = slot.get()
+    var cursor = stream.0
+    var latest:Option<T> = None
+    if let source = stream.1[] {
+        if Engine.alive(source.0) { latest = Some(source.1.get()) }
+    }
+    match next_packet(inout cursor,codec,latest,now) {
+        Ok(frame) => {
+            if frame != None || stream.2 != "" { slot.set((cursor,stream.1,"")) }
+            if let packet = frame[] { PristineReplica.sendTo(p,packet) }
+            true
+        },
+        Err(reason) => {
+            if stream.2 != reason { slot.set((stream.0,stream.1,reason)) }
+            false
+        },
+    }
+}
+
+// Read the latest immutable projection once per pass. Do not retain a
+// queue of intermediate writes or hold another player behind a missed ACK.
+pub fn flush<T:data>(s:Distributor<T>) -> int uses reads,writes,io(remotes) in no_yield {
+    let now = Engine.clock()
+    var issues = 0
+    for (p,slot) in s.2.get() {
+        if !Engine.alive(s.0) { break }
+        // A final handshake can run while PlayerRemoving still sees p
+        // inside Players. Sweep any such entry after actual detachment.
+        if !Engine.underPlayers(p) {
+            forget(s,p)
+        } else if s.2.get().get(p) == Some(slot) && !deliver(p,slot,s.1,now) {
+            issues = issues + 1
+        }
+    }
+    issues
+}
+
+pub fn close_server<T:data>(s:Distributor<T>) uses reads,writes in no_yield {
+    Engine.endLifetime(s.0)
+}
+
+pub fn serve<T:data>(app:AppScope, codec:Codec<T>)
+    -> Result<Distributor<T>,string> uses reads,writes,yields,io(remotes)
+{
+    let root = Engine.lifetime(app)
+    var accepted = false
+    defer { if !accepted { Engine.endLifetime(root) } }
+    let service = match listen(root,codec) {
+        Ok(server) => server,
+        Err(reason) => { return Err(reason) },
+    }
+    match detach(app) {
+        defer { Engine.endLifetime(root) }
+        while Engine.alive(service.0) max(9007199254740991) {
+            sleep(0.1)
+            if Engine.alive(service.0) { let _ = flush(service) }
+        }
+    } {
+        Ok(_) => { accepted = true },
+        Err(work) => dispose(work),
+    }
+    if accepted { Ok(service) } else { Err("shutting down") }
+}
+
+test "the registry admits only present owners and forgets the exact session" {
+    provide { Players.simulated() } {
+        let root = Scope.new()
+        let life = Engine.lifetime(root)
+        let codec = replica<int>("coins",1,|_n| Ok("1"),|_s| Ok(1),|_a,_b| Ok(""),|_a,_d| Ok(1))
+        let slots:Registry<int> = atom<Map<Player,Entry<int>>>(Map.new())
+        let server = (life,codec,slots)
+        let p = Players.simulate(42)
+        let source = atom(3)
+        match bind_owner(server,p,source) {
+            Ok(binding) => {
+                assert bind_owner(server,p,source) == Err("owner already bound")
+                assert Engine.alive(binding)
+                Players.leave(p)
+                let other = Players.simulate(42)
+                forget(server,p)
+                assert !Engine.alive(binding) && slots.get().len() == 0
+                let leaving = Players.simulate(16)
+                let _ = entry(server,leaving)
+                Players.leave(leaving)
+                assert flush(server) == 0 && slots.get().len() == 0
+                assert bind_owner(server,p,source) == Err("absent")
+                match bind_owner(server,other,atom(5)) {
+                    Ok(next) => {
+                        forget(server,p)
+                        assert Engine.alive(next)
+                        close_server(server)
+                        assert !Engine.alive(next)
+                    },
+                    Err(_) => { assert false },
+                }
+            },
+            Err(_) => { assert false },
+        }
+        dispose(root)
+    }
+}

@@ -1,0 +1,23 @@
+use transport::{Distributor,bind_owner,listen,flush,delivery_issue,serve,close_server};
+use protocol::{Wallet,codec,make_wallet,oversized};
+
+type Server = Distributor<Wallet>
+pub fn start_sync(app:AppScope, auto:bool) -> Result<Server,string> uses reads,writes,io(remotes),yields {
+    if auto { serve(app,codec()) } else { listen(Engine.lifetime(app),codec()) }
+}
+
+pub fn load(s:Server,p:Player,n:int) -> Result<(Lifetime,atom<Wallet>),string> uses reads,writes in no_yield {
+    let source = atom(make_wallet(n))
+    let life = try bind_owner(s,p,source)
+    Ok((life,source))
+}
+
+pub fn award(source:atom<Wallet>,n:int) uses writes in no_yield { source.set(make_wallet(n)) }
+pub fn oversize(source:atom<Wallet>) uses writes in no_yield {
+    source.set(oversized())
+}
+pub fn issue(s:Server,p:Player) -> string uses reads { delivery_issue(s,p) }
+pub fn pump(s:Server) -> int uses reads,writes,io(remotes) { flush(s) }
+pub fn drop_owner(life:Lifetime) uses reads,writes { Engine.endLifetime(life) }
+pub fn shutdown(s:Server) uses reads,writes { close_server(s) }
+pub fn alive(life:Lifetime) -> bool uses reads { Engine.alive(life) }

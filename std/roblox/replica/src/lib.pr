@@ -1,0 +1,307 @@
+// One pair of RemoteEvents multiplexes small, owner-private projections.
+// The sender's Player comes only from OnServerEvent, never from a request.
+remote PristineReady {
+    request: { topic:string, session:string, generation:int, revision:int }
+    limits: { depth:1, elements:4, bytes:128, rate:32 per 1 s }
+}
+remote PristineReplica {
+    request: { topic:string, session:string, generation:int, revision:int, version:int, full:bool, payload:string }
+    limits: { depth:1, elements:7, bytes:33024, rate:0 per 1 s }
+}
+
+pub type Ready = PristineReady.Request
+pub type Packet = PristineReplica.Request
+type Encoded = Result<string,string>
+record Schema { topic:string, version:int }
+pub type Codec<T> = (Schema,fn(T)->Encoded in no_yield,fn(string)->Result<T,string> in no_yield,
+    fn(T,T)->Encoded in no_yield,fn(T,string)->Result<T,string> in no_yield)
+pub const REPLICA_BYTES:int = 32768
+const LAST:int = 9007199254740991
+
+pub fn replica<T>(topic:string, version:int, encode:fn(T)->Encoded in no_yield,
+    decode:fn(string)->Result<T,string> in no_yield, diff:fn(T,T)->Encoded in no_yield,
+    patch:fn(T,string)->Result<T,string> in no_yield) -> Codec<T> in no_yield
+{
+    (Schema { topic,version },encode,decode,diff,patch)
+}
+
+pub fn valid_codec<T>(codec:Codec<T>) -> bool in no_yield {
+    let c = codec.0
+    c.topic != "" && byte_len(c.topic) <= 64 && c.version > 0 && c.version <= 4294967295
+}
+
+// A session identifies a client controller. A generation identifies a
+// restart within it. Keep a short history so delayed readiness packets
+// cannot immediately displace the replacement controller.
+record SenderState {
+    session:string, retired:Array<string>, generation:int, revision:int,
+    pending:bool, next_full:number, next_send:number
+}
+pub type Peer<T> = (SenderState,Option<T>)
+
+pub fn peer<T>() -> Peer<T> in no_yield {
+    (SenderState { session:"", retired:[], generation:0, revision:0,
+        pending:false, next_full:0.0, next_send:0.0 },None)
+}
+
+fn valid_session(session:string) -> bool in no_yield {
+    byte_len(session) == 36
+}
+
+fn next_session(s:SenderState, r:Ready) -> Option<SenderState> in no_yield {
+    for old in s.retired { if old == r.session { return None } }
+    var retired = s.retired
+    if retired.len() >= 8 { retired = retired.slice(1,8) }
+    if s.session != "" { retired = retired.push(s.session) }
+    Some(SenderState { ..s, session:r.session, retired, generation:r.generation, revision:0, pending:true })
+}
+
+pub fn valid_ready<T>(c:Codec<T>, r:Ready) -> bool in no_yield {
+    valid_codec(c) && r.topic == c.0.topic && valid_session(r.session) &&
+        r.generation > 0 && r.revision >= -1
+}
+
+pub fn accept_ready<T>(p:inout Peer<T>, c:Codec<T>, r:Ready) -> bool in no_yield {
+    if !valid_ready(c,r) { return false }
+    let s = p.0
+    if r.session != s.session {
+        if let started = next_session(s,r)[] { p = (started,None) return true }
+        return false
+    }
+    if r.generation < s.generation { return false }
+    if r.generation > s.generation {
+        p = (SenderState { ..s, generation:r.generation, revision:0, pending:true },None)
+    } else if r.revision != s.revision {
+        p = (SenderState { ..s, pending:true },p.1)
+    }
+    true
+}
+
+// Always require a bounded snapshot. Otherwise a small delta could leave
+// a late subscriber unable to synchronize. Empty payload means unloaded.
+fn choose<T>(c:Codec<T>, before:Option<T>, current:T, full:bool)
+    -> Result<(bool,string),string> in no_yield
+{
+    let encode = c.1
+    let raw = try encode(current)
+    if raw == "" || byte_len(raw) > REPLICA_BYTES { return Err("snapshot capacity") }
+    if !full {
+        if let old = before[] {
+            let diff = c.3
+            match diff(old,current) {
+                Ok(delta) => {
+                    if delta != "" && byte_len(delta) < byte_len(raw) { return Ok((false,delta)) }
+                },
+                Err(_) => (),
+            }
+        }
+    }
+    Ok((true,raw))
+}
+
+fn needs_send<T>(p:Peer<T>, current:Option<T>, now:number) -> bool in no_yield {
+    let s = p.0
+    if s.generation == 0 || now < s.next_send { return false }
+    if s.revision == 0 && current == None { return false }
+    if s.pending { return now >= s.next_full }
+    current != p.1
+}
+
+// Publish the returned peer before calling sendTo. A synchronous test host
+// may deliver a fresh readiness packet while the send is still on the stack.
+pub fn next_packet<T>(p:inout Peer<T>, c:Codec<T>, current:Option<T>, now:number)
+    -> Result<Option<Packet>,string> in no_yield
+{
+    if !needs_send(p,current,now) { return Ok(None) }
+    let s = p.0
+    var revision = s.revision
+    if current != p.1 {
+        if revision == LAST { return Err("revision exhausted") }
+        revision = revision + 1
+    }
+    var message = (true,"")
+    if let value = current[] { message = try choose(c,p.1,value,s.pending) }
+    let full = message.0
+    let next_full = if full { now + 0.25 } else { s.next_full }
+    p = (SenderState { ..s, pending:false, revision, next_send:now+0.05, next_full },current)
+    Ok(Some(PristineReplica.Request { topic:c.0.topic, session:s.session, generation:s.generation,
+        revision, version:c.0.version, full, payload:message.1 }))
+}
+
+record Cursor { session:string, generation:int, revision:int, floor_rev:int, waiting:bool, issue:string }
+pub type ReplicaView<T> = (Cursor,Option<T>)
+
+pub fn begin_view<T>(session:string) -> ReplicaView<T> in no_yield {
+    (Cursor { session, generation:1, revision:0, floor_rev:0, waiting:true, issue:"" },None)
+}
+
+pub fn restart_view<T>(v:inout ReplicaView<T>) -> bool in no_yield {
+    let s = v.0
+    if s.generation == LAST { return false }
+    v = (Cursor { ..s, generation:s.generation+1, revision:0, floor_rev:0, waiting:true, issue:"" },None)
+    true
+}
+
+pub fn request<T>(v:ReplicaView<T>, c:Codec<T>) -> Ready in no_yield {
+    let s = v.0
+    PristineReady.Request { topic:c.0.topic, session:s.session, generation:s.generation,
+        revision:if s.waiting { -1 } else { s.revision } }
+}
+
+pub fn current<T>(v:ReplicaView<T>) -> Option<T> in no_yield {
+    if v.0.waiting { None } else { v.1 }
+}
+
+pub fn waiting<T>(v:ReplicaView<T>) -> bool in no_yield { v.0.waiting }
+pub fn problem<T>(v:ReplicaView<T>) -> string in no_yield { v.0.issue }
+
+fn apply<T>(v:ReplicaView<T>, c:Codec<T>, packet:Packet) -> Result<Option<T>,string> in no_yield {
+    if packet.version != c.0.version { return Err("schema version") }
+    if byte_len(packet.payload) > REPLICA_BYTES { return Err("packet capacity") }
+    if packet.full {
+        if packet.payload == "" { return Ok(None) }
+        let decode = c.2
+        return Ok(Some(try decode(packet.payload)))
+    }
+    if v.0.waiting || packet.revision - v.0.revision != 1 { return Err("gap") }
+    if let value = v.1[] {
+        let patch = c.4
+        Ok(Some(try patch(value,packet.payload)))
+    } else { Err("missing snapshot") }
+}
+
+fn obsolete(s:Cursor, frame:Packet) -> bool in no_yield {
+    if frame.session != s.session || frame.generation != s.generation { return true }
+    if frame.revision <= 0 || frame.revision < s.floor_rev { return true }
+    frame.revision == s.revision && !s.waiting
+}
+
+pub fn receive_packet<T>(v:inout ReplicaView<T>, c:Codec<T>, frame:Packet) -> bool in no_yield {
+    let s = v.0
+    if frame.topic != c.0.topic || obsolete(s,frame) { return false }
+    match apply(v,c,frame) {
+        Ok(value) => {
+            v = (Cursor { ..s, revision:frame.revision, floor_rev:frame.revision, waiting:false, issue:"" },value)
+        },
+        Err(reason) => {
+            v = (Cursor { ..s, floor_rev:frame.revision, waiting:true, issue:reason },v.1)
+        },
+    }
+    true
+}
+
+// Exercise the same derived adapters a game passes to the two endpoints.
+record Wallet { coins:int, equipment:string }
+derive Wallet as wallet version 2
+
+fn wallet_codec() -> Codec<Wallet> in no_yield {
+    replica("wallet",wallet_version(),wallet_encode,wallet_decode,wallet_diff,wallet_patch)
+}
+const FIRST:string = "00000000-0000-4000-8000-000000000001"
+const SECOND:string = "00000000-0000-4000-8000-000000000002"
+fn balance(coins:int) -> Wallet {
+    Wallet { coins, equipment:"tank, fins, spear, compass, crate, four weights" }
+}
+fn sent(r:Result<Option<Packet>,string>) -> Packet {
+    match r {
+        Ok(value) => { if let p = value[] { return p } },
+        Err(_) => (),
+    }
+    assert false
+    PristineReplica.Request { topic:"",session:"",generation:0,version:0,revision:0,full:false,payload:"" }
+}
+
+test "readiness can precede load, and a lost final patch is repairable" {
+    assert wallet_restore(1,"{}") == Err("unsupported schema version")
+    let c = wallet_codec()
+    var v = begin_view<Wallet>(FIRST)
+    var s = peer<Wallet>()
+    assert next_packet(inout s,c,Some(balance(1)),0.0) == Ok(None)
+    assert accept_ready(inout s,c,request(v,c))
+    assert next_packet(inout s,c,None,0.0) == Ok(None)
+    let initial = sent(next_packet(inout s,c,Some(balance(1)),0.0))
+    assert initial.full && initial.revision == 1
+    assert receive_packet(inout v,c,initial)
+    assert !receive_packet(inout v,c,initial)
+    assert current(v) == Some(balance(1))
+    assert next_packet(inout s,c,Some(balance(2)),0.01) == Ok(None)
+    let delta = sent(next_packet(inout s,c,Some(balance(3)),0.1))
+    assert !delta.full && delta.revision == 2 && !str_contains(delta.payload,"equipment")
+    assert accept_ready(inout s,c,request(v,c))
+    assert next_packet(inout s,c,Some(balance(3)),0.2) == Ok(None)
+    let repair = sent(next_packet(inout s,c,Some(balance(3)),0.3))
+    assert repair.full && repair.revision == 2
+    assert receive_packet(inout v,c,repair) && current(v) == Some(balance(3))
+    assert !receive_packet(inout v,c,delta)
+    let removed = sent(next_packet(inout s,c,None,1.0))
+    assert receive_packet(inout v,c,removed) && current(v) == None && !waiting(v)
+}
+
+test "an out of order patch hides stale data until a covering snapshot" {
+    let c = wallet_codec()
+    var v = begin_view<Wallet>(FIRST)
+    var s = peer<Wallet>()
+    assert accept_ready(inout s,c,request(v,c))
+    let one = sent(next_packet(inout s,c,Some(balance(1)),1.0))
+    let two = sent(next_packet(inout s,c,Some(balance(2)),2.0))
+    let three = sent(next_packet(inout s,c,Some(balance(3)),3.0))
+    assert receive_packet(inout v,c,one)
+    assert receive_packet(inout v,c,three) && current(v) == None && problem(v) == "gap"
+    assert !receive_packet(inout v,c,two) && !receive_packet(inout v,c,one)
+    assert request(v,c).revision == -1 && accept_ready(inout s,c,request(v,c))
+    let repair = sent(next_packet(inout s,c,Some(balance(3)),4.0))
+    assert receive_packet(inout v,c,repair) && problem(v) == ""
+    let four = sent(next_packet(inout s,c,Some(balance(4)),5.0))
+    assert receive_packet(inout v,c,four) && current(v) == Some(balance(4))
+    var bad = four
+    bad.revision = 5
+    bad.payload = "not json"
+    assert receive_packet(inout v,c,bad) && waiting(v)
+    bad.version = 3
+    assert receive_packet(inout v,c,bad) && problem(v) == "schema version"
+}
+
+test "latest generation wins a burst and a superseded controller cannot take over" {
+    let c = wallet_codec()
+    var a = begin_view<Wallet>(FIRST)
+    var b = begin_view<Wallet>(SECOND)
+    var s = peer<Wallet>()
+    let first = request(a,c)
+    assert accept_ready(inout s,c,first)
+    let stale = sent(next_packet(inout s,c,Some(balance(1)),1.0))
+    for _i in range(0,20) {
+        assert restart_view(inout a)
+        assert accept_ready(inout s,c,request(a,c))
+        assert next_packet(inout s,c,Some(balance(2)),1.1) == Ok(None)
+    }
+    assert !accept_ready(inout s,c,first)
+    let latest = sent(next_packet(inout s,c,Some(balance(2)),1.25))
+    assert latest.generation == 21 && latest.full
+    assert !receive_packet(inout a,c,stale) && receive_packet(inout a,c,latest)
+    assert !receive_packet(inout b,c,stale) && current(b) == None
+    assert accept_ready(inout s,c,request(b,c))
+    assert !accept_ready(inout s,c,request(a,c))
+    let fresh = sent(next_packet(inout s,c,Some(balance(9)),2.0))
+    assert !receive_packet(inout a,c,fresh)
+    assert receive_packet(inout b,c,fresh) && current(b) == Some(balance(9))
+}
+
+test "oversized snapshots are refused without advancing the stream" {
+    let c = wallet_codec()
+    let v = begin_view<Wallet>(FIRST)
+    var s = peer<Wallet>()
+    var bad = request(v,c)
+    bad.generation = 0
+    assert !accept_ready(inout s,c,bad)
+    bad.generation = 1
+    bad.topic = "unknown"
+    assert !accept_ready(inout s,c,bad)
+    assert accept_ready(inout s,c,request(v,c))
+    let large = Wallet { coins:0,equipment:str_join(Array.repeat("a",32768),"") }
+    assert next_packet(inout s,c,Some(large),0.0) == Err("snapshot capacity")
+    let bounded = sent(next_packet(inout s,c,Some(balance(1)),0.0))
+    assert bounded.full && bounded.revision == 1
+    let bigger_diff = Wallet { coins:2,equipment:"a" }
+    let full = sent(next_packet(inout s,c,Some(bigger_diff),1.0))
+    assert full.full
+}

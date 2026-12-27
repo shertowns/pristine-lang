@@ -1,0 +1,24 @@
+use transport::{Subscriber,watch,latest,restart,unsubscribe,poll,subscribe};
+use protocol::{Wallet,codec,coins};
+use syncing::{PristineReady};
+
+type Client = Subscriber<Wallet>
+pub fn start_sync(app:AppScope, auto:bool) -> Result<Client,string>
+    uses reads,writes,yields,io(remotes),io(entropy)
+{
+    if auto { subscribe(app,codec()) } else { watch(Engine.lifetime(app),codec()) }
+}
+
+pub fn balance(client:Client) -> Option<int> uses reads {
+    if let w = latest(client)[] { Some(coins(w)) } else { None }
+}
+pub fn request_again(client:Client) uses reads,writes,io(remotes) { poll(client) }
+pub fn reload(client:Client) -> bool uses reads,writes,io(remotes) { restart(client) }
+pub fn shutdown(client:Client) uses reads,writes { unsubscribe(client) }
+
+// Calibrate the test host's per-player request budget with invalid handshakes.
+pub fn spam() uses io(remotes) {
+    for _i in range(0,40) {
+        PristineReady.send(PristineReady.Request { topic:"wallet",session:"",generation:-1,revision:0 })
+    }
+}

@@ -244,6 +244,9 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/leaderboard` — `submit_best top_scores`
 - `roblox/lifecycle` — `PlayerReady CharacterReady watch_players watch_character`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
+- `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
+- `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`
+- `roblox/replica_server` — `Distributor<T> listen bind_owner delivery_issue flush close_server serve`
 - `roblox/ui` — `Theme Click theme ocean panel label counter_text counter fraction meter action_button fade_row keyed_list screen mount_ui`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`
