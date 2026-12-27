@@ -79,7 +79,7 @@ Operators, low to high, group left to right.
 - Refine `number` in aliases, fields or parameters. `Health[x] ?? 0` catches out-of-range values. A refined value widens to `number` except through `inout`.
 - Dense `Array<T>` uses zero-based indices. `Array<Option<T>>` keeps absent slots via a sentinel. `Map<K,V>` distinguishes missing keys from stored `None`. Keys can be `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, `Instance`, payload-free enums or tuples/records of keys. `Set<T>` uses these key types. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
 - `fn(A,B) -> R uses ... in ... authority(...)` excludes `uses fails` as a function value.
-- Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. Options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
+- Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. `T: data` permits atom payloads, e.g. `fn read<T: data>(a: atom<T>) -> T uses reads { a.get() }`. Callbacks and affine resources cannot satisfy this bound. Data bounds, options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
 
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).

@@ -21,6 +21,11 @@ pub(super) fn needs_instance(f: &Function, types: &[Applied]) -> bool {
     if f.type_params == 0 {
         return false;
     }
+    // A data constraint is checked at a typed Pristine call site. Do not
+    // export a polymorphic Luau entry that could skip that obligation.
+    if f.data_bounds != generic::DataBounds::default() {
+        return true;
+    }
     let mut needed =
         f.params.iter().any(|(_, t)| needs_layout(*t, types)) || needs_layout(f.result, types);
     let mut check = |node| {
@@ -107,6 +112,7 @@ pub(super) fn lower(module: &mut Module) -> Result<()> {
             f.specialize = false;
             f.type_params = 0;
             f.bounds.clear();
+            f.data_bounds = generic::DataBounds::default();
             pass.function(&mut f)?;
             group.push(f);
         }

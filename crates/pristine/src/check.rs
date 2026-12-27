@@ -380,6 +380,7 @@ impl Locals {
 pub(super) struct Signature {
     acquires: bool,
     bounds: Vec<Option<Type>>,
+    data_bounds: generic::DataBounds,
     type_params: u8,
     specialize: bool,
     symbol: String,
@@ -401,6 +402,7 @@ struct Checker {
     acquires: bool,
     realm: packages::Realm,
     bounds: Vec<Option<Type>>,
+    data_bounds: generic::DataBounds,
     pending: Option<usize>,
     prefix: String,
     applied: Vec<Applied>,
@@ -476,6 +478,7 @@ impl Checker {
         self.references.clear();
         realm::check_init(f)?;
         self.bounds = f.bounds.clone();
+        self.data_bounds = f.data_bounds;
         if resource::is_affine(f.result, &self.applied, &self.declarations)
             && !self.owned_record(f.result)
             && f.result != Type::Owner(OwnerKind::Connection)
@@ -946,6 +949,7 @@ impl Signature {
         Self {
             acquires: f.acquires,
             bounds: f.bounds.clone(),
+            data_bounds: f.data_bounds,
             type_params: f.type_params,
             specialize: f.specialize,
             inout: f.inout.clone(),
@@ -1004,6 +1008,7 @@ pub(super) fn module(
         acquires: false,
         realm,
         bounds: Vec::new(),
+        data_bounds: generic::DataBounds::default(),
         prefix: prefix.to_owned(),
         pending: None,
         applied: std::mem::take(&mut m.applied),
@@ -1226,6 +1231,7 @@ pub(super) fn module(
         }
     }
     c.bounds.clear();
+    c.data_bounds = generic::DataBounds::default();
     let mut names = HashSet::new();
     m.remote_uses = std::mem::take(&mut c.remote_uses);
     m.features.has_engine |= c.uses_roblox_enum;

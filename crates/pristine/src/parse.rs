@@ -172,7 +172,8 @@ struct Parser<'a> {
     scope_names: Vec<String>,
     resources: std::collections::HashMap<String, (OwnerKind, Name)>,
     map_keys: Vec<(Type, Span)>,
-    shared_types: Vec<(Type, Span)>,
+    data_bounds: generic::DataBounds,
+    shared_types: Vec<(Type, Span, generic::DataBounds)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     alias_positions: std::collections::HashMap<&'a str, usize>,
@@ -425,6 +426,7 @@ impl<'a> Parser<'a> {
                         start,
                         end: self.tokens[self.at - 1].span.end,
                     },
+                    self.data_bounds,
                 ));
             }
             Ok(ty)
@@ -507,18 +509,9 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let args: Vec<Type> = type_args.into_iter().map(|(ty, _)| ty).collect();
-                let first = self.applied.len();
                 let ty = generic::substitute(alias.body, &args, &mut self.applied, span)?;
                 if !self.in_alias {
-                    for id in first..self.applied.len() {
-                        match self.applied[id] {
-                            Applied::Map(k, _) => self.map_keys.push((k, span)),
-                            Applied::Completion(_) | Applied::Atom(_) | Applied::Set(_) => {
-                                self.shared_types.push((Type::Applied(id), span));
-                            }
-                            _ => {}
-                        }
-                    }
+                    self.validate_alias_arguments(ty, span);
                 }
                 return Ok(ty);
             }
@@ -886,6 +879,7 @@ pub(super) fn module_at(
             functions.push(Function {
                 explicit_authority,
                 bounds,
+                data_bounds: std::mem::take(&mut p.data_bounds),
                 type_params: type_params.len() as u8,
                 requires,
                 ensures,

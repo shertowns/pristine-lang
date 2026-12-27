@@ -3,6 +3,20 @@ use super::*;
 
 pub(super) const MAX_TYPE_PARAMS: usize = 8;
 
+/// Each bit marks one parameter whose instantiations must be valid atom
+/// payloads. Function parameter slots are local, even for interned shapes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DataBounds(u8);
+
+impl DataBounds {
+    pub fn insert(&mut self, slot: usize) {
+        self.0 |= 1 << slot;
+    }
+    pub fn contains(self, slot: usize) -> bool {
+        self.0 & (1 << slot) != 0
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Alias {
     pub params: u8,
@@ -277,7 +291,7 @@ impl Type {
 // open values are lowered to concrete representations by specialize::lower.
 pub(super) fn supported(ty: Type, types: &[Applied]) -> bool {
     match Applied::of(ty, types) {
-        Some(Applied::Array(t) | Applied::Option(t)) => supported(t, types),
+        Some(Applied::Array(t) | Applied::Option(t) | Applied::Atom(t)) => supported(t, types),
         Some(Applied::Map(k, v)) => !open(k, types) && supported(v, types),
         Some(Applied::Result(a, b)) => supported(a, types) && supported(b, types),
         Some(Applied::Tuple(items)) => items.iter().all(|t| supported(*t, types)),

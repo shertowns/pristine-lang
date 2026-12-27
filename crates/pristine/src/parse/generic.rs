@@ -2,9 +2,31 @@ use super::*;
 use crate::generic;
 
 impl Parser<'_> {
+    // An alias expansion may reuse a shape interned for a different
+    // function. Validate each use under its own parameter bounds.
+    pub(super) fn validate_alias_arguments(&mut self, root: Type, span: Span) {
+        let mut pending = vec![root];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(ty) = pending.pop() {
+            let Type::Applied(id) = ty else { continue };
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.applied[id] {
+                Applied::Map(key, _) => self.map_keys.push((key, span)),
+                Applied::Completion(_) | Applied::Atom(_) | Applied::Set(_) => {
+                    self.shared_types.push((ty, span, self.data_bounds))
+                }
+                _ => {}
+            }
+            self.applied[id].for_each_argument(|child| pending.push(child));
+        }
+    }
+
     pub(super) fn alias_parameters(&mut self) -> Result<Vec<Name>> {
         let (params, bounds) = self.function_parameters()?;
-        if bounds.iter().any(Option::is_some) {
+        if bounds.iter().any(Option::is_some) || self.data_bounds != generic::DataBounds::default()
+        {
             return Err(self.expected("unbounded type alias parameter"));
         }
         Ok(params)
@@ -28,14 +50,21 @@ impl Parser<'_> {
             if self.types.contains_key(&name.text) || self.aliases.contains_key(&name.text) {
                 return Err(error("E0202", name.span, "duplicate type name"));
             }
-            let bound = if self.take(":") {
+            let bound = if !self.take(":") {
+                None
+            } else if !self.aliases.contains_key("data") && self.take("data") {
+                self.data_bounds.insert(idx);
+                None
+            } else {
                 let ty = self.ty()?;
                 Callable::of(ty, &self.applied).ok_or_else(|| {
-                    error("E0224", name.span, "expected callable parameter bound")
+                    error(
+                        "E0224",
+                        name.span,
+                        "expected callable parameter bound or data",
+                    )
                 })?;
                 Some(ty)
-            } else {
-                None
             };
             self.types.insert(name.text.clone(), Type::Param(idx as u8));
             names.push(name);

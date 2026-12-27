@@ -28,9 +28,9 @@ impl Checker {
             match t {
                 Type::Realm(RealmType::Lifetime) => kind == Payload::Atom,
                 Type::Engine(_) if kind == Payload::Transaction => false,
+                Type::Param(slot) => kind == Payload::Atom && c.data_bounds.contains(slot as usize),
                 Type::Ui(_)
                 | Type::Realm(_)
-                | Type::Param(_)
                 | Type::Owner(_)
                 | Type::Engine(HandleClass::OwnedInstance) => false,
                 Type::Nominal(id) if c.declarations[&id].resource => false,
@@ -73,8 +73,12 @@ impl Checker {
         }
     }
 
-    pub(super) fn validate_shared_types(&self, declarations: &[(Type, Span)]) -> Result<()> {
-        for &(ty, span) in declarations {
+    pub(super) fn validate_shared_types(
+        &mut self,
+        declarations: &[(Type, Span, generic::DataBounds)],
+    ) -> Result<()> {
+        for &(ty, span, bounds) in declarations {
+            self.data_bounds = bounds;
             let Type::Applied(id) = ty else {
                 unreachable!()
             };
@@ -101,6 +105,7 @@ impl Checker {
                 _ => (),
             }
         }
+        self.data_bounds = generic::DataBounds::default();
         Ok(())
     }
 

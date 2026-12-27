@@ -140,3 +140,67 @@ test "examples" {
         support::run_lune(&tests);
     }
 }
+
+#[test]
+fn data_bounds_specialize_atom_snapshots_and_preserve_alias_constraints() {
+    run_both_backends(
+        "atom_data_bounds",
+        r#"
+type Cell<T> = atom<T>
+fn cell<T: data>(v:T) -> Cell<T> uses writes in no_yield { atom(v) }
+fn replace<T: data>(s:atom<T>, v:T) -> T uses reads,writes in no_yield {
+    let before = s.get()
+    s.set(v)
+    before
+}
+fn wrap_cell<T: data>(value:T) -> Option<T> uses reads,writes {
+    let state = cell<Option<T>>(None)
+    assert replace(state,Some(value)) == None
+    state.get()
+}
+fn nested<T: data>(v:T) -> T uses reads,writes {
+    let x = cell(cell(v))
+    x.get().get()
+}
+record Wallet { coins: int }
+test "scalar, nominal, nested and optional snapshots" {
+    let n:Option<int> = None
+    assert wrap_cell(n) == Some(None)
+    assert wrap_cell(Wallet { coins:3 }) == Some(Wallet { coins:3 })
+    assert nested("a") == "a"
+    let source = cell([1,2])
+    let output = replace(source,[3])
+    assert output == [1,2] && source.get() == [3]
+}
+"#,
+    );
+    for src in [
+        "fn f<T>(x: atom<T>) {}",
+        "fn f<T: data,U>(x: atom<(T,U)>) {}",
+        "type Cache<T> = Option<atom<T>> fn a<T: data>(x: Cache<T>) {} fn b<T>(x: Cache<T>) {}",
+        "fn f<T: data>(x:T) {} fn g<U>(x:U) { f(x) }",
+        "fn f<T: data>(x:T) {} fn h() {} fn g() { f(h) }",
+        "fn f<T: data>() {} fn g() { f<Option<fn()>>() }",
+        "fn f<T: data>(x:T) {} record Wrap { work: fn() } fn g(v:Wrap) { f(v) }",
+        "fn f<T: data>(x:T) {} fn g<U: fn()>(x:U) { f(x) }",
+    ] {
+        let diag = compile(src)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {src}"));
+        assert_eq!(diag.code, "E0232", "{src}: {diag:?}");
+    }
+}
+
+#[test]
+fn data_bound_has_no_unchecked_polymorphic_module_entry() {
+    let source = r#"
+pub fn carry<T: data>(x:T) -> T { x }
+pub fn concrete(x:int) -> int { carry(x) }
+test "wrapper" { assert concrete(7) == 7 }
+"#;
+    let module = compile(source).unwrap();
+    let script = module.emit(EmitTarget::Module, None).unwrap();
+    assert!(!script.contains("[\"carry\"] ="), "{script}");
+    assert!(script.contains("[\"concrete\"] ="));
+    module.run_tests().unwrap();
+}

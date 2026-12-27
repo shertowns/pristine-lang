@@ -124,6 +124,9 @@ impl Checker {
                     "generic arguments must be copyable values",
                 ));
             }
+            if sig.data_bounds.contains(i) {
+                self.check_data(resolved[i], spans[i], false)?;
+            }
             if let Some(bound) = sig.bounds.get(i).copied().flatten() {
                 let bound = generic::substitute(bound, &resolved, &mut self.applied, spans[i])?;
                 let (_, actual) = self.callable_type(resolved[i]).ok_or_else(|| {
