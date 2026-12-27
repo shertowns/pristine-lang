@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-profile"
+version = "0.1.0"
+
+[packages.".".dependencies]
+leases = "std:leases"
+
+[packages."std:leases"]
+source_sha256 = "856733c337fa566591104d0eb3374852a26958222bbde92bb3587ac7857dfcf6"
+name = "leases"
+version = "0.1.0"
+
+[packages."std:leases".dependencies]

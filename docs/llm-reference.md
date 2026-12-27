@@ -51,6 +51,8 @@ test "unit test" { assert 1 + 1 == 2 }
 property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // pure only; generated cases
 ```
 
+`pub derive Diver as diver version 2` generates checked encode/decode/restore/version/diff/patch functions. See [schemas](roblox-schemas.md) for `json_decode_strict<T>` and budgets. In a test, isolate services with `provide { Clock.fixed(1), Players.simulated(), DataStore.simulated(), Marketplace.simulated() } { ... }`.
+
 ### Statements & Expressions
 - Bind with `let x = e` or `var x: T = e`. Either can omit the type. Discard a non-affine result with `let _ = e`. Unpack tuples with `let (a, _, b) = t` and owned records with `let Rec { a, b: alias } = r`.
 - Assign to `var` or `inout` places with `x = e`, `rec.field = e`, `m[k] = v`, `arr[i] = v`. An invalid array write traps `R0001`.
@@ -142,54 +144,44 @@ Operators, low to high, group left to right.
 
 ## 6. Roblox Engine, client, enums, properties and UI
 
-### Datatypes, UI layout and geometry (`Engine.*`, `in frame`)
-- **UI & Color**: `Engine.rgb(r: int, g: int, b: int) -> Color3` (`0..=255`), `Engine.vector2(x: number, y: number) -> Vector2`, `Engine.center() -> Vector2` (`(0.5, 0.5)`), `Engine.udim(scale: number, offset: int) -> UDim`, `Engine.radius(px: int) -> UDim` (`(0, px)`), `Engine.udim2(xs: number, xo: int, ys: number, yo: int) -> UDim2`, `Engine.px(w: int, h: int) -> UDim2` (`(0, w, 0, h)`), `Engine.fill() -> UDim2` (`(1, 0, 1, 0)`), `Engine.font(family: string, weight: FontWeight, style: FontStyle) -> Font`.
-- **Particles**: `Engine.numberKeypoint(time: number, value: number, envelope: number) -> NumberSequenceKeypoint`, `Engine.numberSequence(points: Array<NumberSequenceKeypoint>) -> NumberSequence` (2..20 keypoints, times `0..=1`, nondecreasing, starts at 0, ends at 1).
-- **3D Spatial**: `Engine.vector(x, y, z) -> Vector3`, `Engine.pose(pos: Vector3, rx, ry, rz) -> CFrame`, `Engine.position(cf) -> Vector3`, `Engine.delta(a, b)` / `Engine.add(a, b)` / `Engine.cross(a, b) -> Vector3`, `Engine.scale(v, s) -> Vector3`, `Engine.dot(a, b)` / `Engine.magnitude(v)` / `Engine.distance(a, b) -> number`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a, b, t) -> Vector3`, `Engine.lookAt(pos, target) -> Option<CFrame>`, `Engine.lerpPose(a, b, t) -> CFrame`, `Engine.rightVector(cf)` / `Engine.upVector(cf)` / `Engine.lookVector(cf) -> Vector3`, `Engine.x(v)` / `Engine.y(v)` / `Engine.z(v) -> number`, `Engine.toWorld(base, local)` / `Engine.toLocal(base, world) -> CFrame`, `Engine.pointToWorld(cf, v)` / `Engine.directionToWorld(cf, v)` / `Engine.pointToLocal(cf, v)` / `Engine.directionToLocal(cf, v) -> Vector3`, `Engine.hitDistance(h: SpatialHit) -> number`, `Engine.hitPosition(h)` / `Engine.hitNormal(h) -> Vector3`, `Engine.hitInstance(h: SpatialHit) -> Option<Instance>`.
+### Datatypes, UI layout and geometry (`in frame`)
+- `Engine.rgb(r,g,b)` takes bytes. `Engine.vector2(x,y)`, `Engine.center()` (0.5,0.5), `Engine.udim(scale,offset)`, `Engine.radius(px)`, `Engine.udim2(xs,xo,ys,yo)`, `Engine.px(w,h)`, `Engine.fill()` and `Engine.font(family,weight,style)` construct Roblox values.
+- `Engine.numberSequence(points)` takes 2..20 `Engine.numberKeypoint(time,value,envelope)` values ordered from time 0 to 1 inclusive.
+- `Engine.vector(x,y,z)`, `Engine.x/y/z(v)`, `Engine.delta(a,b)`, `Engine.add(a,b)`, `Engine.cross(a,b)`, `Engine.scale(v,s)`, `Engine.dot(a,b)`, `Engine.magnitude(v)`, `Engine.distance(a,b)`, `Engine.unit(v) -> Option<Vector3>`, `Engine.lerpVector(a,b,t)`.
+- `Engine.pose(pos,rx,ry,rz)`, `Engine.position(cf)`, `Engine.lookAt(pos,target) -> Option<CFrame>`, `Engine.lerpPose(a,b,t)`, `Engine.rightVector(cf)`, `Engine.upVector(cf)`, `Engine.lookVector(cf)`. Convert frames with `Engine.toWorld/toLocal(base,cf)` and vectors with `Engine.pointToWorld/directionToWorld/pointToLocal/directionToLocal(cf,v)`.
 
-### Engine operations (`Engine.*`)
-- **Instance / Hierarchy / Time / Creation** (cross-realm):
-  - `Engine.clock() -> number` (`reads in frame`, monotonic `os.clock()`), `Engine.serverTime() -> number` (`reads in frame`, synchronized `Workspace:GetServerTimeNow()`), `Engine.workspace() -> Instance` (`reads`, cross-realm read-only root), `Engine.asInstance(h) -> Instance` (widens ordinary handle to `Instance`; use `h.Name`, `h.setName(s)`, `h.ClassName`, `a.IsPlaying` via dump-driven properties).
-  - **Lookup, traversal & narrowing (`reads`)**: `Engine.findChild(parent, name) -> Option<Instance>`, `Engine.findChildPath(parent, path: Array<string>) -> Option<Instance>`, `Engine.parent(h) -> Option<Instance>`, `Engine.getChildren(h) -> Array<Instance>`, `Engine.asBasePart` / `asPart` / `asMeshPart` / `asFolder` / `asAudioPlayer` / `asModel` / `asHumanoid` / `asSound` / `asProximityPrompt` / `asHighlight` / `asAttachment` / `asPointLight` / `asSpotLight` / `asSurfaceLight` / `asParticleEmitter(h) -> Option<Class>`.
-  - `Engine.create(className, parent) -> Option<Instance>` (`writes`; supports world classes, `Model`, and client GUI classes on client), `Engine.destroy(h)` (`writes`).
-  - `Engine.under(h, ancestor) -> bool` (`reads`), `Engine.waitForChild(h, name: string, timeout: number) -> Option<Instance>` (`reads, yields`, `timeout > 0`).
-  - `Engine.clone(h) -> Option<OwnedInstance>` (`reads, writes`; works on world & client GUI handles; match `Some(o)` must consume `o` exactly once via `Engine.dispose(o)` or `parent_to(o, parent) -> Instance`; statements may precede and follow consumption and unwind safely if a preceding statement panics).
-  - **Imperative instance actions (`writes in no_yield`)**: `Engine.playSound(s: Sound | AudioPlayer)`, `Engine.stopSound(s: Sound | AudioPlayer)`, `Engine.emitParticles(e: ParticleEmitter, count: int)`, `Engine.takeDamage(h: Humanoid, amount: number)`, `Engine.moveTo(h: Humanoid, target: Vector3)`, `Engine.applyImpulse(part: BasePart, impulse: Vector3)`.
-  - **Attributes & Tags**: `Engine.getAttrString(h, name) -> Option<string>`, `Engine.getAttrNumber(h, name) -> Option<number>`, `Engine.getAttrBool(h, name) -> Option<bool>` (`reads`); `Engine.setAttrString`/`Number`/`Bool(h, name, v)`, `Engine.clearAttr(h, name)` (`writes`); `Engine.hasTag(h, tag) -> bool` / `Engine.getTagged(tag) -> Array<Instance>` (`reads`), `Engine.addTag(h, tag)` / `Engine.removeTag(h, tag)` (`writes`).
-  - **Tweens** (`writes`): `Engine.tweenNumber` / `tweenColor` / `tweenVector3` / `tweenCFrame` / `tweenUDim2(h, prop: string, target, duration: number, EasingStyle, EasingDirection)` (literal `prop` validated at compile time against writable catalog).
-  - `Engine.pivot(m)` (`reads`), `Engine.pivotTo(m, cf)` (`writes`), `Engine.blockcast(origin, size, dir, ignore)` / `Engine.raycast(origin, dir, ignore)` / `Engine.raycastAll(origin, dir) -> Option<SpatialHit>`, `Engine.partsInBox(center, size)` / `Engine.partsInRadius(center, radius) -> Array<Instance>` (`reads`). `Engine.onTouched(scope, part, fn(Instance) ...)` (`writes`), `Engine.onPromptTriggered(scope, prompt, fn(Player) ...)` (`server`, `writes`). Non-yielding event callbacks may perform non-yielding effects or submit `spawn(app)`/`detach(app)`.
-- **Client World, Camera, GUI Narrowing & Input Events (`client` realm only)**:
-  - **Roots (`reads in no_yield`)**: `Engine.localGui() -> Option<Instance>`, `Engine.localUserId() -> Option<int>`, `Engine.localCharacter() -> Option<Model>`, `Engine.localHumanoid() -> Option<Humanoid>`, `Engine.currentCamera() -> Option<Camera>`.
-  - **Client narrowing (`reads`)**: `Engine.asCamera` / `asGuiObject` / `asGuiButton` / `asFrame` / `asScreenGui` / `asTextLabel` / `asTextButton` / `asImageLabel` / `asImageButton` / `asTextBox` / `asCanvasGroup` / `asScrollingFrame(h) -> Option<Class>`.
-  - **Camera**: `Engine.cameraSubject(cam: Camera) -> Option<CameraSubject>` (`reads`), `Engine.partSubject(p: BasePart) -> CameraSubject` (`reads`), `Engine.humanoidSubject(h: Humanoid) -> CameraSubject` (`reads`), `Engine.setCameraSubject(cam: Camera, subj: CameraSubject)` (`writes`), `Engine.followCameraSubject(subj: CameraSubject) -> Connection` (`reads, writes`).
-  - **Client events (`reads, writes in no_yield`, all return affine `Connection`; accept named functions or inline `|...| { ... }` closures)**:
-    - `Engine.onActivated(btn: GuiButton, || { ... })`
-    - `Engine.onMouseEnter(gui: GuiObject, || { ... })`, `Engine.onMouseLeave(gui: GuiObject, || { ... })`
-    - `Engine.onMouseButton1Down(btn: GuiButton, || { ... })`, `Engine.onMouseButton1Up(btn: GuiButton, || { ... })`
-    - `Engine.onTextChanged(box: TextBox, |text| { ... })`, `Engine.onFocusLost(box: TextBox, |enter| { ... })`
-    - `Engine.onCameraChanged(|| { ... })`, `Engine.onChildrenChanged(parent: Instance | Model | Folder | ..., || { ... })`
-    - `Engine.onInputBegan(|kind, key, processed| { ... })`, `Engine.onInputEnded(|kind, key, processed| { ... })`
-- **Players (`server` realm only)**:
-  - `Engine.getPlayers() -> Array<Player>` (`reads`), `Engine.userId(p) -> int` (`reads`), `Engine.underPlayers(p) -> bool` (`reads`), `Engine.character(p) -> Option<Model>` (`reads`), `Engine.currentCharacter(p, m) -> bool` (`reads`), `Engine.playerFromCharacter(m: Model) -> Option<Player>` (`reads`), `Engine.kick(p, msg)` (`writes`).
-  - `Engine.playerAdded(scope_or_app, handler: fn(Player) ...)` / `Engine.playerRemoving(scope_or_app, handler)` / `Engine.characterAdded(scope_or_app, player: Player, handler: fn(Model) ...)` (`writes`).
-- **Frame & Camera Override**:
-  - `Engine.heartbeat(scope_or_app, fn(dt: number) ... in frame)` (`writes`).
-  - `Engine.renderStep(scope_or_app, priority: int, fn(dt: number) ... in frame)` (`client` only, `writes`).
-  - `Engine.cameraOverride(scope_or_app, priority: int, fn(dt: number) -> CFrame ... in frame)` (`client` only, `reads, writes`).
-- **Services**:
-  - `Engine.gameplaySeed() -> int uses io(entropy) in no_yield` (fresh `1..=2147483646` from `Random.new()`).
-  - `Engine.logCustomEvent(p: Player, name: string, value: number) uses io(analytics) in no_yield` (`server`).
-  - `Engine.httpGet(url) -> Result<string, string>`, `Engine.httpPost(url, body, contentType) -> Result<string, string>` (`server`, `io(http), yields`).
-  - `Engine.messagingPublish(topic, msg) -> Result<(), string>` (`server`, `io(messaging), yields`), `Engine.messagingSubscribe(scope_or_app, topic, fn(string) ...) -> Result<(), string>` (`server`, `io(messaging), writes, yields`).
-  - `Engine.datastoreGet(store, key)` or uncached `Engine.datastoreGetFresh(store, key) -> Result<Option<string>, string>`, `Engine.datastoreSet(store, key, val) -> Result<(), string>`, `Engine.datastoreRemove(store, key) -> Result<(), string>`, `Engine.datastoreUpdate(store, key, |cur| next) -> Result<Option<string>, string>` (atomic `UpdateAsync` with pure `fn(Option<string>) -> Option<string>` transform; returning `None` cancels write) (`server`, `io(datastore), yields`).
-  - `Engine.userOwnsGamePass(userId: int, passId: int) -> Result<bool, string>` (`server`, `io(marketplace), yields`), `Engine.promptProductPurchase(p: Player, productId: int)`, `Engine.promptGamePassPurchase(p: Player, productId: int)` (`server`, `io(marketplace)`).
+### World and time
+- Read monotonic `Engine.clock()` or synchronized `Engine.serverTime()` in frame code. `Engine.workspace()` returns a read-only root. `Engine.asInstance(h)` widens ordinary handles.
+- `Engine.findChild(h,name)`, `Engine.findChildPath(h,pathArray)`, `Engine.parent(h)` return `Option<Instance>`. `Engine.getChildren(h)` returns an array. `Engine.waitForChild(h,name,timeout)` yields with positive timeout. Narrow with `Engine.asBasePart(h) -> Option<BasePart>` or `asPart/asMeshPart/asFolder/asAudioPlayer/asModel/asHumanoid/asSound/asProximityPrompt/asHighlight/asAttachment/asPointLight/asSpotLight/asSurfaceLight/asParticleEmitter`. Check ancestry via `Engine.under(h,ancestor)`.
+- `Engine.create(className,parent) -> Option<Instance>` and `Engine.destroy(h)` write. `Engine.clone(h) -> Option<OwnedInstance>` reads and writes. Consume `Some(o)` once via `Engine.dispose(o)` or `parent_to(o,parent) -> Instance`. Unwind cleans up on panic.
+- Actions (`writes in no_yield`) include `Engine.playSound(s)`, `Engine.stopSound(s)` for Sound/AudioPlayer, `Engine.emitParticles(e,count)`, `Engine.takeDamage(h,amount)`, `Engine.moveTo(h,target)`, `Engine.applyImpulse(part,impulse)`.
+- `Engine.getAttrString/Number/Bool(h,name)` returns options. `Engine.setAttrString/Number/Bool(h,name,v)`, `Engine.clearAttr(h,name)`, `Engine.hasTag(h,tag)`, `Engine.getTagged(tag)`, `Engine.addTag(h,tag)`, `Engine.removeTag(h,tag)`.
+- `Engine.tweenNumber/tweenColor/tweenVector3/tweenCFrame/tweenUDim2(h,prop,target,duration,style,direction)` checks the literal writable property.
+- `Engine.pivot(m)`, `Engine.pivotTo(m,cf)`. `Engine.blockcast(origin,size,dir,ignore)`, `Engine.raycast(origin,dir,ignore)`, `Engine.raycastAll(origin,dir)` return `Option<SpatialHit>`. Inspect with `Engine.hitDistance(h)`, `Engine.hitPosition(h)`, `Engine.hitNormal(h)` and `Engine.hitInstance(h) -> Option<Instance>`. `Engine.partsInBox(center,size)`, `Engine.partsInRadius(center,radius)` return instance arrays.
+- `Engine.onTouched(scope,part,|instance| {...})` and server `Engine.onPromptTriggered(scope,prompt,|player| {...})` require `writes`. Non-yielding handlers can submit `spawn(app)` or `detach(app)`.
+
+### Client
+- Optional roots (`reads in no_yield`) include `Engine.localGui()`, `Engine.localUserId()`, `Engine.localCharacter()`, `Engine.localHumanoid()` and `Engine.currentCamera()`.
+- Narrow with `Engine.asCamera/asGuiObject/asGuiButton/asFrame/asScreenGui/asTextLabel/asTextButton/asImageLabel/asImageButton/asTextBox/asCanvasGroup/asScrollingFrame(h) -> Option<Class>`.
+- `Engine.cameraSubject(cam) -> Option<CameraSubject>`, `Engine.partSubject(part)`, `Engine.humanoidSubject(h)`, `Engine.setCameraSubject(cam,subj)`, `Engine.followCameraSubject(subj) -> Connection`.
+- Events return affine `Connection` (`reads, writes in no_yield`). Pass a named function or closure.
+  - `Engine.onActivated(btn,f)`, `Engine.onMouseEnter(gui,f)`, `Engine.onMouseLeave(gui,f)`, `Engine.onMouseButton1Down(btn,f)`, `Engine.onMouseButton1Up(btn,f)`, `Engine.onCameraChanged(f)`, `Engine.onChildrenChanged(parent,f)` use zero arguments.
+  - `Engine.onTextChanged(box,|text| {...})`, `Engine.onFocusLost(box,|enter| {...})`, `Engine.onInputBegan(|kind,key,processed| {...})` and `Engine.onInputEnded`.
+
+### Server players, frame updates and services
+- `Engine.getPlayers() -> Array<Player>`, `Engine.userId(p)`, `Engine.underPlayers(p)`, `Engine.character(p) -> Option<Model>`, `Engine.currentCharacter(p,m)`, `Engine.playerFromCharacter(m) -> Option<Player>` read. `Engine.kick(p,msg)` writes.
+- `Engine.playerAdded(scope,|player| {...})`, `Engine.playerRemoving(scope,f)` and `Engine.characterAdded(scope,player,|model| {...})` use Scope or AppScope.
+- `Engine.heartbeat(scope,f)` takes an `in frame` handler with `dt: number`. Client `Engine.renderStep(scope,priority,f)` and `Engine.cameraOverride(scope,priority,f)` use the same arguments. Camera callbacks return CFrame.
+- `Engine.gameplaySeed() -> int uses io(entropy) in no_yield` returns 1..2147483646. `Engine.guid()` returns a fresh string. Other services below are server-only.
+- `Engine.logCustomEvent(player,name,value)` uses `io(analytics)`. `Engine.httpGet(url)` and `Engine.httpPost(url,body,contentType)` yield with `io(http)` and return `Result<string,string>`. `Engine.messagingPublish(topic,msg)` and `Engine.messagingSubscribe(scope,topic,|msg| {...})` yield with `io(messaging)`. Subscription also writes.
+- `io(datastore), yields` covers `Engine.datastoreGet(store,key)`, uncached `Engine.datastoreGetFresh(store,key)`, `Engine.datastoreSet(store,key,val)`, `Engine.datastoreRemove(store,key)`, `Engine.datastoreUpdate(store,key,|current| next)`, `Engine.datastoreUpdateUser(store,key,user,transform)`, `Engine.orderedBest` and `Engine.orderedTop`. Get/update return `Result<Option<string>,string>`. The pure transform may run repeatedly. Returning `None` cancels.
+- `Engine.userOwnsGamePass(userId,passId) -> Result<bool,string>` yields. `Engine.promptProductPurchase(p,id)` and `Engine.promptGamePassPurchase(p,id)` prompt. All use `io(marketplace)`.
 
 ### `Enum.<Family>.<Item>` (18 families from the API dump)
 `EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`, `Material`, `HighlightDepthMode`, `TextXAlignment`, `TextYAlignment`, `HorizontalAlignment`, `VerticalAlignment`, `FillDirection`, `ScaleType`, `AutomaticSize`, `PartType`, `HumanoidStateType`, `ApplyStrokeMode`, `BorderStrokePosition`.
 
 ### Roblox properties (`h.<Prop>` / `h.set<Prop>(v)`)
-Available on ALL typed Engine handles (`Instance`, `Folder`, `AudioPlayer`, `Model`, `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`, `Camera`, `GuiObject`, `GuiButton`, `Frame`, `ScreenGui`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`).
-- Read `h.<Prop>` (`reads`), write `h.set<Prop>(value)` (`writes`). Validated against 54 classes / 400+ properties (query via `pristine bindings props [CLASS] [--json]`); emulated in-memory in `pristine test` alongside in-memory DataStore/Messaging/Marketplace mocks.
+Read `h.Name` with `reads` and call `h.setName(value)` with `writes`. Inspect each class via `pristine bindings props [CLASS] [--json]`.
 
 ### Native Client UI (`UiCore`, `UiBuilder`, `UiView`, `UiSurface`)
 - **`UiCore`** (builtin `UiBuilder` available in any client crate with zero dependencies):
@@ -241,6 +233,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
 - `roblox/leaderboard` — `submit_best top_scores`
+- `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`
 - `stats` — `sum_int min_max sum mean variance sample_variance quantile median`

@@ -1,0 +1,52 @@
+# Server profiles
+
+Use one `Profiles` service per store per server. It owns a set of exclusive sessions and a receipt log in each user's document. This package follows Roblox's [player data and purchases](https://create.roblox.com/docs/cloud-services/data-stores/player-data-purchasing) and [cache guidance](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching). Test in a dedicated store before rolling out a new schema.
+
+```toml
+[crate]
+name = "salvage"
+version = "0.1.0"
+realm = "server"
+capabilities = ["reads", "writes", "yields", "datastore", "entropy"]
+
+[dependencies]
+profiles = { std = "roblox/profile" }
+```
+
+```pristine
+use profiles::{Profiles, profiles, open_profile, profile_data, stage_profile, release_profile};
+
+record Wallet { coins: int }
+derive Wallet as wallet version 1
+
+fn restore(version: int, raw: string) -> Result<string,string> in no_yield {
+    if version != 1 { return Err("unsupported wallet") }
+    let wallet = try wallet_decode(raw)
+    if wallet.coins < 0 { return Err("negative balance") }
+    wallet_encode(wallet)
+}
+
+pub fn create_profiles() -> Result<Profiles,string> uses writes in no_yield {
+    let initial = try wallet_encode(Wallet { coins:0 })
+    profiles("Wallets",1,initial,restore,90000)
+}
+```
+
+Run `pristine resolve` and commit the lock. Read the [schema rules](roblox-schemas.md) before adding migrations. The pure restore function takes the stored payload version and JSON text, validates them, and returns a canonical payload at the current version. It must accept its own output. A missing key starts with validated defaults. Read errors, unrecognized versions and malformed documents stop loading. Never overwrite them with defaults.
+
+## Session lifecycle
+
+1. Call `open_profile(service,user_id)` for a positive Roblox user ID. Recheck that the same player is still connected after the call yields. Release any session acquired for a player who left. Keep the returned `Profile` with that player's session. Old tickets stop working on release or takeover.
+2. Use `profile_data(service,ticket)` for the last accepted payload. Apply an edit with `stage_profile` and inspect the result. A staged change is local until `save_profile`, autosave or release confirms it. Editing is excluded during writes. Retry a busy edit by recomputing from current data.
+3. Call `autosave_due(service)` from a single server task about once per second. It renews due leases, even for clean profiles, in parallel across users. A renewal is due one third of the way through the TTL (3000..86400000 ms). Choose a TTL comfortably longer than the worst expected request delay and the poll interval. Record failed counts and stop gameplay for any lost session.
+4. On removal call `release_profile(service,ticket)`. On server close, call `shutdown_profiles(service)` in `game.bind_to_close`. This closes admission, allows up to ten seconds for opening sessions to settle, and joins parallel releases. The result counts failed releases and outstanding loads at the cutoff. The host's shutdown deadline can still interrupt I/O.
+
+## Recovery and receipts
+
+The key is `User_<id>`. Writes associate the Roblox user ID and preserve existing metadata and associations. Use this key and any separate leaderboard keys in your [deletion procedure](https://create.roblox.com/docs/cloud-services/data-stores/right-to-be-forgotten). A proposal contains a generation, owner, lease times and revision. The atomic transform accepts only the exact expected bytes. An uncertain reply triggers an uncached read and at most one retry of the same proposal. A confirmed old value permits a later retry. A conflicting value or unresolved result retires the session. A crashed owner eventually loses its lease. Do not mix external writers or independent clocks with this protocol.
+
+`commit_purchase` writes the validated grant, purchase ID, product ID and amount spent in the same update. Only a confirmed grant becomes visible. `Ok(true)` means granted now and `Ok(false)` means the exact sale was already saved. Both allow acknowledgment. Defer on every error. Keep grant functions pure and deterministic.
+
+The entire encoded document, including the escaped payload, fits within the strict JSON limits. Purchase IDs are nonempty and at most 128 bytes. The log stops at 1024 entries or the document limit, whichever is reached first. No entry is silently evicted. Monitor capacity, stop prompting before reaching it, and plan a storage migration for high-volume games. There is no cross-key transaction with a leaderboard or an external grant.
+
+Run `pristine test std/roblox/profile` and `pristine test std/roblox/profile --release` from a checkout for executable recovery cases. These use simulated services and never require Studio credentials.

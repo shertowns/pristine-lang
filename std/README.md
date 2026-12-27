@@ -53,6 +53,7 @@ All array indices start at zero. Array and map operations preserve input snapsho
 Use `rank = { std = "roblox/leaderboard" }` in a server manifest and `use rank::{submit_best, top_scores};` in code. The optional module marker is `-- pristine:module server/std/roblox/leaderboard` in a two-realm place. The linker includes reachable bundled functions in the root when no separate marker exists. Applications must declare capabilities for imported calls and for all dependency initializers that run at startup.
 
 - [roblox/leaderboard](roblox/leaderboard/src/lib.pr) uses `datastore` and `yields`. `submit_best("depth_v1", user_id, meters, false)` uses an atomic [OrderedDataStore](https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore) update. A worse score cancels the write. Use `true` for lower-is-better time trials and keep the direction fixed within a store. `top_scores("depth_v1", 10, false)` returns up to 100 ranked rows per request. Keys break ties within the returned page. Refresh on a budget and keep the last good page on service errors. Derive scores on the server.
+- [roblox/profile](roblox/profile/src/lib.pr) adds server sessions, migration, conditional saves, lease renewal, shutdown and durable receipt deduplication. See [server profiles](../docs/roblox-profiles.md) for admission, recovery and capacity limits.
 
 ### Collections and typed errors
 

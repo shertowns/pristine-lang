@@ -1,0 +1,509 @@
+// One service per store per server. Every mutation checks a fresh session
+// identity. A receipt and its grant live in the same versioned document.
+use leases::{Lease, vacant, restore_lease, holds, acquire, renew, release_lease};
+
+pub type Restore = fn(int,string) -> Result<string,string> in no_yield
+pub type GrantProduct = fn(string,int,int) -> Result<string,string> in no_yield
+record Purchase { product: int, spent: int }
+record Document {
+    user: int, version: int, payload: string, generation: Lease,
+    revision: int, purchases: Map<string,Purchase>
+}
+record Ticket { user: int, owner: string, fence: int }
+pub type Profile = Ticket
+record Slot {
+    ticket: Ticket, data: Document, previous: string,
+    due: int, busy: bool, retiring: bool
+}
+record Service {
+    name: string, version: int, initial: string, restore: Restore, ttl: int,
+    active: atom<Map<int,Slot>>, opening: atom<Set<int>>, stopping: atom<bool>, drained: atom<bool>
+}
+pub type Profiles = Service
+
+pub fn profiles(name: string, version: int, initial: string, restore: Restore, ttl_ms: int)
+    -> Result<Profiles,string> uses writes in no_yield
+{
+    if name == "" || byte_len(name) > 50 || version <= 0 { return Err("invalid store") }
+    if ttl_ms < 3000 || ttl_ms > 86400000 { return Err("invalid lease duration") }
+    let seed = try restore(version,initial)
+    Ok(Service { name, version, initial:seed, restore, ttl:ttl_ms,
+        active:atom<Map<int,Slot>>(Map.new()), opening:atom<Set<int>>(Set.new()), stopping:atom(false), drained:atom(false) })
+}
+
+fn now_ms() -> int uses reads in no_yield { floor[Engine.serverTime() * 1000.0] ?? -1 }
+fn key(user: int) -> string { concat("User_",int_text(user)) }
+fn deadline(now: int, ttl: int) -> int { now + (div_floor[ttl,3] ?? 0) }
+
+fn valid_receipt(id: string, sale: Purchase) -> bool {
+    id != "" && byte_len(id) <= 128 && sale.product > 0 && sale.spent >= 0
+}
+
+fn valid_log(entries: Map<string,Purchase>) -> bool {
+    if entries.len() > 1024 { return false }
+    for (id, sale) in entries {
+        if !valid_receipt(id,sale) { return false }
+    }
+    true
+}
+
+fn read_document(s: Profiles, user: int, previous: Option<string>) -> Result<Document,string> in no_yield {
+    if let raw = previous[] {
+        var doc = try json_decode_strict<Document>(raw)
+        if doc.user != user || doc.version < 1 || doc.version > s.version || doc.revision < 1 {
+            return Err("incompatible profile")
+        }
+        let lease = restore_lease(json_encode(doc.generation))
+        if lease == None || !valid_log(doc.purchases) { return Err("invalid profile") }
+        let restore = s.restore
+        doc.payload = try restore(doc.version,doc.payload)
+        doc.version = s.version
+        return Ok(doc)
+    }
+    Ok(Document { user, version:s.version, payload:s.initial, generation:vacant(),
+        revision:0, purchases:Map.new() })
+}
+
+fn packed(doc: Document) -> Result<string,string> {
+    let encoded = json_encode(doc)
+    // Refuse to commit a document that exceeds the next reader's budgets.
+    let _ = try json_decode_strict<Document>(encoded)
+    Ok(encoded)
+}
+
+// The expected bytes include the user, owner, lease generation and revision.
+// Roblox may call this transform repeatedly. No retry can change its proposal.
+fn persist(name: string, user: int, previous: Option<string>, encoded: string)
+    -> Result<(),string> uses io(datastore), yields
+{
+    let address = key(user)
+    var failure = "unconfirmed"
+    for attempt in range(0,2) {
+        let reply = Engine.datastoreUpdateUser(name,address,user,|current| {
+            if current == previous { Some(encoded) } else { None }
+        })
+        if reply == Ok(Some(encoded)) { return Ok(()) }
+        match Engine.datastoreGetFresh(name,address) {
+            Ok(actual) => {
+                if actual == Some(encoded) { return Ok(()) }
+                if actual != previous { return Err("fenced") }
+                failure = "unavailable"
+            },
+            Err(_) => { failure = "unconfirmed" },
+        }
+    }
+    Err(failure)
+}
+
+fn publish(s: Profiles, slot: Slot) uses reads, writes in no_yield {
+    var active = s.active.get()
+    active.set(slot.ticket.user,slot)
+    s.active.set(active)
+}
+
+fn revoke(s: Profiles, ticket: Profile) uses reads, writes in no_yield {
+    var active = s.active.get()
+    if let slot = active[ticket.user] {
+        if slot.ticket == ticket { active.remove(ticket.user) s.active.set(active) }
+    }
+}
+
+fn current(s: Profiles, ticket: Profile) -> Option<Slot> uses reads in no_yield {
+    if let slot = s.active.get()[ticket.user] {
+        if slot.ticket == ticket { return Some(slot) }
+    }
+    None
+}
+
+fn authorized(slot: Slot, now: int) -> bool {
+    holds(slot.data.generation,slot.ticket.owner,slot.ticket.fence,now)
+}
+
+pub fn profile_data(s: Profiles, ticket: Profile) -> Option<string> uses reads in no_yield {
+    if let slot = current(s,ticket)[] {
+        if !slot.retiring && !s.stopping.get() && authorized(slot,now_ms()) { return Some(slot.data.payload) }
+    }
+    None
+}
+
+pub fn active_profile(s: Profiles, user: int) -> Option<Profile> uses reads in no_yield {
+    if let slot = s.active.get()[user] {
+        if profile_data(s,slot.ticket) != None { return Some(slot.ticket) }
+    }
+    None
+}
+
+pub fn profile_user(ticket: Profile) -> int { ticket.user }
+pub fn profile_generation(ticket: Profile) -> int { ticket.fence }
+
+fn editable(s: Profiles, ticket: Profile) -> Result<Slot,string> uses reads in no_yield {
+    if let slot = current(s,ticket)[] {
+        if slot.busy { return Err("busy") }
+        if slot.retiring || s.stopping.get() { return Err("closing") }
+        if authorized(slot,now_ms()) { return Ok(slot) }
+    }
+    Err("inactive")
+}
+
+fn validated(s: Profiles, payload: string) -> Result<string,string> in no_yield {
+    let restore = s.restore
+    restore(s.version,payload)
+}
+
+// Local edits are synchronous and excluded during a save. An oversized
+// candidate never poisons the last good session or its autosave.
+pub fn stage_profile(s: Profiles, ticket: Profile, payload: string) -> Result<(),string>
+    uses reads, writes in no_yield
+{
+    var slot = try editable(s,ticket)
+    slot.data.payload = try validated(s,payload)
+    let _ = try packed(slot.data)
+    publish(s,slot)
+    Ok(())
+}
+
+fn prepare(slot: Slot, now: int, ttl: int, close_out: bool) -> Result<Slot,string> {
+    var next = slot
+    let token = slot.ticket
+    if next.data.revision == 9007199254740991 { return Err("revision exhausted") }
+    let valid = if close_out {
+        release_lease(inout next.data.generation,token.owner,token.fence,now)
+    } else {
+        renew(inout next.data.generation,token.owner,token.fence,now,ttl)
+    }
+    if !valid { return Err("inactive") }
+    next.data.revision = next.data.revision + 1
+    next.previous = try packed(next.data)
+    next.due = if close_out { now } else { deadline(now,ttl) }
+    Ok(next)
+}
+
+// If cancellation or a runtime error interrupts a write, only a fresh load
+// can determine which revision is durable. Never keep a stranded busy slot.
+fn abandon_busy(s: Profiles, token: Profile) uses reads, writes in no_yield {
+    if let latest = current(s,token)[] {
+        if latest.busy { revoke(s,token) }
+    }
+}
+
+fn write_slot(s: Profiles, slot: Slot, close_out: bool)
+    -> Result<(),string> uses reads, writes, io(datastore), yields
+{
+    let token = slot.ticket
+    let next = try prepare(slot,now_ms(),s.ttl,close_out)
+    // A proposed grant stays private until confirmed. The busy flag is
+    // installed on the original slot, so a failed grant cannot leak locally.
+    if let base = current(s,token)[] {
+        publish(s,Slot { busy:true, ..base })
+        defer { abandon_busy(s,token) }
+        let result = persist(s.name,token.user,Some(base.previous),next.previous)
+        if let latest = current(s,token)[] {
+            if result == Err("unavailable") {
+                publish(s,Slot { busy:false, ..latest })
+            } else if close_out || result != Ok(()) || !authorized(next,now_ms()) {
+                revoke(s,token)
+            } else {
+                publish(s,Slot { retiring:latest.retiring, ..next })
+            }
+        }
+        return result
+    }
+    Err("inactive")
+}
+
+pub fn save_profile(s: Profiles, ticket: Profile) -> Result<(),string>
+    uses reads, writes, io(datastore), yields
+{
+    let slot = try editable(s,ticket)
+    write_slot(s,slot,false)
+}
+
+pub fn autosave(s: Profiles, ticket: Profile) -> Result<bool,string>
+    uses reads, writes, io(datastore), yields
+{
+    let slot = try editable(s,ticket)
+    if now_ms() < slot.due { return Ok(false) }
+    let _ = try write_slot(s,slot,false)
+    Ok(true)
+}
+
+// Closing stops new edits before the first yield. A concurrent save finishes
+// before release. The waiting caller never writes a stale captured snapshot.
+pub fn release_profile(s: Profiles, ticket: Profile) -> Result<(),string>
+    uses reads, writes, io(datastore), yields
+{
+    if let slot = current(s,ticket)[] { publish(s,Slot { retiring:true, ..slot }) }
+    for tick in range(0,200) {
+        if let next = current(s,ticket)[] {
+            if !next.busy {
+                if !authorized(next,now_ms()) { revoke(s,ticket) return Err("inactive") }
+                return write_slot(s,next,true)
+            }
+        } else { return Ok(()) }
+        sleep(0.05)
+    }
+    Err("busy")
+}
+
+fn reserve(s: Profiles, user: int, previous: Option<string>, now: int, owner: string)
+    -> Result<Slot,string> in no_yield
+{
+    var doc = try read_document(s,user,previous)
+    doc.payload = try validated(s,doc.payload)
+    if doc.revision == 9007199254740991 { return Err("revision exhausted") }
+    let acquired = acquire(inout doc.generation,owner,now,s.ttl)
+    let fence = acquired[] ?? 0
+    if fence == 0 { return Err("locked") }
+    doc.revision = doc.revision + 1
+    let encoded = try packed(doc)
+    let ticket = Ticket { user, owner, fence }
+    Ok(Slot { ticket, data:doc, previous:encoded, due:deadline(now,s.ttl), busy:false, retiring:false })
+}
+
+fn load(s: Profiles, user: int) -> Result<Profile,string>
+    uses reads, writes, io(datastore), io(entropy), yields
+{
+    let previous = try Engine.datastoreGetFresh(s.name,key(user))
+    if s.stopping.get() { return Err("closing") }
+    let slot = try reserve(s,user,previous,now_ms(),Engine.guid())
+    let _ = try persist(s.name,user,previous,slot.previous)
+    let ticket = slot.ticket
+    publish(s,slot)
+    if s.stopping.get() {
+        if s.drained.get() { let _ = release_profile(s,ticket) }
+        return Err("closing")
+    }
+    if !authorized(slot,now_ms()) {
+        let _ = release_profile(s,ticket)
+        return Err("inactive")
+    }
+    Ok(ticket)
+}
+
+pub fn open_profile(s: Profiles, user: int) -> Result<Profile,string>
+    uses reads, writes, io(datastore), io(entropy), yields
+{
+    if user <= 0 { return Err("invalid user ID") }
+    if s.stopping.get() { return Err("closing") }
+    if s.opening.get().contains(user) { return Err("busy") }
+    if let old = s.active.get()[user] {
+        if old.busy || authorized(old,now_ms()) { return Err("locked") }
+        revoke(s,old.ticket)
+    }
+    s.opening.update(|ids| ids.insert(user))
+    defer { s.opening.update(|ids| ids.remove(user)) }
+    load(s,user)
+}
+
+// A pending purchase never evicts older receipts. Return true for a new
+// durable grant, false for a confirmed replay. Any error defers delivery.
+pub fn commit_purchase(s: Profiles, ticket: Profile, id: string, product: int, spent: int, grant: GrantProduct)
+    -> Result<bool,string> uses reads, writes, io(datastore), yields
+{
+    let sale = Purchase { product, spent }
+    if !valid_receipt(id,sale) { return Err("invalid purchase") }
+    var slot = try editable(s,ticket)
+    if let old = slot.data.purchases[id] {
+        if old == sale { return Ok(false) }
+        return Err("receipt conflict")
+    }
+    if slot.data.purchases.len() >= 1024 { return Err("receipt capacity") }
+    let payload = try grant(slot.data.payload,product,spent)
+    slot.data.payload = try validated(s,payload)
+    slot.data.purchases.set(id,sale)
+    let _ = try write_slot(s,slot,false)
+    Ok(true)
+}
+
+// Poll once per second while a player is active. Use one pump per service.
+// Persist in parallel so one slow key does not block unrelated players.
+pub fn autosave_due(s: Profiles) -> int uses reads, writes, io(datastore), yields {
+    let failed = atom(0)
+    let batch = TaskScope<io(datastore)>.new()
+    let now = now_ms()
+    for (user,slot) in s.active.get() {
+        if !slot.busy && !slot.retiring && now >= slot.due {
+            spawn(batch) {
+                match autosave(s,slot.ticket) {
+                    Ok(_) => {},
+                    Err(_) => { failed.update(|n| n + 1) },
+                }
+            }
+        }
+    }
+    join(batch)
+    failed.get()
+}
+
+// Close admission first, then drain loads and release each key. The caller
+// can report the count of unconfirmed releases to its shutdown telemetry.
+pub fn shutdown_profiles(s: Profiles) -> int uses reads, writes, io(datastore), yields {
+    s.stopping.set(true)
+    for tick in range(0,200) {
+        if s.opening.get().len() == 0 { break }
+        sleep(0.05)
+    }
+    let pending = s.opening.get().len()
+    s.drained.set(true)
+    let failed = atom(0)
+    let batch = TaskScope<io(datastore)>.new()
+    for (user,slot) in s.active.get() {
+        spawn(batch) {
+            match release_profile(s,slot.ticket) {
+                Ok(_) => {},
+                Err(_) => { failed.update(|n| n + 1) },
+            }
+        }
+    }
+    join(batch)
+    failed.get() + pending
+}
+
+fn restore_counter(version: int, raw: string) -> Result<string,string> {
+    if version != 1 && version != 2 { return Err("bad version") }
+    let n = try json_decode_strict<int>(raw)
+    if n < 0 { return Err("corrupt") }
+    Ok(int_text(n))
+}
+
+fn bonus(raw: string, product: int, paid: int) -> Result<string,string> {
+    let n = try json_decode_strict<int>(raw)
+    if n > 9007199254740891 || product != 7 { return Err("refused") }
+    Ok(int_text(n + 100))
+}
+
+test "session ownership, renewal, stale fences and shutdown" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        match profiles("test",1,"0",restore_counter,6000) {
+            Ok(service) => {
+                match open_profile(service,42) {
+                    Ok(ticket) => {
+                        assert profile_data(service,ticket) == Some("0")
+                        assert DataStore.associated("test","User_42",42)
+                        assert stage_profile(service,ticket,"9") == Ok(())
+                        assert stage_profile(service,ticket,"-1") == Err("corrupt")
+                        assert autosave(service,ticket) == Ok(false)
+                        Clock.advance(2.0)
+                        DataStore.lose_next_reply()
+                        assert autosave_due(service) == 0 && DataStore.writes() == 2
+                        assert profile_data(service,ticket) == Some("9")
+                        assert release_profile(service,ticket) == Ok(())
+                        assert profile_data(service,ticket) == None
+                        assert stage_profile(service,ticket,"6") == Err("inactive")
+                        match open_profile(service,42) {
+                            Ok(next) => {
+                                assert profile_generation(next) == 2
+                                assert profile_data(service,next) == Some("9")
+                                assert profile_user(next) == 42
+                            },
+                            Err(_) => { assert false },
+                        }
+                    },
+                    Err(_) => { assert false },
+                }
+                let second = open_profile(service,43)
+                assert active_profile(service,43) != None
+                assert shutdown_profiles(service) == 0
+                assert active_profile(service,42) == None
+                assert open_profile(service,43) == Err("closing")
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+fn takeover(old: Profiles, next: Profiles) -> Result<(),string>
+    uses reads, writes, io(datastore), io(entropy), yields
+{
+    let a = try open_profile(old,12)
+    let _ = try stage_profile(old,a,"8")
+    let _ = try save_profile(old,a)
+    assert open_profile(next,12) == Err("locked")
+    let _ = try stage_profile(old,a,"9")
+    // Deadline is half open. The old unsaved balance must not win.
+    assert profile_data(old,a) == Some("9")
+    Ok(())
+}
+
+test "expired owners cannot supersede a fresh generation" {
+    provide { Clock.fixed(1), DataStore.simulated() } {
+        match profiles("race",1,"0",restore_counter,6000) {
+            Ok(old) => match profiles("race",2,"0",restore_counter,6000) {
+                Ok(next) => {
+                    DataStore.lose_next_reply()
+                    assert takeover(old,next) == Ok(())
+                    if let a = active_profile(old,12)[] {
+                        Clock.advance(6.0)
+                        DataStore.stale_next_read("corrupt cached value")
+                        match open_profile(next,12) {
+                            Ok(b) => {
+                                assert profile_generation(b) == 2 && profile_data(next,b) == Some("8")
+                                assert save_profile(old,a) == Err("inactive")
+                                assert profile_data(old,a) == None
+                                assert release_profile(old,a) == Err("inactive")
+                                assert release_profile(next,b) == Ok(())
+                                assert open_profile(old,12) == Err("incompatible profile")
+                            },
+                            Err(_) => { assert false },
+                        };
+                    } else { assert false }
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "one mutation and receipt survive a lost reply and redelivery" {
+    provide { DataStore.simulated(), Clock.fixed(1000) } {
+        match profiles("grant",1,"0",restore_counter,60000) {
+            Ok(s) => match open_profile(s,42) {
+                Ok(a) => {
+                    assert stage_profile(s,a,"5") == Ok(())
+                    DataStore.fail_next_write()
+                    assert commit_purchase(s,a,"p1",7,20,bonus) == Ok(true)
+                    assert commit_purchase(s,a,"p1",7,21,bonus) == Err("receipt conflict")
+                    DataStore.lose_next_reply()
+                    DataStore.fail_next_read()
+                    assert commit_purchase(s,a,"p2",7,10,bonus) == Ok(true)
+                    assert profile_data(s,a) == Some("205")
+                    assert DataStore.writes() == 3
+                    DataStore.lose_next_reply()
+                    assert release_profile(s,a) == Ok(())
+                    match open_profile(s,42) {
+                        Ok(b) => {
+                            assert commit_purchase(s,b,"p2",7,10,bonus) == Ok(false)
+                            assert profile_data(s,b) == Some("205")
+                            assert DataStore.writes() == 5
+                            DataStore.conflict_next_update("replaced")
+                            assert save_profile(s,b) == Err("fenced")
+                            assert active_profile(s,42) == None
+                            assert Engine.datastoreGetFresh("grant","User_42") == Ok(Some("replaced"))
+                            assert open_profile(s,42) == Err("invalid schema document")
+                        },
+                        Err(_) => { assert false },
+                    }
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+test "absent, corrupt and unavailable storage are different" {
+    provide { DataStore.simulated() } {
+        match profiles("bad",2,"0",restore_counter,3000) {
+            Ok(s) => {
+                DataStore.fail_next_read()
+                assert match open_profile(s,4) { Err(_) => true, Ok(_) => false }
+                assert DataStore.writes() == 0
+                assert Engine.datastoreSet("bad","User_4","{}") == Ok(())
+                assert open_profile(s,4) == Err("invalid schema document")
+                assert DataStore.writes() == 1
+            },
+            Err(_) => { assert false },
+        }
+    }
+}

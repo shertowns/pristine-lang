@@ -52,6 +52,7 @@ packages!(
     "results",
     "retry",
     "roblox/leaderboard",
+    "roblox/profile",
     "simulation",
     "state_machine",
     "stats",
