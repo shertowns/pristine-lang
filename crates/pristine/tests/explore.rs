@@ -205,6 +205,11 @@ fn no_vacuous_coverage_and_no_confusion_between_model_failures_and_work_limits()
         "[]",
         "Array.repeat(1,4097)",
         "Array.repeat(1,10000000)",
+        "Array.repeat(1,16777217)",
+        "Array.repeat(1,9007199254740991)",
+        r#"let part=str_join(Array.repeat("abcdefghij",12000),"") let _=str_split(part,""); [1]"#,
+        r#"let part=str_join(Array.repeat("xyxy",16000),"") let _=str_split(part,"x"); [1]"#,
+        r#"let part=str_join(Array.repeat("abcdefghij",12000),"") let _=str_join(Array.repeat(part,10),part); [1]"#,
         "for _i in range(0,9007199254740991) {} [1]",
     ] {
         let m = checked(&COUNTER.replace("[1,2,0]", actions));
@@ -219,11 +224,46 @@ fn no_vacuous_coverage_and_no_confusion_between_model_failures_and_work_limits()
     assert_eq!(r.failure.unwrap().phase, "actions");
     assert_eq!(r.trace.unwrap().choices, [0, 0]);
     let m = checked(&COUNTER.replace("s<=3", "false"));
+    for mode in [
+        Mode::BreadthFirst,
+        Mode::Sample { seed: 1, runs: 1 },
+        Mode::Trace(&[]),
+    ] {
+        assert_eq!(explore(&m, "counter", mode).stats.states, 1);
+    }
     let r = explore(&m, "counter", Mode::BreadthFirst);
     assert_eq!(r.verdict, Verdict::Counterexample);
     assert!(r.trace.unwrap().choices.is_empty());
     assert_eq!(
         explore(&m, "counter", Mode::Trace(&[0])).verdict,
+        Verdict::InvalidTrace
+    );
+}
+
+#[test]
+fn lowering_a_choice_can_make_the_same_failure_happen_sooner() {
+    let source = r#"
+fn start()->int { 0 }
+fn choices(s:int)->Array<int> { [0,1,2,3,4,5,6,7,8,9] }
+fn apply(s:int,a:int)->int {
+    if (s==0 && a==0) || (s>=3 && a==9) { return -1 }
+    s+1
+}
+fn valid(s:int)->Result<(),string> {
+    if s<0 { return Err("bad") }
+    Ok(())
+}
+model "counter" { initial:start,actions:choices,step:apply,invariant:valid }
+"#;
+    let m = checked(source);
+    let sample = explore(&m, "counter", Mode::Sample { seed: 1, runs: 1 });
+    let reduction = sample.reduction.unwrap();
+    assert!(reduction.original.len() > 3 && !reduction.limited);
+    assert_eq!(sample.failure.unwrap().id, "bad");
+    assert_eq!(sample.trace.unwrap().choices, [0]);
+    // User traces still have to stop on the exact failing step.
+    assert_eq!(
+        explore(&m, "counter", Mode::Trace(&[0, 1])).verdict,
         Verdict::InvalidTrace
     );
 }
@@ -471,6 +511,75 @@ fn cli_distinguishes_sampling_bounds_invalid_choices_and_exhaustion() {
 }
 
 #[test]
+fn lifted_assertions_survive_source_mapping_and_release_optimization() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lift.pr");
+    for expr in [
+        "if a==1 { assert s<1; s+a } else { s }",
+        "match Some(a) {Some(n)=>{assert s<1; s+n},None=>s}",
+        "{ assert s<1; s+a }",
+    ] {
+        for binding in ["let x=", "var x=", "var x=0; x="] {
+            let code = COUNTER.replace(
+                "if a==0 { 0 } else { if s < 3 { s+1 } else { s } }",
+                &format!("{binding}{expr}; x"),
+            );
+            fs::write(&path, &code).unwrap();
+            for args in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+                let r = command(&path, &args, "failed");
+                let check = &r["result"]["confirmation"];
+                assert_eq!(check["status"], "confirmed", "{code} {r}");
+                assert_eq!(check["code"], "R0002");
+                assert_eq!(
+                    check["diagnostic"]["span"]["start"],
+                    r["diagnostics"][0]["span"]["start"]
+                );
+            }
+        }
+    }
+}
+
+fn strict_trace(m: &Module, name: &str) {
+    for profile in [
+        pristine::EmitOptions::default(),
+        pristine::EmitOptions::release(),
+    ] {
+        let target = pristine::EmitTarget::ModelTrace {
+            model: name,
+            choices: &[0],
+        };
+        let script = m.emit_with_options(target, profile).unwrap();
+        assert!(!script.contains("task_entry("));
+        assert!(!script.contains("testServiceHost"));
+        assert!(!script.contains("unrelated_helper"));
+        support::luau_analyze::check_clean("pure_trace", &script);
+    }
+}
+
+#[test]
+fn a_pure_trace_does_not_inherit_test_hosts_or_unrelated_functions() {
+    let mut source = format!(
+        r#"{COUNTER}
+test "scope" {{ let scope=Scope.new() dispose(scope) }}
+test "providers" {{ provide {{Clock.fixed(10),DataStore.simulated()}} {{ assert Engine.clock()==10.0 }} }}
+"#
+    );
+    for i in 0..80 {
+        source.push_str(&format!("fn unrelated_helper_{i}()->int {{ {i} }}\n"));
+    }
+    let dir=support::temp_project("[crate]\nname='app'\nversion='1.0.0'\nrealm='server'\ncapabilities=['reads','writes','datastore','yields']",&source);
+    support::assert_ok(support::cli("check", dir.path(), &[]));
+    let m = pristine::project::compile_input(dir.path()).ok().unwrap();
+    strict_trace(&m, "counter");
+    let r = command(
+        dir.path(),
+        &["--trace", "0,0", "--confirm-lune", "--release"],
+        "ok",
+    );
+    assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
+}
+
+#[test]
 fn the_chest_model_catches_an_actual_stale_commit_across_modules() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -485,6 +594,8 @@ fn the_chest_model_catches_an_actual_stale_commit_across_modules() {
     fs::write(&file, model).unwrap();
     support::assert_ok(support::cli("resolve", root, &[]));
     let healthy = command(root, &["chest recovery", "--require-exhaustive"], "ok");
+    let module = pristine::project::compile_input(root).ok().unwrap();
+    strict_trace(&module, "chest recovery");
     let stats = &healthy["result"]["stats"];
     assert_eq!(healthy["result"]["verdict"], "exhaustive_pass");
     assert_eq!(stats["states"], 110);
@@ -554,4 +665,33 @@ fn fresh_modules_keep_private_roots_local_and_dependency_models_hidden() {
         assert_eq!(r["result"]["confirmation"]["depth"], n);
         assert_eq!(r["diagnostics"][0]["file"], format!("src/{name}.pr"));
     }
+}
+
+#[test]
+fn the_model_option_has_to_be_a_flag() {
+    let path = Path::new("tests/fixtures/explore/optional.pr");
+    let r = json_report(
+        support::cli("fuzz", path, &["--filter", "--model", "--json=v1"]),
+        "invalid_input",
+    );
+    assert_eq!(r["diagnostics"][0]["message"], "--filter requires a value");
+    let r = json_report(
+        support::cli(
+            "fuzz",
+            path,
+            &[
+                "--seed",
+                "4",
+                "--runs",
+                "1",
+                "--max-depth",
+                "1",
+                "--model",
+                "move",
+                "--json=v1",
+            ],
+        ),
+        "ok",
+    );
+    assert_eq!(r["result"]["verdict"], "sampled_pass");
 }

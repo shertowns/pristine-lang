@@ -13,6 +13,31 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+// Inspect flag positions only. A missing value belongs to the property
+// or compiler parser and must not silently switch to a model campaign.
+pub(super) fn model_requested(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--model" => return true,
+            "--seed"
+            | "--runs"
+            | "--case"
+            | "--filter"
+            | "--backend"
+            | "--optimize"
+            | "--replay-fingerprint"
+            | "--max-depth"
+            | "--max-states"
+            | "--max-transitions" => {
+                args.next();
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
 struct Options {
     path: Option<PathBuf>,
     seed: u64,

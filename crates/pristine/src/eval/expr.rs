@@ -715,10 +715,10 @@ impl Module {
                 let Value::Int(n) = self.eval(count, env).await? else {
                     unreachable!()
                 };
+                self.check_model_repeat(&v, n.max(0) as usize, e.span)?;
                 if n > 16_777_216 {
                     return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
                 }
-                self.check_model_repeat(&v, n.max(0) as usize, e.span)?;
                 Ok(Value::Array(vec![v; n.max(0) as usize]))
             }),
             ExprKind::Parallel(op, args) => Box::pin(async move {

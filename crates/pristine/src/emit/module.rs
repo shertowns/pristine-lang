@@ -615,6 +615,7 @@ impl Module {
         // Keep private model roots addressable through the typed table ABI.
         // The driver receives only a choice vector and re-evaluates all four
         // functions independently of the reference interpreter.
+        let mut entries = Vec::new();
         if let Target::ModelTrace { model, choices } = &target {
             let at = Span { start: 0, end: 0 };
             let machine = self.machine(model).map_err(|why| error("E0253", at, why))?;
@@ -629,6 +630,7 @@ impl Module {
                 machine.step,
                 machine.invariant,
             ] {
+                entries.push(f.name.text.as_str());
                 called_internally.insert(f.name.text.clone());
                 table_only.insert(f.name.text.clone());
                 forward_called.insert(f.name.text.clone());
@@ -640,14 +642,19 @@ impl Module {
             _ => None,
         };
         let include_tests = target.is_tests();
-        let is_root = |f: &Function| f.emission_root(part.is_some());
-        let required = if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
+        let model_trace = matches!(target, Target::ModelTrace { .. });
+        let is_root = |f: &Function| !model_trace && f.emission_root(part.is_some());
+        entries.extend(external_entry);
+        let required = if model_trace {
+            // The driver, rather than the module exports, defines the only
+            // entry points. No initializer or ordinary test runs here.
+            Self::transitive_callees(entries.clone(), &fn_callees)
+        } else if !include_tests && self.functions.iter().any(|f| !is_root(f)) {
             self.reachable_functions(part.is_some(), external_entry, &fn_callees)
         } else {
             HashSet::new()
         };
-        let mut int_proofs =
-            release_checks::Proofs::for_module(self, external_entry, include_tests);
+        let mut int_proofs = release_checks::Proofs::for_module(self, &entries, include_tests);
         let parallel_worker_prefix = part
             .map(|p| {
                 let mut h: u32 = 2166136261;
@@ -682,11 +689,7 @@ impl Module {
         let mut emitter = Box::new(Emitter {
             applied: &self.applied,
             declarations: &self.declarations,
-            float_proofs: release_checks::FloatProofs::for_module(
-                self,
-                external_entry,
-                include_tests,
-            ),
+            float_proofs: release_checks::FloatProofs::for_module(self, &entries, include_tests),
             map_helpers,
             has_callables,
             parallel_worker_prefix,

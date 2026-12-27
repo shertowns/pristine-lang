@@ -5,6 +5,7 @@ use super::*;
 
 const CALL: usize = 64 << 20;
 const VALUE: usize = 2 << 20;
+const NODE: usize = 96;
 pub(super) const EXHAUSTED: &str = "R0010";
 
 pub(super) fn cost(value: &Value) -> Option<usize> {
@@ -14,7 +15,7 @@ pub(super) fn cost(value: &Value) -> Option<usize> {
             *left = left.checked_sub(n)?;
             Some(())
         };
-        debit(96)?;
+        debit(NODE)?;
         match v {
             Value::String(s) => debit(s.len())?,
             Value::Bytes(b) => debit(b.len())?,
@@ -91,7 +92,7 @@ impl Module {
 
     pub(crate) fn check_model_repeat(&self, v: &Value, n: usize, span: Span) -> Result<()> {
         if self.model_budget.get().is_some()
-            && cost(v).is_none_or(|size| size.saturating_mul(n) > VALUE)
+            && cost(v).is_none_or(|size| size.saturating_mul(n) > VALUE - NODE)
         {
             return Err(exhausted(span));
         }
@@ -107,25 +108,91 @@ impl Module {
         if self.model_budget.get().is_none() {
             return Ok(());
         }
-        // Count expanding replacements and separators before allocating.
+        // Preflight expanding operations before allocating the output. Use
+        // the same per-value and per-element accounting as cost().
         use strings::Op;
         let size = match (op, args) {
+            (Op::StrSplit, [Value::String(s), Value::String(sep)]) => {
+                let (parts, bytes) = if sep.is_empty() {
+                    (s.chars().count(), s.len())
+                } else {
+                    let matches = s.matches(sep).count();
+                    (matches + 1, s.len() - matches * sep.len())
+                };
+                parts.saturating_mul(NODE).saturating_add(bytes)
+            }
             (Op::StrJoin, [Value::Array(items), Value::String(sep)]) => {
-                items.len().saturating_sub(1).saturating_mul(sep.len())
+                let separators = items.len().saturating_sub(1).saturating_mul(sep.len());
+                items.iter().fold(separators, |size, part| {
+                    let Value::String(text) = part else {
+                        unreachable!("checked string array")
+                    };
+                    size.saturating_add(text.len())
+                })
+            }
+            (Op::Concat, [Value::String(a), Value::String(b)]) => a.len().saturating_add(b.len()),
+            (Op::BytesConcat, [Value::Bytes(a), Value::Bytes(b)]) => {
+                a.len().saturating_add(b.len())
             }
             (Op::StrReplace, [Value::String(s), Value::String(from), Value::String(to)])
                 if !from.is_empty() && from.len() < to.len() =>
             {
-                s.len()
-                    + s.matches(from)
+                s.len().saturating_add(
+                    s.matches(from)
                         .count()
-                        .saturating_mul(to.len() - from.len())
+                        .saturating_mul(to.len() - from.len()),
+                )
             }
             _ => 0,
         };
-        if size > VALUE {
+        if size > VALUE - NODE {
             return Err(exhausted(span));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_counts_split_elements_and_joined_bytes_before_allocation() {
+        let m = compile("").unwrap();
+        m.model_budget.set(Some(CALL));
+        let at = Span { start: 0, end: 0 };
+        let empty = Value::String(String::new());
+        let colon = Value::String(":".into());
+        let x = Value::String("x".repeat(25_000));
+        let chars = [x, empty.clone()];
+        let fields = [Value::String(":".repeat(25_000)), colon.clone()];
+        let strings = Value::Array(vec![Value::String("x".repeat(600_000)); 3]);
+        let join = [strings.clone(), Value::String("-".repeat(200_000))];
+        for (op, args) in [
+            (strings::Op::StrSplit, &chars),
+            (strings::Op::StrSplit, &fields),
+            (strings::Op::StrJoin, &join),
+        ] {
+            assert_eq!(
+                m.check_model_string(op, args, at).unwrap_err().code,
+                EXHAUSTED
+            );
+        }
+        m.check_model_string(strings::Op::StrJoin, &[strings, colon.clone()], at)
+            .unwrap();
+        // Non-ASCII characters count once. Separators don't allocate parts
+        // for bytes inside a multibyte character.
+        m.check_model_string(
+            strings::Op::StrSplit,
+            &[Value::String("海".repeat(20_000)), empty],
+            at,
+        )
+        .unwrap();
+        m.check_model_string(
+            strings::Op::StrSplit,
+            &[Value::String("x".repeat(VALUE - NODE * 2)), colon],
+            at,
+        )
+        .unwrap();
     }
 }

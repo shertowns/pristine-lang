@@ -309,7 +309,7 @@ fn execute(
     }
     if command == "fuzz" {
         let args: Vec<_> = args.collect();
-        if args.iter().any(|a| a == "--model") {
+        if fuzz::model_requested(&args) {
             return explore::run(args.into_iter(), true, v1);
         }
         return fuzz::run(args.into_iter(), v1);

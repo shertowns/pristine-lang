@@ -26,7 +26,7 @@ pub(crate) struct FloatProofs {
 impl FloatProofs {
     pub(crate) fn for_module(
         module: &Module,
-        external_entry: Option<&str>,
+        external_entries: &[&str],
         include_tests: bool,
     ) -> Self {
         let mut summaries = HashMap::new();
@@ -80,7 +80,7 @@ impl FloatProofs {
         }
         // Pass 2 (top-down): callers before private callees to propagate argument intervals
         // and collect final float proofs & non-negative proofs across all bodies and closures.
-        let opaque = super::collect_opaque_callers(module, external_entry, include_tests);
+        let opaque = super::collect_opaque_callers(module, external_entries, include_tests);
         let mut hints: super::CallSiteHints<Interval> = super::CallSiteHints::default();
         let mut proofs = Self::default();
         for &idx in module.order.iter().rev() {

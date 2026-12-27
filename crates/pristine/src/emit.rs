@@ -85,7 +85,6 @@ impl Target<'_> {
                 | Self::SeededTests(_)
                 | Self::FilteredTests(..)
                 | Self::ReportedTests { .. }
-                | Self::ModelTrace { .. }
         )
     }
 }
@@ -357,7 +356,7 @@ impl Module {
         entry: Option<&'a str>,
         callees: &'a HashMap<String, HashSet<String>>,
     ) -> HashSet<&'a str> {
-        let mut pending: Vec<_> = self
+        let pending: Vec<_> = self
             .functions
             .iter()
             .filter(|f| f.emission_root(linked))
@@ -365,6 +364,13 @@ impl Module {
             .chain(self.initializers.values().map(String::as_str))
             .chain(entry)
             .collect();
+        Self::transitive_callees(pending, callees)
+    }
+
+    fn transitive_callees<'a>(
+        mut pending: Vec<&'a str>,
+        callees: &'a HashMap<String, HashSet<String>>,
+    ) -> HashSet<&'a str> {
         let mut required = HashSet::new();
         while let Some(name) = pending.pop() {
             if required.insert(name) {

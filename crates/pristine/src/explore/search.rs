@@ -60,8 +60,8 @@ impl Machine<'_> {
     fn breadth_first(&self, search: &mut Search, trace: &mut Trace) -> Run<()> {
         search.stats.runs = 1;
         let initial = self.call("initial", self.initial, &[])?;
-        self.check(&initial)?;
         search.discover(&initial)?;
+        self.check(&initial)?;
         let mut parents = vec![None];
         let mut frontier = VecDeque::from([(0usize, 0usize, initial)]);
         while let Some((index, depth, state)) = frontier.pop_front() {
@@ -152,12 +152,12 @@ impl Machine<'_> {
         }
     }
 
-    pub(super) fn replay(&self, indices: &[usize], capture: bool) -> (Trace, Run<()>) {
+    // A shrink candidate can hit the original fault before exhausting its
+    // suffix. Return exactly the executed prefix. Explicit user replays in
+    // Mode::Trace still reject any unused input.
+    pub(super) fn try_prefix(&self, indices: &[usize], capture: bool) -> (Trace, Run<()>) {
         let mut trace = Trace::default();
-        let mut result = self.walk(Path::Exact(indices), None, &mut trace, capture);
-        if matches!(result, Err(Stop::Fault(_))) && trace.choices.len() != indices.len() {
-            result = Err(Stop::Invalid("trace continues after a failure".into()));
-        }
+        let result = self.walk(Path::Exact(indices), None, &mut trace, capture);
         (trace, result)
     }
 
@@ -243,8 +243,10 @@ impl Machine<'_> {
                     if matches!(mode, Mode::Sample { .. }) {
                         report.reduction = Some(self.shrink(&mut trace.choices, &failure));
                     }
-                    let (replayed, result) = self.replay(&trace.choices, true);
-                    if !matches!(result,Err(Stop::Fault(ref f)) if f.same(&failure)) {
+                    let (replayed, result) = self.try_prefix(&trace.choices, true);
+                    if replayed.choices != trace.choices
+                        || !matches!(result,Err(Stop::Fault(ref f)) if f.same(&failure))
+                    {
                         report.verdict = Verdict::Incomplete;
                         report.reason = Some("failure diverged during replay".into());
                     }

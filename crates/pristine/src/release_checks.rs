@@ -341,10 +341,10 @@ pub(crate) struct Proofs {
 impl Proofs {
     pub(crate) fn for_module(
         module: &Module,
-        external_entry: Option<&str>,
+        external_entries: &[&str],
         include_tests: bool,
     ) -> HashMap<String, Self> {
-        let opaque = collect_opaque_callers(module, external_entry, include_tests);
+        let opaque = collect_opaque_callers(module, external_entries, include_tests);
         let mut hints: CallSiteHints<(i64, i64)> = CallSiteHints::default();
         let mut result = HashMap::new();
         // `module.order` places direct callees before callers; iterating in reverse
@@ -1901,13 +1901,11 @@ fn collect_expr_mutated_roots(e: &Expr, out: &mut HashSet<String>) {
 /// normal reverse-topological call order must not specialize on observed internal call-site ranges.
 pub(crate) fn collect_opaque_callers(
     module: &Module,
-    external_entry: Option<&str>,
+    external_entries: &[&str],
     include_tests: bool,
 ) -> HashSet<String> {
     let mut opaque = HashSet::new();
-    if let Some(entry) = external_entry {
-        opaque.insert(entry.to_owned());
-    }
+    opaque.extend(external_entries.iter().map(|name| (*name).to_owned()));
     for init in module.initializers.values() {
         opaque.insert(init.clone());
     }

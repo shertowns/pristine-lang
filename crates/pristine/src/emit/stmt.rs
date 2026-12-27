@@ -345,6 +345,25 @@ impl Emitter<'_> {
         }
     }
 
+    // Flush at the next statement boundary so optimized lowerings that
+    // finish early (lifted values, vector locals, direct inout) also rebase
+    // the child blocks they emitted.
+    fn finish_statement(
+        &mut self,
+        out: &str,
+        marks: &mut Option<StatementMarks>,
+        pending: Option<(usize, &Statement)>,
+    ) {
+        if let (Some(m), Some((start, stmt))) = (marks, pending) {
+            if let Some(span) = statement_span(stmt) {
+                if out.len() > start {
+                    m.push((start, out.len(), span));
+                }
+            }
+            self.nested_marks(out, start, m);
+        }
+    }
+
     fn scoped_block_inner(
         &mut self,
         b: &Block,
@@ -374,8 +393,10 @@ impl Emitter<'_> {
                 mode
             };
         let parent = self.suspend_outline_for_statements(b);
+        let mut pending = None;
         for s in &b.statements {
-            let stmt_start = out.len();
+            self.finish_statement(&out, &mut marks, pending);
+            pending = Some((out.len(), s));
             match s {
                 Statement::Channel(tx, rx, item, one) => {
                     let prefix = if tail_returns { "return " } else { "" };
@@ -1246,15 +1267,8 @@ impl Emitter<'_> {
                     emitln!(out, "{indent}assert({cond}, \"{msg}\")");
                 }
             }
-            if let Some(m) = &mut marks {
-                if let Some(span) = statement_span(s) {
-                    if out.len() > stmt_start {
-                        m.push((stmt_start, out.len(), span));
-                    }
-                }
-                self.nested_marks(&out, stmt_start, m);
-            }
         }
+        self.finish_statement(&out, &mut marks, pending);
         self.resume_outline_for_tail(parent, b);
         if let Some(e) = &b.value {
             let tail_start = out.len();
