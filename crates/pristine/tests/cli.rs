@@ -56,6 +56,63 @@ fn project_commands_require_explicit_paths_for_option_like_directory_names() {
 }
 
 #[test]
+fn malformed_help_invocations_never_load_an_option_named_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| support::cli_in(dir.path(), args);
+    support::assert_ok(run(&["init", "./--help"]));
+    for args in [
+        &["check", "--help", "--json"][..],
+        &["check", "--help", "--json=v1"],
+        &["test", "--help", "--root-only"],
+        &["verify", "--help", "--json"],
+        &["check-report", "--help", "--json"],
+        &["run", "--help", "missing"],
+        &["emit", "--help", "-o", "out.luau"],
+        &["build", "--help", "--rojo", "game.json", "-o", "game.rbxlx"],
+        &["emit-tree", "--help", "--rojo", "game.json"],
+    ] {
+        assert!(!run(args).status.success(), "{args:?}");
+    }
+    let project = dir.path().join("--help");
+    assert!(!project.join("pristine.lock").exists());
+    assert!(!project.join(".pristine").exists());
+    assert!(!dir.path().join("out.luau").exists());
+    support::assert_ok(run(&["test", "./--help", "--root-only", "--fail-empty"]));
+}
+
+#[test]
+fn missing_path_values_cannot_consume_options_or_write_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| support::cli_in(dir.path(), args);
+    std::fs::write(
+        dir.path().join("-file.pr"),
+        "pub fn echo(n: int) -> int { n }",
+    )
+    .unwrap();
+    for option in ["-o", "--output", "--sourcemap"] {
+        let out = run(&["emit", "./-file.pr", option, "--release"]);
+        assert!(!out.status.success(), "{option}");
+        assert!(!dir.path().join("--release").exists());
+    }
+    for option in ["--client", "--rojo"] {
+        let out = run(&["check", "./-file.pr", option, "-h", "--json=v1"]);
+        assert!(!out.status.success());
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["outcome"], "invalid_input");
+        assert!(data["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("./"));
+    }
+    support::assert_ok(run(&["emit", "./-file.pr", "-o", "./--release"]));
+    assert!(dir.path().join("--release").is_file());
+    assert_eq!(
+        support::assert_ok(run(&["run", "./-file.pr", "echo", "-5"])),
+        "-5\n"
+    );
+}
+
+#[test]
 fn reference_commands_and_bad_options() {
     assert!(cli("check", &[]).status.success());
     let out = cli("run", &["debit", "11", "10"]);

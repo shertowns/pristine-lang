@@ -22,7 +22,7 @@ The compiler bundles [53 packages](std/README.md), including 13 under `roblox/`.
 - Queued Luau scenarios can set `scheduleLimit` for up to 4,096 actions. Exceeding it still fails the test if a callback catches the error.
 - Generated Luau preserves source positions in parallel workers and nested callbacks. Standalone modules omit unused UI helpers. Strict checks cover unused writebacks, multiline expressions, specialized JSON helpers and script placement.
 - The compiler validates each reviewed Roblox declaration once and expands inherited bindings on demand. See the [build measurements](docs/results-0.6.0.md#build-measurements).
-- Every command accepts `-h` and `--help`. Asking for help with `init` or `resolve` no longer creates project files. Use an explicit path such as `./-demo` for a project directory whose name starts with a dash.
+- Every command accepts `-h` and `--help`. Misplaced flags can no longer create projects, write lockfiles or become output filenames. Prefix a path that starts with a dash with `./`, as in `pristine check ./-demo` or `pristine emit game.pr -o ./-game.luau`.
 
 ### Upgrading from 0.5.0
 

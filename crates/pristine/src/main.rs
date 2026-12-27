@@ -80,12 +80,12 @@ fn command_help(command: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-// Both init and resolve can write to the filesystem before compilation.
-fn project_directory(arg: Option<String>) -> Result<PathBuf, String> {
-    let path = arg.filter(|path| !path.is_empty()).ok_or(HELP)?;
+// Validate paths before project loading can update a lock or create a cache.
+fn path_argument(arg: Option<String>, missing: &str) -> Result<PathBuf, String> {
+    let path = arg.filter(|path| !path.is_empty()).ok_or(missing)?;
     if path.starts_with('-') {
         return Err(format!(
-            "expected a project directory, got {path:?}. Use ./ before a name starting with '-'"
+            "expected a path, got {path:?}. Use ./ before a name starting with '-'"
         ));
     }
     Ok(PathBuf::from(path))
@@ -377,7 +377,7 @@ fn execute(
         return pristine::bindings::cli(args.collect());
     }
     if command == "init" {
-        let dir = project_directory(args.next())?;
+        let dir = path_argument(args.next(), HELP)?;
         let mut template = pristine::init::Template::Shared;
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -397,7 +397,7 @@ fn execute(
         return Ok(());
     }
     if command == "resolve" {
-        let project = project_directory(args.next())?;
+        let project = path_argument(args.next(), HELP)?;
         let offline = match args.next().as_deref() {
             None => false,
             Some("--offline") if args.next().is_none() => true,
@@ -413,7 +413,7 @@ fn execute(
     ) {
         return Err(format!("unknown command {command:?}\n{HELP}"));
     }
-    let path = PathBuf::from(args.next().ok_or(HELP)?);
+    let path = path_argument(args.next(), HELP)?;
     let mut json = false;
     let mut seed = None;
     let mut filter = None;
@@ -513,26 +513,30 @@ fn execute(
             }
             "--copy-report" if command == "emit" => copy_report = true,
             "--sourcemap" if command == "emit" && sourcemap_out.is_none() => {
-                sourcemap_out = Some(args.next().ok_or("--sourcemap requires an output file")?);
+                sourcemap_out = Some(path_argument(
+                    args.next(),
+                    "--sourcemap requires an output file",
+                )?);
             }
             "--client"
                 if matches!(command.as_str(), "check" | "build" | "emit-tree")
                     && client_root.is_none() =>
             {
-                client_root = Some(PathBuf::from(
-                    args.next().ok_or("--client requires a client project")?,
-                ));
+                client_root = Some(path_argument(
+                    args.next(),
+                    "--client requires a client project",
+                )?);
             }
             "--rojo"
                 if matches!(command.as_str(), "check" | "build" | "emit-tree")
                     && rojo.is_none() =>
             {
-                rojo = Some(PathBuf::from(args.next().ok_or("missing Rojo project")?));
+                rojo = Some(path_argument(args.next(), "missing Rojo project")?);
             }
             "-o" | "--output"
                 if matches!(command.as_str(), "emit" | "build") && output.is_none() =>
             {
-                output = Some(args.next().ok_or("missing output file")?)
+                output = Some(path_argument(args.next(), "missing output file")?)
             }
             _ if command == "run" && !arg.starts_with("--") => positionals.push(arg),
             _ => return Err(format!("unexpected argument {arg:?}\n{HELP}")),
@@ -587,9 +591,7 @@ fn execute(
         let tree = rojo.ok_or("place linking requires --rojo FILE.project.json")?;
         let destination = match command.as_str() {
             "emit-tree" => LinkOutput::SourceTree,
-            "build" => LinkOutput::Place(Path::new(
-                output.as_deref().ok_or("build requires -o PLACE.rbxlx")?,
-            )),
+            "build" => LinkOutput::Place(output.as_deref().ok_or("build requires -o PLACE.rbxlx")?),
             _ => LinkOutput::Check,
         };
         if let Some(report) = v1 {
@@ -597,7 +599,7 @@ fn execute(
                 &path,
                 client_root.as_deref(),
                 &tree,
-                output.as_deref().map(Path::new),
+                output.as_deref(),
                 pristine::placement::link_realms_report(
                     &path,
                     client_root.as_deref(),
@@ -752,7 +754,8 @@ fn execute(
                     .emit_with_sourcemap_options(EmitTarget::Module, emit_options)
                     .map_err(diag)?;
                 let encoded = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-                fs::write(&map_path, encoded).map_err(|e| format!("{map_path}: {e}"))?;
+                fs::write(&map_path, encoded)
+                    .map_err(|e| format!("{}: {e}", map_path.display()))?;
                 (code, copies)
             } else {
                 m.emit_with_copy_report_options(EmitTarget::Module, emit_options)
@@ -764,7 +767,7 @@ fn execute(
                 }
             }
             if let Some(p) = output {
-                fs::write(&p, code).map_err(|e| format!("{p}: {e}"))?;
+                fs::write(&p, code).map_err(|e| format!("{}: {e}", p.display()))?;
             } else {
                 print!("{code}");
             }
