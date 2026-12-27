@@ -278,16 +278,19 @@ end
 local function virtualTasks(ctx)
     local now, steps = 0, 0
     local ready, suspended = {}, {}
+    local active
     local function incomplete(message)
         report.outcome = "incomplete"
         error(message, 0)
     end
-    local function schedule(session, seconds, fn, ...)
+    local function enqueue(session, seconds, thread, ...)
         assert(type(seconds) == "number" and seconds >= 0 and now+seconds < math.huge, "invalid delay")
         if #ready >= 4096 then incomplete("virtual task queue exceeded 4096 callbacks") end
-        local thread = coroutine.create(fn)
         table.insert(ready, {at=now+seconds, session=session, thread=thread, arguments=table.pack(...)})
         return thread
+    end
+    local function schedule(session, seconds, fn, ...)
+        return enqueue(session, seconds, coroutine.create(fn), ...)
     end
     local function close(i)
         local entry = table.remove(ready, i)
@@ -317,19 +320,31 @@ local function virtualTasks(ctx)
         local entry = table.remove(ready, index)
         now = entry.at
         local args, thread = entry.arguments, entry.thread
+        active = entry
         local ok, reason = coroutine.resume(thread, table.unpack(args, 1, args.n))
+        active = nil
         if not ok then error(reason, 0) end
-        if coroutine.status(thread) ~= "dead" then suspended[thread] = entry.session or false end
+        if coroutine.status(thread) ~= "dead" then suspended[thread] = entry.session or false
+        else suspended[thread] = nil end
         return true
     end
     function ctx:clock() return now end
+    -- Simulate a yielding host call, including calls from a nested worker.
+    -- Keep its session so retiring a client cancels its pending wake too.
+    function ctx:wait(seconds)
+        assert(active and coroutine.isyieldable(), "wait requires a virtual task")
+        enqueue(active.session, seconds, coroutine.running())
+        coroutine.yield()
+    end
     function ctx:advance(seconds)
+        assert(not active, "cannot advance the clock inside a virtual task")
         local deadline = now + seconds
         assert(seconds >= 0 and deadline < math.huge, "invalid virtual time")
         while step(deadline) do end
         now = deadline
     end
     function ctx:runTask(fn, ...)
+        assert(not active, "cannot run a nested virtual task")
         local result = nil
         local thread = schedule(nil, 0, function(...) result = table.pack(fn(...)) end, ...)
         local deadline = now + 30

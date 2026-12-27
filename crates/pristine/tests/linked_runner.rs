@@ -303,7 +303,21 @@ fn partial_or_suspended_scenarios_cannot_pass() {
         r#"
 return {name="logging",virtualTime=true,run=function(ctx)
     print("scenario entered")
-    ctx:runTask(function() warn("inside timer") end)
+    assert(not pcall(function() ctx:wait(0) end))
+    local marker, count = ctx:runTask(function()
+        warn("inside timer")
+        assert(not pcall(function() ctx:advance(1) end))
+        assert(not pcall(function() ctx:runTask(function() end) end))
+        for _, invalid in {-1, math.huge, 0/0} do
+            assert(not pcall(function() ctx:wait(invalid) end))
+        end
+        ctx:wait(0.25)
+        assert(ctx:clock() == 0.25)
+        ctx:wait(0)
+        ctx:wait(0.5)
+        return "awake", 3
+    end)
+    assert(ctx:clock() == 0.75 and marker == "awake" and count == 3)
     ctx:shutdown()
     return {logged=true}
 end}"#,
@@ -343,6 +357,14 @@ end}"#,
         .as_str()
         .unwrap()
         .contains("suspended"));
+    let deadline = suspended.replace("coroutine.yield()", "ctx:wait(31)");
+    fs::write(&scenario, deadline).unwrap();
+    let report = run_failure(&place, &scenario);
+    assert_eq!(report["outcome"], "incomplete");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("30 seconds"));
     for index in [1, 2] {
         let body = format!("ctx.clients[{index}].submit(1, 'bad id')");
         fs::write(
