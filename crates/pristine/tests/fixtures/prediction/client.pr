@@ -1,0 +1,24 @@
+use transport::{Controller,play_game,watch_game,pump_inputs,reconcile_player,
+    submit_input,display,pending_inputs,leave_game};
+use protocol::{State,Input,tile,course,move_by,large_command};
+
+type Client = Controller<State,Input>
+pub fn begin_game(app:AppScope, auto:bool) -> Result<Client,string>
+    uses reads,writes,io(remotes),io(entropy),yields
+{
+    if auto { play_game(app,course()) } else { watch_game(Engine.lifetime(app),course()) }
+}
+
+pub fn position(c:Client) -> Option<int> uses reads {
+    if let boat = display(c).get()[] { Some(tile(boat)) } else { None }
+}
+pub fn press(c:Client,n:int) -> Result<int,string> uses reads,writes in no_yield {
+    submit_input(c,move_by(n))
+}
+pub fn oversized(c:Client) -> Result<int,string> uses reads,writes in no_yield {
+    submit_input(c,large_command())
+}
+pub fn pending(c:Client) -> int uses reads { pending_inputs(c) }
+pub fn refresh(c:Client) -> bool uses reads,writes { reconcile_player(c) == Ok(()) }
+pub fn pump(c:Client) -> bool uses reads,writes,io(remotes) { pump_inputs(c) == Ok(()) }
+pub fn stop(c:Client) uses reads,writes { leave_game(c) }

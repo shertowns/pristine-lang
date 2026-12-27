@@ -1,0 +1,11 @@
+[crate]
+name = "roblox-prediction_client"
+version = "0.1.0"
+realm = "client"
+capabilities = ["reads", "writes", "yields", "remotes", "entropy"]
+
+[dependencies]
+syncing = { std = "roblox/replica" }
+predict = { std = "roblox/prediction" }
+transport = { std = "roblox/replica_client" }
+net = { std = "netcode" }

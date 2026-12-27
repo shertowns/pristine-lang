@@ -243,6 +243,9 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/input` — `ActionContext ButtonChanged DirectionChanged action_context bind_button bind_direction`
 - `roblox/leaderboard` — `submit_best top_scores`
 - `roblox/lifecycle` — `PlayerReady CharacterReady watch_players watch_character`
+- `roblox/prediction` — `Command Update Simulation<S,C> simulation valid_simulation stamp correction restore_state input_capacity command_frame command_text read_command`
+- `roblox/prediction_client` — `Controller<S,C> reconcile_player display pending_inputs submit_input pump_inputs watch_game leave_game play_game`
+- `roblox/prediction_server` — `Authority<S,C> listen_game host_game admit_player authoritative correction_issue correct_player flush_game close_game`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
 - `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer active_session valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
 - `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`

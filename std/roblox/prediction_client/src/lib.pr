@@ -1,0 +1,186 @@
+// Submit from an input handler using local reads and writes only. A separate
+// pump transmits intent, repairs loss and replays inputs beyond each ACK.
+use syncing::{request,waiting};
+use predict::{PristineCommand,Simulation,Update,valid_simulation,stamp,
+    restore_state,command_text,command_frame,input_capacity,simulation,correction};
+use transport::{Subscriber,watch,unsubscribe,poll,latest,replica_state};
+use net::{Prediction,resume_prediction,reconcile,enqueue,unconfirmed,resend};
+
+record Pacing { sent:int, next_send:number, retry:number }
+type Stage<S,C> = (Prediction<C>,S,int,int)
+pub type Controller<S,C> = (Subscriber<Update>,Simulation<S,C>,atom<Option<Stage<S,C>>>,
+    atom<Option<S>>,atom<Pacing>)
+
+fn start_at(through:int) -> Pacing { Pacing { sent:through,next_send:0.0,retry:0.0 } }
+
+fn corrected<S,C>(sim:Simulation<S,C>, old:Option<Stage<S,C>>, update:Update)
+    -> Result<Stage<S,C>,string> in no_yield
+{
+    let mark = stamp(update)
+    var queue = resume_prediction<C>(mark.0,input_capacity(sim),mark.2)
+    if let current = old[] {
+        if current.2 == mark.0 { queue = Some(current.0) }
+    }
+    let baseline = try restore_state(sim,update)
+    if let pending = queue[] {
+        var next = pending
+        let predict = sim.3
+        let replayed = reconcile(inout next,mark,baseline,predict)
+        if let value = replayed[] {
+            return Ok((next,value,mark.0,mark.1))
+        }
+    }
+    Err("inconsistent correction")
+}
+
+fn observe<S:data,C:data>(c:Controller<S,C>, update:Update)
+    -> Result<(),string> uses reads,writes in no_yield
+{
+    let mark = stamp(update)
+    let old = c.2.get()
+    var changed = true
+    if let prev = old[] {
+        if prev.2 == mark.0 && prev.3 == mark.1 { return Ok(()) }
+        changed = prev.2 != mark.0
+    }
+    let next = try corrected(c.1,old,update)
+    if changed { c.4.set(start_at(mark.2)) }
+    c.2.set(Some(next))
+    c.3.set(Some(next.1))
+    Ok(())
+}
+
+pub fn reconcile_player<S:data,C:data>(c:Controller<S,C>)
+    -> Result<(),string> uses reads,writes in no_yield
+{
+    if let update = latest(c.0)[] {
+        let result = observe(c,update)
+        if result != Ok(()) { c.3.set(None) }
+        return result
+    }
+    if c.3.get() != None { c.3.set(None) }
+    // A transient gap must not silently discard commands already predicted.
+    if !waiting(replica_state(c.0).get()) && c.2.get() != None { c.2.set(None) }
+    Err("not ready")
+}
+
+pub fn display<S:data,C:data>(c:Controller<S,C>) -> atom<Option<S>> in no_yield { c.3 }
+
+pub fn pending_inputs<S:data,C:data>(c:Controller<S,C>) -> int uses reads in no_yield {
+    if let item = c.2.get()[] { unconfirmed(item.0) } else { 0 }
+}
+
+pub fn submit_input<S:data,C:data>(c:Controller<S,C>, command:C)
+    -> Result<int,string> uses reads,writes in no_yield
+{
+    let _ = try reconcile_player(c)
+    let _ = try command_text(c.1,command)
+    if let item = c.2.get()[] {
+        var next = item.0
+        let issued = enqueue(inout next,command)
+        if let id = issued[] {
+            let predict = c.1.3
+            let value = predict(item.1,command)
+            c.2.set(Some((next,value,item.2,item.3)))
+            c.3.set(Some(value))
+            return Ok(id)
+        }
+    }
+    Err("input window full")
+}
+
+fn send_input<S:data,C:data>(c:Controller<S,C>, round_id:int, seq:int, input:C)
+    -> Result<(),string> uses reads,io(remotes) in no_yield
+{
+    let identity = request(replica_state(c.0).get(),c.1.0)
+    let packet = try command_frame(c.1,identity,round_id,seq,input)
+    PristineCommand.send(packet)
+    Ok(())
+}
+
+fn transmit<S:data,C:data>(c:Controller<S,C>, item:Stage<S,C>, now:number)
+    -> Result<(),string> uses reads,writes,io(remotes) in no_yield
+{
+    var gate = c.4.get()
+    if now < gate.next_send || unconfirmed(item.0) == 0 { return Ok(()) }
+    let retry = now >= gate.retry
+    var sent = 0
+    for cmd in resend(item.0,input_capacity(c.1)) {
+        if retry || cmd.0 > gate.sent {
+            let _ = try send_input(c,item.2,cmd.0,cmd.1)
+            gate.sent = max(gate.sent,cmd.0)
+            sent = sent+1
+            if sent == 2 { break }
+        }
+    }
+    if sent > 0 {
+        gate.next_send = now + 0.04
+        if retry { gate.retry = now + 0.25 }
+        c.4.set(gate)
+    }
+    Ok(())
+}
+
+pub fn pump_inputs<S:data,C:data>(c:Controller<S,C>)
+    -> Result<(),string> uses reads,writes,io(remotes) in no_yield
+{
+    poll(c.0)
+    let _ = try reconcile_player(c)
+    if let item = c.2.get()[] { transmit(c,item,Engine.clock()) } else { Err("not ready") }
+}
+
+pub fn watch_game<S:data,C:data>(parent:Lifetime, sim:Simulation<S,C>)
+    -> Result<Controller<S,C>,string> uses reads,writes,io(remotes),io(entropy) in no_yield
+{
+    if !valid_simulation(sim) { return Err("invalid simulation") }
+    let sub = try watch(parent,sim.0)
+    let state = atom<Option<Stage<S,C>>>(None)
+    let output = atom<Option<S>>(None)
+    Engine.onCleanup(sub.0,|| { state.set(None) output.set(None) })
+    let view = (sub,sim,state,output,atom(start_at(0)))
+    let _ = reconcile_player(view)
+    Ok(view)
+}
+
+pub fn leave_game<S:data,C:data>(c:Controller<S,C>) uses reads,writes in no_yield {
+    unsubscribe(c.0)
+}
+
+pub fn play_game<S:data,C:data>(app:AppScope, sim:Simulation<S,C>)
+    -> Result<Controller<S,C>,string> uses reads,writes,io(remotes),io(entropy),yields
+{
+    let root = Engine.lifetime(app)
+    var accepted = false
+    defer { if !accepted { Engine.endLifetime(root) } }
+    let view = try watch_game(root,sim)
+    match detach(app) {
+        defer { Engine.endLifetime(root) }
+        while Engine.alive(view.0.0) max(9007199254740991) {
+            let _ = pump_inputs(view)
+            sleep(0.05)
+        }
+    } {
+        Ok(_) => { accepted = true },
+        Err(work) => dispose(work),
+    }
+    if accepted { Ok(view) } else { Err("shutting down") }
+}
+
+fn add(x:int,y:int) -> int { x+y }
+
+test "a replacement controller starts after the acknowledged prefix" {
+    let sim = simulation<int,int>("run",1,3,
+        (|n| Ok(int_text(n)),|s| json_decode_strict<int>(s)),
+        (|n| Ok(int_text(n)),|s| json_decode_strict<int>(s)),add)
+    match correction(sim,(7,5,4),9) {
+        Ok(frame) => match corrected(sim,None,frame) {
+            Ok(view) => {
+                var next = view.0
+                assert view.1 == 9 && enqueue(inout next,5) == Some(5)
+                assert resend(next,3) == [(5,5)]
+            },
+            Err(_) => { assert false },
+        },
+        Err(_) => { assert false },
+    }
+}

@@ -1,0 +1,43 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-prediction_server"
+version = "0.1.0"
+
+[packages.".".dependencies]
+net = "std:netcode"
+predict = "std:roblox/prediction"
+syncing = "std:roblox/replica"
+transport = "std:roblox/replica_server"
+
+[packages."std:netcode"]
+source_sha256 = "0fd42fdd282454a9becf19b8038a0c337faf88fcef49da0f4bbcd8460edd613f"
+name = "netcode"
+version = "0.1.0"
+
+[packages."std:netcode".dependencies]
+
+[packages."std:roblox/prediction"]
+source_sha256 = "a2c381c8db3216806a794270828b2aa36927776570699de95a88decdd679dc98"
+name = "roblox-prediction"
+version = "0.1.0"
+
+[packages."std:roblox/prediction".dependencies]
+syncing = "std:roblox/replica"
+
+[packages."std:roblox/replica"]
+source_sha256 = "39cdc6e2e39d4e8f27b3b55c64ecd94adeadbdcbc461fb3854fd297c0353e7c8"
+name = "roblox-replica"
+version = "0.1.0"
+
+[packages."std:roblox/replica".dependencies]
+
+[packages."std:roblox/replica_server"]
+source_sha256 = "f36cce23042e3933f5fc2cd57de3437f862998d3bac821d677bccbb78a1df76c"
+name = "roblox-replica_server"
+version = "0.1.0"
+
+[packages."std:roblox/replica_server".dependencies]
+syncing = "std:roblox/replica"

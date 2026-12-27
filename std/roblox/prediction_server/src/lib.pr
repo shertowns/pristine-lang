@@ -1,0 +1,150 @@
+// One authoritative simulation per topic. Input sequence and correction
+// state advance together only after the new projection can be encoded.
+use predict::{PristineCommand,Command,Update,Simulation,stamp,valid_simulation,
+    read_command,correction,simulation};
+use net::{Inbox,inbox,acknowledged,advance_inbox};
+use transport::{Distributor,serve,listen,flush,bind_owner,owns_stream,close_server};
+
+type Judge<S,C> = fn(Player,S,C)->S uses reads in no_yield
+type Slot<S> = (Lifetime,atom<Update>,atom<(Inbox,S,string)>)
+type Roster<S> = atom<Map<Player,Slot<S>>>
+pub type Authority<S,C> = (Distributor<Update>,Simulation<S,C>,Roster<S>,atom<int>,Judge<S,C>)
+
+fn publish<S:data,C:data>(sim:Simulation<S,C>, owner:Slot<S>, after:Inbox, value:S, issue:string)
+    -> Result<(),string> uses reads,writes in no_yield
+{
+    let mark = stamp(owner.1.get())
+    if mark.1 == 9007199254740991 { return Err("tick exhausted") }
+    let next = try correction(sim,(mark.0,mark.1+1,acknowledged(after)),value)
+    owner.2.set((after,value,issue))
+    owner.1.set(next)
+    Ok(())
+}
+
+fn process<S:data,C:data>(server:Authority<S,C>, p:Player, packet:Command)
+    -> Result<(),string> uses reads,writes in no_yield
+{
+    if !owns_stream(server.0,p,packet.session,packet.controller) { return Err("inactive") }
+    if let owner = server.2.get()[p] {
+        let old = owner.2.get()
+        let after = try advance_inbox(old.0,packet.round_id,packet.seq)
+        let input = try read_command(server.1,packet)
+        let decide = server.4
+        let next = decide(p,old.1,input)
+        match publish(server.1,owner,after,next,"") {
+            Ok(_) => Ok(()),
+            // Reject an unencodable result but still consume this command
+            // so that it cannot wedge every later input behind it.
+            Err(reason) => publish(server.1,owner,after,old.1,reason),
+        }
+    } else { Err("absent") }
+}
+
+fn install<S:data,C:data>(dist:Distributor<Update>, sim:Simulation<S,C>, decide:Judge<S,C>)
+    -> Authority<S,C> uses reads,writes,io(remotes) in no_yield
+{
+    var installed = false
+    defer { if !installed { close_server(dist) } }
+    let players:Roster<S> = atom<Map<Player,Slot<S>>>(Map.new())
+    let server = (dist,sim,players,atom(0),decide)
+    let link = PristineCommand.onServer(|p,packet| { let _ = process(server,p,packet) })
+    let life = dist.0
+    life.own(link)
+    installed = true
+    server
+}
+
+pub fn listen_game<S:data,C:data>(parent:Lifetime, sim:Simulation<S,C>, decide:Judge<S,C>)
+    -> Result<Authority<S,C>,string> uses reads,writes,io(remotes) in no_yield
+{
+    if !valid_simulation(sim) { return Err("invalid simulation") }
+    let dist = try listen(parent,sim.0)
+    Ok(install(dist,sim,decide))
+}
+
+pub fn host_game<S:data,C:data>(app:AppScope, sim:Simulation<S,C>, decide:Judge<S,C>)
+    -> Result<Authority<S,C>,string> uses reads,writes,io(remotes),yields
+{
+    if !valid_simulation(sim) { return Err("invalid simulation") }
+    let dist = try serve(app,sim.0)
+    Ok(install(dist,sim,decide))
+}
+
+fn forget<S:data>(roster:Roster<S>, p:Player, life:Lifetime) uses reads,writes in no_yield {
+    var players = roster.get()
+    if let existing = players[p] {
+        if existing.0 == life { players.remove(p) roster.set(players) }
+    }
+}
+
+pub fn admit_player<S:data,C:data>(server:Authority<S,C>, p:Player, initial:S)
+    -> Result<Lifetime,string> uses reads,writes in no_yield
+{
+    let previous = server.3.get()
+    if previous == 9007199254740991 { return Err("round exhausted") }
+    let round_id = previous + 1
+    let snapshot = try correction(server.1,(round_id,0,0),initial)
+    let source = atom(snapshot)
+    if let queue = inbox(round_id)[] {
+        let binding = try bind_owner(server.0,p,source)
+        server.3.set(round_id)
+        let roster = server.2
+        var players = roster.get()
+        players.set(p,(binding,source,atom((queue,initial,""))))
+        roster.set(players)
+        Engine.onCleanup(binding,|| { forget(roster,p,binding) })
+        Ok(binding)
+    } else { Err("invalid round") }
+}
+
+pub fn authoritative<S:data,C:data>(server:Authority<S,C>,p:Player) -> Option<S> uses reads in no_yield {
+    if let owner = server.2.get()[p] {
+        if Engine.alive(owner.0) && Engine.connected(p) { return Some(owner.2.get().1) }
+    }
+    None
+}
+
+pub fn correction_issue<S:data,C:data>(server:Authority<S,C>,p:Player) -> string uses reads in no_yield {
+    if let owner = server.2.get()[p] { owner.2.get().2 } else { "" }
+}
+
+// A collision or timer may update the simulation without consuming input.
+pub fn correct_player<S:data,C:data>(server:Authority<S,C>,p:Player,state:S)
+    -> Result<(),string> uses reads,writes in no_yield
+{
+    if let owner = server.2.get()[p] {
+        if Engine.alive(owner.0) && Engine.connected(p) {
+            return publish(server.1,owner,owner.2.get().0,state,"")
+        }
+    }
+    Err("inactive")
+}
+
+pub fn flush_game<S:data,C:data>(server:Authority<S,C>) -> int uses reads,writes,io(remotes) in no_yield {
+    flush(server.0)
+}
+
+pub fn close_game<S:data,C:data>(server:Authority<S,C>) uses reads,writes in no_yield {
+    close_server(server.0)
+}
+
+fn move(x:int,y:int) -> int { x+y }
+
+test "corrections can change state without acknowledging another command" {
+    let sim = simulation<int,int>("run",1,3,
+        (|n| Ok(int_text(n)),|s| json_decode_strict<int>(s)),
+        (|n| Ok(int_text(n)),|s| json_decode_strict<int>(s)),move)
+    let root = Scope.new()
+    let life = Engine.lifetime(root)
+    if let q = inbox(1)[] {
+        match correction(sim,(1,0,0),5) {
+            Ok(snapshot) => {
+                let owner = (life,atom(snapshot),atom((q,5,"")))
+                assert publish(sim,owner,q,9,"") == Ok(())
+                assert stamp(owner.1.get()) == (1,1,0) && owner.2.get().1 == 9
+            },
+            Err(_) => { assert false },
+        }
+    } else { assert false }
+    dispose(root)
+}

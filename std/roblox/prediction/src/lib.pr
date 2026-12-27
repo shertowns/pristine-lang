@@ -1,0 +1,101 @@
+// Gameplay intent travels upstream. A separate owner-only replica carries
+// authoritative corrections. Never accept a client-computed position.
+use syncing::{Codec,Ready,replica,valid_codec,REPLICA_BYTES};
+
+remote PristineCommand {
+    request: { topic:string, version:int, session:string, controller:int, round_id:int, seq:int, payload:string }
+    limits: { depth:1,elements:7,bytes:1280,rate:60 per 1 s }
+}
+
+pub type Command = PristineCommand.Request
+record StateFrame { round_id:int, tick:int, through:int, payload:string }
+pub type Update = StateFrame
+derive StateFrame as frame version 1
+type Text = Result<string,string>
+type Adapter<T> = (fn(T)->Text in no_yield,fn(string)->Result<T,string> in no_yield)
+record Settings { topic:string, version:int, capacity:int }
+pub type Simulation<S,C> = (Codec<Update>,Adapter<S>,Adapter<C>,fn(S,C)->S,Settings)
+
+pub fn simulation<S,C>(topic:string, version:int, capacity:int, state:Adapter<S>,
+    commands:Adapter<C>, predict:fn(S,C)->S) -> Simulation<S,C> in no_yield
+{
+    let codec = replica(topic,version,frame_encode,frame_decode,frame_diff,frame_patch)
+    (codec,state,commands,predict,Settings { topic,version,capacity })
+}
+
+pub fn valid_simulation<S,C>(sim:Simulation<S,C>) -> bool in no_yield {
+    valid_codec(sim.0) && sim.4.capacity >= 1 && sim.4.capacity <= 64
+}
+
+pub fn stamp(frame:Update) -> (int,int,int) { (frame.round_id,frame.tick,frame.through) }
+
+pub fn correction<S,C>(sim:Simulation<S,C>, mark:(int,int,int), state:S) -> Result<Update,string> in no_yield {
+    if mark.0 <= 0 || mark.2 < 0 || mark.2 > mark.1 { return Err("invalid correction") }
+    let encode = sim.1.0
+    let payload = try encode(state)
+    let reply = StateFrame { round_id:mark.0,tick:mark.1,through:mark.2,payload }
+    let envelope = try frame_encode(reply)
+    // Reserve room for two 16-digit counters. The last accepted state
+    // must remain sendable even after either decimal field grows.
+    let growth = 32 - byte_len(int_text(mark.1)) - byte_len(int_text(mark.2))
+    if byte_len(envelope)+growth > REPLICA_BYTES { return Err("correction capacity") }
+    Ok(reply)
+}
+
+pub fn restore_state<S,C>(sim:Simulation<S,C>, frame:Update) -> Result<S,string> in no_yield {
+    if frame.round_id <= 0 || frame.through < 0 || frame.through > frame.tick { return Err("invalid correction") }
+    let decode = sim.1.1
+    decode(frame.payload)
+}
+
+pub fn input_capacity<S,C>(sim:Simulation<S,C>) -> int { sim.4.capacity }
+
+pub fn command_frame<S,C>(sim:Simulation<S,C>, ready:Ready, round_id:int, seq:int, input:C)
+    -> Result<Command,string> in no_yield
+{
+    let payload = try command_text(sim,input)
+    Ok(PristineCommand.Request {
+        topic:ready.topic,version:sim.4.version,session:ready.session,
+        controller:ready.generation,round_id,seq,payload
+    })
+}
+
+pub fn command_text<S,C>(sim:Simulation<S,C>, input:C) -> Text in no_yield {
+    let encode = sim.2.0
+    let text = try encode(input)
+    if byte_len(text) > 1024 || text == "" { return Err("command capacity") }
+    Ok(text)
+}
+
+pub fn read_command<S,C>(sim:Simulation<S,C>, packet:Command) -> Result<C,string> in no_yield {
+    if packet.topic != sim.4.topic || packet.version != sim.4.version { return Err("wrong simulation") }
+    if byte_len(packet.payload) > 1024 || packet.payload == "" { return Err("command capacity") }
+    let decode = sim.2.1
+    decode(packet.payload)
+}
+
+fn add(total:int, delta:int) -> int { total+delta }
+
+test "validate command and correction envelopes before publishing" {
+    let setup = simulation<int,int>("race",3,16,
+        (|v| Ok(int_text(v)),|s| json_decode_strict<int>(s)),
+        (|v| Ok(int_text(v)),|s| json_decode_strict<int>(s)),add)
+    assert valid_simulation(setup)
+    assert frame_restore(frame_version(),"bad") == Err("invalid schema document")
+    assert correction(setup,(1,0,1),2) == Err("invalid correction")
+    match correction(setup,(3,6,2),8) {
+        Ok(reply) => {
+            assert stamp(reply) == (3,6,2)
+            assert restore_state(setup,reply) == Ok(8)
+        },
+        Err(_) => { assert false },
+    }
+    var packet = PristineCommand.Request { topic:"race",version:3,session:"test",controller:1,
+        round_id:2,seq:4,payload:"9" }
+    assert read_command(setup,packet) == Ok(9) && command_text(setup,9) == Ok("9")
+    packet.version = 2
+    assert read_command(setup,packet) == Err("wrong simulation")
+    packet.version = 3
+    packet.payload = str_join(Array.repeat("s",1025),"")
+    assert read_command(setup,packet) == Err("command capacity")
+}

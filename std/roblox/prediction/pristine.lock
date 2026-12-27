@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-prediction"
+version = "0.1.0"
+
+[packages.".".dependencies]
+syncing = "std:roblox/replica"
+
+[packages."std:roblox/replica"]
+source_sha256 = "39cdc6e2e39d4e8f27b3b55c64ecd94adeadbdcbc461fb3854fd297c0353e7c8"
+name = "roblox-replica"
+version = "0.1.0"
+
+[packages."std:roblox/replica".dependencies]

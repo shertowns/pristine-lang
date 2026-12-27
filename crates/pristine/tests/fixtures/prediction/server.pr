@@ -1,0 +1,30 @@
+use transport::{Authority,host_game,listen_game,admit_player,correct_player,flush_game,
+    authoritative,correction_issue,close_game};
+use protocol::{State,Input,tile,course,delta,boat_at,large_state};
+
+type Server = Authority<State,Input>
+fn decide(player:Player,previous:State,input:Input) -> State uses reads in no_yield {
+    let n = delta(input)
+    if n == 77 { return large_state() }
+    if n < 1 || n > 3 { return previous }
+    let limit = if Engine.userId(player) == 1 { 2 } else { 3 }
+    boat_at(min(100,tile(previous)+min(limit,n)))
+}
+
+pub fn begin_game(app:AppScope, auto:bool) -> Result<Server,string> uses reads,writes,io(remotes),yields {
+    if auto { host_game(app,course(),decide) } else { listen_game(Engine.lifetime(app),course(),decide) }
+}
+pub fn load(s:Server,p:Player,n:int) -> Result<Lifetime,string> uses reads,writes {
+    admit_player(s,p,boat_at(n))
+}
+pub fn position(s:Server,p:Player) -> Option<int> uses reads {
+    if let boat = authoritative(s,p)[] { Some(tile(boat)) } else { None }
+}
+pub fn collision(s:Server,p:Player,n:int) -> bool uses reads,writes {
+    correct_player(s,p,boat_at(n)) == Ok(())
+}
+pub fn issue(s:Server,p:Player) -> string uses reads { correction_issue(s,p) }
+pub fn flush(s:Server) -> int uses reads,writes,io(remotes) { flush_game(s) }
+pub fn alive(life:Lifetime) -> bool uses reads { Engine.alive(life) }
+pub fn drop_player(life:Lifetime) uses reads,writes { Engine.endLifetime(life) }
+pub fn stop(s:Server) uses reads,writes { close_game(s) }
