@@ -18,7 +18,7 @@ Read one JSON object from stdout even on a nonzero exit. Send logs to stderr. Re
 ```json
 {
   "schema_version": 1,
-  "compiler_version": "0.5.0",
+  "compiler_version": "0.6.0",
   "command": "check",
   "inputs": {"path": "main.pr"},
   "outcome": "ok",

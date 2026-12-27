@@ -1,4 +1,4 @@
-# Pristine Complete Language & API Reference
+# Pristine language and API reference
 
 ## 1. Rules and common pitfalls
 

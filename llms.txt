@@ -2,9 +2,9 @@
 
 > Pristine is a statically typed, effect-checked, affine-resource language that compiles to strict Roblox Luau (`--!strict`) with a local reference interpreter and Z3 contract verifier.
 
-## Primary Reference (Load This Into Context)
+## Reference
 
-- [Complete Language, Stdlib, Roblox & CLI Reference](docs/llm-reference.md): Self-contained specification covering 100% of Pristine syntax, types, effects, builtins, unified Roblox Engine/Client/Enum/Property/UI APIs, `std/` libraries, remotes, contracts, `pristine.toml`, Rojo linking, CLI commands, runtime source maps, and diagnostic codes.
+- [Language and API reference](docs/llm-reference.md) — compact syntax, effects, standard package exports, Roblox APIs, remotes, linking, CLI and diagnostics.
 
 ## Top Rules Before Writing Pristine Code
 
@@ -14,8 +14,8 @@
 4. **Snapshot values & explicit `inout`.** Values have snapshot semantics; pass mutable places explicitly with `f(inout x)`. Record updates use `Rec { ..base, field: val }` or `Rec { field: val, ..base }`. Destructure tuples with `let (a, _, b) = expr`.
 5. **Affine resources must be consumed once.** `Connection`, `Scope`, `TaskScope`, `Sender`, `Receiver`, `OneshotSender`, `OneshotReceiver`, `OwnedInstance`, and `resource` handles cannot be copied or silently dropped — consume with `dispose(x)`, `close(s)`, `join(s)`, `scope.own(x)`, `parent_to(o, p)`, or `move`.
 6. **Roblox properties use `h.Prop` / `h.setProp(v)`.** Never write `h.Prop = v`. Read with `h.<Prop>` (`uses reads`), write with `h.set<Prop>(v)` (`uses writes`), checked against the official Roblox Studio API dump on all world & client Engine handles.
-7. **Unified built-in Roblox Client, UI & Analytics APIs.** Use `Engine.*` (including client lookup/camera/events and pure layout helpers `Engine.px`, `Engine.fill`, `Engine.radius`, `Engine.center`) and `UiCore` / `UiView` (including `.rim(...)`) directly — no `std/ui`, `std/client`, or `std/analytics` wrappers needed.
-8. **Uniform non-escaping inline closures & safe data parallelism.** Inline closures (`|x| expr`, `|a, b| { ... }`, `|| expr`) work at any expected `fn(...)` site (`arr.sort_by(|a, b| ...)`, generic HOFs, `Parallel.map`/`map_with`/`range`/`range_with`, `atom.update`, `Set.filter`, `UiView`, `Signal.connect`, `Engine` events), capturing immutable `let` bindings only. `Array<Option<T>>` is densely supported with zero Luau table holes.
+7. **Use realm-specific packages.** Add `widgets = { std = "roblox/ui" }` on the client or `profiles = { std = "roblox/profile" }` on the server. Use `Engine`, `UiCore` and `UiView` directly for lower-level calls. Inspect required capabilities in the manifest.
+8. **Closures capture immutable bindings.** Give `|x| expr` an expected function type. Use an `atom<T>` for shared mutable data. Scope engine callbacks with a `Lifetime`. Recheck `Engine.alive(life)` after a yield.
 9. **Multi-file crates & grouped imports.** Top-level `mod foo;` loads `foo.pr` or `foo/mod.pr` (duplicate private helpers in sibling submodules stay file-scoped); `use dep::item;` or `use dep::{a, b, c};` imports from `pristine.toml` dependencies.
 10. **Fast CLI discovery & scaffolding.** Use `pristine init DIR --realm shared|server|client|dual`, `pristine bindings props [CLASS] [--json]`, `pristine check FILE --json=v1`, and `pristine test PROJECT --filter SUBSTR --root-only --fail-empty --json=v1`. Parse structured errors and replay arguments with the [v1 CLI guide](docs/cli-v1.md).
 
@@ -29,7 +29,13 @@
 - [Reef relay](examples/reef-relay/README.md) — two clients, predicted commands, server correction, ordering and reconnects.
 - [Harbor ferry](examples/harbor-ferry/README.md) — weighted routes, timed state transitions and localized text.
 
-## Supporting Files
+## Roblox development
+
+- [Player, character and entity lifetimes](docs/roblox-lifecycle.md), [input](docs/roblox-input.md), [responsive UI](docs/roblox-ui.md).
+- [Save and wire schemas](docs/roblox-schemas.md), [profiles and commerce](docs/roblox-profiles.md), [replication](docs/roblox-replication.md), [prediction](docs/roblox-prediction.md).
+- [Model checking and replay](docs/models.md), [test providers](docs/quality-tools.md#test-roblox-services-in-isolation), [task schedules](docs/quality-tools.md#reproduce-timer-interleavings), [affected tests](docs/quality-tools.md#rerun-affected-tests).
+
+## Supporting files
 
 - [Lint and fuzz](docs/quality-tools.md) — source metrics, root properties, backend comparisons and replay.
 

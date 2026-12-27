@@ -1,6 +1,6 @@
 # Pristine standard library
 
-Pristine bundles shared game logic and realm-specific Roblox packages. Run `pristine std` to list them or `pristine std roblox/leaderboard` to read a package’s source, including signatures and executable examples. Shared game logic has no service requirements. Check each Roblox package’s realm and capabilities before importing it.
+Pristine bundles 40 portable packages and 13 Roblox packages. Run `pristine std` to list them or `pristine std roblox/leaderboard` to read a package’s source, including signatures and executable examples. Shared game logic has no service requirements. Check each Roblox package’s realm and capabilities before importing it.
 
 ## Start a project
 
@@ -36,7 +36,7 @@ pristine run report average '[2,-1,5]'
 pristine test report --release
 ```
 
-The call returns `Some(3.5)`. The release test requires Lune. By default `test` includes dependency tests. Use `--root-only` with `--json=v1` to select your tests.
+The call returns `Some(3.5)`. The release test requires Lune. By default `test` includes dependency tests. Use `--root-only` to select your tests and `--fail-empty` to reject an empty selection.
 
 Emitted application modules include only reachable bundled functions and generic instances, including callbacks and transitive helpers. Test builds also include the bundled tests and their instances.
 
@@ -51,6 +51,23 @@ All array indices start at zero. Array and map operations preserve input snapsho
 ### Roblox services
 
 Use `rank = { std = "roblox/leaderboard" }` in a server manifest and `use rank::{submit_best, top_scores};` in code. The optional module marker is `-- pristine:module server/std/roblox/leaderboard` in a two-realm place. The linker includes reachable bundled functions in the root when no separate marker exists. Applications must declare capabilities for imported calls and for all dependency initializers that run at startup.
+
+[Reef Relay](../examples/reef-relay/README.md) has working [shared](../examples/reef-relay/protocol/pristine.toml), [server](../examples/reef-relay/server/pristine.toml) and [client](../examples/reef-relay/client/pristine.toml) manifests. Use the shared realm for wire formats and game rules. Put actual service access on the appropriate side.
+
+| Package | Realm | Use |
+|---|---|---|
+| [roblox/lifecycle](roblox/lifecycle/src/lib.pr) | Server | Attach a [lifetime](../docs/roblox-lifecycle.md) to a connected player and a child lifetime to each character. |
+| [roblox/entities](roblox/entities/src/lib.pr) | Shared | Watch tagged instances, bind an instance to an ECS entity and retire it on cleanup. |
+| [roblox/input](roblox/input/src/lib.pr) | Client | Bind [buttons and directional actions](../docs/roblox-input.md) to keyboard, controller and touch with automatic release on focus loss. |
+| [roblox/ui](roblox/ui/src/lib.pr) | Client | Mount [reactive screens](../docs/roblox-ui.md), measure the safe area, reconcile keyed rows and animate departures. |
+| [roblox/replica](roblox/replica/src/lib.pr) | Shared | Define a versioned [projection](../docs/roblox-replication.md) using [derived codecs](../docs/roblox-schemas.md). |
+| [roblox/replica_server](roblox/replica_server/src/lib.pr) | Server | Bind each projection to its player, coalesce changes and flush snapshots or patches. |
+| [roblox/replica_client](roblox/replica_client/src/lib.pr) | Client | Subscribe to owner state and request a replacement snapshot after a gap. |
+| [roblox/prediction](roblox/prediction/src/lib.pr) | Shared | Define a [simulation](../docs/roblox-prediction.md), state and command codecs, a pure predictor and a pending input limit. |
+| [roblox/prediction_server](roblox/prediction_server/src/lib.pr) | Server | Admit a player, check commands in order, send corrections and observe accepted state. |
+| [roblox/prediction_client](roblox/prediction_client/src/lib.pr) | Client | Predict input locally, resend unconfirmed commands and replay them over a correction. |
+
+### Server persistence and purchases
 
 - [roblox/commerce](roblox/commerce/src/lib.pr) adds server purchase prompts, pass queries and a single scoped handler for developer products. Read [receipt decisions](../docs/roblox-profiles.md#receipt-decisions) before installation.
 - [roblox/leaderboard](roblox/leaderboard/src/lib.pr) uses `datastore` and `yields`. `submit_best("depth_v1", user_id, meters, false)` uses an atomic [OrderedDataStore](https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore) update. A worse score cancels the write. Use `true` for lower-is-better time trials and keep the direction fixed within a store. `top_scores("depth_v1", 10, false)` returns up to 100 ranked rows per request. Keys break ties within the returned page. Refresh on a budget and keep the last good page on service errors. Derive scores on the server.

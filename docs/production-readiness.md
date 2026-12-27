@@ -1,6 +1,6 @@
 # Production readiness
 
-Pristine targets game logic that can be run in a reference interpreter, emitted to strict Luau and linked into a Roblox place. See the [0.5.0 decision and evidence](results-0.5.0.md) for the qualified workflows and remaining limits.
+Pristine targets game logic that can be run in a reference interpreter, emitted to strict Luau and linked into a Roblox place. See the [0.6.0 decision and evidence](results-0.6.0.md) for the qualified workflows and remaining limits.
 
 ## Acceptance criteria
 
@@ -10,6 +10,8 @@ Pristine targets game logic that can be run in a reference interpreter, emitted 
 4. Check recovery after a failed or ambiguous save, repeat delivery and reload. Keep simulated service outcomes separate from tested Studio behavior. Only use temporary, unique keys in a disposable, approved experience with Studio API access. Bypass read caches when checking a write and cleanup.
 5. Require isolation of mutable descendants, observer order, rollback and old snapshots before admitting a publication optimization. Compare matched builds with reversed starting order, 101 samples per session and separate traversal counters. Require at least 5x at 2,000 entries and 10% at 100 in a linked workload, with no repeatable p95 regression over 5% in controls. Keep machine-specific performance out of CI.
 6. Run locked workspace tests including ignored cases in both profiles, Clippy, formatting, strict Luau analysis, deterministic differential and property fuzzing, offline controls and independent review. Publish the exact scope, outstanding failures and untested behavior with the decision.
+7. Exercise both entry points and the shared protocol in [Reef Relay](../examples/reef-relay/README.md). Compare queued two-client event digests across development and release. Require a clean shutdown with no pending deliveries.
+8. Require exhaustive exploration of the [chest recovery model](../examples/treasure-haul/src/recovery.pr). Reproduce the same reduced failures, schedule choices and affected selections on a fresh install. Keep a full test run independent of the affected-test cache.
 
 ## Library design references
 
@@ -26,7 +28,7 @@ The synthetic examples cover purchases delivered before profile loading, saves w
 Prepare the dependencies before going offline. Build with Rust and a C toolchain. Install [Lune](../tools/setup-lune.sh) and [the Luau analyzer and bytecode compiler](../tools/setup-luau-analyze.sh). Run the Luau setup again if an earlier installation contains only the analyzer. Place Rojo 7 and Z3 on `PATH`. Use Python 3.10 or later. Set `BASELINE` to the compiler built from tag `0.4.0`. For each run, use a fresh evidence directory.
 
 ```sh
-export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true
+export PRISTINE_API_DUMP_OFFLINE=1 CARGO_NET_OFFLINE=true PRISTINE_PROOF_CACHE=off
 export PATH="$PWD/tools/.bin:$PATH"
 cargo fmt --all -- --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
@@ -39,7 +41,7 @@ candidate=target/release/pristine
 out=$(mktemp -d)
 host=$(rustc -vV | awk '/^host:/ {print $2}')
 archive=$(python3 tools/release_archive.py "$candidate" "$out/dist" --target "$host")
-python3 tools/qualify.py "$archive" --compiler-runs 500 --property-runs 25 > "$out/installed.json"
+python3 tools/qualify.py "$archive" --seed 20261228 --compiler-runs 1000 --property-runs 50 > "$out/installed.json"
 python3 tools/benchmarks/field.py "$BASELINE" "$out/tag" --baseline
 python3 tools/benchmarks/field.py "$candidate" "$out/field"
 python3 tools/benchmarks/delivery.py "$candidate" "$out/delivery"
@@ -56,6 +58,6 @@ The check requires zero strict Luau diagnostics, including lint warnings, for ev
 
 The installed CLI also runs the [diagnostic corpus](../crates/pristine/tests/fixtures/diagnostics) with `--json=v1`. Each passing control must have a clean report. Each defective file must produce the expected set of codes, exact UTF-8 byte spans, line and character positions, and structured facts for type, ownership and effect errors.
 
-The runner exercises the steering and relay examples, complexity rejection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
+The runner exercises Dive Steering and both Reef Relay delivery modes. It compares queued relay traces at levels 0 and 2, runs the chest recovery model, and checks complexity rejection, scheduling, selection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
 
 [Publication measurements](../tools/benchmarks/README.md#paired-publication-measurement) require a matched pair of builds. Keep them separate from concurrent tests. The commands above never open Studio or access a DataStore. [Local Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) exercises real RemoteEvents in an unpublished file. [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) requires a separate disposable published experience.
