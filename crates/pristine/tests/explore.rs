@@ -883,3 +883,35 @@ fn pure_witness_retains_datatype_operations_in_reachable_helpers() {
     );
     assert_eq!(r["result"]["confirmation"]["status"], "confirmed");
 }
+
+#[test]
+fn forwarding_an_inout_argument_preserves_the_assertion_in_the_table_variant() {
+    let code = r#"pub fn bump(x: inout int) {
+    x = x + 1
+    assert x < 2
+}
+fn apply_bump(x: inout int) -> Result<int, string> {
+    let ok: Result<int, string> = Ok(1)
+    let _ = try ok
+    bump(inout x)
+    Ok(x)
+}
+enum Act { Go }
+fn start() -> int { 0 }
+fn acts(s: int) -> Array<Act> { [Act.Go] }
+fn step(s: int, a: Act) -> int { var v = s; let _ = apply_bump(inout v); v }
+fn inv(s: int) -> bool { true }
+model "m" { initial: start, actions: acts, step: step, invariant: inv }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dual.pr");
+    std::fs::write(&path, code).unwrap();
+    let site = code.find("x < 2").unwrap();
+    for flags in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+        let r = command(&path, &flags, "failed");
+        let check = &r["result"]["confirmation"];
+        assert_eq!(r["diagnostics"][0]["span"]["start"], site, "{r}");
+        assert_eq!(check["status"], "confirmed", "{r}");
+        assert_eq!(check["diagnostic"]["span"]["start"], site, "{r}");
+    }
+    strict_trace(&checked(code), "m");
+}

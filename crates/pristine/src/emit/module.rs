@@ -1058,7 +1058,6 @@ impl Module {
                 wrap_body("    return attempt(function()\n");
                 result = format!("(boolean, {result}?)");
             }
-            let fn_start = out.len();
             let local_uses =
                 previous_uses.map(|uses| std::mem::replace(&mut emitter.used_local_fns, uses));
             let type_params = if f.type_params > 0 {
@@ -1092,6 +1091,7 @@ impl Module {
             } else {
                 result.clone()
             };
+            let mut wrapper_map = None;
             let (raw_fn, body_offset_in_fn, public_wrapper) = if emit_local {
                 let fn_header = format!(
                     "local function f_{}{}({local_params}): {}\n",
@@ -1116,28 +1116,42 @@ impl Module {
                             false,
                         );
                     }
+                    emitter.stmt_spans = collect_map.then(Vec::new);
                     let mut pub_body = emit_plain_body(&mut emitter, f);
+                    let pub_marks =
+                        emitter.take_statement_marks(&mut pub_body, &f.source, &f.name.text);
                     emitter.direct_return = false;
                     emitter.vec3_locals.clear();
                     emitter.non_sroa_vec3.clear();
                     emitter.vec3_pre = None;
+                    // This is a separate lowering of the same source. The direct
+                    // local can disappear entirely after reachability pruning.
+                    let wrap_guards = if f.public { guards.as_str() } else { "" };
+                    let mut wrapper = format!(
+                        "function functions.f_{}{}({params}): {}\n{wrap_guards}",
+                        f.name.text, type_params, result
+                    );
+                    if sp_wrap.is_some() {
+                        emitln!(wrapper, "    local _r = (function(): {result}");
+                    }
                     if f.early_returns && !direct_return {
                         emitter.need_early_return = true;
-                        pub_body =
-                            format!("    return catch_return(function()\n{pub_body}    end)\n");
+                        wrapper.push_str("    return catch_return(function()\n");
                     }
-                    let wrap_guards = if f.public { guards.as_str() } else { "" };
-                    let fn_body = match sp_wrap {
-                        Some(kind) => format!(
-                            "    local _r = (function(): {result}\n{pub_body}    end)()\n    return {}\n",
+                    wrapper_map = Some((wrapper.len(), pub_marks));
+                    wrapper.push_str(&pub_body);
+                    if f.early_returns && !direct_return {
+                        wrapper.push_str("    end)\n");
+                    }
+                    if let Some(kind) = sp_wrap {
+                        emitln!(
+                            wrapper,
+                            "    end)()\n    return {}",
                             wrap_spatial_value("_r", kind)
-                        ),
-                        None => pub_body,
-                    };
-                    Some(format!(
-                        "function functions.f_{}{}({params}): {}\n{wrap_guards}{fn_body}end\n",
-                        f.name.text, type_params, result
-                    ))
+                        );
+                    }
+                    wrapper.push_str("end\n");
+                    Some(wrapper)
                 } else if f.public {
                     let arg_names = if let Some(sig) = &scalar_sig {
                         f.params
@@ -1199,22 +1213,66 @@ impl Module {
                     chunk
                 }
             };
-            let (emitted_fn, offset_map) = if do_mangle {
-                mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
-            } else {
-                (raw_fn, Vec::new())
-            };
-            out.push_str(&emitted_fn);
-            let fn_end = out.len();
+            let mut write_variant =
+                |raw_fn: String, body_offset_in_fn: usize, fn_marks: StatementMarks| {
+                    let fn_start = out.len();
+                    let (emitted_fn, offset_map) = if do_mangle {
+                        mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
+                    } else {
+                        (raw_fn, Vec::new())
+                    };
+                    out.push_str(&emitted_fn);
+                    let fn_end = out.len();
+                    if collect_map {
+                        let (file, pr_line, pr_col) =
+                            sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
+                        raw_map.push(sourcemap::RawEntry {
+                            start_byte: fn_start,
+                            end_byte: fn_end,
+                            file,
+                            pr_line,
+                            pr_col,
+                            symbol: f.name.text.clone(),
+                        });
+                        for (rel_start, rel_end, span) in fn_marks {
+                            let (file, pr_line, pr_col) =
+                                sourcemap::resolve_location(&f.source, emitter.source, span);
+                            let raw_start = body_offset_in_fn + rel_start;
+                            let raw_end = body_offset_in_fn + rel_end;
+                            let (mapped_start, mapped_end) = if do_mangle {
+                                (
+                                    fn_start + offset_map[raw_start],
+                                    fn_start + offset_map[raw_end],
+                                )
+                            } else {
+                                (fn_start + raw_start, fn_start + raw_end)
+                            };
+                            raw_map.push(sourcemap::RawEntry {
+                                start_byte: mapped_start,
+                                end_byte: mapped_end,
+                                file,
+                                pr_line,
+                                pr_col,
+                                symbol: f.name.text.clone(),
+                            });
+                        }
+                    }
+                    fn_start..fn_end
+                };
+            let direct_range = write_variant(raw_fn, body_offset_in_fn, fn_marks);
             if emitter.inline_fns.contains_key(&f.name.text) {
                 let p = std::mem::take(&mut emitter.proofs);
                 emitter.inline_proofs.insert(f.name.text.clone(), p);
             }
             if let Some(uses) = local_uses {
-                optional_locals.push((f.name.text.clone(), fn_start..fn_end, uses));
+                optional_locals.push((f.name.text.clone(), direct_range, uses));
             }
             if let Some(wrapper) = public_wrapper {
-                out.push_str(&maybe_mangle(wrapper));
+                if let Some((offset, marks)) = wrapper_map {
+                    write_variant(wrapper, offset, marks);
+                } else {
+                    out.push_str(&maybe_mangle(wrapper));
+                }
             }
             if let Some(guards) = host_guards {
                 let name = &f.name.text;
@@ -1245,40 +1303,6 @@ impl Module {
                         out,
                         "callable_impl[functions.entry_{name}] = functions.f_{name}"
                     );
-                }
-            }
-            if collect_map {
-                let (file, pr_line, pr_col) =
-                    sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
-                raw_map.push(sourcemap::RawEntry {
-                    start_byte: fn_start,
-                    end_byte: fn_end,
-                    file,
-                    pr_line,
-                    pr_col,
-                    symbol: f.name.text.clone(),
-                });
-                for (rel_start, rel_end, span) in fn_marks {
-                    let (file, pr_line, pr_col) =
-                        sourcemap::resolve_location(&f.source, emitter.source, span);
-                    let raw_start = body_offset_in_fn + rel_start;
-                    let raw_end = body_offset_in_fn + rel_end;
-                    let (mapped_start, mapped_end) = if do_mangle {
-                        (
-                            fn_start + offset_map[raw_start],
-                            fn_start + offset_map[raw_end],
-                        )
-                    } else {
-                        (fn_start + raw_start, fn_start + raw_end)
-                    };
-                    raw_map.push(sourcemap::RawEntry {
-                        start_byte: mapped_start,
-                        end_byte: mapped_end,
-                        file,
-                        pr_line,
-                        pr_col,
-                        symbol: f.name.text.clone(),
-                    });
                 }
             }
             if f.checked_return {

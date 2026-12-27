@@ -166,3 +166,42 @@ test "separate worker" {
         support::luau_analyze::check_clean("worker_map", &mapped);
     }
 }
+
+#[test]
+fn forwarded_inout_call_keeps_its_own_map_without_the_direct_variant() {
+    let source = "fn helper(x: inout int) {\n    x = x + 1\n    assert x < 5\n}\npub fn entry(x: inout int) -> int { helper(inout x); x }";
+    let project = support::temp_project("[crate]\nname='forward'\nversion='1.0.0'", source);
+    let m = compile_input(project.path()).ok().unwrap();
+    for options in [
+        pristine::EmitOptions::default(),
+        pristine::EmitOptions::release(),
+    ] {
+        let plain = m.emit_with_options(EmitTarget::Module, options).unwrap();
+        let (mapped, map) = m
+            .emit_with_sourcemap_options(EmitTarget::Module, options)
+            .unwrap();
+        assert_eq!(mapped, plain);
+        let lines = mapped
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("R0002"))
+            .map(|(i, _)| i + 1)
+            .collect::<Vec<_>>();
+        assert!(!lines.is_empty());
+        for line in lines {
+            let at = map
+                .lookup(line)
+                .unwrap_or_else(|| panic!("no mapping at {line} in {mapped}"));
+            assert_eq!(at.symbol, "helper");
+            assert_eq!(at.pr_line, 3);
+        }
+        support::luau_analyze::check_clean("forwarded_inout_map", &mapped);
+    }
+    let out = support::cli("run", project.path(), &["entry", "10", "--backend", "lune"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("src/lib.pr:3:") && err.contains("(in helper)"),
+        "{err}"
+    );
+}
