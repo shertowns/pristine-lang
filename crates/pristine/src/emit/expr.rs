@@ -676,7 +676,9 @@ impl Emitter<'_> {
                 res_id + 1
             );
         }
-        format!("function({sig}): {ret_ann}\n{emitted}end")
+        // A guarded callback can continue with ", function(...)" on the
+        // closing line. Keep it indented as part of the outer expression.
+        format!("function({sig}): {ret_ann}\n{emitted}  end")
     }
 
     fn closure_value(&mut self, params: &[Name], body: &Block, ty: Type) -> String {

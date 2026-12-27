@@ -1,0 +1,39 @@
+use widgets::{screen, mount_ui, counter, action_button, fade_row, keyed_list, meter, panel, ocean};
+
+record ModelState { rows: Array<string>, clicks: int }
+pub record PanelState { data: atom<ModelState>, layer: UiSurface, life: Lifetime }
+
+fn paint(data: atom<ModelState>, state: ModelState) -> UiView in no_yield authority(reads,writes) {
+    let style = ocean()
+    let rows = keyed_list(state.rows,|s| s,|s| {
+        let button = action_button(style,s,true,|| {
+            data.update(|m| ModelState { ..m, clicks:m.clicks+1 })
+        }).name(s)
+        fade_row(button,44,0.2)
+    },Engine.udim2(1.0,0,0.0,130),5)
+    let stack = UiCore.column().name("Stack").size(Engine.fill()).gap(8)
+        .child(counter(style,"Coins",state.clicks))
+        .child(meter(style,"Oxygen",6,10))
+        .child(rows)
+    panel(style,Engine.px(260,240),stack)
+}
+
+pub fn show(app: AppScope) -> PanelState uses reads,writes in no_yield {
+    let layer = screen("Cargo",23).reset_on_spawn(true)
+    let state = atom(ModelState { rows:["Pearl","Coral"],clicks:0 })
+    let root = Engine.lifetime(app)
+    let _ = mount_ui(root,layer,state,|snap| paint(state,snap))
+    PanelState { data:state,layer,life:root }
+}
+
+pub fn hide(hud: PanelState) uses reads,writes { Engine.endLifetime(hud.life) }
+pub fn ready(hud: PanelState) -> bool uses reads { hud.layer.is_current() }
+pub fn count(hud: PanelState) -> int uses reads { hud.data.get().clicks }
+pub fn set_rows(hud: PanelState, rows: Array<string>) uses reads,writes {
+    hud.data.update(|m| ModelState { ..m,rows })
+}
+
+pub fn duplicate(hud: PanelState) -> bool uses reads,writes in no_yield {
+    let second = mount_ui(hud.life,hud.layer,hud.data,|snap| paint(hud.data,snap))
+    Engine.alive(second)
+}

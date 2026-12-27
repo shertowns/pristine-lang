@@ -57,6 +57,7 @@ packages!(
     "roblox/leaderboard",
     "roblox/lifecycle",
     "roblox/profile",
+    "roblox/ui",
     "simulation",
     "state_machine",
     "stats",

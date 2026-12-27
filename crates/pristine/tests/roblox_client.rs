@@ -64,3 +64,8 @@ fn streamed_out_instances_end_their_scope_before_reattachment() {
 fn logical_actions_install_native_controls_and_rollback_partial_contexts() {
     linked_client("actions = { std = 'roblox/input' }", "actions");
 }
+
+#[test]
+fn keyed_hud_recovers_from_player_gui_replacement_and_reverses_exits() {
+    linked_client("widgets = { std = 'roblox/ui' }", "hud");
+}

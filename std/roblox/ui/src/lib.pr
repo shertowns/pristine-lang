@@ -1,0 +1,106 @@
+use numbers::{grouped_int};
+
+// Style and components are immutable. Publish the entire model in one atom
+// so row contents, selection and counters always describe the same frame.
+record Colors { panel:Color3, ink:Color3, accent:Color3, on_accent:Color3, track:Color3 }
+pub type Theme = Colors
+pub type Click = fn() uses reads,writes in no_yield
+
+pub fn theme(panel: Color3, ink: Color3, accent: Color3, on_accent: Color3, track: Color3) -> Theme {
+    Colors { panel, ink, accent, on_accent, track }
+}
+
+pub fn ocean() -> Theme {
+    theme(Engine.rgb(17,34,52),Engine.rgb(242,250,255),Engine.rgb(103,231,201),
+        Engine.rgb(8,38,44),Engine.rgb(41,65,84))
+}
+
+pub fn panel(style: Theme, size: UDim2, child: UiView) -> UiView {
+    UiCore.box().name("Panel").size(size).padding(12)
+        .background(style.panel,0.04).corner(Engine.radius(12)).child(child)
+}
+
+pub fn label(style: Theme, title: string) -> UiView {
+    UiCore.text(title).name("Label").size(Engine.udim2(1.0,0,0.0,24))
+        .text_size(16).text_color(style.ink).text_align(Enum.TextXAlignment.Left)
+}
+
+pub fn counter_text(title: string, value: int) -> string {
+    concat(title,concat("  ",grouped_int(value)))
+}
+
+pub fn counter(style: Theme, title: string, value: int) -> UiView {
+    label(style,counter_text(title,value)).name("Counter")
+}
+
+pub fn fraction(value: int, maximum: int) -> number {
+    if maximum <= 0 { return 0.0 }
+    clamp(value,0,maximum) / maximum
+}
+
+pub fn meter(style: Theme, title: string, value: int, maximum: int) -> UiView {
+    let fill = UiCore.box().name("Fill")
+        .size(Engine.udim2(fraction(value,maximum),0,1.0,0))
+        .background(style.accent,0.0).corner(Engine.radius(5))
+    let track = UiCore.box().name("Track").size(Engine.udim2(1.0,0,0.0,10))
+        .background(style.track,0.0).corner(Engine.radius(5)).child(fill)
+    let text = concat(counter_text(title,value),concat(" / ",grouped_int(maximum)))
+    UiCore.column().name("Meter").size(Engine.udim2(1.0,0,0.0,38))
+        .gap(4).child(label(style,text)).child(track)
+}
+
+pub fn action_button(style: Theme, title: string, enabled: bool, click: Click)
+    -> UiView in no_yield authority(reads,writes)
+{
+    let base = UiCore.button(title).name("Action").size(Engine.udim2(1.0,0,0.0,44))
+        .corner(Engine.radius(10)).text_size(17)
+    if enabled {
+        base.background(style.accent,0.0).text_color(style.on_accent).on_click(click)
+    } else {
+        base.background(style.track,0.0).text_color(style.ink).text_transparency(0.35)
+    }
+}
+
+// One CanvasGroup blends the subtree. Fixed height bounds its texture.
+// As a keyed child, the row can reverse an unfinished exit in place.
+pub fn fade_row(child: UiView, height: int, seconds: number) -> UiView {
+    UiCore.canvas().name("FadeRow").size(Engine.udim2(1.0,0,0.0,clamp(height,1,4096)))
+        .fade(seconds).child(child)
+}
+
+pub fn keyed_list<T>(items: Array<T>, key: fn(T) -> string in no_yield,
+    render: fn(T) -> UiView in no_yield authority(reads,writes), size: UDim2, spacing: int)
+    -> UiView in no_yield authority(reads,writes)
+{
+    UiCore.scroll().name("List").size(size).gap(spacing).clips(true).keyed_rows(items,key,render)
+}
+
+pub fn screen(name: string, order: int) -> UiSurface uses writes in no_yield {
+    UiCore.surface_named(name).display_order(order).reset_on_spawn(false)
+}
+
+pub fn mount_ui<T: data>(parent: Lifetime, layer: UiSurface, model: atom<T>,
+    render: fn(T) -> UiView in no_yield authority(reads,writes))
+    -> Lifetime uses reads,writes in no_yield
+{
+    let life = Engine.lifetime(parent)
+    if layer.is_mounted() { Engine.endLifetime(life) return life }
+    if Engine.alive(life) {
+        let subscription = layer.mount_state(model,render)
+        life.own(subscription)
+    }
+    life
+}
+
+test "meter widths remain finite and within the track" {
+    assert fraction(-3,100) == 0.0
+    assert fraction(4,0) == 0.0 && fraction(4,-2) == 0.0
+    assert fraction(7,8) == 0.875
+    assert fraction(500,100) == 1.0
+    assert fraction(9007199254740991,9007199254740991) == 1.0
+}
+
+test "the same grouped counter labels feed the HUD and its accessible copy" {
+    assert counter_text("Coins",12030) == "Coins  12,030"
+    assert counter_text("Debt",-1234567) == "Debt  -1,234,567"
+}

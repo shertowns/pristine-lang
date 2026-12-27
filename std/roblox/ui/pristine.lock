@@ -1,0 +1,17 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-ui"
+version = "0.1.0"
+
+[packages.".".dependencies]
+numbers = "std:format"
+
+[packages."std:format"]
+source_sha256 = "561a2b8c5d06b2a88c24f840b106a63239e9df0730d6a7fd16acded4dbb7983b"
+name = "format"
+version = "0.1.0"
+
+[packages."std:format".dependencies]

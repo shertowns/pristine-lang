@@ -1,0 +1,200 @@
+local fs, luau, process = require("@lune/fs"), require("@lune/luau"), require("@lune/process")
+local rbx = require("@lune/roblox")
+
+local listeners, deferred = 0, {}
+local function signal()
+    local s = { handlers = {} }
+    function s:Connect(fn)
+        listeners += 1
+        self.handlers[fn] = true
+        return {Disconnect = function()
+            assert(self.handlers[fn], "double disconnect")
+            self.handlers[fn] = nil
+            listeners -= 1
+        end}
+    end
+    function s:fire(...)
+        for fn in table.clone(self.handlers) do fn(...) end
+    end
+    return s
+end
+
+-- Keep real property and enum checking. Add only the events used by the HUD.
+local live, raw, parent = {}, {}, {}
+local function new(class)
+    local inst = rbx.Instance.new(class)
+    local proxy = { Activated = signal() }
+    live[proxy], raw[proxy] = true, inst
+    function proxy:Destroy()
+        assert(live[self])
+        live[self], parent[self] = nil, nil
+        -- Roblox destroys implicit decorations with their owning frame.
+        for child in live do
+            if parent[child] == self then child:Destroy() end
+        end
+        inst:Destroy()
+    end
+    function proxy:IsA(name) return inst:IsA(name) end
+    return setmetatable(proxy, {
+        __index = function(_, k)
+            if k == "Parent" then return parent[proxy] end
+            return inst[k]
+        end,
+        __newindex = function(_, k, v)
+            if k == "Parent" then
+                parent[proxy] = v
+                inst.Parent = raw[v] or v
+            else
+                inst[k] = v
+            end
+        end,
+    })
+end
+local function find(name)
+    local match
+    for node in live do
+        if node.Name == name then
+            assert(not match, "duplicate " .. name)
+            match = node
+        end
+    end
+    return match
+end
+
+local tweens = {}
+local service = {}
+function service:Create(node, duration, goal)
+    assert(node:IsA("CanvasGroup") and duration == 0.2)
+    local t = {Completed = signal(), target = goal.GroupTransparency}
+    function t:Play()
+        assert(not tweens[node])
+        tweens[node] = self
+    end
+    function t:finish()
+        node.GroupTransparency = self.target
+        self.Completed:fire()
+        assert(not tweens[node])
+    end
+    function t:Cancel()
+        self.cancelled = true
+        self.Completed:fire()
+    end
+    function t:Destroy()
+        assert(tweens[node] == self)
+        tweens[node] = nil
+    end
+    return t
+end
+
+local changed = signal()
+local players = {GetPropertyChangedSignal=function(_,name)
+    assert(name == "LocalPlayer")
+    return changed
+end}
+local function switch()
+    local player = {ChildAdded=signal(),ChildRemoved=signal(),DescendantRemoving=signal()}
+    function player:FindFirstChildOfClass(class)
+        assert(class == "PlayerGui")
+        return self.gui
+    end
+    players.LocalPlayer = player
+    changed:fire()
+    return player
+end
+local function flush()
+    while #deferred > 0 do table.remove(deferred,1)() end
+end
+local services = {Players=players, TweenService=service, RunService={IsClient=function() return true end}}
+local env = {
+    game = {GetService=function(_,name) return assert(services[name],name) end},
+    task = {defer=function(fn) table.insert(deferred,fn) end},
+    Instance = {new=new}, Color3=rbx.Color3, Vector2=rbx.Vector2, UDim=rbx.UDim, UDim2=rbx.UDim2,
+    Font=rbx.Font, Enum=rbx.Enum, TweenInfo={new=function(time,style,direction)
+        assert(style == rbx.Enum.EasingStyle.Quad and direction == rbx.Enum.EasingDirection.Out)
+        return time
+    end},
+}
+local code = luau.compile(fs.readFile(process.args[1]),{optimizationLevel=tonumber(process.args[2])})
+local m = luau.load(code,{environment=env,injectGlobals=true})()
+local app = m["$realm"].app
+local hud = m.show(app)
+assert(not m.ready(hud) and not next(live) and not m.duplicate(hud))
+local first = switch()
+flush()
+assert(not m.ready(hud))
+first.gui = rbx.Instance.new("PlayerGui")
+first.ChildAdded:fire(first.gui)
+flush()
+local screen = assert(find("Cargo"))
+assert(m.ready(hud) and screen.Parent == first.gui and screen.DisplayOrder == 23 and screen.ResetOnSpawn)
+assert(screen.ZIndexBehavior == rbx.Enum.ZIndexBehavior.Sibling)
+local pearl = assert(find("Pearl"))
+local group = pearl.Parent
+assert(group.GroupTransparency == 1 and tweens[group].target == 0)
+assert(math.abs(find("Fill").Size.X.Scale-0.6) < 1e-6)
+tweens[group]:finish()
+tweens[find("Coral").Parent]:finish()
+local oldClick = assert(next(pearl.Activated.handlers))
+pearl.Activated:fire()
+assert(m.count(hud) == 1 and find("Counter").Text == "Coins  1")
+assert(next(pearl.Activated.handlers) == oldClick and not next(tweens))
+
+-- Reject invalid frames before creating, changing or retiring any row.
+m.set_rows(hud,{"Coral","Coral"})
+assert(not m.ready(hud) and find("Pearl") == pearl and not next(tweens))
+oldClick()
+assert(m.count(hud) == 1)
+m.set_rows(hud,{"Coral"})
+assert(m.ready(hud) and not next(pearl.Activated.handlers))
+local exit = assert(tweens[group])
+local oldFinish = assert(next(exit.Completed.handlers))
+group.GroupTransparency = 0.5
+m.set_rows(hud,{"Coral","Pearl"})
+assert(find("Pearl") == pearl and group.LayoutOrder == 2 and exit.cancelled)
+assert(group.GroupTransparency == 0.5 and tweens[group].target == 0)
+oldClick()
+oldFinish()
+assert(m.count(hud) == 1 and live[group])
+tweens[group]:finish()
+pearl.Activated:fire()
+assert(m.count(hud) == 2)
+m.set_rows(hud,{"Coral"})
+tweens[group]:finish()
+assert(not live[pearl] and not live[group])
+local coral = assert(find("Coral"))
+
+-- Engine removes a ResetOnSpawn screen. The replacement uses the latest atom.
+first.DescendantRemoving:fire(screen)
+screen.Parent = nil
+assert(not m.ready(hud))
+coral.Activated:fire()
+assert(m.count(hud) == 2)
+flush()
+assert(m.ready(hud) and not live[screen] and not live[coral] and find("Counter").Text == "Coins  2")
+local second = switch()
+second.gui = rbx.Instance.new("PlayerGui")
+flush()
+assert(find("Cargo").Parent == second.gui and not next(first.ChildAdded.handlers))
+local gui = second.gui
+second.gui = nil
+second.ChildRemoved:fire(gui)
+find("Cargo").Parent = nil
+flush()
+assert(not next(live) and not m.ready(hud))
+second.gui = gui
+second.ChildAdded:fire(gui)
+flush()
+assert(m.ready(hud) and find("Coral") and not find("Pearl"))
+
+-- A pending refresh and a queued click must not resurrect the closed HUD.
+local queued = assert(next(find("Coral").Activated.handlers))
+second.DescendantRemoving:fire(find("Cargo"))
+m.hide(hud)
+queued()
+flush()
+assert(not m.ready(hud) and m.count(hud) == 2 and not next(live) and not next(tweens) and listeners == 0)
+local again = m.show(app)
+assert(m.ready(again))
+m.hide(again)
+assert(not next(live) and not next(tweens) and listeners == 0)
+print("confirmed")
