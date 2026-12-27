@@ -78,6 +78,6 @@ fn board() -> UiView {
 
 - `aspect_ratio(width / height)` fits a rectangle inside the object's requested size. The accepted ratio is 0.001 through 1,000. Use 1.0 for a square.
 - `max_size(width,height)` sets a ceiling in positive integer pixels.
-- `text_limits(min,max)` bounds scaled text on a label, button or text input. Set `text_scaled(true)` and use ordered integer sizes from 1 through 1,000.
+- `text_limits(min,max)` bounds scaled text on a label, button or text input. Set `text_scaled(true)` and use ordered integer sizes from 1 through 100. Roblox clamps both ends of a `UITextSizeConstraint` to this range. Pristine rejects out-of-range frames before modifying the mounted tree.
 
 Invalid constraints reject the whole frame before any live properties change. A later valid frame can change or remove a constraint on the same widget.

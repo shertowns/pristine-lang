@@ -155,6 +155,13 @@ assert(find("UITextSizeConstraint") == limits and limits.MinTextSize == 10 and l
 assert(find("UIAspectRatioConstraint") == aspect and find("UISizeConstraint") == maximum)
 assert(next(pearl.Activated.handlers) == oldClick and not next(tweens))
 
+-- Roblox clamps both ends of a UITextSizeConstraint to 1..100.
+m.set_rows(hud,{"TooLarge"})
+assert(not m.ready(hud) and limits.MaxTextSize == 12 and find("Pearl") == pearl)
+assert(not find("TooLarge") and not next(tweens))
+m.set_rows(hud,{"Pearl","Coral"})
+assert(m.ready(hud))
+
 -- A failed renderer must suspend the current frame just like an invalid tree.
 assert(not pcall(m.set_rows,hud,{"BadFrame"}))
 assert(not m.ready(hud) and live[pearl])

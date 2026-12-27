@@ -145,7 +145,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             if spec.textLimits then
                 if not supportsText(spec.kind) then return false end
                 local lo, hi = spec.textLimits[1], spec.textLimits[2]
-                if not spec.textScaled or lo < 1 or hi < lo or hi > 1000 then return false end
+                if not spec.textScaled or lo < 1 or hi < lo or hi > 100 then return false end
             end
             local seen: {[any]: boolean} = {}
             for _, entry in ipairs(spec.children) do
