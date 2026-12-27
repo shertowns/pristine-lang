@@ -335,11 +335,41 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn take_statement_marks(&mut self, out: &mut String) -> StatementMarks {
+    pub(super) fn take_statement_marks(
+        &mut self,
+        out: &mut String,
+        source: &Option<std::sync::Arc<project::SourceFile>>,
+        symbol: &str,
+    ) -> StatementMarks {
         let Some(spans) = self.stmt_spans.take() else {
             return Vec::new();
         };
-        let mut marks = Vec::with_capacity(spans.len());
+        // Closed Parallel workers move to module scope. Resolve their tags
+        // now, while they still refer to the current function's source.
+        for worker in &mut self.parallel_worker_defs[self.mapped_worker_defs..] {
+            for (a, b, span) in Self::strip_marks(worker, &spans) {
+                let (file, pr_line, pr_col) =
+                    sourcemap::resolve_location(source, self.source, span);
+                self.worker_marks.push(sourcemap::RawEntry {
+                    start_byte: self.mapped_worker_bytes + a,
+                    end_byte: self.mapped_worker_bytes + b,
+                    file,
+                    pr_line,
+                    pr_col,
+                    symbol: symbol.to_owned(),
+                });
+            }
+            self.mapped_worker_bytes += worker.len();
+        }
+        self.mapped_worker_defs = self.parallel_worker_defs.len();
+        Self::strip_marks(out, &spans)
+    }
+
+    fn strip_marks(out: &mut String, spans: &[Span]) -> StatementMarks {
+        if !out.contains('\0') {
+            return Vec::new();
+        }
+        let mut marks = Vec::new();
         let mut open = Vec::new();
         let tagged = std::mem::take(out);
         out.reserve(tagged.len());

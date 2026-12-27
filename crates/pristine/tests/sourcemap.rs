@@ -115,3 +115,54 @@ fn pruning_fully_inlined_helpers_keeps_the_next_assert_at_its_original_line() {
     assert_eq!(entry.pr_line, 5);
     support::luau_analyze::check_clean("pruned_map", &mapped);
 }
+
+#[test]
+fn parallel_workers_moved_out_of_functions_and_tests_keep_their_source() {
+    let source = r#"pub fn compute(xs:Array<int>)->Array<int> uses yields in serial {
+    Parallel.map(xs, |x| {
+        assert x > 0
+        x + 1
+    })
+}
+test "separate worker" {
+    let xs = Parallel.map([2], |item| {
+        assert item != 0
+        item * 2
+    })
+    assert xs == [4]
+}"#;
+    let project = support::temp_project(
+        "[crate]\nname='workers'\nversion='1.0.0'\ncapabilities=['yields']",
+        source,
+    );
+    let m = compile_input(project.path()).ok().unwrap();
+    for options in [
+        pristine::EmitOptions::default(),
+        pristine::EmitOptions::release(),
+    ] {
+        let target = || EmitTarget::ReportedTests {
+            seed: 1,
+            filter: None,
+            root_only: false,
+        };
+        let plain = m.emit_with_options(target(), options).unwrap();
+        let (mapped, map) = m.emit_with_sourcemap_options(target(), options).unwrap();
+        assert_eq!(plain, mapped);
+        assert!(!mapped.contains('\0'));
+        let lines: Vec<_> = mapped
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("assert(") && l.contains("R0002"))
+            .filter_map(|(i, _)| map.lookup(i + 1).map(|e| (e.symbol.as_str(), e.pr_line)))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("compute", 3),
+                ("test \"separate worker\"", 9),
+                ("test \"separate worker\"", 12)
+            ]
+        );
+        support::luau_analyze::check_clean("worker_map", &mapped);
+    }
+}

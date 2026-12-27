@@ -1015,7 +1015,7 @@ impl Module {
             emitter.vec3_locals.clear();
             emitter.non_sroa_vec3.clear();
             emitter.vec3_pre = None;
-            let fn_marks = emitter.take_statement_marks(&mut body);
+            let fn_marks = emitter.take_statement_marks(&mut body, &f.source, &f.name.text);
             let mut wrap_body = |pre: &str| {
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
@@ -1555,7 +1555,11 @@ impl Module {
                         .and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_spans = collect_map.then(Vec::new);
                     let mut code = emitter.block(&t.body, "    ");
-                    let test_marks = emitter.take_statement_marks(&mut code);
+                    let test_marks = emitter.take_statement_marks(
+                        &mut code,
+                        &t.source,
+                        &format!("test \"{}\"", t.name.text),
+                    );
                     let test_start = out.len();
                     if plan.schedule.is_some() {
                         out.push_str("__pr_order.start()\n");
@@ -1745,10 +1749,12 @@ impl Module {
             out.push_str("end)\n");
         }
         if !emitter.parallel_worker_defs.is_empty() {
-            let mut defs = emitter.parallel_worker_defs.concat();
-            if do_mangle {
-                defs = mangle_luau_chunk(&defs, &local_fn_map, false).0;
-            }
+            let defs = emitter.parallel_worker_defs.concat();
+            let (defs, offsets) = if do_mangle {
+                mangle_luau_chunk(&defs, &local_fn_map, !emitter.worker_marks.is_empty())
+            } else {
+                (defs, Vec::new())
+            };
             let defs_len = defs.len();
             out.insert_str(workers_offset, &defs);
             for entry in &mut raw_map {
@@ -1756,6 +1762,12 @@ impl Module {
                     entry.start_byte += defs_len;
                     entry.end_byte += defs_len;
                 }
+            }
+            let rebase = |i: usize| workers_offset + if do_mangle { offsets[i] } else { i };
+            for mut entry in emitter.worker_marks.drain(..) {
+                entry.start_byte = rebase(entry.start_byte);
+                entry.end_byte = rebase(entry.end_byte);
+                raw_map.push(entry);
             }
         }
         let pre_insert_len = out.len();
