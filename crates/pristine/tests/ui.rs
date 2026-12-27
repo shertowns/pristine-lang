@@ -336,9 +336,16 @@ end
 local function wrapPlace(inst)
     return {inst = inst, WaitForChild = function(_, n) return wrapPlace(assert(inst:FindFirstChild(n))) end}
 end
+local players = {
+    GetPropertyChangedSignal = makeSig,
+    LocalPlayer = {
+        FindFirstChildOfClass = function() return gui end,
+        ChildAdded = makeSig(), ChildRemoved = makeSig(), DescendantRemoving = makeSig(),
+    },
+}
 local env = {
     game = {GetService = function(_, s)
-        if s == "Players" then return {LocalPlayer = {FindFirstChildOfClass = function() return gui end}} end
+        if s == "Players" then return players end
         return wrapPlace(place:GetService(s))
     end},
     Instance = {new = newProxy}, Color3 = rbx.Color3, Vector2 = rbx.Vector2,
@@ -615,4 +622,45 @@ assert(host.stats.connected == 3 and host.stats.disconnected == 3)
         ],
     ));
     assert!(luau_analyze::check_rbxlx("ui-widgets-linked", &place) > 0);
+}
+
+#[test]
+fn canvas_fades_are_bounded_reversible_and_owned_by_the_surface() {
+    let dir = support::temp_project(
+        "[crate]\nname='fades'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes']\n",
+        r#"
+pub fn screen() -> UiSurface uses writes { UiCore.surface_named("Crew") }
+pub fn data() -> atom<Array<int>> uses writes {
+    let empty: Array<int> = []
+    atom(empty)
+}
+pub fn watch(s:UiSurface, a:atom<Array<int>>) -> Connection uses reads,writes {
+    s.mount_state(a,|items| UiCore.column().keyed_rows(items,|n| n,
+        |_n| UiCore.canvas().fade(1.0).group_transparency(0.2)))
+}
+pub fn set(a:atom<Array<int>>, rows:Array<int>) uses writes { a.set(rows) }
+pub fn current(s:UiSurface) -> bool uses reads { s.is_current() }
+pub fn invalid(s:UiSurface) -> bool uses writes { s.update(UiCore.text("invalid").fade(1.0)) }
+pub fn tree(s:UiSurface, depth:int) -> bool uses writes {
+    var view = UiCore.canvas()
+    for _i in range(1,depth) { view = UiCore.box().child(view) }
+    s.update(view)
+}
+pub fn large_row(s:UiSurface, values:Array<int>) -> bool uses writes {
+    s.update(UiCore.column().keyed_rows([1],|n| n,
+        |_n| UiCore.canvas().fade(100.0).keyed_rows(values,|v| v,|_v| UiCore.box())))
+}
+"#,
+    );
+    let root = dir.path();
+    let module = success(cli(root, "emit", &[]));
+    luau_analyze::check("fades", &module);
+    fs::write(root.join("compiled.luau"), module).unwrap();
+    fs::write(root.join("tasks.luau"), pristine::tasks::LUAU).unwrap();
+    fs::write(
+        root.join("driver.luau"),
+        include_str!("fixtures/ui/fades.luau"),
+    )
+    .unwrap();
+    support::run_lune_in(root, "driver.luau", &[]);
 }

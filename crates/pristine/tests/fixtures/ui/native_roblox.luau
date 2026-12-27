@@ -69,7 +69,7 @@ local function run(availableAt)
                         real:Destroy()
                     end
                 end
-                if key == "Parent" then return state.parent end
+                if key == "Parent" then return state.parent or real.Parent end
                 return real[key]
             end,
             __newindex = function(_, key, value)
@@ -98,6 +98,7 @@ local function run(availableAt)
     end
 
     local player = {
+        ChildAdded=makeSignal(),ChildRemoved=makeSignal(),DescendantRemoving=makeSignal(),
         FindFirstChildOfClass = function(_, class)
             assert(class == "PlayerGui")
             requests += 1
@@ -115,7 +116,7 @@ local function run(availableAt)
     local env = {
         game = {
             GetService = function(_, service)
-                if service == "Players" then return {LocalPlayer = player} end
+                if service == "Players" then return {LocalPlayer = player, GetPropertyChangedSignal=makeSignal} end
                 return wrapPlace(place:GetService(service))
             end,
         },

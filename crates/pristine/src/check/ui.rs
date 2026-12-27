@@ -60,7 +60,7 @@ impl Checker {
             (View, "align_h") => (&[Type::Spatial(Kind::HorizontalAlignment)], view),
             (View, "align_v") => (&[Type::Spatial(Kind::VerticalAlignment)], view),
             (View, "scale_type") => (&[Type::Spatial(Kind::ScaleType)], view),
-            (View, "text_transparency" | "image_transparency" | "group_transparency") => {
+            (View, "text_transparency" | "image_transparency" | "group_transparency" | "fade") => {
                 (&[Type::Number], view)
             }
             (
@@ -93,7 +93,7 @@ impl Checker {
             (Surface, "reset_on_spawn") => (&[Type::Bool], surface),
             (Surface, "update") => (&[view], Type::Bool),
             (Surface, "mount") => (&[], Type::Owner(OwnerKind::Connection)),
-            (Surface, "is_mounted") => (&[], Type::Bool),
+            (Surface, "is_mounted" | "is_current") => (&[], Type::Bool),
             (Surface, "mount_state") => {
                 let [state_arg, render] = args else {
                     return Err(error(
@@ -153,7 +153,7 @@ impl Checker {
             _ => return Err(error("E0205", op.span, "unknown UI builder method")),
         };
         self.arguments(args, params, locals, op.span)?;
-        if op.text == "is_mounted" {
+        if matches!(op.text.as_str(), "is_mounted" | "is_current") {
             self.charge(
                 &EffectContract {
                     invocation: [Effect::Reads].into(),

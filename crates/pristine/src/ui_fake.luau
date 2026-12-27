@@ -20,9 +20,49 @@ local ui_host = (function()
         screen.resetOnSpawn = cfg.resetOnSpawn
     end
     local ready = true
+    local observers: {[any]: () -> ()} = {}
+    local tweens: {[any]: any} = {}
+    local function watchGui(_getScreen: () -> any, refresh: () -> ()): () -> ()
+        local token = newproxy(false)
+        observers[token] = refresh
+        return function() observers[token] = nil end
+    end
+    local function notify()
+        for _, fn in table.clone(observers) do fn() end
+    end
+    local function fade(raw: any, entering: boolean, target: number, duration: number, done: () -> ()): () -> ()
+        if entering then raw.groupTransparency = 1 end
+        local motion = {from=raw.groupTransparency or 0, target=target, duration=duration, time=0, finish=done}
+        tweens[raw] = motion
+        return function()
+            if tweens[raw] == motion then tweens[raw] = nil end
+        end
+    end
+    local function advance(seconds: number)
+        assert(seconds >= 0 and seconds < math.huge)
+        for raw, tween in table.clone(tweens) do
+            if tweens[raw] == tween then
+                tween.time += seconds
+                local t = math.min(tween.time / tween.duration,1)
+                raw.groupTransparency = tween.from + (tween.target - tween.from) * (t * (2-t))
+                if t == 1 then
+                    tweens[raw] = nil
+                    tween.finish()
+                end
+            end
+        end
+    end
     return {
         stats = stats, live = live,
-        setReady = function(value: boolean) ready = value end,
+        watchGui = watchGui, observers = observers, tweens = tweens, fade = fade, advance = advance,
+        attached = function(screen: any): boolean return ready and screen ~= nil and not screen.detached end,
+        setReady = function(value: boolean)
+            if ready ~= value then ready = value; notify() end
+        end,
+        detach = function(screen: any)
+            screen.detached = true
+            notify()
+        end,
         screen = function(cfg: any): any
             if not ready then return nil end
             local s = create("screen", nil)
@@ -31,12 +71,14 @@ local ui_host = (function()
         end,
         updateScreen = updateScreen,
         create = create,
-        update = function(raw: any, spec: any, order: number)
+        update = function(raw: any, spec: any, order: number, moving: boolean)
             raw.name = if spec.name ~= nil then spec.name else spec.kind
             raw.order = order
             raw.padding = spec.padding.top
             raw.paddingEdges = spec.padding
-            for _, k in COPY_KEYS do raw[k] = spec[k] end
+            for _, k in COPY_KEYS do
+                if k ~= "groupTransparency" or not moving then raw[k] = spec[k] end
+            end
             if spec.stroke then
                 if not raw.stroke then raw.stroke = {} end
                 raw.stroke.name = if spec.strokeName ~= nil then spec.strokeName else "UIStroke"

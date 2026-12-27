@@ -107,6 +107,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         text_transparency = {"textTransparency", 0, 1},
         image_transparency = {"imageTransparency", 0, 1},
         group_transparency = {"groupTransparency", 0, 1},
+        fade = {"fade", 0, 10},
     } :: {[string]: {any}}) do
         local field: string, lo: number, hi: number = spec[1], spec[2], spec[3]
         api[method] = function(base: any, v: number): any return withField(base, field, math.clamp(v, lo, hi)) end
@@ -121,50 +122,138 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         api["on_" .. event] = function(base: any, handler: any): any return withHandler(base, event, handler) end
     end
 
-    local function unique(spec: any): boolean
-        local seen: {[any]: boolean} = {}
-        for _, entry in ipairs(spec.children) do
-            if entry.key ~= nil then
-                if seen[entry.key] then return false end
-                seen[entry.key] = true
+    -- Validate the complete immutable description before touching the live
+    -- tree. A repeated key or an excessive tree leaves the last frame intact.
+    local function validTree(root: any): boolean
+        local remaining = 8192
+        local function visit(spec: any, depth: number): boolean
+            remaining -= 1
+            if remaining < 0 or depth > 96 then return false end
+            if spec.fade and spec.kind ~= "canvas" then return false end
+            local seen: {[any]: boolean} = {}
+            for _, entry in ipairs(spec.children) do
+                if entry.key ~= nil then
+                    if seen[entry.key] then return false end
+                    seen[entry.key] = true
+                end
+                if not visit(entry.view, depth + 1) then return false end
             end
-            if not unique(entry.view) then return false end
+            return true
         end
-        return true
+        return visit(root,1)
     end
-    local function release(node: any)
-        for _, event in EVENTS do
-            node.handlers[event] = nil
-            local disconnect = node.disconnects[event]
-            if disconnect then
-                node.disconnects[event] = nil
-                disconnect()
-            end
+
+    local function stopMotion(node: any)
+        local motion = node.motion
+        node.motion = nil
+        if motion and motion.cancel then motion.cancel() end
+    end
+    local function animate(node: any, entering: boolean, target: number, done: (() -> ())?)
+        stopMotion(node)
+        local motion: any = {}
+        node.motion = motion
+        motion.cancel = host.fade(node.raw,entering,target,node.duration,function()
+            -- A cancelled Tween.Completed can already be in the event queue.
+            if node.motion ~= motion then return end
+            node.motion = nil
+            if done then done() end
+        end)
+    end
+    local function disconnect(node: any, event: string)
+        local listener = node.listeners[event]
+        node.handlers[event], node.listeners[event] = nil, nil
+        if listener then listener.stop() end
+    end
+    local function silence(node: any)
+        for _, event in EVENTS do disconnect(node,event) end
+        for _, entry in ipairs(node.children) do silence(entry.node) end
+    end
+    local function unretire(mount: any, node: any)
+        if node.retired then
+            node.retired = false
+            mount.fading -= 1
+            mount.parked -= node.weight
         end
-        for _, entry in ipairs(node.children) do release(entry.node) end
+    end
+    local function release(mount: any, node: any)
+        if not mount.nodes[node] then return end
+        mount.nodes[node] = nil
+        unretire(mount,node)
+        stopMotion(node)
+        for _, event in EVENTS do disconnect(node,event) end
+        for _, entry in ipairs(node.children) do release(mount,entry.node) end
+        for _, retired in node.exiting do
+            release(mount,retired)
+        end
         host.destroy(node.raw)
     end
-    local function patch(node: any, spec: any, parent: any, order: number): any
+    local function clear(mount: any)
+        mount.current = false
+        if mount.root then release(mount,mount.root); mount.root = nil end
+        -- A throwing host method may have created a partial subtree which
+        -- was never published into its parent's child list.
+        for node in mount.nodes do release(mount,node) end
+        if mount.screen then
+            local screen = mount.screen
+            mount.screen = nil
+            host.destroy(screen)
+        end
+        mount.fading, mount.parked = 0, 0
+    end
+    local function retire(mount: any, parent: any, key: any, node: any)
+        -- Limit both exit roots and their combined descendants. A row can
+        -- itself contain a long list, including already-accounted exits.
+        if node.duration <= 0 or mount.fading >= 64 or mount.parked + node.weight > 2048 then
+            release(mount,node)
+            return
+        end
+        -- Exiting views stop accepting events immediately. A key can be
+        -- reclaimed mid-exit, retaining its raw instances and current alpha.
+        silence(node)
+        parent.exiting[key] = node
+        mount.fading += 1
+        node.retired = true
+        mount.parked += node.weight
+        animate(node,false,1,function()
+            if parent.exiting[key] == node then
+                parent.exiting[key] = nil
+                release(mount,node)
+            end
+        end)
+    end
+    local function patch(mount: any, node: any, spec: any, parent: any, order: number, returning: boolean): any
         if node and node.kind ~= spec.kind then
-            release(node)
+            release(mount,node)
             node = nil
         end
-        if not node then
-            node = {kind = spec.kind, raw = host.create(spec.kind, parent), children = {}, handlers = {}, disconnects = {}}
+        local fresh = node == nil
+        if fresh then
+            node = {kind=spec.kind, raw=host.create(spec.kind,parent), children={}, handlers={}, listeners={}, exiting={}}
+            mount.nodes[node] = true
         end
-        host.update(node.raw, spec, order)
+        local target = spec.groupTransparency or 0
+        node.duration = spec.fade or 0
+        local restart = node.duration > 0 and (fresh or returning or node.target ~= target)
+        if node.duration == 0 then stopMotion(node) end
+        node.target = target
+        host.update(node.raw,spec,order,restart or node.motion ~= nil)
+        if restart then animate(node,fresh,target,nil) end
         for _, event in EVENTS do
             local handler = spec.handlers[event]
             node.handlers[event] = handler
-            if handler and not node.disconnects[event] then
-                node.disconnects[event] = host.connect(node.raw, event, function(...: any)
+            if handler and not node.listeners[event] then
+                local listener: any = {}
+                listener.stop = host.connect(node.raw,event,function(...: any)
+                    -- An event queued before unmount or a key's exit cannot
+                    -- invoke the handler of a later connection on this node.
+                    if node.listeners[event] ~= listener or not mount.active or not mount.current
+                        or mount.drawing or not host.attached(mount.screen) then return end
                     local current = node.handlers[event]
                     if current then current(...) end
                 end)
-            elseif not handler and node.disconnects[event] then
-                local disconnect = node.disconnects[event]
-                node.disconnects[event] = nil
-                disconnect()
+                node.listeners[event] = listener
+            elseif not handler and node.listeners[event] then
+                disconnect(node,event)
             end
         end
 
@@ -172,23 +261,33 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         local positional: {any} = {}
         for _, entry in ipairs(node.children) do
             if entry.key ~= nil then keyed[entry.key] = entry.node
-            else table.insert(positional, entry.node) end
+            else table.insert(positional,entry.node) end
         end
         local nextChildren: {any} = {}
         local index = 0
+        node.weight = 1
         for i, entry in ipairs(spec.children) do
             local prior
+            local resumed = false
             if entry.key ~= nil then
                 prior = keyed[entry.key]
                 keyed[entry.key] = nil
+                if not prior and node.exiting[entry.key] then
+                    prior = node.exiting[entry.key]
+                    node.exiting[entry.key] = nil
+                    unretire(mount,prior)
+                    resumed = true
+                end
             else
                 index += 1
                 prior = positional[index]
             end
-            table.insert(nextChildren, {key = entry.key, node = patch(prior, entry.view, node.raw, i)})
+            local child = patch(mount,prior,entry.view,node.raw,i,resumed)
+            node.weight += child.weight
+            table.insert(nextChildren,{key=entry.key,node=child})
         end
-        for _, removed in keyed do release(removed) end
-        for i = index + 1, #positional do release(positional[i]) end
+        for key, removed in keyed do retire(mount,node,key,removed) end
+        for i = index + 1, #positional do release(mount,positional[i]) end
         node.children = nextChildren
         return node
     end
@@ -216,28 +315,50 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     api.is_mounted = function(surface: any): boolean
         return surfaces[surface] ~= nil
     end
+    api.is_current = function(surface: any): boolean
+        local mount = surfaces[surface]
+        return mount ~= nil and mount.current and host.attached(mount.screen)
+    end
     api.mount = function(surface: any): () -> ()
         assert(not surfaces[surface], "UI surface already mounted")
-        local mount: any = {}
+        local mount: any = {active=true,current=false,drawing=false,nodes={},fading=0,parked=0}
         surfaces[surface] = mount
         return function()
+            if not mount.active then return end
+            mount.active = false
             surfaces[surface] = nil
-            if mount.root then release(mount.root) end
-            if mount.screen then host.destroy(mount.screen) end
+            if not mount.drawing then clear(mount) end
         end
     end
     api.update = function(surface: any, spec: any): boolean
         local mount = surfaces[surface]
-        if not mount or not unique(spec) then return false end
-        if not mount.screen then
-            mount.screen = host.screen(surfaceMeta[surface])
-            if not mount.screen then return false end
+        if not mount or mount.drawing then return false end
+        mount.current = false
+        local valid = validTree(spec)
+        mount.drawing = true
+        local ok, err = pcall(function(): boolean
+            if mount.screen and not host.attached(mount.screen) then clear(mount) end
+            if not valid then return false end
+            if not mount.screen then
+                mount.screen = host.screen(surfaceMeta[surface])
+                if not mount.screen then return false end
+            end
+            mount.root = patch(mount,mount.root,spec,mount.screen,1,false)
+            return true
+        end)
+        mount.drawing = false
+        if not ok or not mount.active then
+            clear(mount)
+            if not ok then error(err,0) end
+            return false
         end
-        mount.root = patch(mount.root, spec, mount.screen, 1)
-        return true
+        mount.current = err == true
+        return mount.current
     end
     api.mount_state = function(surface: any, state: any, render: (any) -> any): () -> ()
         local unmount = api.mount(surface)
+        local mount = surfaces[surface]
+        local stopWatching: any = nil
         local token = newproxy(false)
         local active = true
         local rendering = false
@@ -268,6 +389,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         local function dispose()
             if not active then return end
             active = false
+            if stopWatching then stopWatching(); stopWatching = nil end
             local current = atom_watchers[state]
             if current then
                 current[token] = nil
@@ -275,7 +397,13 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             end
             unmount()
         end
-        local ok, err = pcall(refresh)
+        local ok, err = pcall(function()
+            stopWatching = host.watchGui(function() return mount.screen end,function()
+                if active then refresh() end
+            end)
+            refresh()
+            return true
+        end)
         if not ok then
             dispose()
             error(err, 0)

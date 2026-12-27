@@ -61,15 +61,95 @@ local ui_host = (function()
         screen.ResetOnSpawn = cfg.resetOnSpawn
     end
 
+    local function attached(screen: any): boolean
+        local owner = meta[screen]
+        return owner ~= nil and screen.Parent == owner.gui and owner.gui.Parent == owner.parent
+            and game:GetService("Players").LocalPlayer == owner.player
+    end
+    -- Watch the parent, not the ScreenGui which can be destroyed before
+    -- deferred signals dispatch. Coalesce changes until the hierarchy settles.
+    local function watchGui(getScreen: () -> any, refresh: () -> ()): () -> ()
+        local players = game:GetService("Players")
+        local connections: {any} = {}
+        local active, pending = true, false
+        local player: any = nil
+        local function clear()
+            for _, c in connections do c:Disconnect() end
+            table.clear(connections)
+        end
+        local function stop()
+            active = false
+            clear()
+        end
+        local observe: () -> ()
+        local function changed()
+            if pending or not active then return end
+            pending = true
+            task.defer(function()
+                pending = false
+                if not active then return end
+                if players.LocalPlayer ~= player then observe() end
+                if not attached(getScreen()) then refresh() end
+            end)
+        end
+        observe = function()
+            clear()
+            player = players.LocalPlayer
+            local function on(signal: any, handler: any)
+                table.insert(connections,signal:Connect(handler))
+            end
+            on(players:GetPropertyChangedSignal("LocalPlayer"),changed)
+            if player then
+                local function gui(child: any)
+                    if child:IsA("PlayerGui") then changed() end
+                end
+                on(player.ChildAdded,gui)
+                on(player.ChildRemoved,gui)
+                on(player.DescendantRemoving,function(child: any)
+                    if child == getScreen() then changed() end
+                end)
+            end
+        end
+        local ok, err = pcall(function() observe(); return true end)
+        if not ok then stop(); error(err,0) end
+        return stop
+    end
+    local function fade(raw: any, entering: boolean, target: number, duration: number, done: () -> ()): () -> ()
+        if entering then raw.GroupTransparency = 1 end
+        local tween = game:GetService("TweenService"):Create(raw,
+            TweenInfo.new(duration,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),
+            {GroupTransparency=target})
+        local connection: any = nil
+        local live = true
+        local function finish(cancel: boolean)
+            if not live then return end
+            live = false
+            if connection then connection:Disconnect() end
+            if cancel then tween:Cancel() end
+            tween:Destroy()
+            if not cancel then done() end
+        end
+        local ok, err = pcall(function()
+            connection = tween.Completed:Connect(function() finish(false) end)
+            tween:Play()
+            return true
+        end)
+        if not ok then finish(true); error(err,0) end
+        return function() finish(true) end
+    end
+
     return {
+        watchGui = watchGui, attached = attached, fade = fade,
         screen = function(cfg: any): any
             local player = game:GetService("Players").LocalPlayer
             local parent = if player then player:FindFirstChildOfClass("PlayerGui") else nil
             if not parent then return nil end
             local screen = Instance.new("ScreenGui")
+            screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
             screen.Name = if cfg then cfg.name else "PristineUI"
             screen.DisplayOrder = if cfg then cfg.displayOrder else 0
             screen.ResetOnSpawn = if cfg then cfg.resetOnSpawn else false
+            meta[screen] = {gui=parent,parent=parent.Parent,player=player}
             screen.Parent = parent
             return screen
         end,
@@ -97,7 +177,7 @@ local ui_host = (function()
             raw.Parent = parent
             return raw
         end,
-        update = function(raw: any, spec: any, order: number)
+        update = function(raw: any, spec: any, order: number, moving: boolean)
             local m = meta[raw]
             raw.LayoutOrder = order
             raw.Name = if spec.name ~= nil then spec.name else spec.kind
@@ -194,8 +274,8 @@ local ui_host = (function()
                 m.strokeProps = nil
             end
 
-            if raw:IsA("CanvasGroup") then
-                syncProp(raw, m, "GroupTransparency", spec.groupTransparency, 0)
+            if raw:IsA("CanvasGroup") and not moving then
+                raw.GroupTransparency = spec.groupTransparency or 0
             end
 
             if raw:IsA("ImageLabel") or raw:IsA("ImageButton") then
