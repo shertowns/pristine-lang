@@ -17,7 +17,7 @@ version = "0.1.0"
 [packages."std:leases".dependencies]
 
 [packages."std:roblox/profile"]
-source_sha256 = "34815dd85f7ffc757a951c1ac22b48a51ae12f17fd6dec9a829e8965a241f64b"
+source_sha256 = "6eb09187a58b0cf581ad45f54d9328b41d7e7f94aa20290e48aedf2285caeefb"
 name = "roblox-profile"
 version = "0.1.0"
 

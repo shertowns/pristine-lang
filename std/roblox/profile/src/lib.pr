@@ -5,9 +5,10 @@ use leases::{Lease, vacant, restore_lease, lease_observed, holds, acquire, renew
 pub type Restore = fn(int,string) -> Result<string,string> in no_yield
 pub type GrantProduct = fn(string,int,int) -> Result<string,string> in no_yield
 record Purchase { product: int, spent: int }
+pub type PurchaseLog = Map<string,Purchase>
 record Document {
     user: int, version: int, payload: string, generation: Lease,
-    revision: int, purchases: Map<string,Purchase>
+    revision: int, purchases: PurchaseLog
 }
 record Ticket { user: int, owner: string, fence: int, ended: atom<Option<Result<(),string>>> }
 pub type Profile = Ticket
@@ -362,25 +363,39 @@ pub fn open_profile(s: Profiles, user: int) -> Result<Profile,string>
     load(s,user)
 }
 
+// Pure decision shared by model exploration and the live commit path.
+// A proposal has no persistence authority and cannot acknowledge a receipt.
+pub fn propose_purchase(log:PurchaseLog, id:string, product:int, spent:int)
+    -> Result<Option<PurchaseLog>,string> in no_yield
+{
+    let sale = Purchase { product, spent }
+    if !valid_receipt(id,sale) { return Err("invalid purchase") }
+    if let old = log[id] {
+        if old == sale { return Ok(None) }
+        return Err("receipt conflict")
+    }
+    if log.len() >= 1024 { return Err("receipt capacity") }
+    var next = log
+    next.set(id,sale)
+    Ok(Some(next))
+}
+
 // A pending purchase never evicts older receipts. Return true for a new
 // durable grant, false for a confirmed replay. Any error defers delivery.
 pub fn commit_purchase(s: Profiles, ticket: Profile, id: string, product: int, spent: int, grant: GrantProduct)
     -> Result<bool,string> uses reads, writes, io(datastore), yields
 {
-    let sale = Purchase { product, spent }
-    if !valid_receipt(id,sale) { return Err("invalid purchase") }
+    if !valid_receipt(id,Purchase { product,spent }) { return Err("invalid purchase") }
     var slot = try editable(s,ticket)
-    if let old = slot.data.purchases[id] {
-        if old == sale { return Ok(false) }
-        return Err("receipt conflict")
+    let proposal = try propose_purchase(slot.data.purchases,id,product,spent)
+    if let change = proposal[] {
+        let payload = try grant(slot.data.payload,product,spent)
+        slot.data.purchases = change
+        let next = try replace_payload(s,slot,payload)
+        let _ = try write_slot(s,next,false)
+        return Ok(true)
     }
-    if slot.data.purchases.len() >= 1024 { return Err("receipt capacity") }
-    let payload = try grant(slot.data.payload,product,spent)
-    slot.data.payload = try validated(s,payload)
-    slot.data.purchases.set(id,sale)
-    let _ = try fits(slot.data)
-    let _ = try write_slot(s,slot,false)
-    Ok(true)
+    Ok(false)
 }
 
 // The scan and this worker run on different turns. A manual save, release

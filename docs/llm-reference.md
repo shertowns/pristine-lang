@@ -6,7 +6,7 @@
 - Use bounded loops or `while cond max(bound)`. No recursion.
 - Use `mod[a,b] ?? 0` for remainder. Convert numbers explicitly with `to_number(n)`, `floor[x]`, `round[x]` or `trunc[x]`.
 - Pass a mutable place to `fn inc(x: inout int)` as `inc(inout count)`. Evaluation is left to right with short-circuit `&&`, `||`.
-- Read `h.Prop`, write `h.setProp(v)`. Closures need an expected callable type and immutable captures.
+- Read `h.Prop`, write `h.setProp(v)`. Closures require an expected type and immutable captures.
 - Consume each affine value once. Drain task scopes before exit. A final `_ =>` covers remaining match arms only if they have no affine payloads.
 - Records and collections are snapshots. Use `atom<T>` for shared state. See §2 for declaration terminators.
 
@@ -136,7 +136,7 @@ Operators, low to high, group left to right.
 - `let t = TaskScope.new()` or `TaskScope<io(datastore)>.new()` owns tasks and async resources. `join(t)` drains. `close(t)` cancels and drains.
 - `let (a,b) = sync { expr1 } { expr2 }` runs concurrently in source result order. Optional outer braces, no commas. `race { expr1 } { expr2 }` takes the first result, breaks ties in source order and cancels and drains losers. `branch { ... }` starts a scoped child. `sleep(seconds)` requires `yields` and nonnegative finite time.
 - `profile.scope("label", || expr)` sets a MicroProfiler marker.
-- `let (tx,rx) = channel<T>()` gives a copyable sender and affine receiver. Both `oneshot<T>()` ends are affine. `match tx.send(v) { Ok(_) => ..., Err(v) => ... }` returns rejected payloads. Endpoints also work in unconditional subexpressions and assignments, including owned payloads.
+- `let (tx,rx) = channel<T>()` gives a copyable sender and affine receiver. Both `oneshot<T>()` ends are affine. `match tx.send(v) { Ok(_) => ..., Err(v) => ... }` returns rejected payloads. Unconditional subexpressions and assignments accept owned payloads.
 - `rx.receive() -> Option<T>` needs `writes, yields` and leaves the receiver open. Consume it via `rx.finish()` (`Drained` queue or oneshot `Option<T>`), `for item in rx { ... }` or a consuming helper. `dispose(tx)` abandons a oneshot.
 - In `fn init(app: AppScope)` use `match spawn(app) { ... } { Ok(done) => ..., Err(work) => dispose(work) }`. `detach(app)` and `scope.spawner()` also support admission. `done.await()` needs `awaits` and yields `Done(v)`, `Cancelled` or `Panicked(p)`. `game.bind_to_close(|| { ... }) -> Result<(), ()>` registers shutdown.
 - `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` return `Array<R>` and need `yields in serial`. Direct, pure `in frame` workers use nonrecursive snapshots including captures. Exclude handles, `SpatialHit`, owners, atoms, sets, channels and closures as data. Configure Roblox Actors via `mod["$parallel"].configure(...)` and `pristine::parallel::ACTOR_WORKER_LUAU`. Reference and Lune run sequentially by default.
@@ -246,7 +246,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/prediction` — `Command Update Simulation<S,C> simulation valid_simulation stamp correction restore_state input_capacity command_frame command_text read_command`
 - `roblox/prediction_client` — `Controller<S,C> reconcile_player resync_player display pending_inputs submit_input pump_inputs watch_game leave_game play_game`
 - `roblox/prediction_server` — `Authority<S,C> listen_game listen_observed_game host_game host_observed_game admit_player authoritative correction_issue correct_player flush_game close_game`
-- `roblox/profile` — `Restore GrantProduct Profile FinalSave Profiles profiles profiles_with_final_save profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
+- `roblox/profile` — `Restore GrantProduct PurchaseLog Profile FinalSave Profiles profiles profiles_with_final_save profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile propose_purchase commit_purchase autosave_due shutdown_profiles`
 - `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer active_session replace_owner caught_up valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
 - `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`
 - `roblox/replica_server` — `Distributor<T> listen bind_owner owns_stream delivery_issue flush close_server serve`
