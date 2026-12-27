@@ -57,6 +57,12 @@ impl Module {
             (SetPass, [Int(user), Int(pass), Bool(owned)]) => {
                 self.set_model_game_pass(*user, *pass, *owned);
             }
+            (Deliver, [Int(user), Int(product), String(id), Int(spent)]) => {
+                if *user <= 0 || *product <= 0 || id.is_empty() || id.len() > 128 || *spent < 0 {
+                    return Ok(Bool(false));
+                }
+                return self.deliver_receipt(args, env).await;
+            }
             (Prompts, []) => {
                 return Ok(Int(
                     self.model_services.borrow().purchase_prompts.len() as i64

@@ -45,6 +45,29 @@ impl Module {
         })
     }
 
+    pub(super) fn receipt_handler(&self) -> Option<(usize, Handler)> {
+        use engine::Operation::{BindReceiptHandler, ProcessReceipt};
+        self.player_handlers
+            .borrow()
+            .entries
+            .iter()
+            .find_map(|(&id, (kind, f))| {
+                matches!(kind, BindReceiptHandler | ProcessReceipt).then(|| (id, f.clone()))
+            })
+    }
+
+    pub(super) async fn deliver_receipt(&self, args: &[Value], env: &Env) -> Eval<Value> {
+        let Some((id, f)) = self.receipt_handler() else {
+            return Ok(Value::Bool(false));
+        };
+        let accepted = match self.run_handler(f, args, env).await {
+            Err(Exit::Cancelled) => return Err(Exit::Cancelled),
+            Ok(Value::Bool(true)) => self.player_handlers.borrow().entries.contains_key(&id),
+            _ => false,
+        };
+        Ok(Value::Bool(accepted))
+    }
+
     pub(super) async fn register_player_handler(
         &self,
         op: engine::Operation,

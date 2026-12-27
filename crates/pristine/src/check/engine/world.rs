@@ -432,6 +432,45 @@ impl Checker {
                 )?;
                 Type::Unit
             }
+            BindReceiptHandler | ProcessReceipt => {
+                self.require_server(span, "receipt handlers require a server crate")?;
+                let [owner, handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "receipt registration requires scope and handler",
+                    ));
+                };
+                self.acquires = true;
+                self.check_scope_owner(owner, locals)?;
+                let (member, access) = if op == BindReceiptHandler {
+                    ("BindReceiptHandler", "call")
+                } else {
+                    ("ProcessReceipt", "install")
+                };
+                let bad_binding = |why| error("E0231", span, why);
+                let row =
+                    bindings::lookup("MarketplaceService", member, access).map_err(bad_binding)?;
+                let mut contract = row.contract().map_err(bad_binding)?;
+                // A receipt callback is serial and returns a decision. A signal
+                // handler cannot yield and its return value is discarded.
+                let target = Callable {
+                    params: vec![Type::Int, Type::Int, Type::String, Type::Int],
+                    result: Type::Bool,
+                    effects: row
+                        .callback
+                        .as_ref()
+                        .unwrap()
+                        .contract()
+                        .map_err(bad_binding)?,
+                };
+                contract.authority = contract.invocation.clone();
+                contract
+                    .authority
+                    .extend(self.handler(handler, &target, locals)?);
+                self.charge(&contract, locals, span)?;
+                result_of(&mut self.applied, Type::Unit)
+            }
             MessagingSubscribe => {
                 self.require_server(span, "MessagingService operations require a server crate")?;
                 let [owner, topic, handler] = args else {

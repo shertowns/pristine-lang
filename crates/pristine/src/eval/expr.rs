@@ -874,6 +874,14 @@ impl Module {
                     engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => {
                         Value::Unit
                     }
+                    engine::Operation::BindReceiptHandler | engine::Operation::ProcessReceipt => {
+                        if self.receipt_handler().is_some() {
+                            self.service_error(e.ty.unwrap(), "receipt handler already installed")
+                        } else {
+                            self.register_player_handler(*op, args, env, e.span).await?;
+                            self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
+                        }
+                    }
                     engine::Operation::MessagingSubscribe => {
                         self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
                     }

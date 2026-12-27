@@ -27,6 +27,10 @@ local function __provide(time: number?): (any, any)
         world.passes[id][pass] = owned
         return true
     end
+    function control.deliver(user: number, product: number, purchase: string, spent: number)
+        if not world.deliverReceipt then return false end
+        return world.deliverReceipt({PlayerId=user, ProductId=product, PurchaseId=purchase, CurrencySpent=spent})
+    end
     function control.prompts() return world.prompts end
     do
         local players: {any} = {}

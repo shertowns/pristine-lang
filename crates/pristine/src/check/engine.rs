@@ -497,7 +497,7 @@ impl Checker {
                 Service::Marketplace => effects.push(Effect::Io("marketplace")),
                 _ => {}
             }
-            if matches!(method, Op::Simulate | Op::Leave | Op::Respawn) {
+            if matches!(method, Op::Simulate | Op::Leave | Op::Respawn | Op::Deliver) {
                 effects.push(Effect::Yields);
             }
             self.charge_effects(&effects, Context::Serial, locals, span)?;

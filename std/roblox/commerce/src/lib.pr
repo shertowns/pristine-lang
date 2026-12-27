@@ -1,0 +1,202 @@
+// A receipt is delivered for a user ID, while the game owns a session for a
+// particular Player. Resolve that exact handle again after any yielding work.
+use profiles::{Profiles, Profile, GrantProduct, profile_user, commit_purchase,
+    profiles, open_profile, release_profile, profile_data};
+
+pub type ResolveSession = fn(Player) -> Option<Profile> uses reads in no_yield
+pub type ReceiptSaved = fn(Player,Profile,int,bool) uses reads,writes in no_yield
+record Policy {
+    sessions: Profiles, resolve: ResolveSession, grant: GrantProduct, saved: ReceiptSaved
+}
+pub type Products = Policy
+
+pub fn products(sessions: Profiles, resolve: ResolveSession, grant: GrantProduct, saved: ReceiptSaved) -> Products {
+    Policy { sessions, resolve, grant, saved }
+}
+
+fn present(user: int) -> Option<Player> uses reads in no_yield {
+    if user > 0 {
+        for p in Engine.getPlayers() {
+            if Engine.userId(p) == user && Engine.underPlayers(p) { return Some(p) }
+        }
+    }
+    None
+}
+
+// On replay the saved callback can refresh a replicated view but must never
+// grant any benefits. All durable rewards belong in the pure grant function.
+pub fn settle(shop: Products, user: int, product: int, purchase: string, paid: int)
+    -> bool uses reads, writes, io(datastore), yields
+{
+    let resolve = shop.resolve
+    if let player = present(user)[] {
+        if let ticket = resolve(player)[] {
+            if profile_user(ticket) != user { return false }
+            match commit_purchase(shop.sessions,ticket,purchase,product,paid,shop.grant) {
+                Ok(fresh) => {
+                    let saved = shop.saved
+                    if Engine.underPlayers(player) && resolve(player) == Some(ticket) {
+                        saved(player,ticket,product,fresh)
+                    }
+                    return true
+                },
+                Err(_) => {},
+            }
+        }
+    }
+    false
+}
+
+pub fn install_products(app: AppScope, shop: Products) -> Result<(),string>
+    uses io(marketplace), writes in no_yield authority(reads,writes,io(marketplace),io(datastore),yields)
+{
+    Engine.bindReceiptHandler(app,|user,product,id,spent| { settle(shop,user,product,id,spent) })
+}
+
+// Use this only when the experience owns the single ProcessReceipt slot.
+pub fn install_legacy_products(app: AppScope, shop: Products) -> Result<(),string>
+    uses io(marketplace), writes in no_yield authority(reads,writes,io(marketplace),io(datastore),yields)
+{
+    Engine.processReceipt(app,|user,product,id,spent| { settle(shop,user,product,id,spent) })
+}
+
+pub fn has_pass(player: Player, pass: int) -> Result<bool,string> uses reads, io(marketplace), yields {
+    if pass <= 0 || !Engine.underPlayers(player) { return Err("unavailable") }
+    let owns = try Engine.userOwnsGamePass(Engine.userId(player),pass)
+    if !Engine.underPlayers(player) { return Err("left") }
+    Ok(owns)
+}
+
+// A prompt only requests Roblox UI. It is never evidence of a purchase.
+pub fn prompt_pass(player: Player, pass: int) -> bool uses reads, io(marketplace) in no_yield {
+    if pass <= 0 || !Engine.underPlayers(player) { return false }
+    Engine.promptGamePassPurchase(player,pass)
+    true
+}
+
+pub fn prompt_product(shop: Products, player: Player, product: int)
+    -> bool uses reads, io(marketplace) in no_yield
+{
+    if product <= 0 || !Engine.underPlayers(player) { return false }
+    let resolve = shop.resolve
+    if let ticket = resolve(player)[] {
+        if profile_user(ticket) != Engine.userId(player) { return false }
+        if profile_data(shop.sessions,ticket) == None { return false }
+        Engine.promptProductPurchase(player,product)
+        return true
+    }
+    false
+}
+
+fn restore(version: int, text: string) -> Result<string,string> {
+    if version != 1 { return Err("unsupported") }
+    let balance = try json_decode_strict<int>(text)
+    Ok(int_text(balance))
+}
+
+fn grant(text: string, product: int, spent: int) -> Result<string,string> {
+    if product != 81 || spent < 0 { return Err("unknown product") }
+    let balance = try json_decode_strict<int>(text)
+    if balance > 9007199254740891 { return Err("full") }
+    Ok(int_text(balance + 100))
+}
+
+test "receipt before load, lost reply, redelivery and purchase audit" {
+    provide { Players.simulated(), Marketplace.simulated(), DataStore.simulated(), Clock.fixed(1) } {
+        let player = Players.simulate(42)
+        let active = atom<Option<Profile>>(None)
+        let grants = atom(0)
+        match profiles("shop",1,"0",restore,60000) {
+            Ok(s) => {
+                let shop = products(s,|p| { if p == player { active.get() } else { None } },grant,
+                    |p,t,item,fresh| { if fresh { grants.update(|x| x + 1) } })
+                let owner = Scope.new()
+                assert Engine.bindReceiptHandler(owner,|u,prod,id,spent| {
+                    settle(shop,u,prod,id,spent)
+                }) == Ok(())
+                assert !prompt_product(shop,player,81)
+                assert !Marketplace.deliver(42,81,"p1",10)
+                match open_profile(s,42) {
+                    Ok(ticket) => {
+                        active.set(Some(ticket))
+                        assert prompt_product(shop,player,81) && Marketplace.prompts() == 1
+                        assert grants.get() == 0 && profile_data(s,ticket) == Some("0")
+                        assert !Marketplace.deliver(42,82,"unknown",10)
+                        assert !Marketplace.deliver(43,81,"wrong-user",10)
+                        DataStore.lose_next_reply()
+                        assert Marketplace.deliver(42,81,"p1",10)
+                        assert !Marketplace.deliver(42,81,"p1",11)
+                        assert Marketplace.deliver(42,81,"p1",10)
+                        assert profile_data(s,ticket) == Some("100") && grants.get() == 1
+                        assert DataStore.writes() == 2
+                        Players.leave(player)
+                        let other = Players.simulate(42)
+                        assert !Marketplace.deliver(42,81,"p2",11)
+                        assert !prompt_product(shop,other,81)
+                        assert release_profile(s,ticket) == Ok(())
+                    },
+                    Err(_) => { assert false },
+                }
+                dispose(owner)
+                assert !Marketplace.deliver(42,81,"p1",10)
+            },
+            Err(_) => { assert false },
+        }
+    }
+}
+
+fn accept(user: int, product: int, purchase: string, spent: int) -> bool {
+    user == 42 && product == 81 && purchase == "p1" && spent == 10
+}
+
+test "one receipt owner across modern and legacy registration, then disconnect" {
+    provide { Marketplace.simulated() } {
+        let first = Scope.new()
+        assert Engine.processReceipt(first,accept) == Ok(())
+        let later = Scope.new()
+        assert Engine.bindReceiptHandler(later,accept) == Err("receipt handler already installed")
+        assert Marketplace.deliver(42,81,"p1",10)
+        assert !Marketplace.deliver(42,81,"p1",9)
+        dispose(first)
+        assert !Marketplace.deliver(42,81,"p1",10)
+        assert Engine.bindReceiptHandler(later,accept) == Ok(())
+        assert Engine.processReceipt(later,accept) == Err("receipt handler already installed")
+        assert Marketplace.deliver(42,81,"p1",10)
+        dispose(later)
+        assert !Marketplace.deliver(42,81,"p1",10)
+    }
+}
+
+test "malformed and failing callbacks never acknowledge" {
+    provide { Marketplace.simulated() } {
+        let scope = Scope.new()
+        let count = atom(0)
+        assert Engine.bindReceiptHandler(scope,|user,product,id,amount| {
+            count.update(|n| n + 1)
+            assert id != "invalid"
+            true
+        }) == Ok(())
+        assert !Marketplace.deliver(0,81,"p1",0)
+        assert !Marketplace.deliver(42,0,"p1",0)
+        assert !Marketplace.deliver(42,81,"",0)
+        assert !Marketplace.deliver(42,81,"p1",-1)
+        assert count.get() == 0
+        assert !Marketplace.deliver(42,81,"invalid",0)
+        assert Marketplace.deliver(42,81,"p1",0)
+        assert count.get() == 2
+        dispose(scope)
+    }
+}
+
+test "pass ownership comes from a fresh query, never from a prompt" {
+    provide { Players.simulated(), Marketplace.simulated() } {
+        let player = Players.simulate(42)
+        assert prompt_pass(player,19) && Marketplace.prompts() == 1
+        assert has_pass(player,19) == Ok(false)
+        Marketplace.set_pass(42,19,true)
+        assert has_pass(player,19) == Ok(true)
+        Players.leave(player)
+        assert has_pass(player,19) == Err("unavailable")
+        assert !prompt_pass(player,19) && Marketplace.prompts() == 1
+    }
+}

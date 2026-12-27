@@ -1,0 +1,25 @@
+format = 2
+
+[git]
+
+[packages."."]
+name = "roblox-commerce"
+version = "0.1.0"
+
+[packages.".".dependencies]
+profiles = "std:roblox/profile"
+
+[packages."std:leases"]
+source_sha256 = "856733c337fa566591104d0eb3374852a26958222bbde92bb3587ac7857dfcf6"
+name = "leases"
+version = "0.1.0"
+
+[packages."std:leases".dependencies]
+
+[packages."std:roblox/profile"]
+source_sha256 = "6a9bfc5cbffe97e959030669f87641220cec26a0b67d9a707b5652868ec5a56e"
+name = "roblox-profile"
+version = "0.1.0"
+
+[packages."std:roblox/profile".dependencies]
+leases = "std:leases"

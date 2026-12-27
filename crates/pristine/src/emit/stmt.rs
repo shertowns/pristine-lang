@@ -745,7 +745,13 @@ impl Emitter<'_> {
                         emitln!(out, "{indent}task_ctx.defer(function()\n{body}{indent}end)");
                     } else {
                         let prefix = if tail_returns { "return " } else { "" };
-                        emitln!(out, "{indent}{prefix}task_state.owned(function(guard: any)");
+                        // Statement-only guards unwind through early_return and
+                        // have no value on fallthrough, like an ordinary scope.
+                        emitln!(
+                            out,
+                            "{indent}{prefix}task_state.owned(function(guard: any){}",
+                            if tail_returns { "" } else { ": ()" }
+                        );
                         emitln!(out, "{indent}guard.own(function()\n{body}{indent}end)");
                         owners.push(Some("-1".into()));
                     }

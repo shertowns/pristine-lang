@@ -51,6 +51,7 @@ packages!(
     "replication",
     "results",
     "retry",
+    "roblox/commerce",
     "roblox/leaderboard",
     "roblox/profile",
     "simulation",

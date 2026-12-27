@@ -50,9 +50,9 @@
   },
   "callbacks": {
     "MarketplaceService.ProcessReceipt": {
-      "realm":"server","context":"no_yield","effects":["io(marketplace)"],
+      "realm":"server","context":"no_yield","effects":["io(marketplace)","writes"],
       "overloads":[{"arguments":["handler"],"returns":[]}],
-      "callback":{"argument":0,"context":"serial","effects":["io(datastore)","yields"],"invocation":"redelivered_receipt","arguments":["ReceiptInfo"],"returns":[["ProductPurchaseDecision"]],"nil":"defer_until_confirmed"},
+      "callback":{"argument":0,"context":"serial","effects":["reads","writes","io(datastore)","yields"],"invocation":"redelivered_receipt","arguments":["ReceiptInfo"],"returns":[["ProductPurchaseDecision"]],"nil":"defer_until_confirmed"},
       "result_handling":"receipt_confirmation",
       "source":"https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#ProcessReceipt"
     }
@@ -95,7 +95,7 @@
   },
   "methods": {
     "HttpService.GenerateGUID": {"realm":"shared","context":"no_yield","effects":["io(entropy)"],"overloads":[{"arguments":["bool"],"returns":["string"]}],"callback":null,"result_handling":"service_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/HttpService#GenerateGUID"},
-    "MarketplaceService.BindReceiptHandler": {"realm": "server", "context": "no_yield", "effects": ["io(marketplace)", "writes"], "overloads": [{"arguments": ["ReceiptType", "handler", "nil"], "returns": ["Connection"]}], "callback": {"argument": 1, "context": "serial", "effects": ["io(datastore)", "yields"], "invocation": "redelivered_receipt", "arguments": ["ReceiptInfo"], "returns": [["ReceiptDecision"]], "nil": "defer_until_confirmed"}, "result_handling": "receipt_confirmation", "source": "https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler"},
+    "MarketplaceService.BindReceiptHandler": {"realm": "server", "context": "no_yield", "effects": ["io(marketplace)", "writes"], "overloads": [{"arguments": ["ReceiptType", "handler", "nil"], "returns": ["Connection"]}], "callback": {"argument": 1, "context": "serial", "effects": ["reads", "writes", "io(datastore)", "yields"], "invocation": "redelivered_receipt", "arguments": ["ReceiptInfo"], "returns": [["ReceiptDecision"]], "nil": "defer_until_confirmed"}, "result_handling": "receipt_confirmation", "source": "https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler"},
     "DataStoreService.GetOrderedDataStore": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": ["string", "string"], "returns": ["OrderedDataStore"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/DataStoreService#GetOrderedDataStore"},
     "OrderedDataStore.GetSortedAsync": {"realm": "server", "context": "serial", "effects": ["io(datastore)", "yields"], "overloads": [{"arguments": ["bool", "int", "nil", "nil"], "returns": ["Result<DataStorePages, string>"]}], "callback": null, "result_handling": "service_result", "source": "https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore#GetSortedAsync"},
     "Pages.GetCurrentPage": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": [], "returns": ["Array<ScoreEntry>"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Pages#GetCurrentPage"},

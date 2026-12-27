@@ -33,6 +33,17 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, module: &Module) {
     }
     let mut methods = String::new();
     let mut services = String::new();
+    if module.extensions.receipts {
+        services.push_str(if linked {
+            "local function receiptEnums(): any return Enum end\n"
+        } else {
+            include_str!("receipt_test.luau")
+        });
+        services.push_str(include_str!("receipts.luau"));
+        methods.push_str(
+            "    bindReceiptHandler = bindProducts(false), processReceipt = bindProducts(true),\n",
+        );
+    }
     if module.extensions.ordered {
         services.push_str(include_str!("ordered.luau"));
         methods.push_str("    orderedBest = orderedBest, orderedTop = orderedTop,\n");

@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "d43e4effb22665f67a8434cd7128f7b1960a4ef98ad2c31fc907d35d222e0a81";
+const REVIEW_SHA256: &str = "33554e205117271309db1977be21968b9a95dd304e572527a660244e1934dfad";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -276,7 +276,7 @@ impl Binding {
                     check(
                         0,
                         "serial",
-                        &["io(datastore)", "yields"],
+                        &["reads", "writes", "io(datastore)", "yields"],
                         "redelivered_receipt",
                         "defer_until_confirmed",
                         &[&["ReceiptInfo"]],
@@ -291,7 +291,7 @@ impl Binding {
                     check(
                         1,
                         "serial",
-                        &["io(datastore)", "yields"],
+                        &["reads", "writes", "io(datastore)", "yields"],
                         "redelivered_receipt",
                         "defer_until_confirmed",
                         &[&["ReceiptInfo"]],

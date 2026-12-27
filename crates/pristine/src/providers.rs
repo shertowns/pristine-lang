@@ -68,6 +68,7 @@ methods! {
     DataStore."associated" => Associated(Type::String, Type::String, Type::Int) -> Type::Bool,
     Marketplace."set_pass" => SetPass(Type::Int, Type::Int, Type::Bool) -> Type::Unit,
     Marketplace."prompts" => Prompts() -> Type::Int,
+    Marketplace."deliver" => Deliver(Type::Int, Type::Int, Type::String, Type::Int) -> Type::Bool,
 }
 
 #[derive(Clone, Debug, Default)]

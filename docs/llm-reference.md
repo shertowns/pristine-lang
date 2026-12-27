@@ -177,6 +177,8 @@ Operators, low to high, group left to right.
 - `io(datastore), yields` covers `Engine.datastoreGet(store,key)`, uncached `Engine.datastoreGetFresh(store,key)`, `Engine.datastoreSet(store,key,val)`, `Engine.datastoreRemove(store,key)`, `Engine.datastoreUpdate(store,key,|current| next)`, `Engine.datastoreUpdateUser(store,key,user,transform)`, `Engine.orderedBest` and `Engine.orderedTop`. Get/update return `Result<Option<string>,string>`. The pure transform may run repeatedly. Returning `None` cancels.
 - `Engine.userOwnsGamePass(userId,passId) -> Result<bool,string>` yields. `Engine.promptProductPurchase(p,id)` and `Engine.promptGamePassPurchase(p,id)` prompt. All use `io(marketplace)`.
 
+- `Engine.bindReceiptHandler(owner,|user,product,id,paid| {...})` or legacy `Engine.processReceipt` installs one serial handler returning `bool`. Use `io(marketplace), writes` and check the registration result. Confirm only durable grants. Test with `Marketplace.deliver(user,product,id,paid)`.
+
 ### `Enum.<Family>.<Item>` (18 families from the API dump)
 `EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`, `Material`, `HighlightDepthMode`, `TextXAlignment`, `TextYAlignment`, `HorizontalAlignment`, `VerticalAlignment`, `FillDirection`, `ScaleType`, `AutomaticSize`, `PartType`, `HumanoidStateType`, `ApplyStrokeMode`, `BorderStrokePosition`.
 
@@ -232,6 +234,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `replication` — `Cursor Decision cursor restart snapshot patch generation revision is_waiting mark_stale should_apply needs_snapshot is_ignored`
 - `results` — `map_ok map_err and_then recover ok_value err_value collect_results partition_results`
 - `retry` — `Retry retry attempts succeeded exhausted finished next_action_ms start_attempt finish_attempt cancel`
+- `roblox/commerce` — `ResolveSession ReceiptSaved Products products settle install_products install_legacy_products has_pass prompt_pass prompt_product`
 - `roblox/leaderboard` — `submit_best top_scores`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`

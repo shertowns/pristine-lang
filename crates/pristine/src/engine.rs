@@ -278,6 +278,8 @@ define_operations! {
     TakeDamage => "takeDamage",
     MoveTo => "moveTo",
     ApplyImpulse => "applyImpulse",
+    BindReceiptHandler => "bindReceiptHandler" [sub, result],
+    ProcessReceipt => "processReceipt" [sub, result],
     UserOwnsGamePass => "userOwnsGamePass" [result],
     PromptProductPurchase => "promptProductPurchase",
     PromptGamePassPurchase => "promptGamePassPurchase",
@@ -328,16 +330,19 @@ impl Operation {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Extensions {
     pub ordered: bool,
+    pub receipts: bool,
 }
 
 impl Extensions {
     pub fn record(&mut self, op: Operation) {
         use Operation::*;
         self.ordered |= matches!(op, OrderedBest | OrderedTop);
+        self.receipts |= matches!(op, BindReceiptHandler | ProcessReceipt);
     }
 
     pub fn merge(&mut self, other: Self) {
         self.ordered |= other.ordered;
+        self.receipts |= other.receipts;
     }
 }
 
