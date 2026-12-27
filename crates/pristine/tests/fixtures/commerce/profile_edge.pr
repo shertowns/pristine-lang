@@ -113,3 +113,26 @@ test "shutdown owns the release even when an autosave is already queued" {
         assert DataStore.writes() == 4
     }
 }
+
+test "expiry after the scan is revoked and counted exactly once" {
+    provide { Clock.fixed(10), DataStore.simulated() } {
+        match profiles("expire_between",1,"0",restore,6000) {
+            Ok(s) => match open_profile(s,42) {
+                Ok(t) => {
+                    Clock.advance(2.5)
+                    let first = atom(-1)
+                    let jobs = TaskScope<io(datastore)>.new()
+                    spawn(jobs) { first.set(autosave_due(s)) }
+                    spawn(jobs) { Clock.advance(4.0) }
+                    join(jobs)
+                    assert first.get() == 1
+                    assert autosave_due(s) == 0
+                    assert release_profile(s,t) == Err("inactive")
+                    assert DataStore.writes() == 1
+                },
+                Err(_) => { assert false },
+            },
+            Err(_) => { assert false },
+        }
+    }
+}

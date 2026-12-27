@@ -361,7 +361,11 @@ fn save_due(s: Profiles, ticket: Profile, failed: atom<int>) uses reads,writes,i
         if latest.busy || latest.retiring { return }
         match autosave(s,ticket) {
             Ok(_) => {},
-            Err(_) => { failed.update(|n| n + 1) },
+            Err(reason) => {
+                // Expiry can occur after the scan or during preparation.
+                if reason == "inactive" { revoke(s,ticket,Err(reason)) }
+                failed.update(|n| n + 1)
+            },
         }
     }
 }
