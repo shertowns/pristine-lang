@@ -1214,24 +1214,15 @@ impl Module {
                 let chunk = format!("{fn_header}{guards}{body}end\n");
                 (chunk, body_offset, None)
             };
-            let maybe_mangle = |chunk: String| -> String {
-                if do_mangle {
-                    mangle_luau_chunk(&chunk, &local_fn_map, false).0
-                } else {
-                    chunk
-                }
-            };
+            let names = do_mangle.then_some(&local_fn_map);
+            let name_variant = |chunk: String| name_luau_chunk(chunk, names, false).0;
             let map_source = emitter.source;
             let mut write_variant = |out: &mut String,
                                      raw_fn: String,
                                      body_offset_in_fn: usize,
                                      fn_marks: StatementMarks| {
                 let fn_start = out.len();
-                let (emitted_fn, offset_map) = if do_mangle {
-                    mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
-                } else {
-                    (raw_fn, Vec::new())
-                };
+                let (emitted_fn, offset_map) = name_luau_chunk(raw_fn, names, collect_map);
                 out.push_str(&emitted_fn);
                 let fn_end = out.len();
                 if collect_map {
@@ -1250,7 +1241,7 @@ impl Module {
                             sourcemap::resolve_location(&f.source, map_source, span);
                         let raw_start = body_offset_in_fn + rel_start;
                         let raw_end = body_offset_in_fn + rel_end;
-                        let (mapped_start, mapped_end) = if do_mangle {
+                        let (mapped_start, mapped_end) = if !offset_map.is_empty() {
                             (
                                 fn_start + offset_map[raw_start],
                                 fn_start + offset_map[raw_end],
@@ -1282,7 +1273,7 @@ impl Module {
                 if let Some((offset, marks)) = wrapper_map {
                     write_variant(&mut out, wrapper, offset, marks);
                 } else {
-                    out.push_str(&maybe_mangle(wrapper));
+                    out.push_str(&name_variant(wrapper));
                 }
             }
             if let Some(guards) = host_guards {
@@ -1305,7 +1296,7 @@ impl Module {
                     "\n",
                     "    ",
                 );
-                out.push_str(&maybe_mangle(format!(
+                out.push_str(&name_variant(format!(
                     "function functions.entry_{name}{type_params}({params}): {result}\n{guards}{ret}\nend\n"
                 )));
                 if has_callables && table_only.contains(name) {
@@ -1595,7 +1586,7 @@ impl Module {
                         .as_ref()
                         .and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_spans = collect_map.then(Vec::new);
-                    let mut code = emitter.block(&t.body, "    ");
+                    let mut code = name_luau_chunk(emitter.block(&t.body, "    "), None, false).0;
                     let test_marks = emitter.take_statement_marks(
                         &mut code,
                         &t.source,
@@ -1791,11 +1782,11 @@ impl Module {
         }
         if !emitter.parallel_worker_defs.is_empty() {
             let defs = emitter.parallel_worker_defs.concat();
-            let (defs, offsets) = if do_mangle {
-                mangle_luau_chunk(&defs, &local_fn_map, !emitter.worker_marks.is_empty())
-            } else {
-                (defs, Vec::new())
-            };
+            let (defs, offsets) = name_luau_chunk(
+                defs,
+                do_mangle.then_some(&local_fn_map),
+                !emitter.worker_marks.is_empty(),
+            );
             let defs_len = defs.len();
             out.insert_str(workers_offset, &defs);
             for entry in &mut raw_map {
@@ -1804,7 +1795,8 @@ impl Module {
                     entry.end_byte += defs_len;
                 }
             }
-            let rebase = |i: usize| workers_offset + if do_mangle { offsets[i] } else { i };
+            let rebase =
+                |i: usize| workers_offset + if offsets.is_empty() { i } else { offsets[i] };
             for mut entry in emitter.worker_marks.drain(..) {
                 entry.start_byte = rebase(entry.start_byte);
                 entry.end_byte = rebase(entry.end_byte);

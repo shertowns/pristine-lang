@@ -1801,12 +1801,15 @@ enum PrevToken {
     Other,
     DotOrColon,
     FunctionKw,
+    LocalKw,
 }
 
 struct IdentSpan {
     start: usize,
     end: usize,
     after_dot_or_colon: bool,
+    after_local_kw: bool,
+    assignment: bool,
     after_function_kw: bool,
     before_lparen: bool,
 }
@@ -1908,13 +1911,15 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
                 start,
                 end: i,
                 after_dot_or_colon: prev == PrevToken::DotOrColon,
+                after_local_kw: prev == PrevToken::LocalKw,
+                assignment: bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'='),
                 after_function_kw: prev == PrevToken::FunctionKw,
                 before_lparen,
             });
-            prev = if &src[start..i] == "function" {
-                PrevToken::FunctionKw
-            } else {
-                PrevToken::Other
+            prev = match &src[start..i] {
+                "function" => PrevToken::FunctionKw,
+                "local" => PrevToken::LocalKw,
+                _ => PrevToken::Other,
             };
             continue;
         }
@@ -1947,17 +1952,56 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
     }
 }
 
+fn write_only_locals<'a>(src: &'a str, spans: &[IdentSpan]) -> HashSet<&'a str> {
+    // Give write-only temporaries an underscore name. Their initializers
+    // and later writes can still have effects or transfer ownership. Check
+    // the whole function, including nested callbacks and lowered branches.
+    // A read in any scope conservatively keeps that spelling everywhere.
+    let mut ignored = HashSet::new();
+    for span in spans {
+        let name = &src[span.start..span.end];
+        if span.after_local_kw && name.starts_with("v_") {
+            ignored.insert(name);
+        }
+    }
+    let mut next_store = None;
+    for span in spans.iter().rev() {
+        // Direct inout calls write a list of locals in one assignment.
+        let lhs =
+            span.assignment || next_store.is_some_and(|at: usize| src[span.end..at].trim() == ",");
+        next_store = lhs.then_some(span.start);
+        if !span.after_local_kw && !lhs && !span.after_dot_or_colon {
+            ignored.remove(&src[span.start..span.end]);
+        }
+    }
+    ignored
+}
+
 /// Token-aware per-function Luau identifier mangler.
 /// Renames compiler-prefixed local variables (`v_*`, `io_*`, `guard_*`, `set_*`, `_tup_*`)
 /// and module-local functions (`f_*` in `local_fn_map`) while preserving strings,
 /// comments, property/field accesses, record keys, and exported symbols.
-pub(super) fn mangle_luau_chunk(
-    src: &str,
-    local_fn_map: &HashMap<String, String>,
+fn name_luau_chunk(
+    src: String,
+    local_fn_map: Option<&HashMap<String, String>>,
     need_offset_map: bool,
 ) -> (String, Vec<usize>) {
+    if local_fn_map.is_none() && !src.contains("local v_") {
+        return (src, Vec::new());
+    }
     let mut spans = Vec::new();
-    visit_identifiers(src, |span| spans.push(span));
+    visit_identifiers(&src, |span| spans.push(span));
+    let ignored = write_only_locals(&src, &spans);
+    if local_fn_map.is_none() && ignored.is_empty() {
+        return (src, Vec::new());
+    }
+    let local_function = |span: &IdentSpan| {
+        if span.after_dot_or_colon || !(span.after_function_kw || span.before_lparen) {
+            return None;
+        }
+        let key = src[span.start..span.end].strip_prefix("f_")?;
+        local_fn_map?.get(key).map(String::as_str)
+    };
     let mut forbidden: HashSet<&str> = [
         "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
         "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
@@ -1966,12 +2010,7 @@ pub(super) fn mangle_luau_chunk(
     .collect();
     for s in &spans {
         let tok = &src[s.start..s.end];
-        let fn_hit = !s.after_dot_or_colon
-            && (s.after_function_kw || s.before_lparen)
-            && tok
-                .strip_prefix("f_")
-                .is_some_and(|rest| local_fn_map.contains_key(rest));
-        if !fn_hit && !is_local_mangle_target(tok, s.after_dot_or_colon) {
+        if local_function(s).is_none() && !is_local_mangle_target(tok, s.after_dot_or_colon) {
             forbidden.insert(tok);
         }
     }
@@ -1987,19 +2026,22 @@ pub(super) fn mangle_luau_chunk(
     let mut cursor = 0usize;
     for s in &spans {
         let tok = &src[s.start..s.end];
-        let replacement: Option<&str> = if !s.after_dot_or_colon
-            && (s.after_function_kw || s.before_lparen)
-            && tok
-                .strip_prefix("f_")
-                .is_some_and(|rest| local_fn_map.contains_key(rest))
-        {
-            tok.strip_prefix("f_")
-                .and_then(|rest| local_fn_map.get(rest).map(String::as_str))
+        let replacement: Option<&str> = if local_fn_map.is_none() {
+            if s.after_dot_or_colon || !ignored.contains(tok) {
+                continue;
+            }
+            let name = local_map.entry(tok).or_insert_with(|| format!("_{tok}"));
+            if forbidden.contains(name.as_str()) {
+                continue;
+            }
+            Some(name.as_str())
+        } else if let Some(name) = local_function(s) {
+            Some(name)
         } else if is_local_mangle_target(tok, s.after_dot_or_colon) {
             // A discarded Pristine argument can still be read by the
             // generated guard or forwarding wrapper. Never emit a bare _.
             let mapped = local_map.entry(tok).or_insert_with(|| {
-                if tok.starts_with("v__") || tok.starts_with("_v3") {
+                if ignored.contains(tok) || tok.starts_with("v__") || tok.starts_with("_v3") {
                     loop {
                         let cand = format!("_{}", next_short_name(&mut counter, &forbidden));
                         if !forbidden.contains(cand.as_str()) {

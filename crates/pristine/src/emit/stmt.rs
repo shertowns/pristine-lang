@@ -1330,7 +1330,14 @@ impl Emitter<'_> {
                     self.discard(&mut out, indent, e, stmt_mode);
                 }
                 Statement::Assert(e) => {
-                    let cond = self.expr(e);
+                    // An explicit failing assertion is a runtime fault. Keep
+                    // the typed continuation (and its source map) even when
+                    // the condition is the literal false, e.g. in a task.
+                    let cond = if matches!(e.kind, ExprKind::Bool(false)) {
+                        "false :: boolean".to_owned()
+                    } else {
+                        self.expr(e)
+                    };
                     let msg = err_msg(
                         self.release && !self.model_trace,
                         "R0002",
