@@ -24,6 +24,7 @@ pub(crate) struct Driver {
     word: u32,
     prefix: Option<Vec<usize>>,
     trace: Trace,
+    limited: bool,
 }
 
 impl Schedule<'_> {
@@ -45,6 +46,7 @@ impl Schedule<'_> {
             word: self.word(),
             prefix,
             trace: Trace::default(),
+            limited: false,
         }
     }
 
@@ -121,6 +123,7 @@ impl Driver {
     fn choose(&mut self, width: usize) -> Option<usize> {
         let i = self.trace.choices.len();
         if i >= MAX_CHOICES || width > MAX_CHOICES + 1 {
+            self.limited = true;
             self.trace.issue.get_or_insert("schedule_limit");
             return None;
         }
@@ -146,7 +149,9 @@ impl Driver {
     }
 
     pub(crate) fn reorder<T>(&mut self, ready: &mut std::collections::VecDeque<T>) {
-        if self.trace.issue == Some("schedule_limit") {
+        // A previous invalid prefix may have priority as the reported issue.
+        // Once the cap is reached, both backends leave every later batch FIFO.
+        if self.limited {
             return;
         }
         let batch = ready.make_contiguous();

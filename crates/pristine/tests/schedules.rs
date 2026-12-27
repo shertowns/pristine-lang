@@ -457,3 +457,116 @@ fn scheduled_output_requires_the_extra_field_and_valid_seed_choice() {
         assert_eq!(data["result"]["completed"], 0);
     }
 }
+
+#[test]
+fn lowering_a_choice_can_make_the_same_schedule_failure_happen_sooner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sooner.pr");
+    fs::write(
+        &path,
+        r#"fn fail_here(cond: bool) { assert cond }
+fn pick2() -> int uses reads, writes, yields {
+    let first = atom(0); let s = TaskScope.new()
+    spawn(s) { if first.get() == 0 { first.set(1) } }
+    spawn(s) { if first.get() == 0 { first.set(2) } }
+    join(s); first.get()
+}
+fn pick3() -> int uses reads, writes, yields {
+    let first = atom(0); let s = TaskScope.new()
+    spawn(s) { if first.get() == 0 { first.set(1) } }
+    spawn(s) { if first.get() == 0 { first.set(2) } }
+    spawn(s) { if first.get() == 0 { first.set(3) } }
+    join(s); first.get()
+}
+test "lower triggers same failure sooner" {
+    if pick2() == 2 {
+        let a = pick3()
+        if a == 2 { fail_here(false) }
+        else if a == 3 { let b = pick3(); if b == 3 { fail_here(false) } }
+    }
+}"#,
+    )
+    .unwrap();
+    for settings in [&[][..], &["--backend", "lune"], &["--release"]] {
+        let r = report(
+            cli(&path, settings).args(["--schedule-seed", "44"]),
+            "failed",
+        );
+        let s = &r["result"];
+        assert_eq!(s["reduction"]["original"], json!([1, 2, 1, 2, 0]));
+        assert_eq!(s["reduction"]["prefix"], json!([1, 1]));
+        assert_eq!(s["reduction"]["limited"], false);
+        let compact = report(&mut replay(&s["replay"]["argv"]), "failed");
+        assert_eq!(compact["result"]["fingerprint"], s["replay"]["fingerprint"]);
+        assert_eq!(
+            compact["diagnostics"][0]["span"],
+            r["diagnostics"][0]["span"]
+        );
+        let strict = report(
+            cli(&path, settings).args(["--schedule", "1,1,0,2"]),
+            "invalid_input",
+        );
+        assert_eq!(strict["diagnostics"][0]["facts"]["issue"], "unused_turns");
+    }
+}
+
+#[test]
+fn a_batch_limit_stops_recording_even_after_an_unavailable_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.pr");
+    fs::write(
+        &path,
+        r#"test "unavail then wide" {
+    let x = race { 1 } { 2 }
+    assert x == 1
+    let s = TaskScope.new()
+    for i in range(0, 4098) { spawn(s) { assert i >= 0 } }
+    join(s)
+    let y = race { 1 } { 2 }
+    assert y == 1
+}"#,
+    )
+    .unwrap();
+    for settings in [&[][..], &["--backend", "lune"], &["--release"]] {
+        let r = report(
+            cli(&path, settings).args(["--schedule", "5"]),
+            "invalid_input",
+        );
+        assert_eq!(
+            r["result"]["tests"][0]["schedule"],
+            json!({"widths":[2],"choices":[0],"issue":"unavailable_turn"})
+        );
+    }
+}
+
+#[test]
+fn a_missing_runner_preserves_the_suite_and_disables_unverifiable_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    for (flag, value, n) in [("--schedule-seed", "1", 5), ("--test-indices", "1,3", 2)] {
+        let r = report(
+            cli(FILE, &["--backend", "lune", flag, value])
+                .env("PRISTINE_LUNE", dir.path().join("missing")),
+            "tool_error",
+        );
+        assert_eq!(r["diagnostics"][0]["facts"]["tool"], "lune");
+        let s = &r["result"];
+        assert_eq!(s["selected"], n);
+        assert_eq!(s["root_selected"], n);
+        assert_eq!(s["tests"].as_array().unwrap().len(), n);
+        assert!(s["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["status"] == "not_run"));
+        for k in ["completed", "passed", "failed"] {
+            assert_eq!(s[k], 0);
+        }
+        assert_eq!(s.get("fingerprint"), Some(&Value::Null));
+        assert_eq!(s["replay"]["supported"], false);
+        assert_eq!(s["replay"].get("argv"), Some(&Value::Null));
+        if flag == "--schedule-seed" {
+            assert_eq!(s["campaign"]["attempted"], 1);
+            assert_eq!(s["campaign"]["completed"], 0);
+        }
+    }
+}

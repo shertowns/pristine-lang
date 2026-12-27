@@ -389,25 +389,25 @@ pub(super) fn run(m: &Module, path: &Path, options: Options<'_>) -> Report {
     let mut selected = m.test_cases(options.filter, options.root_only);
     selected.retain(|case| options.plan().includes(case.index));
     let mut suite = Suite::new(path, selected);
-    let mut settings = result.clone();
-    if options.indices.is_some() || options.schedule.is_some() {
-        let tools = crate::identity::test_tools(options.use_lune);
-        match tools {
-            Ok(tools) => settings["tools"] = tools,
-            Err(e) => {
-                return Report {
-                    outcome: "tool_error",
-                    diagnostics: vec![diagnostic("E0000", &e, json!({"issue":"test_tool"}))],
-                    result,
-                }
-            }
+    let tools = (options.indices.is_some() || options.schedule.is_some())
+        .then(|| crate::identity::test_tools(options.use_lune))
+        .transpose();
+    let fingerprint = tools.as_ref().ok().map(|tools| {
+        let mut settings = result.clone();
+        if let Some(tools) = tools {
+            settings["tools"] = tools.clone();
         }
-    }
-    let fingerprint = m.test_fingerprint(settings.to_string().as_bytes());
-    let stale = options
+        m.test_fingerprint(settings.to_string().as_bytes())
+    });
+    let status = if let Err((tool, message)) = tools {
+        Err((
+            "tool_error",
+            diagnostic("E0000", &message, json!({"issue":"test_tool","tool":tool})),
+        ))
+    } else if options
         .replay_fingerprint
-        .is_some_and(|expected| expected != fingerprint);
-    let status = if stale {
+        .is_some_and(|expected| Some(expected) != fingerprint.as_deref())
+    {
         Err((
             "invalid_input",
             diagnostic(
@@ -479,10 +479,12 @@ pub(super) fn run(m: &Module, path: &Path, options: Options<'_>) -> Report {
     result["failed"] = suite.failed.into();
     result["tests"] = Value::Array(suite.rows);
     result["fingerprint"] = json!(fingerprint);
-    let supported = outcome != "invalid_input";
+    let guard = fingerprint
+        .as_deref()
+        .filter(|_| outcome != "invalid_input");
     result["replay"] = json!({
-        "kind": if options.schedule.is_some() {"scheduled_tests"}else{"seeded_tests"}, "supported": supported,
-        "argv": supported.then(|| options.argv(path, &fingerprint)),
+        "kind": if options.schedule.is_some() {"scheduled_tests"}else{"seeded_tests"}, "supported": guard.is_some(),
+        "argv": guard.map(|key| options.argv(path, key)),
     });
     Report {
         outcome,

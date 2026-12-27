@@ -41,13 +41,17 @@ pub(super) fn lune() -> Result<String, String> {
 
 // A multi-seed test campaign and its reductions share the very same tools.
 // Hash each executable once per CLI process, not once per candidate.
-pub(super) fn test_tools(use_lune: bool) -> Result<serde_json::Value, String> {
+pub(super) fn test_tools(use_lune: bool) -> Result<serde_json::Value, (&'static str, String)> {
     use std::sync::OnceLock;
     static COMPILER: OnceLock<Result<String, String>> = OnceLock::new();
     static LUNE: OnceLock<Result<String, String>> = OnceLock::new();
-    let compiler = COMPILER.get_or_init(compiler).clone()?;
+    let compiler = COMPILER
+        .get_or_init(compiler)
+        .clone()
+        .map_err(|e| ("pristine", e))?;
     let runner = use_lune
         .then(|| LUNE.get_or_init(lune).clone())
-        .transpose()?;
+        .transpose()
+        .map_err(|e| ("lune", e))?;
     Ok(serde_json::json!([compiler, runner]))
 }

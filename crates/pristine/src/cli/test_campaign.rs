@@ -207,36 +207,49 @@ fn reduce(m: &Module, path: &Path, options: Options<'_>, report: &mut Report) {
     let mut limited = false;
     let mut seen = HashSet::new();
     let mut replay = Value::Null;
-    let mut candidate = |turns: &[usize]| -> Option<bool> {
-        if attempts >= 64 {
-            limited = true;
-            return None;
-        }
-        if !seen.insert(turns.to_owned()) {
+    let mut candidate = |turns: &mut Vec<usize>| -> Option<bool> {
+        loop {
+            if !seen.insert(turns.clone()) {
+                return Some(false);
+            }
+            if attempts >= 64 {
+                limited = true;
+                return None;
+            }
+            attempts += 1;
+            let run = test_v1::run(
+                m,
+                path,
+                Options {
+                    indices: Some(&[index]),
+                    schedule: Some(Schedule::Prefix(turns)),
+                    replay_fingerprint: None,
+                    ..options
+                },
+            );
+            // Earlier choices can reach the same failure before the old
+            // suffix is consumed. Keep explicit replays strict by retrying
+            // only the prefix the runner actually used, with its own guard.
+            let schedule = &run.result["tests"][0]["schedule"];
+            if schedule["issue"] == "unused_turns" {
+                let used = schedule["choices"].as_array()?.len();
+                if used < turns.len() {
+                    turns.truncate(used);
+                    trim(turns);
+                    continue;
+                }
+            }
+            if failure(&run).is_some_and(|(_, id)| id == expected) {
+                replay = run.result["replay"].clone();
+                replay["fingerprint"] = run.result["fingerprint"].clone();
+                return Some(true);
+            }
             return Some(false);
-        }
-        attempts += 1;
-        let run = test_v1::run(
-            m,
-            path,
-            Options {
-                indices: Some(&[index]),
-                schedule: Some(Schedule::Prefix(turns)),
-                replay_fingerprint: None,
-                ..options
-            },
-        );
-        if failure(&run).is_some_and(|(_, id)| id == expected) {
-            replay = run.result["replay"].clone();
-            replay["fingerprint"] = run.result["fingerprint"].clone();
-            Some(true)
-        } else {
-            Some(false)
         }
     };
     let mut best = original.clone();
     trim(&mut best);
-    if candidate(&best) != Some(true) {
+    if candidate(&mut best) != Some(true) {
         // A test may rely on a preceding case's unprovided host state.
         // Never replace a working suite reproduction with a different fault.
         report.result["reduction"] =
@@ -259,7 +272,7 @@ fn reduce(m: &Module, path: &Path, options: Options<'_>, report: &mut Report) {
                     if trial == best {
                         continue;
                     }
-                    match candidate(&trial) {
+                    match candidate(&mut trial) {
                         Some(true) => {
                             best = trial;
                             continue 'again;
@@ -278,7 +291,7 @@ fn reduce(m: &Module, path: &Path, options: Options<'_>, report: &mut Report) {
             for lower in 1..best[at] {
                 let mut trial = best.clone();
                 trial[at] = lower;
-                match candidate(&trial) {
+                match candidate(&mut trial) {
                     Some(true) => {
                         best = trial;
                         continue 'again;
@@ -336,7 +349,10 @@ pub(super) fn render(report: Report) -> Result<(), String> {
         }
         let at = d["file"]
             .as_str()
-            .map(|f| format!("{f}:{} ", d["span"]["line"]))
+            .map(|f| match d["span"]["line"].as_u64() {
+                Some(line) => format!("{f}:{line} "),
+                None => format!("{f} "),
+            })
             .unwrap_or_default();
         eprintln!(
             "{at}{} {}",
