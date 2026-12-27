@@ -15,3 +15,10 @@ pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
 
 pub fn log(state: State) -> string uses reads { json_encode(state.events.get()) }
 pub fn stop(state: State) uses reads,writes { Engine.endLifetime(state.scope) }
+
+pub fn cleanup_failures(app: AppScope) uses reads,writes in no_yield {
+    let life = Engine.lifetime(app)
+    Engine.onCleanup(life,|| { assert 12 == 13 })
+    Engine.onCleanup(life,|| { assert 14 == 15 })
+    Engine.endLifetime(life)
+}

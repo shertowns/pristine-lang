@@ -18,6 +18,7 @@ export type Admission<T> = { tag: "Ok", completion: Completion<T> } | { tag: "Er
 export type Spawner = { submit: <T>(Work<T>) -> Admission<T> }
 export type TaskScope = {
 	own: (Step) -> (),
+    link: (Step) -> Step,
 	spawn: <T>(Work<T>, string?) -> Completion<T>,
 	spawner: () -> Spawner,
 	close: Step,
@@ -636,6 +637,14 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 	end
 	return {
 		own = function(step) assert(not consumed); table.insert(ownedResources, step) end,
+        link = function(step)
+            assert(not consumed)
+            table.insert(ownedResources,step)
+            return function()
+                local i = table.find(ownedResources,step)
+                if i then table.remove(ownedResources,i) end
+            end
+        end,
 		spawn = spawn, spawner = function() return spawner end,
 		close = function() drain(true) end, join = function() drain(false) end,
 	}
@@ -750,6 +759,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 	end
 	local function owned(body: (any) -> any, ctx: Context?, kind: (number | string)?): any
 		local scope = newScope(enqueue, nil, kinds)
+        local lifetimeAnchor: any = {}
 		local function issue(): any
 			local handle: any = {}
 			local function consume()
@@ -774,6 +784,8 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 			end
 			handle.spawn = scope.spawn
 			handle.own = scope.own
+            handle.link = scope.link
+            handle.lifetimeAnchor = lifetimeAnchor
 			handle.token = function(name: string, release: Step)
 				scope.own(function()
 					if observe then observe(name, "released") end
@@ -781,7 +793,8 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 				end)
 				if observe then observe(name, "acquired") end
 			end
-			handle.take = function()
+			handle.take = function(parent: any?)
+                if parent and lifetimeAnchor.adopt then lifetimeAnchor.adopt(parent) end
 				consume()
 				return scope.close
 			end

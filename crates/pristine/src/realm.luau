@@ -32,6 +32,14 @@ local function newRealm(runtime: any, enqueue: (Step) -> (), bindNative: ((Step)
         own = function(dispose: Step)
             if closed then dispose() else table.insert(resources, dispose) end
         end,
+        link = function(dispose: Step): Step?
+            if closed then dispose(); return nil end
+            table.insert(resources,dispose)
+            return function()
+                local i = table.find(resources,dispose)
+                if i then table.remove(resources,i) end
+            end
+        end,
     })
 
     local function bind(handler: Step): {tag: "Err", handler: Step} | {tag: "Ok"}

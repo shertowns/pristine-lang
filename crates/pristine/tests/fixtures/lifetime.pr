@@ -103,3 +103,23 @@ test "a suspended worker observes cancellation before it can publish" {
         assert !published.get()
     }
 }
+
+test "root cleanup order interleaves callbacks, scopes and lifetimes" {
+    let events = atom<Array<int>>([])
+    let root = Scope.new()
+    let a = Engine.lifetime(root)
+    Engine.onCleanup(a,|| { events.update(|xs| xs.push(1)) })
+    let sub = Scope.new()
+    let b = Engine.lifetime(sub)
+    Engine.onCleanup(b,|| { events.update(|xs| xs.push(2)) })
+    root.own(sub)
+    Engine.onCleanup(root,|| { events.update(|xs| xs.push(3)) })
+    let c = Engine.lifetime(root)
+    Engine.onCleanup(c,|| { events.update(|xs| xs.push(4)) })
+    let early = Engine.lifetime(root)
+    Engine.onCleanup(early,|| { events.update(|xs| xs.push(5)) })
+    Engine.endLifetime(early)
+    assert events.get() == [5]
+    dispose(root)
+    assert events.get() == [5,4,3,2,1]
+}

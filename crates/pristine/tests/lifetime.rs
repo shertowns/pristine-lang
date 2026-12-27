@@ -76,3 +76,39 @@ fn readiness_respawns_and_tag_lifecycle_agree_across_hosts() {
         assert!(!cli("check",p.path(),&[]).status.success(),"{source}");
     }
 }
+
+#[test]
+fn scope_transfers_cannot_form_cycles_or_reset_lifetime_depth() {
+    for (body, why) in [
+        (
+            "let root = Scope.new() let life = Engine.lifetime(root) life.own(root)",
+            "cyclic lifetime ownership",
+        ),
+        (
+            r#"
+        let root = Scope.new()
+        var at = Engine.lifetime(root)
+        for i in range(0,64) {
+            let bridge = Scope.new()
+            let next = Engine.lifetime(bridge)
+            let parent = at
+            parent.own(bridge)
+            at = next
+        }
+        dispose(root)
+        "#,
+            "lifetime nesting exceeds 64",
+        ),
+    ] {
+        let project = temp_project(MANIFEST, &format!("test \"invalid\" {{ {body} }}"));
+        assert_ok(cli("check", project.path(), &[]));
+        for mode in [&[][..], &["--backend", "lune"], &["--release"]] {
+            let out = cli("test", project.path(), mode);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && stderr.contains(why),
+                "{mode:?}: {stderr}"
+            );
+        }
+    }
+}

@@ -655,7 +655,7 @@ impl Emitter<'_> {
                 }
                 Statement::Own(parent, child) => emitln!(
                     out,
-                    "{indent}{}.own(v_{}.take())",
+                    "{indent}{0}.own(v_{1}.take({0}))",
                     self.root(parent),
                     child.text
                 ),

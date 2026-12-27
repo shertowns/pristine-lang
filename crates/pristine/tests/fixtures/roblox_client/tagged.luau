@@ -64,4 +64,8 @@ assert(m.log(state)=="[1,2,1,2,1]")
 m.stop(state)
 assert(m.log(state)=="[1,2,1,2,1,2]")
 for _, s in {added,removed,chest.Destroying} do assert(not next(s.listeners)) end
+local ok,fault=pcall(m.cleanup_failures,m["$realm"].app)
+assert(not ok and type(fault)=="table" and #fault.attached==1,tostring(fault))
+assert(string.find(fault.cause,"R0002") and #fault.traceback>0)
+assert(string.find(fault.attached[1].cause,"R0002") and #fault.attached[1].traceback>0)
 print("confirmed")

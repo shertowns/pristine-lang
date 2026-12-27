@@ -16,9 +16,9 @@ test "lifetime" {
 }
 ```
 
-- Create a child with `Engine.lifetime(parent)`. A parent can be a Scope, AppScope or Lifetime. Nest at most 64 levels. An ended parent returns an inactive child.
-- Register a synchronous callback with `Engine.onCleanup(life,|| {...})`. Transfer an affine connection or synchronous scope with `life.own(handle)`. A late registration is cleaned up immediately. Registering a callback may therefore run it in the current call.
-- Call `Engine.endLifetime(life)` to close a group. It becomes inactive before callbacks run. Actions run in reverse registration order and repeated closes are harmless. Removing a short-lived child releases its link from the parent.
+- Create a child with `Engine.lifetime(parent)`. A parent can be a Scope, AppScope or Lifetime. Nest at most 64 lifetimes, including lifetimes inside transferred scopes. A group cannot own one of its ancestors. An ended parent returns an inactive child.
+- Register a synchronous callback with `Engine.onCleanup(life,|| {...})`. Transfer an affine connection or synchronous scope with `life.own(handle)`. A late registration is cleaned up immediately. Registering a callback may therefore run it in the current call and requires both `reads` and `writes`.
+- Call `Engine.endLifetime(life)` to close a group. It becomes inactive before callbacks run. Actions run in reverse registration order alongside other owned resources, and repeated closes are harmless. A failed cleanup does not prevent later cleanups. Secondary failures attach to the first. Removing a short-lived child releases its link from the parent.
 - A Lifetime can be passed to scoped Engine operations and shared through an atom. It cannot own a TaskScope or accept a spawn. For storage, task joins and other yielding work, use the app's task scheduler. Recheck the lifetime and session identity after every yield, and release a late load. Ending a Lifetime cannot undo an external operation already in flight.
 - `Map<Instance,T>` uses handle identity. Two chests with the same name remain distinct. Drop entries on removal to release the handles.
 

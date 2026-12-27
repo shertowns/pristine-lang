@@ -151,6 +151,32 @@ impl Scope {
         self.0.borrow_mut().resources.push(child.move_handle());
     }
 
+    // A transferred synchronous scope may already own lifetimes. Account for
+    // their new ancestors before consuming the handle. Reject cycles even if
+    // the parent is reached through several intermediate scopes.
+    pub(super) fn transfer(&self, child: &Scope, span: Span) -> Eval<()> {
+        let base = self.0.borrow().lifetime_depth;
+        let mut pending = vec![child.clone()];
+        let mut cursor = 0;
+        while cursor < pending.len() {
+            let item = pending[cursor].clone();
+            if item.identical(self) {
+                return Err(error("E0301", span, "cyclic lifetime ownership").into());
+            }
+            let state = item.0.borrow();
+            if state.lifetime_depth + base > 64 {
+                return Err(error("E0301", span, "lifetime nesting exceeds 64").into());
+            }
+            pending.extend(state.resources.iter().cloned());
+            cursor += 1;
+        }
+        for item in pending {
+            item.0.borrow_mut().lifetime_depth += base;
+        }
+        self.own(child);
+        Ok(())
+    }
+
     pub(super) fn signal_connection(name: String, id: i64, module: Arc<()>) -> Self {
         let handle = Self::default();
         handle.0.borrow_mut().signal = Some((name, id, module));

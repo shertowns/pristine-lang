@@ -299,10 +299,10 @@ impl Module {
                 Statement::Own(parent, child) => {
                     let child = &env.scopes[&child.text];
                     if let Some(owner) = env.scopes.get(&parent.text) {
-                        owner.own(child)
+                        owner.transfer(child, parent.span)?
                     } else if let Value::SourceTask(handle) = env.slots[&parent.text].read() {
                         if let Some(owner) = handle.live_scope() {
-                            owner.own(child)
+                            owner.transfer(child, parent.span)?
                         } else {
                             child.drain(self, &env.task, true).await?;
                         }
