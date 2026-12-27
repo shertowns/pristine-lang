@@ -126,7 +126,11 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
         return table.concat(out)
     end
 
-    local function decode(src: string, rootSchema: any, resId: number): any
+    local function decode(src: string, rootSchema: any, resId: number, strict: boolean?): any
+        local remaining = 16384
+        if strict and #src > 262144 then
+            return sealFn(resId, { tag = "Err", p_0 = "invalid schema document" })
+        end
         if type(src) ~= "string" or utf8.len(src) == nil then
             return sealFn(resId, { tag = "Err", p_0 = "invalid UTF-8 string" })
         end
@@ -301,6 +305,10 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
 
         local parseRaw: (number, boolean) -> (boolean, any)
         parseRaw = function(depth: number, keep: boolean): (boolean, any)
+            if strict then
+                remaining -= 1
+                if remaining < 0 then return false, "schema size" end
+            end
             if depth > 64 then return false, "JSON nesting exceeds maximum depth" end
             skipWs()
             if pos > len then return false, "unexpected end of JSON" end
@@ -320,6 +328,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     if not okK then return false, key end
                     local okV, val = parseRaw(depth + 1, keep)
                     if not okV then return false, val end
+                    if strict and entries and entries[key] ~= nil then return false, "duplicate property" end
                     if entries ~= nil then entries[key] = val end
                     skipWs()
                     if pos > len then return false, "unterminated object" end
@@ -367,7 +376,15 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 pos += 4
                 return true, JSON_NULL
             elseif b == 45 or (b >= 48 and b <= 57) then
-                return parseNumber()
+                local start = pos
+                local ok, n = parseNumber()
+                if strict and ok then
+                    local token = string.sub(src, start, pos - 1)
+                    if token == "-0" or string.find(token, "[.eE]") then
+                        return true, { __json_float = n }
+                    end
+                end
+                return ok, n
             end
             return false, "unexpected token in JSON"
         end
@@ -396,6 +413,16 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             return true, if raw == 0 then 0 else raw
         end
 
+        local function exactFields(entries: any, fields: any): boolean
+            local count = 0
+            for _ in entries do count += 1 end
+            if count ~= #fields then return false end
+            for _, field in fields do
+                if entries[field.name] == nil then return false end
+            end
+            return true
+        end
+
         local coerce: (any, any) -> (boolean, any)
         coerce = function(raw: any, schema: any): (boolean, any)
             local k = schema.k
@@ -406,6 +433,9 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 if type(raw) ~= "boolean" then return false, "expected boolean" end
                 return true, raw
             elseif k == "int" or k == "u32" or k == "i32" or k == "number" or k == "refined" then
+                if strict and (k == "number" or k == "refined") and type(raw) == "table" then
+                    raw = raw.__json_float
+                end
                 return validateNum(k, raw, schema)
             elseif k == "string" then
                 if type(raw) ~= "string" then return false, "expected string" end
@@ -440,6 +470,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     return false, "expected JSON object for record"
                 end
                 local entries = raw.entries
+                if strict and not exactFields(entries, schema.fields) then return false, "schema fields" end
                 local out: {[string]: any} = {}
                 for _, field in schema.fields do
                     local rv = entries[field.name]
@@ -469,6 +500,13 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 if variant == nil then
                     return false, "unknown enum variant '" .. tag .. "'"
                 end
+                if strict then
+                    for key in entries do
+                        if key ~= "tag" and (key ~= "fields" or #variant == 0) then
+                            return false, "enum fields"
+                        end
+                    end
+                end
                 local out: {[string]: any} = { tag = tag }
                 if #variant > 0 then
                     local fieldsObj = entries.fields
@@ -476,6 +514,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                         return false, "expected 'fields' object for enum variant '" .. tag .. "'"
                     end
                     local fEntries = fieldsObj.entries
+                    if strict and not exactFields(fEntries, variant) then return false, "enum fields" end
                     for _, field in variant do
                         local rv = fEntries[field.name]
                         if rv == nil or rv == JSON_NULL then
@@ -669,6 +708,15 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
             return false, "unsupported JSON schema kind"
         end
 
+        if strict then
+            local ok, raw = parseRaw(0, true)
+            skipWs()
+            if ok and pos > len then
+                local valid, value = coerce(raw, rootSchema)
+                if valid then return sealFn(resId, { tag = "Ok", p_0 = value }) end
+            end
+            return sealFn(resId, { tag = "Err", p_0 = "invalid schema document" })
+        end
         local okV, val = parseTyped(rootSchema, 0)
         if not okV then
             return sealFn(resId, { tag = "Err", p_0 = val })

@@ -2096,7 +2096,7 @@ impl Module {
                             mark(ty, applied, declarations, out);
                         }
                     }
-                    ExprKind::JsonDecode(t, _, _) => mark(*t, applied, declarations, out),
+                    ExprKind::JsonDecode(t, _, _, _) => mark(*t, applied, declarations, out),
                     ExprKind::Parallel(_, args) => {
                         if let Some(ty) = e.ty {
                             mark(ty, applied, declarations, out);

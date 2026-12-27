@@ -1,0 +1,56 @@
+record Item { id: string, level: int }
+enum Stage { Home, Reef(zone: int, note: Option<string>) }
+record Save {
+    coins: int, inventory: Array<Item>, label: Option<string>,
+    active: bool, stage: Stage, stats: Map<string,number>
+}
+pub derive Save as progress version 2;
+
+pub fn fresh() -> Save {
+    Save { coins: 3, inventory: [], label: Some("starter"), active: true, stage: Stage.Home, stats: Map.new() }
+}
+
+test "derived adapters preserve typed nested data and transmit only changed fields" {
+    let a = fresh()
+    var b = a
+    b.coins = 7
+    b.label = None
+    b.inventory = [Item { id: "pearl", level: 2 }]
+    b.stage = Stage.Reef(2, None)
+    b.stats.set("swim", 2.25)
+    assert progress_version() == 2
+    match progress_encode(b) {
+        Ok(raw) => {
+            assert progress_decode(raw) == Ok(b)
+            assert progress_restore(2, raw) == Ok(raw)
+            assert progress_restore(3, raw) == Err("unsupported schema version")
+        },
+        Err(_) => { assert false },
+    }
+    match progress_diff(a,b) {
+        Ok(raw) => {
+            assert !str_contains(raw,"active")
+            assert progress_patch(a,raw) == Ok(b)
+            assert progress_patch(b,raw) == Ok(b)
+        },
+        Err(_) => { assert false },
+    }
+    assert progress_patch(a,"{\"$v\":\"2\",\"bonus\":\"4\"}") == Err("unknown patch field")
+    assert progress_patch(a,"{\"$v\":\"3\"}") == Err("wrong patch version")
+    assert progress_patch(a,"{\"$v\":\"2\",\"coins\":\"null\"}") == Err("invalid schema document")
+    assert fresh() == a
+}
+
+test "strict saves reject losses and ambiguous inputs" {
+    let extra = "{\"id\":\"a\",\"level\":1,\"coins\":999}"
+    assert json_decode<Item>(extra) == Ok(Item { id:"a", level:1 })
+    for raw in [extra, "{\"id\":\"a\",\"level\":1.0}", "{\"id\":\"a\",\"level\":1.0000000000000001}",
+                "{\"id\":\"a\",\"level\":2,\"le\\u0076el\":3}", "{\"id\":\"a\"}"] {
+        assert json_decode_strict<Item>(raw) == Err("invalid schema document")
+    }
+    assert json_decode_strict<Stage>("{\"tag\":\"Home\",\"fields\":{}}") == Err("invalid schema document")
+    assert json_decode_strict<Stage>("{\"tag\":\"Reef\",\"fields\":{\"zone\":2}}") == Err("invalid schema document")
+    assert json_decode_strict<Map<string,int>>("{\"x\":1,\"x\":1}") == Err("invalid schema document")
+    assert json_decode_strict<Option<int>>("null") == Ok(None)
+    assert json_decode_strict<number>("1.0e2") == Ok(100.0)
+}

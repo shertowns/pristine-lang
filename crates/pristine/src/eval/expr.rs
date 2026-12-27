@@ -621,14 +621,18 @@ impl Module {
                     .map_err(|why| error("R0001", e.span, why))?;
                 Ok(Value::String(text))
             }),
-            ExprKind::JsonDecode(target_ty, _, arg) => Box::pin(async move {
+            ExprKind::JsonDecode(target_ty, _, arg, strict) => Box::pin(async move {
                 let Value::String(src) = self.eval(arg, env).await? else {
                     unreachable!()
                 };
-                Ok(match json_codec::decode_value(self, *target_ty, &src) {
-                    Ok(val) => self.variant_value(e.ty.unwrap(), "Ok", Some(val)),
-                    Err(msg) => self.variant_value(e.ty.unwrap(), "Err", Some(Value::String(msg))),
-                })
+                Ok(
+                    match json_codec::decode_value(self, *target_ty, &src, *strict) {
+                        Ok(val) => self.variant_value(e.ty.unwrap(), "Ok", Some(val)),
+                        Err(msg) => {
+                            self.variant_value(e.ty.unwrap(), "Err", Some(Value::String(msg)))
+                        }
+                    },
+                )
             }),
             ExprKind::StringOp(op, args) => {
                 Box::pin(async move { Ok(op.apply(&self.eval_args(args, env).await?)) })

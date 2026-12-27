@@ -447,7 +447,8 @@ impl Checker {
         if let ExprKind::Call(name, args) = &mut e.kind {
             if !self.has_function(&name.text) && !locals.types.contains_key(&name.text) {
                 if let Some((type_args, _)) = &explicit {
-                    if name.text == "json_decode" {
+                    if matches!(name.text.as_str(), "json_decode" | "json_decode_strict") {
+                        let strict = name.text == "json_decode_strict";
                         if type_args.len() != 1 {
                             return Err(error(
                                 "E0201",
@@ -463,8 +464,12 @@ impl Checker {
                             ));
                         }
                         let (target_ty, ty_span) = type_args[0];
-                        e.kind =
-                            ExprKind::JsonDecode(target_ty, ty_span, Box::new(args.pop().unwrap()));
+                        e.kind = ExprKind::JsonDecode(
+                            target_ty,
+                            ty_span,
+                            Box::new(args.pop().unwrap()),
+                            strict,
+                        );
                     }
                 } else if name.text == "json_encode" {
                     if args.len() != 1 {
@@ -1672,7 +1677,7 @@ impl Checker {
                 json_codec::validate_type(arg_ty, &self.applied, &self.declarations, arg.span)?;
                 Type::String
             }
-            ExprKind::JsonDecode(target_ty, ty_span, arg) => {
+            ExprKind::JsonDecode(target_ty, ty_span, arg, _) => {
                 let actual = self.expr(arg, locals, Some(Type::String))?;
                 matches_type(actual, Type::String, arg.span)?;
                 json_codec::validate_type(*target_ty, &self.applied, &self.declarations, *ty_span)?;
@@ -1768,6 +1773,7 @@ impl Checker {
                     "bytes_slice",
                     "json_encode",
                     "json_decode",
+                    "json_decode_strict",
                     "abs",
                     "sign",
                     "min",

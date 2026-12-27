@@ -1454,11 +1454,13 @@ impl Emitter<'_> {
                     format!("json_codec.encode({arg_s}, {schema})")
                 }
             }
-            ExprKind::JsonDecode(target_ty, _, arg) => {
+            ExprKind::JsonDecode(target_ty, _, arg, strict) => {
                 self.need_json_codec = true;
                 let arg_s = self.expr(arg);
                 let ann = e.ty.unwrap().annotation(self.applied);
-                if self.release {
+                // The fast decoder deliberately ignores unknown fields. Strict
+                // schemas take the bounded, duplicate-aware path at every level.
+                if self.release && !*strict {
                     let id = intern_json_type(&mut self.json_dec_order, *target_ty);
                     format!("(_jd.r{id}({arg_s}, -{}) :: {ann})", applied_id(e))
                 } else {
@@ -1466,8 +1468,9 @@ impl Emitter<'_> {
                         self.json_schemas
                             .intern(*target_ty, self.applied, self.declarations);
                     format!(
-                        "(json_codec.decode({arg_s}, {schema}, -{}) :: {ann})",
-                        applied_id(e)
+                        "(json_codec.decode({arg_s}, {schema}, -{}{}) :: {ann})",
+                        applied_id(e),
+                        if *strict { ", true" } else { "" }
                     )
                 }
             }

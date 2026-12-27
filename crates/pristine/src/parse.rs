@@ -1,4 +1,5 @@
 mod contracts;
+mod derive;
 mod effects;
 mod expr;
 mod nominal;
@@ -184,6 +185,7 @@ struct Parser<'a> {
     declared_aliases: std::collections::HashMap<String, generic::Alias>,
     alias_positions: std::collections::HashMap<&'a str, usize>,
     in_alias: bool,
+    derived: bool,
     tokens: Vec<Token<'a>>,
     at: usize,
     applied: Vec<Applied>,
@@ -800,6 +802,10 @@ pub(super) fn module_at(
                     ty,
                     value,
                 });
+                continue;
+            }
+            if p.take("derive") {
+                p.derive_schema(public, &declarations, &mut functions)?;
                 continue;
             }
             if p.take("remote") {

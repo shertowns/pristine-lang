@@ -155,6 +155,18 @@ impl<'a> Parser<'a> {
                     }
                 })?;
                 ExprKind::RemoteEvent(name, request, op, args)
+            } else if self.derived && name.text == "__read" {
+                self.expect("(")?;
+                let target = self.ty()?;
+                self.expect(",")?;
+                let value = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::JsonDecode(target, name.span, Box::new(value), true)
+            } else if self.derived && name.text == "__save" {
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(")")?;
+                ExprKind::JsonEncode(Box::new(value))
             } else if name.text == "UiCore" {
                 self.has_ui = true;
                 self.has_scopes = true;

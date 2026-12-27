@@ -351,7 +351,8 @@ fn decode_int(
 // Luau counts the root at depth zero and reads even ignored fields. Check
 // the original token stream before serde collapses duplicate object keys.
 // Strings and escaped quotes cannot introduce or close a container.
-fn check_decode_depth(src: &str) -> std::result::Result<(), String> {
+fn check_decode_depth(src: &str) -> std::result::Result<usize, String> {
+    let mut keys = 0;
     let mut depth = 0usize;
     let mut bytes = src.bytes();
     while let Some(b) = bytes.next() {
@@ -360,6 +361,7 @@ fn check_decode_depth(src: &str) -> std::result::Result<(), String> {
             b' ' | b'\n' | b'\r' | b'\t' => {}
             _ if depth > 64 => return Err("JSON nesting exceeds maximum depth".into()),
             b'[' | b'{' => depth += 1,
+            b':' => keys += 1,
             b'"' => {
                 while let Some(c) = bytes.next() {
                     if c == b'"' {
@@ -373,7 +375,22 @@ fn check_decode_depth(src: &str) -> std::result::Result<(), String> {
             _ => {}
         }
     }
-    Ok(())
+    Ok(keys)
+}
+
+// Count actual values in the parsed tree. A duplicate property, including
+// escaped spellings, leaves fewer keys here than in the source token stream.
+fn dimensions(value: &serde_json::Value) -> (usize, usize) {
+    use serde_json::Value::*;
+    let plus = |(values, keys), child| {
+        let (n, k) = dimensions(child);
+        (values + n, keys + k)
+    };
+    match value {
+        Object(obj) => obj.values().fold((1, obj.len()), plus),
+        Array(items) => items.iter().fold((1, 0), plus),
+        _ => (1, 0),
+    }
 }
 
 /// Decode JSON text into a checked Pristine runtime `Value`, returning `Ok(val)` or `Err(msg)`.
@@ -381,10 +398,34 @@ pub(crate) fn decode_value(
     module: &Module,
     ty: Type,
     src: &str,
+    strict: bool,
 ) -> std::result::Result<Value, String> {
-    check_decode_depth(src)?;
+    let result = decode_inner(module, ty, src, strict);
+    if strict {
+        result.map_err(|_| "invalid schema document".into())
+    } else {
+        result
+    }
+}
+
+fn decode_inner(
+    module: &Module,
+    ty: Type,
+    src: &str,
+    strict: bool,
+) -> std::result::Result<Value, String> {
+    if strict && src.len() > 262_144 {
+        return Err("schema byte budget".into());
+    }
+    let raw_keys = check_decode_depth(src)?;
     let root: serde_json::Value =
         serde_json::from_str(src).map_err(|e| format!("invalid JSON: {e}"))?;
+    if strict {
+        let (nodes, keys) = dimensions(&root);
+        if nodes > 16_384 || keys != raw_keys {
+            return Err("schema size or duplicate property".into());
+        }
+    }
 
     fn decode_field(
         module: &Module,
@@ -393,12 +434,16 @@ pub(crate) fn decode_value(
         fty: Type,
         missing: &str,
         prefix: &str,
+        strict: bool,
     ) -> std::result::Result<Value, String> {
         let is_opt = matches!(Applied::of(fty, &module.applied), Some(Applied::Option(_)));
         match obj.get(name) {
+            None if strict => Err("missing schema field".into()),
             None | Some(serde_json::Value::Null) if is_opt => Ok(module.option_value(fty, None)),
             None | Some(serde_json::Value::Null) => Err(format!("{missing} '{name}'")),
-            Some(rv) => from_json(module, fty, rv).map_err(|e| format!("{prefix} '{name}': {e}")),
+            Some(rv) => {
+                from_json(module, fty, rv, strict).map_err(|e| format!("{prefix} '{name}': {e}"))
+            }
         }
     }
 
@@ -406,7 +451,11 @@ pub(crate) fn decode_value(
         module: &Module,
         ty: Type,
         raw: &serde_json::Value,
+        strict: bool,
     ) -> std::result::Result<Value, String> {
+        if strict && matches!(ty, Type::Int | Type::I32 | Type::U32) && !raw.is_i64() {
+            return Err("expected integer literal".into());
+        }
         match ty {
             Type::Bool => raw
                 .as_bool()
@@ -445,7 +494,7 @@ pub(crate) fn decode_value(
             Type::Applied(id) => match module.applied[id] {
                 Applied::Option(inner) => {
                     let payload = (!raw.is_null())
-                        .then(|| from_json(module, inner, raw))
+                        .then(|| from_json(module, inner, raw, strict))
                         .transpose()?;
                     Ok(module.option_value(ty, payload))
                 }
@@ -453,7 +502,7 @@ pub(crate) fn decode_value(
                     .as_array()
                     .ok_or_else(|| "expected JSON array".to_string())?
                     .iter()
-                    .map(|el| from_json(module, item, el))
+                    .map(|el| from_json(module, item, el, strict))
                     .collect::<std::result::Result<Vec<_>, _>>()
                     .map(Value::Array),
                 Applied::Map(Type::String, val_ty) => {
@@ -465,7 +514,7 @@ pub(crate) fn decode_value(
                     for (k, v) in obj {
                         entries.insert(
                             vec![maps::Component::Text(k.clone())],
-                            from_json(module, val_ty, v)?,
+                            from_json(module, val_ty, v, strict)?,
                         );
                     }
                     Ok(Value::Map(std::rc::Rc::new(maps::MapValue {
@@ -486,6 +535,9 @@ pub(crate) fn decode_value(
                     .ok_or_else(|| "expected JSON object".to_string())?;
                 match &decl.shape {
                     Shape::Record(fields) => {
+                        if strict && obj.len() != fields.len() {
+                            return Err("schema fields".into());
+                        }
                         let built = fields
                             .iter()
                             .map(|(fname, fty)| {
@@ -498,6 +550,7 @@ pub(crate) fn decode_value(
                                         *fty,
                                         "missing required field",
                                         "field",
+                                        strict,
                                     )?,
                                 ))
                             })
@@ -513,6 +566,9 @@ pub(crate) fn decode_value(
                             .iter()
                             .find(|(vn, _)| vn.text == tag)
                             .ok_or_else(|| format!("unknown enum variant '{tag}'"))?;
+                        if strict && obj.len() != 1 + usize::from(!vfields.is_empty()) {
+                            return Err("enum fields".into());
+                        }
                         let mut built = Vec::with_capacity(vfields.len());
                         if !vfields.is_empty() {
                             let fobj = obj
@@ -521,6 +577,9 @@ pub(crate) fn decode_value(
                                 .ok_or_else(|| {
                                     format!("expected 'fields' object for enum variant '{tag}'")
                                 })?;
+                            if strict && fobj.len() != vfields.len() {
+                                return Err("enum fields".into());
+                            }
                             for (idx, (fnm, fty)) in vfields.iter().enumerate() {
                                 built.push((
                                     idx.to_string(),
@@ -531,6 +590,7 @@ pub(crate) fn decode_value(
                                         *fty,
                                         "missing enum field",
                                         "enum field",
+                                        strict,
                                     )?,
                                 ));
                             }
@@ -543,5 +603,5 @@ pub(crate) fn decode_value(
         }
     }
 
-    from_json(module, ty, &root)
+    from_json(module, ty, &root, strict)
 }

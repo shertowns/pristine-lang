@@ -145,7 +145,7 @@ fn plain_value(e: &Expr) -> bool {
         | ConstructionBound(_, _, x)
         | OptionBlock(x)
         | JsonEncode(x)
-        | JsonDecode(_, _, x)
+        | JsonDecode(_, _, x, _)
         | RobloxPropertyRead(x, ..) => plain_value(x),
         Bin(_, a, b)
         | ArrayRepeat(a, b)

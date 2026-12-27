@@ -365,7 +365,7 @@ enum ExprKind {
     MathOp(numeric::MathOp, Vec<Expr>),
     StringOp(strings::Op, Vec<Expr>),
     JsonEncode(Box<Expr>),
-    JsonDecode(Type, Span, Box<Expr>),
+    JsonDecode(Type, Span, Box<Expr>, bool),
     Sleep(Box<Expr>),
     UiBuilder,
     RemoteSend(Name, Type, Box<Expr>),
@@ -593,7 +593,7 @@ impl Expr {
             ConstructionBound(_, _, x)
             | NumericUnary(_, x)
             | JsonEncode(x)
-            | JsonDecode(_, _, x)
+            | JsonDecode(_, _, x, _)
             | Sleep(x)
             | RemoteSend(_, _, x)
             | Return(Some(x))

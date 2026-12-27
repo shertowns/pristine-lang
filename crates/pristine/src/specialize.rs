@@ -264,7 +264,7 @@ impl Pass<'_> {
                 let call = if req.failable { Bracket } else { Call };
                 e.kind = call(name.clone(), std::mem::take(xs));
             }
-            JsonDecode(t, _, x) | RemoteSend(_, t, x) | Atom(Some(t), x) => {
+            JsonDecode(t, _, x, _) | RemoteSend(_, t, x) | Atom(Some(t), x) => {
                 self.ty(t, e.span)?;
                 self.expr(x)?;
             }
