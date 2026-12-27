@@ -120,16 +120,21 @@ fn pruning_fully_inlined_helpers_keeps_the_next_assert_at_its_original_line() {
 fn parallel_workers_moved_out_of_functions_and_tests_keep_their_source() {
     let source = r#"pub fn compute(xs:Array<int>)->Array<int> uses yields in serial {
     Parallel.map(xs, |x| {
+        let reused = x + 1
         assert x > 0
         x + 1
     })
 }
 test "separate worker" {
     let xs = Parallel.map([2], |item| {
-        assert item != 0
+        let reused = item
+        assert reused != 0
         item * 2
     })
     assert xs == [4]
+}
+property "bindings" (unused:int, n:int) {
+    assert n != 0 || n == 0
 }"#;
     let project = support::temp_project(
         "[crate]\nname='workers'\nversion='1.0.0'\ncapabilities=['yields']",
@@ -158,9 +163,10 @@ test "separate worker" {
         assert_eq!(
             lines,
             [
-                ("compute", 3),
-                ("test \"separate worker\"", 9),
-                ("test \"separate worker\"", 12)
+                ("compute", 4),
+                ("test \"separate worker\"", 11),
+                ("test \"separate worker\"", 14),
+                ("test \"bindings\"", 17)
             ]
         );
         support::luau_analyze::check_clean("worker_map", &mapped);

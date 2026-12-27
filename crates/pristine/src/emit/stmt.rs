@@ -362,22 +362,22 @@ impl Emitter<'_> {
         };
         // Closed Parallel workers move to module scope. Resolve their tags
         // now, while they still refer to the current function's source.
-        for worker in &mut self.parallel_worker_defs[self.mapped_worker_defs..] {
+        for worker in &mut self.parallel_worker_defs[self.worker_marks.len()..] {
+            let mut marks = Vec::new();
             for (a, b, span) in Self::strip_marks(worker, &spans) {
                 let (file, pr_line, pr_col) =
                     sourcemap::resolve_location(source, self.source, span);
-                self.worker_marks.push(sourcemap::RawEntry {
-                    start_byte: self.mapped_worker_bytes + a,
-                    end_byte: self.mapped_worker_bytes + b,
+                marks.push(sourcemap::RawEntry {
+                    start_byte: a,
+                    end_byte: b,
                     file,
                     pr_line,
                     pr_col,
                     symbol: symbol.to_owned(),
                 });
             }
-            self.mapped_worker_bytes += worker.len();
+            self.worker_marks.push(marks);
         }
-        self.mapped_worker_defs = self.parallel_worker_defs.len();
         Self::strip_marks(out, &spans)
     }
 

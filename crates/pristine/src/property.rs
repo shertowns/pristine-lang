@@ -373,6 +373,12 @@ impl Cases {
         }
         Ok(())
     }
+    pub fn emit_bindings(&self, params: &[(Name, Type)], out: &mut String) {
+        for ((n, ty), v) in params.iter().zip(&self.inputs) {
+            writeln!(out, "local v_{}: {} = {}", n.text, ty.luau(), v.luau(false)).unwrap();
+        }
+    }
+
     pub fn emit(
         &self,
         t: &Test,
@@ -405,9 +411,6 @@ impl Cases {
             out.push_str("}\n");
         }
         out.push_str("local function trial(row: {number}): boolean\n");
-        for ((n, ty), v) in params.iter().zip(&self.inputs) {
-            writeln!(out, "local v_{}: {} = {}", n.text, ty.luau(), v.luau(false)).unwrap();
-        }
         let body_start = out.len();
         out.push_str(body);
         out.push_str("return true\nend\nlocal rows: {{number}} = {\n");

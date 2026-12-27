@@ -182,9 +182,7 @@ struct Emitter<'a> {
     need_spatial_helpers: HashSet<&'static str>,
     parallel_worker_prefix: String,
     parallel_worker_defs: Vec<String>,
-    mapped_worker_defs: usize,
-    mapped_worker_bytes: usize,
-    worker_marks: Vec<sourcemap::RawEntry>,
+    worker_marks: Vec<Vec<sourcemap::RawEntry>>,
     parallel_worker_keys: HashSet<String>,
     inline_fns: HashMap<String, &'a Function>,
     inline_proofs: HashMap<String, release_checks::Proofs>,
@@ -1802,6 +1800,7 @@ enum PrevToken {
     DotOrColon,
     FunctionKw,
     LocalKw,
+    ForKw,
 }
 
 struct IdentSpan {
@@ -1809,6 +1808,7 @@ struct IdentSpan {
     end: usize,
     after_dot_or_colon: bool,
     after_local_kw: bool,
+    param_or_iterator: bool,
     assignment: bool,
     after_function_kw: bool,
     before_lparen: bool,
@@ -1912,6 +1912,9 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
                 end: i,
                 after_dot_or_colon: prev == PrevToken::DotOrColon,
                 after_local_kw: prev == PrevToken::LocalKw,
+                // Emitted function parameters always carry a type annotation.
+                // A method access or a type cast is a read, not a binding.
+                param_or_iterator: prev == PrevToken::ForKw || bytes[k..].starts_with(b": "),
                 assignment: bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'='),
                 after_function_kw: prev == PrevToken::FunctionKw,
                 before_lparen,
@@ -1919,6 +1922,7 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
             prev = match &src[start..i] {
                 "function" => PrevToken::FunctionKw,
                 "local" => PrevToken::LocalKw,
+                "for" => PrevToken::ForKw,
                 _ => PrevToken::Other,
             };
             continue;
@@ -1953,25 +1957,30 @@ fn visit_identifiers(src: &str, mut visit: impl FnMut(IdentSpan)) {
 }
 
 fn write_only_locals<'a>(src: &'a str, spans: &[IdentSpan]) -> HashSet<&'a str> {
-    // Give write-only temporaries an underscore name. Their initializers
-    // and later writes can still have effects or transfer ownership. Check
-    // the whole function, including nested callbacks and lowered branches.
-    // A read in any scope conservatively keeps that spelling everywhere.
+    // Keep initializers and writes, including effects and ownership transfers.
+    // A use after a new binding cannot justify an earlier, disjoint binding
+    // of the same name. Decorate the spelling consistently within a function
+    // so even nested captures and their assignments keep the same identity.
+    let mut reads = HashSet::new();
     let mut ignored = HashSet::new();
-    for span in spans {
-        let name = &src[span.start..span.end];
-        if span.after_local_kw && name.starts_with("v_") {
-            ignored.insert(name);
-        }
-    }
     let mut next_store = None;
     for span in spans.iter().rev() {
-        // Direct inout calls write a list of locals in one assignment.
+        // Only v_* targets participate in a direct inout writeback list.
+        // In {f_a = v_x, f_b = 2}, the field f_b cannot start such a list.
+        let name = &src[span.start..span.end];
+        if !name.starts_with("v_") || span.after_dot_or_colon {
+            next_store = None;
+            continue;
+        }
         let lhs =
             span.assignment || next_store.is_some_and(|at: usize| src[span.end..at].trim() == ",");
         next_store = lhs.then_some(span.start);
-        if !span.after_local_kw && !lhs && !span.after_dot_or_colon {
-            ignored.remove(&src[span.start..span.end]);
+        if span.after_local_kw || span.param_or_iterator {
+            if !reads.remove(name) && span.after_local_kw {
+                ignored.insert(name);
+            }
+        } else if !lhs {
+            reads.insert(name);
         }
     }
     ignored

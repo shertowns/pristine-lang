@@ -1586,7 +1586,14 @@ impl Module {
                         .as_ref()
                         .and_then(|s| self.generated_sources.get(&s.path));
                     emitter.stmt_spans = collect_map.then(Vec::new);
-                    let mut code = name_luau_chunk(emitter.block(&t.body, "    "), None, false).0;
+                    let mut code = String::new();
+                    let cases = t.params.as_ref().map(|params| {
+                        let cases = property::Cases::new(self, params, seed);
+                        cases.emit_bindings(params, &mut code);
+                        cases
+                    });
+                    code.push_str(&emitter.block(&t.body, "    "));
+                    let mut code = name_luau_chunk(code, None, false).0;
                     let test_marks = emitter.take_statement_marks(
                         &mut code,
                         &t.source,
@@ -1611,10 +1618,9 @@ impl Module {
                     } else if collect_outcomes {
                         out.push_str("do\n    local __ok, __err = xpcall(function()\n");
                     }
-                    let body_start = if let Some(params) = &t.params {
+                    let body_start = if let Some(cases) = cases {
                         let location = emitter.source.map(|s| s.location(t.name.span.start));
-                        let start = property::Cases::new(self, params, seed)
-                            .emit(t, seed, location, &code, &mut out, structured);
+                        let start = cases.emit(t, seed, location, &code, &mut out, structured);
                         structured.then_some(start)
                     } else if t.body.value.is_some() {
                         out.push_str(if collect_outcomes {
@@ -1781,26 +1787,34 @@ impl Module {
             out.push_str("end)\n");
         }
         if !emitter.parallel_worker_defs.is_empty() {
-            let defs = emitter.parallel_worker_defs.concat();
-            let (defs, offsets) = name_luau_chunk(
-                defs,
-                do_mangle.then_some(&local_fn_map),
-                !emitter.worker_marks.is_empty(),
-            );
+            // Each worker is a separate closure. Name it independently and
+            // rebase its marks after all preceding workers have been rewritten.
+            let mut defs = String::new();
+            let mut marks = emitter.worker_marks.drain(..);
+            let ordinary = raw_map.len();
+            for worker in emitter.parallel_worker_defs.drain(..) {
+                let entries = marks.next().unwrap_or_default();
+                let (code, offsets) = name_luau_chunk(
+                    worker,
+                    do_mangle.then_some(&local_fn_map),
+                    !entries.is_empty(),
+                );
+                let base = workers_offset + defs.len();
+                let rebase = |i: usize| base + if offsets.is_empty() { i } else { offsets[i] };
+                for mut entry in entries {
+                    entry.start_byte = rebase(entry.start_byte);
+                    entry.end_byte = rebase(entry.end_byte);
+                    raw_map.push(entry);
+                }
+                defs.push_str(&code);
+            }
             let defs_len = defs.len();
             out.insert_str(workers_offset, &defs);
-            for entry in &mut raw_map {
+            for entry in &mut raw_map[..ordinary] {
                 if entry.start_byte >= workers_offset {
                     entry.start_byte += defs_len;
                     entry.end_byte += defs_len;
                 }
-            }
-            let rebase =
-                |i: usize| workers_offset + if offsets.is_empty() { i } else { offsets[i] };
-            for mut entry in emitter.worker_marks.drain(..) {
-                entry.start_byte = rebase(entry.start_byte);
-                entry.end_byte = rebase(entry.end_byte);
-                raw_map.push(entry);
             }
         }
         let pre_insert_len = out.len();

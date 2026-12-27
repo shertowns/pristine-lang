@@ -908,12 +908,22 @@ impl Emitter<'_> {
                 let Type::Applied(id) = ty else {
                     unreachable!()
                 };
-                let call=format!("(function(raw: {}, limit: number?) return v_{}.edit(raw, {path}, {input}, limit) end)({raw}, {limit})",key.ty.unwrap().luau(),map.text);
-                if *op == maps::OwnerOp::TryInsert {
-                    format!("(function(): G_{id} local v = {call}; if v then return seal(-{}, {{tag='Err',p_0=v}} :: G_{id}) else return seal(-{}, {{tag='Ok',p_0=true}} :: G_{id}) end end)()",id+1,id+1)
+                let edit =
+                    return_body(&format!("v_{}.edit(raw, {path}, {input}, limit)", map.text));
+                let call = format!(
+                    "local v = (function(raw: {}, limit: number?){edit}end)({raw}, {limit})",
+                    key.ty.unwrap().luau()
+                );
+                let result = if *op == maps::OwnerOp::TryInsert {
+                    format!("if v then return seal(-{}, {{tag='Err',p_0=v}} :: G_{id}) else return seal(-{}, {{tag='Ok',p_0=true}} :: G_{id}) end",id+1,id+1)
                 } else {
-                    format!("(function(): {} local v = {call}; if v then return {} end; return nil end)()",ty.annotation(self.applied),self.some(ty,"v".into()))
-                }
+                    format!(
+                        "if v then return {} end; return nil",
+                        self.some(ty, "v".into())
+                    )
+                };
+                let body = wrapper_body("", &[&call, &result]);
+                format!("(function(): {}{body}end)()", ty.annotation(self.applied))
             }
             ExprKind::TransferredToken(tx, n) => format!("v_{}.transfer(v_{})", tx.text, n.text),
             ExprKind::ClosePayload(n) => format!("v_{}.close()", n.text),
@@ -929,7 +939,10 @@ impl Emitter<'_> {
                             unreachable!()
                         };
                         let payload = self.expr(&args[0]);
-                        format!("(function(): G_{id} local ok, value = v_{name}.send({payload}); if ok then return seal(-{}, {{tag = 'Ok', p_0 = true}} :: G_{id}) else return seal(-{}, {{tag = 'Err', p_0 = value}} :: G_{id}) end end)()",id+1,id+1)
+                        let call = format!("local ok, value = v_{name}.send({payload})");
+                        let result = format!("if ok then return seal(-{}, {{tag = 'Ok', p_0 = true}} :: G_{id}) else return seal(-{}, {{tag = 'Err', p_0 = value}} :: G_{id}) end",id+1,id+1);
+                        let body = wrapper_body("", &[&call, &result]);
+                        format!("(function(): G_{id}{body}end)()")
                     }
                     channels::Op::Finish | channels::Op::Receive => {
                         let read = if *op == channels::Op::Finish {
