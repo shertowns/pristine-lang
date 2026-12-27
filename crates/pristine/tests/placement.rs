@@ -67,6 +67,56 @@ impl Fixture {
 }
 
 #[test]
+fn only_rendering_packages_bind_the_shared_ui_runtime() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.path("math/pristine.toml"),
+        "[crate]\nname='math'\nversion='0.1.0'\nrealm='client'\ncapabilities=[]\n",
+    )
+    .unwrap();
+    for (body, draw, renders) in [
+        (
+            "pub fn title()->string { \"ui_runtime\" }",
+            "UiCore.text(title())",
+            false,
+        ),
+        (
+            "pub fn title()->UiView { UiCore.text(\"A pearl\") }",
+            "title()",
+            true,
+        ),
+    ] {
+        fs::write(fixture.path("math/src/lib.pr"), body).unwrap();
+        fs::write(
+            fixture.path("src/lib.pr"),
+            format!("use math::title; pub fn draw()->UiView {{ {draw} }}"),
+        )
+        .unwrap();
+        for release in [false, true] {
+            let mut args = vec![
+                "build",
+                ".",
+                "--rojo",
+                "custom.project.json",
+                "-o",
+                "ui.rbxlx",
+            ];
+            if release {
+                args.push("--release");
+            }
+            support::assert_ok(support::cli_in(fixture.0.path(), &args));
+            let sources = luau_analyze::rbxlx_sources(&fixture.path("ui.rbxlx"));
+            let child = sources
+                .iter()
+                .find(|s| s.contains("state.loaded[\"math\"] = true"))
+                .unwrap();
+            assert_eq!(child.contains("local ui_runtime = state.ui"), renders);
+            luau_analyze::check_clean("ui_child", child);
+        }
+    }
+}
+
+#[test]
 fn custom_client_place_contains_and_runs_split_modules() {
     let fixture = Fixture::new();
     for cmd in ["check", "build"] {

@@ -973,6 +973,7 @@ impl Emitter<'_> {
                     | "chk_f"
                     | "engine"
                     | "task_state"
+                    | "ui_runtime"
                     | "wire_senders"
                     | "wire_transport"
             ) || (assets.is_some()
@@ -993,6 +994,7 @@ impl Emitter<'_> {
         }
         if part.is_some_and(|p| !p.root) {
             for (name, binding) in [
+                ("ui_runtime", "local ui_runtime = state.ui\n"),
                 ("task_state", "local task_state = state.task_state\n"),
                 ("engine", "local engine: any = state.engine\n"),
                 (

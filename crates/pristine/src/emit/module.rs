@@ -381,17 +381,11 @@ impl Module {
                 part.write_requires(&mut out);
             }
         }
-        if features.has_ui {
-            match part {
-                None => {
-                    out.push_str(include_str!("../atom_state.luau"));
-                    out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
-                    out.push_str(include_str!("../ui_fake.luau"));
-                    out.push_str(include_str!("../ui.luau"));
-                }
-                Some(p) if !p.root => out.push_str("local ui_runtime = state.ui\n"),
-                _ => (),
-            }
+        if features.has_ui && part.is_none() {
+            out.push_str(include_str!("../atom_state.luau"));
+            out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
+            out.push_str(include_str!("../ui_fake.luau"));
+            out.push_str(include_str!("../ui.luau"));
         }
         let provided = target.is_tests() && self.tests.iter().any(|t| t.providers.is_some());
         let has_engine = features.has_engine || provided;
