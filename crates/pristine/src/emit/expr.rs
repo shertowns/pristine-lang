@@ -1099,6 +1099,18 @@ impl Emitter<'_> {
                 }
                 let mut prefix_pure = true;
                 let mut values = vec![self.emit_expr_after(&mut prefix_pure, base)];
+                if op.text == "keyed_rows" {
+                    let Some(Applied::Array(item)) = Applied::of(args[0].ty.unwrap(), self.applied)
+                    else {
+                        unreachable!()
+                    };
+                    let none = if array_uses_sentinel(item, self.applied) {
+                        "present_none"
+                    } else {
+                        "(nil :: any)"
+                    };
+                    values.push(none.into());
+                }
                 for arg in args {
                     values.push(if matches!(arg.kind, ExprKind::EventHandler(..)) {
                         self.emit_expr_after(&mut prefix_pure, arg)
@@ -1607,7 +1619,7 @@ impl Emitter<'_> {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("function({sig})\n{emitted}end")
+                format!("function({sig})\n{emitted}  end")
             }
             ExprKind::Closure(params, body) => self.closure_value(params, body, e.ty.unwrap()),
             ExprKind::Engine(engine::Operation::Provider(op), args) => {

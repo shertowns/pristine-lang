@@ -139,6 +139,17 @@ pearl.Activated:fire()
 assert(m.count(hud) == 1 and find("Counter").Text == "Coins  1")
 assert(next(pearl.Activated.handlers) == oldClick and not next(tweens))
 
+-- A failed renderer must suspend the current frame just like an invalid tree.
+assert(not pcall(m.set_rows,hud,{"BadFrame"}))
+assert(not m.ready(hud) and live[pearl])
+oldClick()
+assert(m.count(hud) == 1)
+m.set_rows(hud,{"Pearl","Coral"})
+assert(m.ready(hud))
+local before = listeners
+for _ = 1,3 do assert(not pcall(m.broken,hud)) end
+assert(m.ready(hud) and before == listeners and not find("Other"))
+
 -- Reject invalid frames before creating, changing or retiring any row.
 m.set_rows(hud,{"Coral","Coral"})
 assert(not m.ready(hud) and find("Pearl") == pearl and not next(tweens))
@@ -195,6 +206,19 @@ flush()
 assert(not m.ready(hud) and m.count(hud) == 2 and not next(live) and not next(tweens) and listeners == 0)
 local again = m.show(app)
 assert(m.ready(again))
+m.toolbar(again)
+assert(find("Cargo").DisplayOrder == 23)
+find("Raise").Activated:fire()
+assert(find("Cargo").DisplayOrder == 31)
+m.slots(again)
+assert(find("Item").Text == "Item Fin" and find("Vacancy").Text == "Empty")
+assert(not pcall(m.set_rows,again,{"BadFrame"}))
+second.DescendantRemoving:fire(find("Cargo"))
+find("Cargo").Parent = nil
+assert(not pcall(flush))
+assert(not find("Cargo") and not find("Vacancy") and find("Controls") and not next(tweens) and not m.ready(again))
+m.set_rows(again,{"Reef"})
+assert(m.ready(again) and find("Reef"))
 m.hide(again)
 assert(not next(live) and not next(tweens) and listeners == 0)
 print("confirmed")

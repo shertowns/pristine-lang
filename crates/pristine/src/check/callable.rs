@@ -232,8 +232,13 @@ impl Checker {
             }
             let saved = std::mem::replace(&mut self.context, target.effects.clone());
             let result = self.enclosing_result.take();
+            // The body runs on the event, not while constructing a view.
+            // Registration itself is charged separately by the caller.
+            let outer_acquires = std::mem::take(&mut self.acquires);
             let outer = std::mem::take(&mut self.authority);
-            let body_ty = self.block(body, capture, Some(target.result))?;
+            let body_ty = self.block(body, capture, Some(target.result));
+            self.acquires = outer_acquires;
+            let body_ty = body_ty?;
             matches_type(body_ty.unwrap_or(Type::Unit), target.result, body.span)?;
             if !self.authority.is_subset(&target.effects.authority) {
                 return Err(error(

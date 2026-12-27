@@ -58,9 +58,10 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         table.insert(children, table.freeze({view = child}))
         return withField(base, "children", table.freeze(children))
     end
-    api.keyed_rows = function(base: any, items: {any}, key: (any) -> any, render: (any) -> any): any
+    api.keyed_rows = function(base: any, none: any, items: {any}, key: (any) -> any, render: (any) -> any): any
         local children = table.clone(base.children)
-        for _, item in ipairs(items) do
+        for _, stored in ipairs(items) do
+            local item = if stored == none then nil else stored
             table.insert(children, table.freeze({key = key(item), view = render(item)}))
         end
         return withField(base, "children", table.freeze(children))
@@ -371,6 +372,9 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             local passes = 0
             local ok, err = pcall(function()
                 while dirty and active do
+                    -- Invalidate before invoking application code. A render
+                    -- failure must suspend handlers on the previous frame.
+                    mount.current = false
                     dirty = false
                     passes += 1
                     assert(passes <= 32, "UI state update loop exceeded limit")
@@ -378,7 +382,10 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                 end
             end)
             rendering = false
-            if not ok then error(err, 0) end
+            if not ok then
+                if active and mount.screen and not host.attached(mount.screen) then clear(mount) end
+                error(err, 0)
+            end
         end
         local watchers = atom_watchers[state]
         if not watchers then

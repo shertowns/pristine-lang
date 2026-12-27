@@ -5,6 +5,7 @@ pub record PanelState { data: atom<ModelState>, layer: UiSurface, life: Lifetime
 
 fn paint(data: atom<ModelState>, state: ModelState) -> UiView in no_yield authority(reads,writes) {
     let style = ocean()
+    assert state.rows.get(0) != Some("BadFrame")
     let rows = keyed_list(state.rows,|s| s,|s| {
         let button = action_button(style,s,true,|| {
             data.update(|m| ModelState { ..m, clicks:m.clicks+1 })
@@ -33,7 +34,39 @@ pub fn set_rows(hud: PanelState, rows: Array<string>) uses reads,writes {
     hud.data.update(|m| ModelState { ..m,rows })
 }
 
+pub fn slots(hud:PanelState) uses reads,writes in no_yield {
+    let items:Array<Option<string>> = [Some("Fin"),None]
+    let list = keyed_list(items,
+        |v| match v { Some(item) => item, None => "free" },
+        |v| match v {
+            Some(item) => UiCore.text(concat("Item ",item)).name("Item"),
+            None => UiCore.text("Empty").name("Vacancy"),
+        },Engine.fill(),4)
+    assert hud.layer.update(list)
+}
+
+pub fn broken(hud:PanelState) uses reads,writes in no_yield {
+    let other = screen("Other",12)
+    let _ = mount_ui(hud.life,other,hud.data,|_state| { assert false UiCore.text("broken") })
+}
+
 pub fn duplicate(hud: PanelState) -> bool uses reads,writes in no_yield {
     let second = mount_ui(hud.life,hud.layer,hud.data,|snap| paint(hud.data,snap))
     Engine.alive(second)
+}
+
+// The handler can mutate a *different* surface when the user clicks.
+// Building the description itself still requires a pure render function.
+pub fn toolbar(hud:PanelState) uses reads,writes in no_yield {
+    let source = atom([1])
+    let overlay = screen("Controls",12)
+    let link = overlay.mount_state(source,|items| {
+        UiCore.column().keyed_rows(items,|n| n,|n| {
+            UiCore.button("Raise").name("Raise").on_click(|| {
+                let _ = hud.layer.display_order(30+n)
+            })
+        })
+    })
+    let life = hud.life
+    life.own(link)
 }

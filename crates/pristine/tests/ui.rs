@@ -412,6 +412,7 @@ fn ui_rejects_bad_callbacks_raw_gui_realm_effect_and_affine_misuse() {
         ("fn bad(s:UiSurface)->Connection uses reads, writes { s.mount_state(123, |x| UiCore.text(\"a\")) }", "atom"),
         ("fn bad(s:UiSurface, a:atom<int>) uses reads, writes { let c = s.mount_state(a, |x| UiCore.text(\"a\")) }", "consume"),
         ("fn bad(s:UiSurface, a:atom<int>)->Connection uses reads, writes { s.mount_state(a, |x| { a.set(x); UiCore.text(\"a\") }) }", "effect"),
+        ("fn bad(s:UiSurface)->UiView uses writes {UiCore.column().keyed_rows([1],|n| n,|n| { let _ = s.display_order(n) UiCore.button(\"x\").on_click(|| {}) })}", "effect"),
         ("fn bad(s:UiSurface)->bool { s.is_mounted() }", "reads"),
         ("fn bad(s:UiSurface)->UiSurface { s.display_order(5) }", "writes"),
         ("fn bad(s:UiSurface)->UiSurface { s.reset_on_spawn(true) }", "writes"),
