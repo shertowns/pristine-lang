@@ -695,7 +695,7 @@ impl Emitter<'_> {
         // own Pristine identity. A no-argument scalar needs no host adapter.
         if params.is_empty() && spatial.is_none() {
             return format!(
-                "seal(-{}, {{invoke = {func}, identity = newproxy(false)}})",
+                "seal(-{}, {{invoke = {func}, identity = newproxy(false) :: unknown}})",
                 id + 1
             );
         }
@@ -973,7 +973,7 @@ impl Emitter<'_> {
                     unreachable!()
                 };
                 format!(
-                    "seal(-{}, {{invoke = functions.entry_{}, identity = {:?}}})",
+                    "seal(-{}, {{invoke = functions.entry_{}, identity = {:?} :: unknown}})",
                     id + 1,
                     n.text,
                     n.text

@@ -687,6 +687,9 @@ impl Checker {
                         )
                     })?;
                     callable.fits(&target, transform.span)?;
+                    if self.may_acquire(transform, locals) {
+                        return Err(error("E0222",transform.span,"datastoreUpdate transform may acquire a resource or register a callback"));
+                    }
                     transform.ty = Some(bound);
                 }
                 self.charge_binding("GlobalDataStore", "UpdateAsync", "call", locals, span)?;

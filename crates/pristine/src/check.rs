@@ -67,6 +67,7 @@ struct Locals {
     loans: Vec<Place>,
     types: HashMap<String, Type>,
     nonzero: HashSet<String>,
+    nonacquiring_bindings: HashSet<String>,
     external_places: HashSet<String>,
     // Each mutable binding records the failure depth at its introduction.
     places: HashMap<String, usize>,
@@ -399,6 +400,9 @@ struct Checker {
     constant_records: HashSet<usize>,
     references: Vec<(Span, String)>,
     address_taken: HashSet<String>,
+    // Construction and deferred registration do not invoke a callable.
+    // Keep evidence for its eventual invocation at a synchronous boundary.
+    nonacquiring_literals: HashSet<(usize, usize)>,
     acquires: bool,
     realm: packages::Realm,
     bounds: Vec<Option<Type>>,
@@ -461,6 +465,7 @@ fn consume_owner(n: &Name, owned: &[Name], locals: &mut Locals) -> Result<()> {
 }
 fn bind(locals: &mut Locals, name: &Name, ty: Type) -> Result<()> {
     locals.shadow_unused_capture(name);
+    locals.nonacquiring_bindings.remove(&name.text);
     if locals.endpoints.contains_key(&name.text)
         || locals.scopes.contains_key(&name.text)
         || locals.types.insert(name.text.clone(), ty).is_some()
@@ -1004,6 +1009,7 @@ pub(super) fn module(
         constant_records,
         references: vec![],
         address_taken: HashSet::new(),
+        nonacquiring_literals: HashSet::new(),
         acquires: false,
         realm,
         bounds: Vec::new(),

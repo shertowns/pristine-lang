@@ -485,6 +485,9 @@ impl Checker {
                         continue;
                     }
                     bind(&mut locals, name, ty)?;
+                    if !mutable && !self.may_acquire(e, &locals) {
+                        locals.nonacquiring_bindings.insert(name.text.clone());
+                    }
                     if !mutable && locals.known_nonzero(e) {
                         locals.nonzero.insert(name.text.clone());
                     }

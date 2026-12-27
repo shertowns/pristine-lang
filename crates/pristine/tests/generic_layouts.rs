@@ -300,3 +300,26 @@ test "opaque identity in nested callable tables" {
 "#,
     );
 }
+
+#[test]
+fn inferred_generic_tuples_mix_erased_named_and_fresh_callables() {
+    run_both_backends(
+        "inferred_callable_tuple",
+        r#"
+fn zero()->int {1}
+fn one()->int {2}
+fn pick<T>(c:bool,a:T,b:T)->T { if c {a} else {b} }
+pub fn probe(c:bool)->int {
+    let a:fn()->int = || 7
+    let pair=pick(c,(zero,one),(a,a))
+    let swapped=pick(c,(a,a),(one,zero))
+    let f=pair.0
+    let g=swapped.0
+    f()*10+g()
+}
+test "table fields keep a common opaque identity" {
+    assert probe(true)==17 && probe(false)==72
+}
+"#,
+    );
+}

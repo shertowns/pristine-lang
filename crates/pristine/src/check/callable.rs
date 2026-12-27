@@ -32,6 +32,29 @@ impl Checker {
         Ok(())
     }
 
+    pub(super) fn record_callable(&mut self, span: Span, acquires: bool) {
+        let key = (span.start, span.end);
+        if acquires {
+            self.nonacquiring_literals.remove(&key);
+        } else if span.start < span.end {
+            self.nonacquiring_literals.insert(key);
+        }
+    }
+
+    // Only direct literals and their immutable local aliases carry proof.
+    // A parameter or a value recovered from an aggregate can be any closure
+    // of the erased signature, including one that allocates an affine owner.
+    pub(super) fn may_acquire(&self, expr: &Expr, locals: &Locals) -> bool {
+        let span = match &expr.kind {
+            ExprKind::Closure(..) => expr.span,
+            ExprKind::FunctionValue(name) => name.span,
+            ExprKind::Rebind(inner) => return self.may_acquire(inner, locals),
+            ExprKind::Name(name) => return !locals.nonacquiring_bindings.contains(&name.text),
+            _ => return true,
+        };
+        !self.nonacquiring_literals.contains(&(span.start, span.end))
+    }
+
     pub(super) fn function_value(&mut self, n: &mut Name, hint: Option<Type>) -> Result<Type> {
         let sig = self.ready_signature(n)?;
         if self.owned_record(sig.result)
@@ -60,6 +83,7 @@ impl Checker {
         } else {
             Applied::intern(&mut self.applied, Applied::Callable(source))
         };
+        self.record_callable(n.span, sig.acquires);
         self.address_taken.insert(sig.symbol.clone());
         n.text.clone_from(&sig.symbol);
         Ok(ty)
@@ -88,7 +112,7 @@ impl Checker {
         locals: &Locals,
     ) -> Result<Type> {
         let ty = self.expr(base, locals, None)?;
-        self.acquires = true; // An erased callable may register a callback.
+        self.acquires |= self.may_acquire(base, locals);
         let (bound, callable) = self
             .callable_type(ty)
             .ok_or_else(|| error("E0205", base.span, "scalar binding is not callable"))?;

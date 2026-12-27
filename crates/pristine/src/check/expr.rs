@@ -810,6 +810,7 @@ impl Checker {
                 let body_res = self.block(body, capture, result_hint);
                 // Building a closure carries latent authority. The caller
                 // charges resource acquisition when invoking the callable.
+                self.record_callable(e.span, self.acquires);
                 self.acquires = outer_acquires;
                 let inner_auth = std::mem::replace(&mut self.authority, outer_auth);
                 self.propagates = saved_propagates;
@@ -984,6 +985,13 @@ impl Checker {
                         ),
                     )
                 })?;
+                if self.may_acquire(&args[worker_idx], locals) {
+                    return Err(error(
+                        "E0224",
+                        args[worker_idx].span,
+                        "Parallel worker may acquire a resource or register a callback",
+                    ));
+                }
                 parallel::value_safe(
                     callable.result,
                     &self.applied,
@@ -1164,6 +1172,7 @@ impl Checker {
                                 })?;
                             cmp.ty = Some(bound);
                             callable.fits(&target, cmp.span)?;
+                            self.acquires |= self.may_acquire(cmp, locals);
                             self.charge(&callable.effects, locals, method.span)?;
                             ty
                         }

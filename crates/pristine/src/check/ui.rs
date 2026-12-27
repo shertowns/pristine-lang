@@ -212,6 +212,7 @@ impl Checker {
                 ..Default::default()
             })
             .map_err(|why| error("E0222", expr.span, why))?;
+        self.acquires |= self.may_acquire(expr, locals);
         self.charge(&callback.effects, locals, expr.span)?;
         Ok(callback.result)
     }
