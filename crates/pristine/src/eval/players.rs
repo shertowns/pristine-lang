@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct Handlers {
+    pub(crate) simulated_input: bool,
+    input_blocked: bool,
+    inputs: BTreeMap<usize, (String, Vec<Value>)>,
     pub(super) camera: camera::Sessions,
     next: usize,
     pending_frames: std::collections::VecDeque<(bool, f64)>,
@@ -26,11 +29,14 @@ pub(super) enum Handler {
 impl Handlers {
     pub(super) fn remove(&mut self, id: usize) {
         self.camera.remove(id);
+        self.inputs.remove(&id);
         self.priorities.remove(&id);
         self.filters.remove(&id);
         self.entries.remove(&id);
     }
 }
+
+mod input;
 
 impl Module {
     pub(super) async fn event_handler(&self, arg: &Expr, env: &Env) -> Eval<Handler> {

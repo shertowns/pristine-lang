@@ -36,6 +36,7 @@ pub(super) fn scope_contract() -> EffectContract {
 
 pub(super) enum Platform {
     Lune,
+    Standalone,
     Roblox,
 }
 
@@ -44,11 +45,19 @@ pub(super) fn embedded_host(platform: Platform) -> String {
         .strip_prefix("--!strict\n")
         .unwrap_or(LUAU)
         .replace("export type ", "type ");
-    let adapter = match platform {
-        Platform::Lune => include_str!("virtual_host.luau"),
-        Platform::Roblox => {
-            r#"local task_clock = task
-local task_state = task_runtime.host(task_clock.defer, nil, function(seconds, wake)
+    let (clock, adapter) = match platform {
+        Platform::Lune => ("", include_str!("virtual_host.luau")),
+        Platform::Standalone | Platform::Roblox => {
+            // Standalone modules may be imported before a native scheduler
+            // exists. Resolve the host lazily on the first enqueue.
+            let clock = if matches!(platform, Platform::Standalone) {
+                "local task_clock = {delay = function(t: number, f: () -> ()) return getfenv().task.delay(t,f) end, cancel = function(thread: any) getfenv().task.cancel(thread) end}\nlocal task_state = task_runtime.host(function(work) getfenv().task.defer(work) end"
+            } else {
+                "local task_clock = task\nlocal task_state = task_runtime.host(task_clock.defer"
+            };
+            (
+                clock,
+                r#", nil, function(seconds, wake)
     local pending = true
     local function fire()
         pending = false
@@ -62,8 +71,9 @@ local task_state = task_runtime.host(task_clock.defer, nil, function(seconds, wa
         end
     end
 end)
-"#
+"#,
+            )
         }
     };
-    format!("local task_runtime = (function()\n{source}\nend)()\n{adapter}")
+    format!("local task_runtime = (function()\n{source}\nend)()\n{clock}{adapter}")
 }

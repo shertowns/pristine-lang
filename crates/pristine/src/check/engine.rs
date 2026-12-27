@@ -505,7 +505,14 @@ impl Checker {
         if let Provider(method) = op {
             use crate::providers::{Op, Service};
             let (service, parameters, result) = method.signature();
-            if service != Service::Clock {
+            if service == Service::Input && self.realm != packages::Realm::Client {
+                return Err(error(
+                    "E0231",
+                    span,
+                    "Input simulation requires a client crate",
+                ));
+            }
+            if !matches!(service, Service::Clock | Service::Input) {
                 self.require_server(span, "service simulation requires a server crate")?;
             }
             self.arguments(args, parameters, locals, span)?;

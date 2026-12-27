@@ -289,7 +289,7 @@ impl Module {
         if part.is_none() && (features.has_scopes || has_engine) {
             if features.has_client_engine && matches!(target, Target::Module) {
                 if features.has_scheduler || features.has_ui {
-                    out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
+                    out.push_str(&tasks::embedded_host(tasks::Platform::Standalone));
                 } else {
                     out.push_str(include_str!("../connection_host.luau"));
                 }
@@ -1532,7 +1532,8 @@ impl Module {
                         let time = config
                             .time
                             .map_or_else(|| "nil".into(), |n| format!("{n:?}"));
-                        emitln!(out, "do\n    local __original = engine\n    local __time = task_state.virtualTime\n    local __provided: any\n    engine, __provided = __provide({time})");
+                        let input = config.services.contains(&crate::providers::Service::Input);
+                        emitln!(out, "do\n    local __original = engine\n    local __time = task_state.virtualTime\n    local __provided: any\n    engine, __provided = __provide({time},{input})");
                     }
                     if structured {
                         out.push_str("do\n    local __pr_row = '-'\n    local __ok, __err = xpcall(function()\n");

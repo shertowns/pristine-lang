@@ -1622,7 +1622,7 @@ impl Emitter<'_> {
                 }
                 let path = if matches!(op, engine::Operation::Spatial(_)) {
                     "engine.spatial"
-                } else if op.is_client() {
+                } else if op.is_client() && !op.is_action() {
                     "engine.client"
                 } else {
                     "engine"

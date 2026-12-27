@@ -1,8 +1,9 @@
 {
   "build": "version-f5b76192db064e09",
   "api_sha256": "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3",
-  "excerpt_sha256": "b9e5125424f9a2f640224fbc91995fd8114bb115e06b92b68ab59974aa5bf09b",
+  "excerpt_sha256": "8774c46870c05dd68bca36923cb41ecec3b6c38975a31c4771c12c2ea0746006",
   "classes": {
+    "UserInputService": "input",
     "DataStoreService": "store",
     "OrderedDataStore": "store",
     "Pages": "store",
@@ -58,6 +59,13 @@
     }
   },
   "events": {
+    "Instance.AncestryChanged": {"realm": "shared", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Instance", "Option<Instance>"], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Instance#AncestryChanged"},
+    "InputAction.StateChanged": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Variant"], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#StateChanged"},
+    "UserInputService.WindowFocused": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#WindowFocused"},
+    "UserInputService.WindowFocusReleased": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#WindowFocusReleased"},
+    "UserInputService.TextBoxFocused": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["TextBox"], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#TextBoxFocused"},
+    "UserInputService.TextBoxFocusReleased": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["TextBox"], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#TextBoxFocusReleased"},
+    "UserInputService.GamepadDisconnected": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["UserInputType"], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#GamepadDisconnected"},
     "Player.CharacterAdded": {"realm": "server", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Model"], "returns": [[]], "nil": "unit"}, "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#CharacterAdded"},
     "Player.CharacterRemoving": {"realm": "server", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": ["Model"], "returns": [[]], "nil": "unit"}, "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#CharacterRemoving"},
     "InputAction.Pressed": {"realm": "client", "context": "no_yield", "effects": ["writes"], "overloads": [{"arguments": ["handler"], "returns": ["Connection"]}], "callback": {"argument": 0, "context": "no_yield", "effects": ["reads", "writes"], "invocation": "signal", "arguments": [], "returns": [[]], "nil": "unit"}, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#Pressed"},
@@ -94,6 +102,7 @@
     }
   },
   "methods": {
+    "UserInputService.GetFocusedTextBox": {"realm": "client", "context": "no_yield", "effects": ["reads"], "overloads": [{"arguments": [], "returns": ["Option<TextBox>"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/UserInputService#GetFocusedTextBox"},
     "HttpService.GenerateGUID": {"realm":"shared","context":"no_yield","effects":["io(entropy)"],"overloads":[{"arguments":["bool"],"returns":["string"]}],"callback":null,"result_handling":"service_adapter","source":"https://create.roblox.com/docs/reference/engine/classes/HttpService#GenerateGUID"},
     "MarketplaceService.BindReceiptHandler": {"realm": "server", "context": "no_yield", "effects": ["io(marketplace)", "writes"], "overloads": [{"arguments": ["ReceiptType", "handler", "nil"], "returns": ["Connection"]}], "callback": {"argument": 1, "context": "serial", "effects": ["reads", "writes", "io(datastore)", "yields"], "invocation": "redelivered_receipt", "arguments": ["ReceiptInfo"], "returns": [["ReceiptDecision"]], "nil": "defer_until_confirmed"}, "result_handling": "receipt_confirmation", "source": "https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler"},
     "DataStoreService.GetOrderedDataStore": {"realm": "server", "context": "no_yield", "effects": ["io(datastore)"], "overloads": [{"arguments": ["string", "string"], "returns": ["OrderedDataStore"]}], "callback": null, "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/DataStoreService#GetOrderedDataStore"},
@@ -191,6 +200,10 @@
     }
   },
   "properties": {
+    "InputBinding.Up": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#Up"},
+    "InputBinding.Down": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#Down"},
+    "InputBinding.Left": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#Left"},
+    "InputBinding.Right": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#Right"},
     "Player.Presence": {"realm": "server", "type": "PlayerPresence", "result_handling": "players_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/Player#Presence"},
     "InputAction.Type": {"realm": "client", "type": "InputActionType", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputAction#Type"},
     "InputBinding.KeyCode": {"realm": "client", "type": "KeyCode", "result_handling": "service_adapter", "source": "https://create.roblox.com/docs/reference/engine/classes/InputBinding#KeyCode"},

@@ -9,6 +9,7 @@ pub(crate) enum Service {
     Players,
     DataStore,
     Marketplace,
+    Input,
 }
 
 #[derive(Debug, Default)]
@@ -24,6 +25,7 @@ impl Service {
             "Players" => Self::Players,
             "DataStore" => Self::DataStore,
             "Marketplace" => Self::Marketplace,
+            "Input" => Self::Input,
             _ => return None,
         })
     }
@@ -55,6 +57,11 @@ macro_rules! methods {
 
 const PLAYER: Type = Type::Engine(HandleClass::Player);
 methods! {
+    Input."press" => Press(Type::String) -> Type::Unit,
+    Input."release" => Release(Type::String) -> Type::Unit,
+    Input."move" => Move(Type::String,Type::Number,Type::Number) -> Type::Unit,
+    Input."blur" => Blur() -> Type::Unit,
+    Input."focus" => Focus() -> Type::Unit,
     Clock."advance" => Advance(Type::Number) -> Type::Unit,
     Players."simulate" => Simulate(Type::Int) -> PLAYER,
     Players."loading" => Loading(Type::Int) -> PLAYER,
@@ -110,6 +117,8 @@ impl Module {
         self.model_services.borrow_mut().clock_seconds = config.time.unwrap_or_default();
         let players = self.model_players.take();
         let handlers = self.player_handlers.take();
+        self.player_handlers.borrow_mut().simulated_input =
+            config.services.contains(&Service::Input);
         let signals = self.signal_handlers.take();
         let events = self.analytics_events.take();
         let scene = self.model_scene.take();

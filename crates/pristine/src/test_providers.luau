@@ -1,9 +1,31 @@
 -- Only test targets can instantiate or control this host. Each provided test
 -- swaps the engine captured by the same compiled functions for one fresh world.
-local function __provide(time: number?): (any, any)
+local function __provide(time: number?, simulateInput: boolean): (any, any)
     local world: any = { writes = 0, passes = {}, prompts = 0, users = {} }
+    if simulateInput then world.input = {} end
     local api: any = table.clone(newEngine(world) :: any)
     local control: any = {}
+    if simulateInput then
+        local inputs: {any} = world.input
+        local focused = true
+        local function send(name: string, direction: boolean, a: any, b: any)
+            if focused then
+                for _, slot in table.clone(inputs) do
+                    if slot.name == name and slot.direction == direction then slot.change(a,b) end
+                end
+            end
+            return true
+        end
+        function control.press(name: string) return send(name,false,true,nil) end
+        function control.release(name: string) return send(name,false,false,nil) end
+        function control.move(name: string, x: number, y: number) return send(name,true,x,y) end
+        function control.focus() focused = true; return true end
+        function control.blur()
+            focused = false
+            for _, slot in table.clone(inputs) do slot.reset() end
+            return true
+        end
+    end
     local now = time or 0
     api.clock = function() return now end
     api.serverTime = api.clock

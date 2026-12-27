@@ -1253,7 +1253,16 @@ pub(super) fn module(
             if let Some(config) = &t.providers {
                 use crate::providers::Service;
                 for service in &config.services {
-                    if *service != Service::Clock && realm != packages::Realm::Server {
+                    if *service == Service::Input && realm != packages::Realm::Client {
+                        return Err(error(
+                            "E0231",
+                            t.name.span,
+                            "Input simulation requires a client crate",
+                        ));
+                    }
+                    if !matches!(service, Service::Clock | Service::Input)
+                        && realm != packages::Realm::Server
+                    {
                         return Err(error(
                             "E0231",
                             t.name.span,

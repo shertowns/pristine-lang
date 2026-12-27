@@ -166,6 +166,10 @@ macro_rules! define_operations {
                 }
             }
 
+            pub(crate) fn is_action(self) -> bool {
+                matches!(self, Self::BindAction | Self::BindDirection)
+            }
+
             pub(crate) fn is_client(self) -> bool {
                 (self.unit_flags() & OP_CLIENT) != 0
             }
@@ -246,6 +250,8 @@ define_operations! {
     OnFocusLost => "onFocusLost" [client, sub],
     OnCameraChanged => "onCameraChanged" [client, sub],
     OnChildrenChanged => "onChildrenChanged" [client, sub],
+    BindAction => "bindAction" [client, sub, result],
+    BindDirection => "bindDirection" [client, sub, result],
     OnInputBegan => "onInputBegan" [client, sub],
     OnInputEnded => "onInputEnded" [client, sub],
     Clone => "clone",
@@ -352,6 +358,7 @@ pub(crate) struct Features {
     pub receipts: bool,
     pub lifetimes: bool,
     pub world_events: bool,
+    pub actions: bool,
 }
 
 impl Features {
@@ -370,6 +377,11 @@ impl Features {
                 | InDataModel
         );
         self.lifetimes |= matches!(op, Lifetime | Alive | EndLifetime | OnCleanup);
+        if op.is_action() {
+            self.actions = true;
+            self.has_spatial = true;
+            self.lifetimes = true;
+        }
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -384,6 +396,7 @@ impl Features {
         self.receipts |= other.receipts;
         self.lifetimes |= other.lifetimes;
         self.world_events |= other.world_events;
+        self.actions |= other.actions;
     }
 }
 
@@ -468,7 +481,7 @@ pub(crate) fn emit_runtime(
     if !linked {
         code.push_str(include_str!("engine_test_services.luau"));
     }
-    if client {
+    if client && (linked || matches!(target, EmitTarget::Module)) {
         code.push_str(if linked {
             "local function clientService(name: string): any assert(game:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return game:GetService(name) end\nlocal function clientEnumCameraCustom(): any return Enum.CameraType.Custom end\n"
         } else {
@@ -490,7 +503,7 @@ pub(crate) fn emit_runtime(
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }
-    analytics::emit_engine(code, linked, features);
+    analytics::emit_engine(code, linked, features, matches!(target, EmitTarget::Module));
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

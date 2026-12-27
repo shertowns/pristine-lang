@@ -29,6 +29,9 @@ impl Module {
         use Op::*;
         use Value::*;
         match (op, args) {
+            (Press | Release | Move | Blur | Focus, _) => {
+                self.dispatch_input(op, args, env).await?;
+            }
             (Advance, [Number(seconds)]) => {
                 let mut services = self.model_services.borrow_mut();
                 let next = services.clock_seconds + seconds;

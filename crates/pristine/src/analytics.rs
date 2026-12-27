@@ -7,7 +7,12 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Features) {
+pub(super) fn emit_engine(
+    code: &mut String,
+    linked: bool,
+    features: engine::Features,
+    standalone: bool,
+) {
     let (analytics, spatial, client) = (
         features.has_analytics,
         features.has_spatial,
@@ -21,7 +26,7 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
         });
     }
     let mut init = String::new();
-    if client {
+    if client && (linked || standalone) {
         init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, wrap, isClass)\n");
     }
     if spatial {
@@ -46,6 +51,31 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
         services.push_str(include_str!("lifetime.luau"));
         methods.push_str("    lifetime = newLifetime, alive = lifetimeAlive, endLifetime = endLifetime, validLifetime = validLifetime, onCleanup = onCleanup,\n");
     }
+    if features.actions {
+        let key = |name| {
+            crate::spatial::Kind::KeyCode
+                .enum_code(name)
+                .expect("input enum in catalog")
+        };
+        services.push_str(&format!(
+            "local ACTION_NONE, ACTION_STICK1, ACTION_STICK2 = {}, {}, {}\n",
+            key("None"),
+            key("Thumbstick1"),
+            key("Thumbstick2")
+        ));
+        if linked || standalone {
+            services.push_str(if linked {
+                "local newInputInstance = engineInstanceNew\n"
+            } else {
+                "local function newInputInstance(class: string): any return getfenv().Instance.new(class) end\n"
+            });
+            services.push_str(include_str!("input_native.luau"));
+        } else {
+            services.push_str(include_str!("input_test.luau"));
+        }
+        services.push_str(include_str!("input_actions.luau"));
+        methods.push_str("    bindAction = bindInput(false), bindDirection = bindInput(true),\n");
+    }
     if features.receipts {
         services.push_str(if linked {
             "local function receiptEnums(): any return Enum end\n"
@@ -62,7 +92,11 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Fea
         methods.push_str("    orderedBest = orderedBest, orderedTop = orderedTop,\n");
     }
     if client {
-        methods.push_str("    client = clientApi,\n");
+        if linked || standalone {
+            methods.push_str("    client = clientApi,\n");
+        } else {
+            methods.push_str("    client = setmetatable({}, {__index = function(_: any, op: string): any error('Engine.' .. op .. ' requires the Luau client runtime',2) end}),\n");
+        }
     }
     if spatial {
         methods.push_str("    spatial = spatialApi,\n");

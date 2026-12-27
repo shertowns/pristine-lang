@@ -64,6 +64,69 @@ impl Checker {
                 self.charge_effects(&[Effect::Reads], Context::NoYield, locals, span)?;
                 subject
             }
+            BindAction | BindDirection => {
+                let [params @ .., handler] = args else {
+                    return Err(error(
+                        "E0205",
+                        span,
+                        "expected action configuration and handler",
+                    ));
+                };
+                let key = Type::Spatial(crate::spatial::Kind::KeyCode);
+                let keys = Applied::intern(&mut self.applied, Applied::Array(key));
+                let direction = op == BindDirection;
+                let other = if direction {
+                    key
+                } else {
+                    Type::Engine(HandleClass::GuiButton)
+                };
+                let extra = opt(&mut self.applied, other);
+                self.arguments(
+                    params,
+                    &[
+                        Type::Realm(RealmType::Lifetime),
+                        Type::String,
+                        Type::Int,
+                        Type::Bool,
+                        keys,
+                        extra,
+                    ],
+                    locals,
+                    span,
+                )?;
+                for (class, member, access) in [
+                    ("InputContext", "Priority", "write"),
+                    ("InputContext", "Enabled", "write"),
+                    ("InputContext", "Sink", "write"),
+                    ("InputAction", "Type", "write"),
+                    ("InputBinding", "KeyCode", "write"),
+                    ("UserInputService", "GetFocusedTextBox", "call"),
+                    ("UserInputService", "WindowFocused", "connect"),
+                    ("UserInputService", "WindowFocusReleased", "connect"),
+                    ("UserInputService", "GamepadDisconnected", "connect"),
+                    ("UserInputService", "TextBoxFocused", "connect"),
+                    ("UserInputService", "TextBoxFocusReleased", "connect"),
+                    ("Instance", "Destroying", "connect"),
+                    ("Instance", "AncestryChanged", "connect"),
+                ] {
+                    self.charge_binding(class, member, access, locals, span)?;
+                }
+                let callback = if direction {
+                    self.charge_binding("InputAction", "StateChanged", "connect", locals, span)?;
+                    for prop in ["Up", "Down", "Left", "Right"] {
+                        self.charge_binding("InputBinding", prop, "write", locals, span)?;
+                    }
+                    vec![Type::Number, Type::Number]
+                } else {
+                    self.charge_binding("InputBinding", "UIButton", "write", locals, span)?;
+                    for event in ["Pressed", "Released"] {
+                        self.charge_binding("InputAction", event, "connect", locals, span)?;
+                    }
+                    vec![Type::Bool]
+                };
+                self.check_client_subscription(handler, callback, locals, span)?;
+                Applied::intern(&mut self.applied, Applied::Result(Type::Unit, Type::String))
+            }
             OnActivated | OnMouseButton1Down | OnMouseButton1Up => {
                 let [gui, handler] = args else {
                     return Err(error(

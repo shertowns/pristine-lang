@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "7d38ab9e9ec736819031a73452e916d6fbc071a0648d894ef216fa402d35aaba";
+const REVIEW_SHA256: &str = "dc064538683951e8885b551348a4bb937bee25728ed84397e431fc7a92e74ca7";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -327,7 +327,14 @@ impl Binding {
                         "unit",
                         match (self.declared_on.as_str(), self.member.as_str()) {
                             ("Player", "CharacterAdded" | "CharacterRemoving") => &[&["Model"]],
-                            ("InputAction", "Pressed" | "Released")
+                            ("Instance", "AncestryChanged") => &[&["Instance", "Option<Instance>"]],
+                            ("InputAction", "StateChanged") => &[&["Variant"]],
+                            ("UserInputService", "TextBoxFocused" | "TextBoxFocusReleased") => {
+                                &[&["TextBox"]]
+                            }
+                            ("UserInputService", "GamepadDisconnected") => &[&["UserInputType"]],
+                            ("UserInputService", "WindowFocused" | "WindowFocusReleased")
+                            | ("InputAction", "Pressed" | "Released")
                             | ("Instance", "Destroying") => &[&[]],
                             ("BasePart", "Touched") => &[&["Instance"]],
                             _ => &[&["Player"]],
@@ -415,6 +422,10 @@ impl Binding {
                     | "InstanceSignal"
                     | "VoidSignal"
                     | "InputActionType"
+                    | "Variant"
+                    | "UserInputType"
+                    | "TextBox"
+                    | "Option<TextBox>"
                     | "KeyCode"
                     | "GuiButton"
                     | "Option<GuiButton>"
@@ -626,7 +637,22 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             "Player.CharacterAdded" | "Player.CharacterRemoving" => {
                                 vec![("character", "Model")]
                             }
-                            "Instance.Destroying"
+                            "Instance.AncestryChanged" => {
+                                vec![("child", "Instance"), ("parent", "Instance")]
+                            }
+                            "InputAction.StateChanged" => vec![("value", "Variant")],
+                            "UserInputService.TextBoxFocused" => {
+                                vec![("textboxFocused", "TextBox")]
+                            }
+                            "UserInputService.TextBoxFocusReleased" => {
+                                vec![("textboxReleased", "TextBox")]
+                            }
+                            "UserInputService.GamepadDisconnected" => {
+                                vec![("gamepadNum", "UserInputType")]
+                            }
+                            "UserInputService.WindowFocused"
+                            | "UserInputService.WindowFocusReleased"
+                            | "Instance.Destroying"
                             | "InputAction.Pressed"
                             | "InputAction.Released" => vec![],
                             "RunService.Heartbeat" => vec![("deltaTime", "double")],

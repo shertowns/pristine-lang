@@ -248,3 +248,69 @@ test "local affine bindings shadow services too" {
         assert_ok(cli("test", dir.path(), flags));
     }
 }
+
+#[test]
+fn client_input_uses_typed_keys_non_yielding_callbacks_and_lexical_controls() {
+    let client = MANIFEST.replace("server", "client");
+    let sample = r#"test "input" { provide { Input.simulated() } {
+        let scope = Scope.new()
+        let life = Engine.lifetime(scope)
+        let buttons = atom(0)
+        let result = Engine.bindAction(life,"carry",10,true,[Enum.KeyCode.Q],None,|down| {
+            if down { buttons.update(|n| n+1) }
+        })
+        assert result == Ok(())
+        Input.press("carry")
+        assert buttons.get() == 1
+        dispose(scope)
+    } }"#;
+    let no_provider = r#"test "no input" {
+        let scope = Scope.new()
+        let life = Engine.lifetime(scope)
+        assert Engine.bindAction(life,"carry",0,false,[Enum.KeyCode.Q],None,|_| {}) == Err("input simulation not provided")
+        dispose(scope)
+    }"#;
+    let dir = temp_project(&client, &format!("{sample}\n{no_provider}"));
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert!(assert_ok(cli("test", dir.path(), flags)).contains("2 tests passed"));
+    }
+    let module = compile_input(dir.path()).ok().unwrap();
+    let code = module.emit(EmitTarget::Tests, None).unwrap();
+    luau_analyze::check_clean("input", &code);
+    let release = module.emit(EmitTarget::Module, None).unwrap();
+    assert!(!release.contains("bindInput") && !release.contains("control.press"));
+    for (manifest, src, why) in [
+        (MANIFEST.to_owned(), sample.to_owned(), "client crate"),
+        (
+            client.clone(),
+            sample.replace("Input.simulated()", "Clock.fixed(10)"),
+            "missing from provide",
+        ),
+        (client.clone(), sample.replace("Enum.KeyCode.Q", "12"), ""),
+        (
+            client.clone(),
+            sample.replace("if down", "sleep(1) if down"),
+            "",
+        ),
+        (
+            client.clone(),
+            sample.replace("|down|", "|down, other|"),
+            "",
+        ),
+        (
+            client.clone(),
+            sample.replace("Input.press(\"carry\")", "Input.press(32)"),
+            "String",
+        ),
+        (client.replace("'writes',", ""), sample.to_owned(), "writes"),
+        (client.replace("'reads',", ""), sample.to_owned(), "reads"),
+    ] {
+        let dir = temp_project(&manifest, &src);
+        let out = cli("check", dir.path(), &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(why),
+            "{manifest} {src}: {err}"
+        );
+    }
+}

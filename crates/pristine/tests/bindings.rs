@@ -200,3 +200,33 @@ fn nullable_buttons_and_inherited_ordered_value_slots_are_accurate() {
         ["Option<int>", "nil"]
     );
 }
+
+#[test]
+fn input_events_have_dump_verified_client_shapes() {
+    for (name, args) in [
+        ("WindowFocused", vec![]),
+        ("WindowFocusReleased", vec![]),
+        ("TextBoxFocused", vec!["TextBox"]),
+        ("TextBoxFocusReleased", vec!["TextBox"]),
+        ("GamepadDisconnected", vec!["UserInputType"]),
+    ] {
+        let binding = lookup("UserInputService", name, "connect").unwrap();
+        assert_eq!(binding.realm, "client");
+        assert_eq!(binding.callback.as_ref().unwrap().arguments, args);
+    }
+    assert_eq!(
+        lookup("InputAction", "StateChanged", "connect")
+            .unwrap()
+            .callback
+            .as_ref()
+            .unwrap()
+            .arguments,
+        ["Variant"]
+    );
+    for prop in ["Up", "Down", "Left", "Right"] {
+        assert_eq!(
+            lookup("InputBinding", prop, "write").unwrap().overloads[0].arguments,
+            ["KeyCode"]
+        );
+    }
+}

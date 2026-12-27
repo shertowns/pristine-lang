@@ -13,7 +13,7 @@ LIVE_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/Windo
 DIGEST = "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3"
 MEMBERS = {
     "Object": {"ClassName", "GetPropertyChangedSignal"},
-    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "FindFirstChild", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy", "Destroying"},
+    "Instance": {"GetAttribute", "SetAttribute", "GetChildren", "FindFirstChild", "Clone", "Parent", "WaitForChild", "Name", "IsDescendantOf", "Destroy", "Destroying", "AncestryChanged"},
     "Players": {"GetPlayers", "PlayerAdded", "PlayerRemoving"},
     "Player": {"Kick", "UserId", "Character", "CharacterAdded", "CharacterRemoving", "Presence"},
     "PVInstance": {"GetPivot", "PivotTo"},
@@ -54,8 +54,9 @@ MEMBERS = {
     "Pages": {"GetCurrentPage"},
     "DataStorePages": set(),
     "InputContext": {"Priority", "Enabled", "Sink"},
-    "InputAction": {"Type", "Pressed", "Released"},
-    "InputBinding": {"KeyCode", "UIButton"},
+    "InputAction": {"Type", "Pressed", "Released", "StateChanged"},
+    "InputBinding": {"KeyCode", "UIButton", "Up", "Down", "Left", "Right"},
+    "UserInputService": {"WindowFocused", "WindowFocusReleased", "TextBoxFocused", "TextBoxFocusReleased", "GamepadDisconnected", "GetFocusedTextBox"},
 }
 ENUM_FAMILIES = {
     "EasingStyle", "EasingDirection", "KeyCode", "FontWeight", "FontStyle",

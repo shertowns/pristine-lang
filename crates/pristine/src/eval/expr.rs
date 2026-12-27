@@ -879,6 +879,9 @@ impl Module {
                 self.provider_op(*op, &args, env, e.span).await
             }),
             ExprKind::Engine(op, args) if op.is_subscription() => Box::pin(async move {
+                if op.is_action() {
+                    return self.register_input(*op, args, env, e.ty.unwrap()).await;
+                }
                 if op.is_client() {
                     return Err(error(
                         "E0301",
