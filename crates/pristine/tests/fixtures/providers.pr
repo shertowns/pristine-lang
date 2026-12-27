@@ -98,3 +98,24 @@ test "conflict callbacks see the latest value and preserve associations" {
         assert DataStore.writes() == 2
     }
 }
+
+test "repeated faults cover a retry without swallowing later requests" {
+    provide { DataStore.simulated() } {
+        for attempt in range(0,2) {
+            DataStore.fail_next_write()
+            DataStore.fail_next_read()
+            DataStore.lose_next_reply()
+        }
+        for attempt in range(0,2) {
+            assert Engine.datastoreSet("scores","42","a") == Err("simulated write failure")
+            assert balance() == Err("simulated read failure")
+        }
+        assert balance() == Ok(None) && DataStore.writes() == 0
+        assert Engine.datastoreUpdate("scores","42",|old| None) == Ok(None)
+        assert Engine.datastoreSet("scores","42","b") == Err("simulated lost reply")
+        assert Engine.datastoreSet("scores","42","c") == Err("simulated lost reply")
+        assert balance() == Ok(Some("c")) && DataStore.writes() == 2
+        assert Engine.datastoreSet("scores","42","d") == Ok(())
+        assert balance() == Ok(Some("d")) && DataStore.writes() == 3
+    }
+}

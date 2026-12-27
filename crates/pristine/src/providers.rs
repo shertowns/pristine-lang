@@ -84,24 +84,32 @@ methods! {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Faults {
-    pub fail_read: bool,
-    pub fail_write: bool,
-    pub lose_reply: bool,
+    pub fail_read: u64,
+    pub fail_write: u64,
+    pub lose_reply: u64,
     pub writes: i64,
     pub stale: Option<String>,
     pub conflict: Option<String>,
 }
 
 impl Faults {
+    fn consume(count: &mut u64) -> bool {
+        if *count == 0 {
+            return false;
+        }
+        *count -= 1;
+        true
+    }
+
     pub fn before_read(&mut self) -> Option<&'static str> {
-        std::mem::take(&mut self.fail_read).then_some("simulated read failure")
+        Self::consume(&mut self.fail_read).then_some("simulated read failure")
     }
     pub fn before_write(&mut self) -> Option<&'static str> {
-        std::mem::take(&mut self.fail_write).then_some("simulated write failure")
+        Self::consume(&mut self.fail_write).then_some("simulated write failure")
     }
     pub fn committed(&mut self) -> Option<&'static str> {
         self.writes += 1;
-        std::mem::take(&mut self.lose_reply).then_some("simulated lost reply")
+        Self::consume(&mut self.lose_reply).then_some("simulated lost reply")
     }
 }
 

@@ -136,9 +136,9 @@ impl Module {
             (Conflict, [String(text)]) => {
                 self.model_services.borrow_mut().faults.conflict = Some(text.clone())
             }
-            (FailRead, []) => self.model_services.borrow_mut().faults.fail_read = true,
-            (FailWrite, []) => self.model_services.borrow_mut().faults.fail_write = true,
-            (LoseReply, []) => self.model_services.borrow_mut().faults.lose_reply = true,
+            (FailRead, []) => self.model_services.borrow_mut().faults.fail_read += 1,
+            (FailWrite, []) => self.model_services.borrow_mut().faults.fail_write += 1,
+            (LoseReply, []) => self.model_services.borrow_mut().faults.lose_reply += 1,
             _ => unreachable!("checked provider arguments"),
         }
         Ok(Unit)

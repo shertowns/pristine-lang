@@ -1,7 +1,7 @@
 -- Only test targets can instantiate or control this host. Each provided test
 -- swaps the engine captured by the same compiled functions for one fresh world.
 local function __provide(time: number?, simulateInput: boolean): (any, any)
-    local world: any = { writes = 0, passes = {}, prompts = 0, users = {} }
+    local world: any = { failRead = 0, failWrite = 0, loseReply = 0, writes = 0, passes = {}, prompts = 0, users = {} }
     if simulateInput then world.input = {} end
     local api: any = table.clone(newEngine(world) :: any)
     local control: any = {}
@@ -40,9 +40,9 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
         now += delta
         return true
     end
-    function control.fail_next_read() world.failRead = true; return true end
-    function control.fail_next_write() world.failWrite = true; return true end
-    function control.lose_next_reply() world.loseReply = true; return true end
+    function control.fail_next_read() world.failRead += 1; return true end
+    function control.fail_next_write() world.failWrite += 1; return true end
+    function control.lose_next_reply() world.loseReply += 1; return true end
     function control.writes() return world.writes end
     function control.stale_next_read(raw: string) world.stale = raw; return true end
     function control.conflict_next_update(raw: string) world.conflict = raw; return true end

@@ -6,22 +6,22 @@ local testServiceHost = (function()
     local topics: {[string]: {(any) -> ()}} = {}
     local mockWorkspace: any = nil
     local function beforeRead()
-        if testWorld and testWorld.failRead then
-            testWorld.failRead = false
+        if testWorld and testWorld.failRead > 0 then
+            testWorld.failRead -= 1
             error("simulated read failure", 0)
         end
     end
     local function beforeWrite()
-        if testWorld and testWorld.failWrite then
-            testWorld.failWrite = false
+        if testWorld and testWorld.failWrite > 0 then
+            testWorld.failWrite -= 1
             error("simulated write failure", 0)
         end
     end
     local function committed()
         if testWorld then
             testWorld.writes += 1
-            if testWorld.loseReply then
-                testWorld.loseReply = false
+            if testWorld.loseReply > 0 then
+                testWorld.loseReply -= 1
                 error("simulated lost reply", 0)
             end
         end

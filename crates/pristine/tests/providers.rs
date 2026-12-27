@@ -14,7 +14,7 @@ fn providers_run_unchanged_application_code_in_fresh_worlds() {
         &["--backend", "lune", "--optimize", "0"],
         &["--release", "--optimize", "2"],
     ] {
-        assert!(assert_ok(cli("test", dir.path(), flags)).contains("6 tests passed"));
+        assert!(assert_ok(cli("test", dir.path(), flags)).contains("7 tests passed"));
     }
     let module = compile_input(dir.path()).ok().unwrap();
     let code = module.emit(EmitTarget::Module, None).unwrap();
