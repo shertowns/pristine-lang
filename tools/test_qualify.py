@@ -69,6 +69,28 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run.package(Path("example"))
 
+    def test_linked_runner_checks_level_and_digest_across_both_builds(self):
+        run = object.__new__(qualify.Qualification)
+        run.lune = "lune"
+        run.scenarios, run.linked_traces = [], {}
+        response = dict(schema_version=1, name="reef_relay", outcome="passed",
+                        completed=True, shutdown=True, omitted=0, result={"corrected": 4})
+
+        def play(level, reported, digest):
+            payload = dict(response, level=reported, schedule=dict(pending=0, digest=digest))
+            run.external = Mock(return_value=Mock(stdout=json.dumps(payload)))
+            run.linked("place", level, "driver", "reef_relay", {"corrected": 4})
+            self.assertEqual(run.external.call_args.args[4], str(level))
+
+        play(0, 0, "a" * 64)
+        for level, reported, digest in [(0, 0, "a" * 64), (2, 0, "a" * 64), (2, 2, None),
+                                        (2, 2, "z" * 64), (2, 2, "b" * 64)]:
+            with self.subTest(level=level, reported=reported, digest=digest), self.assertRaises(RuntimeError):
+                play(level, reported, digest)
+        play(2, 2, "a" * 64)
+        self.assertEqual(run.linked_traces["reef_relay"]["levels"], [0, 2])
+        self.assertEqual(len(run.scenarios), 2)
+
     def test_analyzer_warnings_fail_even_with_exit_zero(self):
         run = object.__new__(qualify.Qualification)
         run.analyzer = "luau-analyze"

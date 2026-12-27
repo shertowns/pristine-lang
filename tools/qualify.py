@@ -139,6 +139,7 @@ class Qualification:
         self.tests = {}
         self.properties = {}
         self.scenarios = []
+        self.linked_traces = {}
         self.analysis = {}
         self.linked_dir = work / "linked"
         self.linked_dir.mkdir()
@@ -224,15 +225,18 @@ class Qualification:
 
     def build(self, root, layout, output, flags, dual):
         project = (root / "server", "--client", root / "client") if dual else (root,)
-        data = self.report("build", *project, "--rojo", root / layout, *flags, "-o", output)["result"]
+        level = 2 if "--release" in flags else 0
+        data = self.report("build", *project, "--rojo", root / layout, *flags,
+                           "--optimize", str(level), "-o", output)["result"]
         require(data["linked"] and len(data["profiles"]) == (2 if dual else 1)
-                and all(p["release"] == bool(flags) for p in data["profiles"])
+                and all(p["release"] == ("--release" in flags) and p["optimize"] == level for p in data["profiles"])
                 and (self.work / output).stat().st_size > 0, (root, data))
         if dual:
             require({p["realm"] for p in data["profiles"]} == {"client", "server"}, data)
         sources = place_sources((self.work / output).read_bytes(), 6 if dual else 2)
         for index, code in enumerate(sources):
             self.analyze(f"{output}/{index}", code, linked=True)
+        return level
 
     def locked_package(self, root):
         lock = self.work / root / "pristine.lock"
@@ -244,14 +248,23 @@ class Qualification:
         self.command("resolve", root, "--offline")
         self.package(root)
 
-    def linked(self, place, path, name, checks):
+    def linked(self, place, level, path, name, checks):
         raw = self.external(self.lune, "run", ROOT / "tools/linked-runner.luau",
-                            place, "2", path).stdout
+                            place, str(level), path).stdout
         data = json.loads(raw)
         require(data["schema_version"] == 1 and data["name"] == name and data["outcome"] == "passed"
+                and data.get("level") == level
                 and data["completed"] is True and data["shutdown"] is True and data["omitted"] == 0
                 and all(data["result"].get(k) == v for k, v in checks.items()), (place, data))
         require("schedule" not in data or data["schedule"]["pending"] == 0, (place, name))
+        if name == "reef_relay":
+            digest = data.get("schedule", {}).get("digest")
+            require(isinstance(digest, str) and len(digest) == 64
+                    and all(c in "0123456789abcdef" for c in digest), ("missing schedule digest", name))
+            trace = self.linked_traces.setdefault(name, {"sha256": digest, "levels": []})
+            require(digest == trace["sha256"] and level not in trace["levels"],
+                    ("inconsistent linked schedule", name, level, digest, trace))
+            trace["levels"].append(level)
         self.scenarios.append((str(place), name))
 
     def templates(self):
@@ -304,14 +317,14 @@ class Qualification:
                 self.locked_package(root / package)
             for flags in PROFILES:
                 place = name + ("-release" if flags else "-dev") + ".rbxlx"
-                self.build(root, layout + ".project.json", place, flags, dual)
+                level = self.build(root, layout + ".project.json", place, flags, dual)
                 if demo:
                     self.command("run", root, demo, "--backend", "lune", *flags)
                 if name == "dive-steering":
-                    self.linked(place, FIXTURES / "steering/place.luau", "steering", {"casts": 4})
+                    self.linked(place, level, FIXTURES / "steering/place.luau", "steering", {"casts": 4})
                 if name == "reef-relay":
-                    self.linked(place, self.work / root / "immediate.luau", "reef_immediate", {"best": 12, "rank": 1})
-                    self.linked(place, self.work / root / "play.luau", "reef_relay",
+                    self.linked(place, level, self.work / root / "immediate.luau", "reef_immediate", {"best": 12, "rank": 1})
+                    self.linked(place, level, self.work / root / "play.luau", "reef_relay",
                                 {"corrected": 4, "savedBest": 6, "afterRestart": 1, "other": 2})
         recovery = Path("tools/studio/recovery")
         shutil.copytree(ROOT / recovery, self.work / recovery, ignore=ignore)
@@ -425,6 +438,8 @@ class Qualification:
         hashes = {name: sha(path) for name, path in self.tools.items()}
         self.templates()
         names = self.packages()
+        require(self.linked_traces and all(t["levels"] == [0, 2] for t in self.linked_traces.values()),
+                ("missing linked profile", self.linked_traces))
         diagnostic_corpus = self.diagnostic_corpus()
         self.negative_controls()
         models = self.model_checks()
@@ -446,6 +461,7 @@ class Qualification:
         return {"version": self.version, "sha256": hashes, "archive_sha256": self.archive,
                 "totals": totals, "commands": dict(self.commands),
                 "libraries": names, "linked": self.scenarios, "tests_per_backend": self.tests,
+                "linked_traces": self.linked_traces,
                 "test_profiles": [p for _, p, _, _ in TEST_PROFILES],
                 "luau_lints": {k: v for k, v in self.analysis.items() if v},
                 "property_runs": self.args.property_runs, "trials_per_backend": self.properties,

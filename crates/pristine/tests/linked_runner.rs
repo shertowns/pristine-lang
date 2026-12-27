@@ -239,6 +239,58 @@ fn purchase_callback_rejects_yields_and_reports_cross_realm_faults() {
 }
 
 #[test]
+fn linked_logs_report_overflow_once_even_after_an_exact_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    prepare(root);
+    assert_ok(link(root, "build", &["-o", "shop.rbxlx"]));
+    let scenario = root.join("log.luau");
+    let notice = "[linked runner log truncated]\n";
+    for (message, extra, truncated) in [
+        ("string.rep('x', 65535)", "", false),
+        (
+            "string.rep('x', 65535)",
+            "print('overflow'); print('discarded')",
+            true,
+        ),
+        ("string.rep('雪', 21846)", "warn('discarded')", true),
+    ] {
+        fs::write(
+            &scenario,
+            format!(
+                r#"
+return {{name="large_log",run=function(ctx)
+    print({message})
+    {extra}
+    ctx:shutdown()
+    return {{ok=true}}
+end}}"#
+            ),
+        )
+        .unwrap();
+        let out = Command::new(lune_bin())
+            .arg("run")
+            .arg(repo().join("tools/linked-runner.luau"))
+            .arg(root.join("shop.rbxlx"))
+            .arg("1")
+            .arg(&scenario)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["outcome"], "passed");
+        let text = std::str::from_utf8(&out.stderr).unwrap();
+        assert_eq!(text.matches(notice).count(), usize::from(truncated));
+        assert!(text.len() <= 65536 && !text.contains("discarded"));
+        if truncated {
+            assert!(text.ends_with(notice));
+        } else {
+            assert_eq!(text.len(), 65536);
+        }
+    }
+}
+
+#[test]
 fn partial_or_suspended_scenarios_cannot_pass() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

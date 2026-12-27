@@ -46,13 +46,28 @@ end
 
 -- Lune's stderr writes can yield. Flush outside the checked scenario
 -- coroutine so a diagnostic cannot suspend a synchronous game or timer.
-local messages, remaining = {}, 65536
+local logLimit = 65536
+local messages, remaining = {}, logLimit
 local function log(...)
-    if remaining <= 0 then return end
+    if remaining < 0 then return end
+    if remaining == 0 then remaining = -1; return end
     local line = stdio.format(...) .. "\n"
-    if #line > remaining then line = "[linked runner log truncated]\n"; remaining = 0 end
+    table.insert(messages, string.sub(line, 1, remaining))
     remaining -= #line
-    table.insert(messages, line)
+end
+
+local function flushLogs()
+    if #messages == 0 then return end
+    local text = table.concat(messages)
+    if remaining < 0 then
+        local notice = "\n[linked runner log truncated]\n"
+        -- Reserve room for the notice only if the caller actually overflowed.
+        -- Back up to the start of the first omitted UTF-8 character.
+        local cut = logLimit - #notice + 1
+        while cut > 1 and bit32.band(string.byte(text,cut), 0xc0) == 0x80 do cut -= 1 end
+        text = string.sub(text, 1, cut - 1) .. notice
+    end
+    stdio.ewrite(text)
 end
 
 local function signal()
@@ -628,7 +643,7 @@ local function main()
 end
 
 local ok, issue = xpcall(main, failure)
-if #messages > 0 then stdio.ewrite(table.concat(messages)) end
+flushLogs()
 if not ok then report.error = issue end
 if report.schedule and argv[4] == "--schedule-v1" then
     local log = report.schedule
