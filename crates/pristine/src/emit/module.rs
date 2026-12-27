@@ -296,6 +296,9 @@ impl Module {
             } else if matches!(target, Target::Module) || !features.has_scopes {
                 // A standalone native module can receive the scheduler host after loading.
                 out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
+                if !matches!(target, Target::Module) {
+                    out.push_str("task_state.virtualTime = 0\n");
+                }
             } else {
                 out.push_str(&tasks::embedded_host(tasks::Platform::Lune));
             }
@@ -1529,7 +1532,7 @@ impl Module {
                         let time = config
                             .time
                             .map_or_else(|| "nil".into(), |n| format!("{n:?}"));
-                        emitln!(out, "do\n    local __original = engine\n    local __provided: any\n    engine, __provided = __provide({time})");
+                        emitln!(out, "do\n    local __original = engine\n    local __time = task_state.virtualTime\n    local __provided: any\n    engine, __provided = __provide({time})");
                     }
                     if structured {
                         out.push_str("do\n    local __pr_row = '-'\n    local __ok, __err = xpcall(function()\n");
@@ -1566,17 +1569,24 @@ impl Module {
                         }
                         Some(start)
                     };
+                    let describe = if task_entry {
+                        "task_runtime.describe"
+                    } else {
+                        "function(e: any): string return debug.traceback(tostring(e), 2) end"
+                    };
                     if structured {
-                        emitln!(out, "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    __pr_report({index}, {}, __ok, __err, __pr_row)\nend", strings::luau_literal(&t.name.text));
+                        emitln!(out, "    end, {describe})\n    __pr_report({index}, {}, __ok, __err, __pr_row)\nend", strings::luau_literal(&t.name.text));
                     } else if collect_outcomes {
                         emitln!(
                             out,
-                            "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({0:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({0:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
+                            "    end, {describe})\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({0:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({0:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
                             t.name.text
                         );
                     }
                     if t.providers.is_some() {
-                        out.push_str("    engine = __original\nend\n");
+                        out.push_str(
+                            "    engine = __original\n    task_state.virtualTime = __time\nend\n",
+                        );
                     }
                     let test_end = out.len();
                     if collect_map {

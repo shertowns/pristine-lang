@@ -484,10 +484,17 @@ impl Module {
                         .collect(),
                 ));
             }
-            Clock => return Ok(Value::Number(self.model_services.borrow().clock_seconds)),
-            ServerTime => {
+            Clock | ServerTime => {
                 let svc = self.model_services.borrow();
-                return Ok(Value::Number(svc.server_time.unwrap_or(svc.clock_seconds)));
+                let now = if op == ServerTime {
+                    svc.server_time.unwrap_or(svc.clock_seconds)
+                } else {
+                    svc.clock_seconds
+                };
+                if !now.is_finite() {
+                    return Err(error("R0001", span, "nonfinite clock"));
+                }
+                return Ok(Value::Number(now));
             }
             PlayerFromCharacter => {
                 let [Value::Engine(model)] = args else {

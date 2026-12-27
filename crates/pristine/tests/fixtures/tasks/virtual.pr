@@ -1,0 +1,47 @@
+pub fn bad_deadline() uses yields {
+    sleep(-0.25)
+}
+
+pub fn overflow() -> number uses reads,yields {
+    sleep(1e308)
+    sleep(1e308)
+    Engine.clock()
+}
+
+pub fn server_overflow() -> number uses reads,yields {
+    sleep(1e308)
+    sleep(1e308)
+    Engine.serverTime()
+}
+
+test "equal deadlines advance the shared clock once" {
+    let before = Engine.clock()
+    let owner = TaskScope.new()
+    spawn(owner) { sleep(1) }
+    spawn(owner) { sleep(1) }
+    join(owner)
+    assert Engine.clock() - before == 1.0
+    assert Engine.clock() == Engine.serverTime()
+}
+
+test "a provided clock and sleeps do not affect the outer host" {
+    provide { Clock.fixed(30) } {
+        sleep(70)
+        assert Engine.clock() == 30.0 && Engine.serverTime() == 30.0
+        Clock.advance(3.0)
+        assert Engine.clock() == 33.0
+    }
+}
+
+test "relative timers, cancellation and repeated waits" {
+    let start = Engine.serverTime()
+    assert start < 2.0
+    let won = race { sleep(1) 1 } { sleep(20) 2 }
+    assert won == 1 && Engine.serverTime() - start == 1.0
+    let jobs = TaskScope.new()
+    spawn(jobs) { sleep(3) sleep(1) }
+    spawn(jobs) { sleep(1) sleep(5) }
+    join(jobs)
+    assert Engine.serverTime() - start == 7.0
+    assert Engine.clock() == Engine.serverTime()
+}

@@ -184,11 +184,16 @@ return table.freeze({
     end,
     -- @analytics-methods
     clock = function(): number
-        local t = os.clock()
-        assert(type(t) == "number" and math.abs(t) < math.huge, "R0001: nonfinite clock")
+        local t = if linkedRuntime then os.clock() else (task_state :: any).virtualTime or os.clock()
+        if type(t) ~= "number" or not (math.abs(t) < math.huge) then error("R0001: nonfinite clock",2) end
         return t
     end,
     serverTime = function(): number
+        if not linkedRuntime and (task_state :: any).virtualTime ~= nil then
+            local t: number = (task_state :: any).virtualTime
+            if not (math.abs(t) < math.huge) then error("R0001: nonfinite clock",2) end
+            return t
+        end
         if linkedRuntime then
             local t = engineService("Workspace"):GetServerTimeNow()
             assert(type(t) == "number" and math.abs(t) < math.huge, "R0001: nonfinite serverTime")

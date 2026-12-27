@@ -127,3 +127,7 @@ See the [executable fixture](../crates/pristine/tests/fixtures/providers.pr) for
 ## Reproduce timer interleavings
 
 Headless `run` and `test` use virtual timers in both the interpreter and emitted Luau. Ready work runs in FIFO batches. A zero sleep yields to the next batch. When the ready queue empties, time advances to the earliest outstanding deadline. Equal deadlines wake in registration order. Cancellation removes a pending wake. Real execution time and the fixed service clock do not affect these deadlines. A stalled program with no runnable work or outstanding timers reports `R0007`. A game built for Roblox keeps native task scheduling and engine-owned yields.
+
+Headless `Engine.clock()` and `Engine.serverTime()` start at zero and track elapsed virtual time. Two concurrent one-second sleeps advance the clock one second. A fixed clock only changes when you call `Clock.advance`. Leaving a `provide` block restores the outer clock. Reading a clock that overflows reports `R0001`.
+
+When a child task or a `race` arm fails, the Luau runner reports the original fault and its source location. If cleanup also fails, inspect the attached failures in the diagnostic.

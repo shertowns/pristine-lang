@@ -321,6 +321,30 @@ impl Emitter<'_> {
         })
     }
 
+    // A task body, branch or closure is emitted into its own buffer, then
+    // inserted into a statement with a host-specific prefix. Rebase the
+    // child's marks only where that exact block survived lowering. Repeated
+    // identical arms consume distinct occurrences in source order.
+    fn nested_marks(&mut self, out: &str, start: usize, marks: &mut StatementMarks) {
+        let Some(blocks) = &mut self.nested_blocks else {
+            return;
+        };
+        let mut cursor = start;
+        for block in blocks.drain(..) {
+            let Some(offset) = out[cursor..].find(&block.code) else {
+                continue;
+            };
+            let base = cursor + offset;
+            cursor = base + block.code.len();
+            marks.extend(
+                block
+                    .marks
+                    .into_iter()
+                    .map(|(a, b, span)| (base + a, base + b, span)),
+            );
+        }
+    }
+
     fn scoped_block_inner(
         &mut self,
         b: &Block,
@@ -335,6 +359,11 @@ impl Emitter<'_> {
         let mut deferred_mutated: HashSet<String> = HashSet::new();
         let mut deferred_escaped: HashSet<String> = HashSet::new();
         let mut marks = self.stmt_marks.take();
+        let mut enclosing = self.nested_blocks.take();
+        if enclosing.is_some() {
+            marks = Some(Vec::new());
+        }
+        self.nested_blocks = marks.as_ref().map(|_| Vec::new());
         let tail_returns = b.value.is_some()
             && matches!(mode, BlockMode::Ordinary | BlockMode::Task)
             && !matches!(target, Some(ValueTarget::Assign(_)));
@@ -1223,6 +1252,7 @@ impl Emitter<'_> {
                         m.push((stmt_start, out.len(), span));
                     }
                 }
+                self.nested_marks(&out, stmt_start, m);
             }
         }
         self.resume_outline_for_tail(parent, b);
@@ -1262,10 +1292,8 @@ impl Emitter<'_> {
                 if out.len() > tail_start {
                     m.push((tail_start, out.len(), e.span));
                 }
+                self.nested_marks(&out, tail_start, m);
             }
-        }
-        if marks.is_some() {
-            self.stmt_marks = marks;
         }
         let context = if mode == BlockMode::Task {
             "task_ctx"
@@ -1281,6 +1309,18 @@ impl Emitter<'_> {
                 None => emitln!(out, "{indent}end)"),
             }
         }
+        if let Some(parent) = &mut enclosing {
+            let marks = marks.unwrap();
+            if !marks.is_empty() {
+                parent.push(MappedBlock {
+                    code: out.clone(),
+                    marks,
+                });
+            }
+        } else {
+            self.stmt_marks = marks;
+        }
+        self.nested_blocks = enclosing;
         for name in &block_declared {
             self.mutable.remove(name);
             self.mutable_arrays.remove(name);

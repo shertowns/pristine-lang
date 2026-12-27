@@ -33,7 +33,7 @@ struct Queue {
 }
 
 impl Queue {
-    fn wake_due_timers(&mut self) {
+    fn wake_due_timers(&mut self) -> f64 {
         // Relative deadlines preserve subsecond waits even after a very long
         // earlier sleep. Equal deadlines wake in timer registration order.
         let elapsed = if self.ready.is_empty() {
@@ -56,6 +56,7 @@ impl Queue {
             }
             false
         });
+        elapsed
     }
 }
 
@@ -684,7 +685,14 @@ impl Task {
                 }
             }
             let mut queue = self.queue.borrow_mut();
-            queue.wake_due_timers();
+            let elapsed = queue.wake_due_timers();
+            if elapsed > 0.0 {
+                // All waiters share this interval, including cancelled races.
+                let mut services = module.model_services.borrow_mut();
+                if !services.fixed_clock {
+                    services.clock_seconds += elapsed;
+                }
+            }
             if queue.ready.is_empty() {
                 // Let one blocked task report its own source span, release its
                 // owners and cancel siblings via the normal exit path.

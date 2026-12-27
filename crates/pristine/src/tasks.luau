@@ -820,7 +820,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 	return {
         isCancelled = function(fault: any): boolean return fault == cancelled end,
 		sleep = function(seconds: number, message: string): boolean
-			assert(seconds >= 0, message)
+			if not (seconds >= 0) then error(message, 2) end
 			local schedule = assert(timer, "sleep requires a host timer")
 			local register = function(wake: Step) return schedule(seconds, wake) end
 			local current = active[coroutine.running()]
@@ -887,13 +887,26 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 	}
 end
 
+-- Preserve the child's stack and primary diagnostic when a joined task or
+-- cleanup fails. A protected report is opaque outside this runtime.
+local function describe(reason: any): string
+    if type(reason) ~= "table" or not reports[reason] then
+        return debug.traceback(tostring(reason), 2)
+    end
+    local lines = {tostring(reason.cause), reason.traceback}
+    for _, attached in reason.attached do
+        table.insert(lines, "attached cleanup failure: " .. describe(attached))
+    end
+    return table.concat(lines, "\n")
+end
+
 -- Executable targets surface the primary source cause at the process boundary.
 local function entry(body: Step)
 	local ok, reason = pcall(function() body(); return true end)
 	if not ok then
-		if type(reason) == "table" and reports[reason] then error(reason.cause, 0) end
+		if type(reason) == "table" and reports[reason] then error(describe(reason), 0) end
 		error(reason, 0)
 	end
 end
 
-return { newScope = newScope, host = host, capture = capture, entry = entry }
+return { newScope = newScope, host = host, capture = capture, entry = entry, describe = describe }

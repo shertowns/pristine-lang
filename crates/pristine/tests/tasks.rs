@@ -245,3 +245,80 @@ fn headless_timers_use_fifo_virtual_deadlines_and_retract_cancelled_wakes() {
         assert!(support::assert_ok(support::cli("test", &file, flags)).contains("3 tests passed"));
     }
 }
+
+#[test]
+fn clocks_advance_once_per_deadline_and_report_nonfinite_observations() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tasks/virtual.pr");
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert!(support::assert_ok(support::cli("test", &file, flags)).contains("3 tests passed"));
+        for (name, code) in [
+            ("bad_deadline", "R0002"),
+            ("overflow", "R0001"),
+            ("server_overflow", "R0001"),
+        ] {
+            let out = support::cli("run", &file, &[&[name][..], flags].concat());
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && err.contains(code),
+                "{name} {flags:?} {err}"
+            );
+            let line = match name {
+                "bad_deadline" => 2,
+                "overflow" => 8,
+                _ => 14,
+            };
+            assert!(err.contains(&format!("virtual.pr:{line}:")), "{err}");
+        }
+    }
+}
+
+#[test]
+fn task_faults_preserve_worker_locations_and_attached_cleanup_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workers.pr");
+    fs::write(
+        &path,
+        r#"test "worker" {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        sleep(0.1)
+        assert 31 == 32
+    }
+    join(owner)
+}
+test "race" {
+    let _ = race {
+        sleep(1)
+        assert 41 == 42
+        1
+    } { sleep(2) 2 }
+}
+test "cleanup" {
+    let owner = TaskScope.new()
+    spawn(owner) {
+        defer { assert 61 == 62 }
+        assert 51 == 52
+    }
+    join(owner)
+}
+"#,
+    )
+    .unwrap();
+    for mode in [&["--backend", "lune"][..], &["--release"]] {
+        let out = support::cli("test", &path, &[&["--json=v1"][..], mode].concat());
+        assert!(!out.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 3, "{report}");
+        for (row, line) in diagnostics.iter().zip([5, 12, 20]) {
+            assert_eq!(row["code"], "R0002", "{row}");
+            assert_eq!(row["span"]["line"], line, "{row}");
+            assert!(!row["message"].as_str().unwrap().contains("table: 0x"));
+        }
+        let message = diagnostics[2]["message"].as_str().unwrap();
+        assert!(
+            message.contains("attached cleanup failure") && message.matches("R0002").count() >= 2,
+            "{message}"
+        );
+    }
+}

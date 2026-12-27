@@ -6,6 +6,7 @@ local task_state, task_entry = (function()
     type Timer = {remaining: number, wake: Step?}
     local ready: {Step} = {}
     local timers: {Timer} = {}
+    local state: any = nil
     local function enqueue(action: Step)
         table.insert(ready,action)
     end
@@ -23,6 +24,8 @@ local task_state, task_entry = (function()
                 if timer.wake then elapsed = math.min(elapsed,timer.remaining) end
             end
         end
+        -- If only cancelled timers remain, elapsed is still the sentinel.
+        if elapsed < math.huge then state.virtualTime += elapsed end
         local pending: {Timer} = {}
         for _, timer in timers do
             local wake = timer.wake
@@ -53,5 +56,7 @@ local task_state, task_entry = (function()
             for _, step in batch do step() end
         end
     end
-    return task_runtime.host(enqueue,nil,schedule), run
+    state = task_runtime.host(enqueue,nil,schedule)
+    state.virtualTime = 0
+    return state, run
 end)()
