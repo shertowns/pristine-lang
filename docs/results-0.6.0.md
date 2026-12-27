@@ -26,7 +26,7 @@ Use the [offline commands](production-readiness.md#reproduce-the-local-checks) w
 
 | Check | Result |
 |---|---|
-| Workspace | 625 tests passed in debug and 625 in release, including ignored tests. Zero failures and zero skipped. Formatting and Clippy with warnings denied passed. The Python tool and policy suites passed 13 and 6 tests. |
+| Workspace | 627 tests passed in debug and 627 in release, including ignored tests. Zero failures and zero skipped. Formatting and Clippy with warnings denied passed. The Python tool and policy suites passed 13 and 6 tests. |
 | Pristine lint | With `--include-tests`, the 13 Roblox packages contained 2,339 code lines. They passed the default limits with a maximum cyclomatic complexity of 10. |
 | Installed archive | 79 nonempty projects, including 53 bundled packages, four templates, examples and two recovery fixtures. 200 root tests passed in each of the interpreter, development Luau and release Luau. Rebuilding the example and recovery locks reproduced the checked-in bytes. |
 | Emission | 214 sources passed strict Luau analysis with no errors or warnings. 642 bytecode compilations passed across optimization levels 0, 1 and 2. Linked analysis declared engine globals. Native behavior was checked separately. |
