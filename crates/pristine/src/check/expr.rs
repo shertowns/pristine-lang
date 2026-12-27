@@ -275,6 +275,48 @@ impl Checker {
         with_stack(|| self.nonbinary_expr(e, locals, hint, false, true))
     }
 
+    // Service names are contextual. Wait until local bindings are known so
+    // ordinary method calls keep their meaning inside a provided test.
+    fn resolve_qualified_name(&self, e: &mut Expr, locals: &Locals) -> Result<()> {
+        let (base, member, args) = match &mut e.kind {
+            ExprKind::Method(base, member, args) => (base, member, Some(args)),
+            ExprKind::Field(base, member) => (base, member, None),
+            _ => return Ok(()),
+        };
+        let ExprKind::Name(name) = &base.kind else {
+            return Ok(());
+        };
+        if locals.types.contains_key(&name.text) || self.constants.contains_key(&name.text) {
+            return Ok(());
+        }
+        // Only local enum variants are constructible. An imported alias
+        // does not expose a package's private representation.
+        if let Some(&ty) = self.enum_aliases.get(&name.text) {
+            let values = args
+                .into_iter()
+                .flat_map(std::mem::take)
+                .map(|v| (None, v))
+                .collect();
+            e.kind = ExprKind::Construct(ty, Some(member.clone()), values, None);
+            return Ok(());
+        }
+        if let (Some(services), Some(args)) = (&self.test_services, args) {
+            use crate::providers::{Op, Service};
+            if let Some(service) = Service::named(&name.text) {
+                let op = Op::named(service, member)?;
+                if !services.contains(&service) {
+                    return Err(error(
+                        "E0231",
+                        name.span,
+                        format!("{service:?} missing from provide"),
+                    ));
+                }
+                e.kind = ExprKind::Engine(engine::Operation::Provider(op), std::mem::take(args));
+            }
+        }
+        Ok(())
+    }
+
     fn nonbinary_expr(
         &mut self,
         e: &mut Expr,
@@ -283,6 +325,9 @@ impl Checker {
         accept_connection: bool,
         infer_closure_result: bool,
     ) -> Result<Type> {
+        if self.test_services.is_some() || !self.enum_aliases.is_empty() {
+            self.resolve_qualified_name(e, locals)?;
+        }
         if let Some((family, item)) = self.roblox_enum_path(e, locals) {
             let kind = spatial::Kind::enum_family(&family.text).ok_or_else(|| {
                 error(

@@ -119,7 +119,13 @@ impl Remote {
     }
 }
 
-pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
+pub(super) fn emit(
+    m: &Module,
+    features: engine::Features,
+    out: &mut String,
+    linked: bool,
+    model: bool,
+) {
     // Emit each reachable schema node once, even for diamond-shaped record types.
     fn schema(ty: Type, m: &Module, out: &mut String, types: &mut Vec<Type>) -> usize {
         if let Some(id) = types.iter().position(|t| *t == ty) {
@@ -242,14 +248,15 @@ pub(super) fn emit(m: &Module, out: &mut String, linked: bool, model: bool) {
         out.push_str("local wire_senders: {[string]: (any) -> true} = {}\n");
     }
     let server = m.transport_realm == Some(packages::Realm::Server);
-    let events = m.transport_realm == Some(packages::Realm::Client) || server && m.has_engine;
+    let events =
+        m.transport_realm == Some(packages::Realm::Client) || server && features.has_engine;
     if linked || events {
         out.push_str("local wire_transport: {[string]: any} = {}\n");
     }
     if linked {
         out.push_str("state.wireSenders = wire_senders\nstate.wireTransport = wire_transport\n");
     }
-    out.push_str(if m.has_spatial {
+    out.push_str(if features.has_spatial {
         "local wire_spatial: any = engine.spatial\n"
     } else {
         "local wire_spatial: any = nil\n"

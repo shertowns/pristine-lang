@@ -235,7 +235,7 @@ impl Module {
                 if !self.model_services.borrow().fixed_clock {
                     self.model_services.borrow_mut().clock_seconds += duration;
                 }
-                if self.has_spatial {
+                if self.features.has_spatial || self.test_features.has_spatial {
                     self.model_frame_event(env).await?;
                 }
                 Ok(Value::Unit)

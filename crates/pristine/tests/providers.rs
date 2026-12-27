@@ -149,3 +149,90 @@ test "the current version no longer associates a removed key" {
         assert_ok(cli("test", dir.path(), flags));
     }
 }
+
+#[test]
+fn provided_only_types_and_services_do_not_become_a_production_runtime() {
+    let source = r#"pub fn add(a: int, b: int) -> int { a+b }
+test "world" {
+    provide { Clock.fixed(1), Players.simulated(), Marketplace.simulated() } {
+        let s = Scope.new()
+        Engine.playerAdded(s,|p| { Engine.logCustomEvent(p,"arrival",1.0) })
+        let p = Players.simulate(42)
+        let roster = Engine.getPlayers()
+        assert roster.len() == 1
+        let v = Engine.vector(1.0,2.0,3.0)
+        assert Engine.x(v) == 1.0 && add(1,2) == 3
+        assert Engine.bindReceiptHandler(s,|a,b,id,spent| { false }) == Ok(())
+        dispose(s)
+    }
+}
+"#;
+    let dir = temp_project(
+        &MANIFEST.replace("'entropy'", "'entropy','analytics'"),
+        source,
+    );
+    let code = assert_ok(cli("emit", dir.path(), &["--release"]));
+    for hook in [
+        "newEngine",
+        "EngineHandle",
+        "task_state",
+        "$setTaskHost",
+        "spatialKinds",
+        "testServiceHost",
+        "bindProducts(",
+    ] {
+        assert!(
+            !code.contains(hook),
+            "{hook} leaked into pure release module"
+        );
+    }
+    luau_analyze::check_clean("pure_consumer", &code);
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+    let project = include_str!("../../../tools/studio/recovery/recovery.project.json")
+        .replace("module recovery", "module world");
+    let path = dir.path();
+    std::fs::write(path.join("app.project.json"), project).unwrap();
+    assert_ok(support::cli_in(
+        path,
+        &[
+            "build",
+            ".",
+            "--rojo",
+            "app.project.json",
+            "-o",
+            "out.rbxlx",
+            "--release",
+        ],
+    ));
+    let place = path.join("out.rbxlx");
+    assert_eq!(luau_analyze::check_rbxlx("provided_place", &place), 2);
+    for script in luau_analyze::rbxlx_sources(&place) {
+        assert!(!script.contains("newEngine") && !script.contains("EngineHandle"));
+    }
+}
+
+#[test]
+fn locals_and_local_enum_aliases_can_shadow_provider_names() {
+    let dir = temp_project(
+        MANIFEST,
+        r#"
+enum StoreKind { Remote(id:int), Local }
+type DataStore = StoreKind
+test "shadow" {
+    provide { Clock.fixed(5) } {
+        let Players = [1,2,3]
+        assert Players.len() == 3
+        let s = DataStore.Remote(7)
+        assert s != DataStore.Local
+        let Clock = Players.push(4)
+        assert Clock.len() == 4
+    }
+}
+"#,
+    );
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+}

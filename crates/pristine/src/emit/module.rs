@@ -257,9 +257,13 @@ impl Module {
             emitln!(out, "--!optimize {level}");
         }
         out.push_str("--!strict\n");
+        let mut features = self.features;
+        if target.is_tests() {
+            features.merge(self.test_features);
+        }
         if let Some(part) = part {
-            part.write_prelude(&mut out, self.has_analytics);
-            if self.has_ui && part.root {
+            part.write_prelude(&mut out, features.has_analytics);
+            if features.has_ui && part.root {
                 out.push_str(include_str!("../ui_roblox.luau"));
                 out.push_str(include_str!("../ui.luau"));
                 out.push_str("state.ui = ui_runtime\n");
@@ -268,7 +272,7 @@ impl Module {
                 part.write_requires(&mut out);
             }
         }
-        if self.has_ui {
+        if features.has_ui {
             match part {
                 None => {
                     out.push_str(include_str!("../atom_state.luau"));
@@ -281,15 +285,15 @@ impl Module {
             }
         }
         let provided = target.is_tests() && self.tests.iter().any(|t| t.providers.is_some());
-        let has_engine = self.has_engine || provided;
-        if part.is_none() && (self.has_scopes || has_engine) {
-            if self.has_client_engine && matches!(target, Target::Module) {
-                if self.has_scheduler || self.has_ui {
+        let has_engine = features.has_engine || provided;
+        if part.is_none() && (features.has_scopes || has_engine) {
+            if features.has_client_engine && matches!(target, Target::Module) {
+                if features.has_scheduler || features.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
                 } else {
                     out.push_str(include_str!("../connection_host.luau"));
                 }
-            } else if matches!(target, Target::Module) || !self.has_scopes {
+            } else if matches!(target, Target::Module) || !features.has_scopes {
                 // A standalone native module can receive the scheduler host after loading.
                 out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
             } else {
@@ -300,7 +304,7 @@ impl Module {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
-                engine::emit_runtime(&mut out, part.is_some(), self, &target);
+                engine::emit_runtime(&mut out, part.is_some(), features, &target);
             }
         }
         if provided {
@@ -318,11 +322,27 @@ impl Module {
             strip_tail_comments(&mut out, 0);
         }
         let header_len = out.len();
+        let mut unavailable_types = HashSet::new();
+        if !has_engine && self.test_features.has_engine {
+            for (id, shape) in self.applied.iter().enumerate() {
+                let mut uses_handles = false;
+                shape.for_each_argument(|ty| {
+                    uses_handles |= match ty {
+                        Type::Engine(_) => true,
+                        Type::Applied(arg) => unavailable_types.contains(&arg),
+                        _ => false,
+                    }
+                });
+                if uses_handles {
+                    unavailable_types.insert(id);
+                }
+            }
+        }
         let has_callables = self
             .applied
             .iter()
             .any(|a| matches!(a, Applied::Callable(_)));
-        let has_seal = self.has_spatial
+        let has_seal = features.has_spatial
             || !self.declarations.is_empty()
             || !self.applied.is_empty()
             || self.functions.iter().any(|f| f.type_params > 0);
@@ -361,7 +381,9 @@ impl Module {
                 }
             }
             for (id, shape) in self.applied.iter().enumerate() {
-                if generic::open(Type::Applied(id), &self.applied) {
+                if unavailable_types.contains(&id)
+                    || generic::open(Type::Applied(id), &self.applied)
+                {
                     continue;
                 }
                 let body = match shape {
@@ -457,6 +479,7 @@ impl Module {
         if emit_remotes {
             remote::emit(
                 self,
+                features,
                 &mut out,
                 part.is_some(),
                 !matches!(target, Target::Module),
@@ -469,7 +492,7 @@ impl Module {
         {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
-            } else if part.is_none() && !self.has_ui {
+            } else if part.is_none() && !features.has_ui {
                 out.push_str(include_str!("../atom_state.luau"));
                 out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             }
@@ -675,8 +698,8 @@ impl Module {
             sealed_nominals,
             sealed_applied,
             seal_all,
-            has_spatial: self.has_spatial,
-            sroa_enabled: self.has_spatial && options.release && part.is_none() && !report,
+            has_spatial: features.has_spatial,
+            sroa_enabled: features.has_spatial && options.release && part.is_none() && !report,
             ..Default::default()
         });
         let do_mangle = options.mangle && !target.is_tests();
@@ -1071,7 +1094,7 @@ impl Module {
                 );
                 let body_offset = fn_header.len() + body_prefix_len;
                 let chunk = format!("{fn_header}{body}end\n");
-                let sp_wrap = if self.has_spatial && f.public && host_guards.is_none() {
+                let sp_wrap = if features.has_spatial && f.public && host_guards.is_none() {
                     spatial_wrap_kind(f.result, &self.applied, &self.declarations)
                 } else {
                     None
@@ -1197,7 +1220,7 @@ impl Module {
                     .map(|(n, _)| format!("v_{}", n.text))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let kind = self
+                let kind = features
                     .has_spatial
                     .then(|| spatial_wrap_kind(f.result, &self.applied, &self.declarations))
                     .flatten();
@@ -1363,7 +1386,7 @@ impl Module {
                 "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end"
             );
         }
-        let task_entry = self.has_scopes && !matches!(target, Target::Module);
+        let task_entry = features.has_scopes && !matches!(target, Target::Module);
         if task_entry {
             out.push_str("task_runtime.entry(function()\n");
         }
@@ -1395,17 +1418,17 @@ impl Module {
                 if emitter.need_parallel && part.is_none() {
                     out.push_str("    [\"$parallel\"] = parallel_ops,\n");
                 }
-                if self.has_ui && part.is_none() {
+                if features.has_ui && part.is_none() {
                     out.push_str("    [\"$uiHost\"] = ui_host,\n");
                 }
-                if self.has_analytics && part.is_none() {
+                if features.has_analytics && part.is_none() {
                     out.push_str("    [\"$analyticsEvents\"] = engine.analyticsEvents,\n");
                 }
-                if self.has_engine {
+                if features.has_engine {
                     out.push_str("    [\"$engineHandle\"] = engine.wrap,\n");
                     out.push_str("    [\"$engineCounts\"] = engine.counts,\n");
                 }
-                if self.has_spatial {
+                if features.has_spatial {
                     for helper in [
                         "fromVector3",
                         "fromCFrame",
@@ -1416,7 +1439,7 @@ impl Module {
                         emitln!(out, "    [\"${helper}\"] = engine.spatial.{helper},");
                     }
                 }
-                if (self.has_scopes || self.has_engine) && part.is_none() {
+                if (features.has_scopes || features.has_engine) && part.is_none() {
                     out.push_str(
                         "    [\"$setTaskHost\"] = function(host: any) task_state = host end,\n",
                     );
@@ -1428,7 +1451,7 @@ impl Module {
                             continue;
                         }
                         let need_export_freeze =
-                            self.has_spatial && !emitter.local_fns.contains(&f.name.text);
+                            features.has_spatial && !emitter.local_fns.contains(&f.name.text);
                         let wrap_kind = if need_export_freeze {
                             spatial_wrap_kind(f.result, &self.applied, &self.declarations)
                         } else {
@@ -1908,7 +1931,7 @@ impl Module {
             || need_failure
             || emitter.need_try_result
             || emitter.need_early_return;
-        let task_host = self.has_scopes || has_engine;
+        let task_host = features.has_scopes || has_engine;
         let bindings = emitter.runtime_bindings(
             &out[header_len..],
             part,

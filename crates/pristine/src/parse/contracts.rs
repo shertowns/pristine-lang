@@ -40,7 +40,7 @@ impl Parser<'_> {
                         "expected Service/Child path without empty components",
                     ));
                 }
-                self.has_engine = true;
+                self.features.has_engine = true;
                 effects.authority.insert(Effect::Reads);
                 effects.invocation.insert(Effect::Reads);
                 let result =

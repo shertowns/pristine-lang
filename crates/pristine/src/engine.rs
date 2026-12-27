@@ -328,12 +328,19 @@ impl Operation {
 
 /// Keep larger adapters out of projects which do not import those services.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Extensions {
+pub(crate) struct Features {
+    pub has_engine: bool,
+    pub has_client_engine: bool,
+    pub has_analytics: bool,
+    pub has_spatial: bool,
+    pub has_scopes: bool,
+    pub has_scheduler: bool,
+    pub has_ui: bool,
     pub ordered: bool,
     pub receipts: bool,
 }
 
-impl Extensions {
+impl Features {
     pub fn record(&mut self, op: Operation) {
         use Operation::*;
         self.ordered |= matches!(op, OrderedBest | OrderedTop);
@@ -341,6 +348,13 @@ impl Extensions {
     }
 
     pub fn merge(&mut self, other: Self) {
+        self.has_engine |= other.has_engine;
+        self.has_client_engine |= other.has_client_engine;
+        self.has_analytics |= other.has_analytics;
+        self.has_spatial |= other.has_spatial;
+        self.has_scopes |= other.has_scopes;
+        self.has_scheduler |= other.has_scheduler;
+        self.has_ui |= other.has_ui;
         self.ordered |= other.ordered;
         self.receipts |= other.receipts;
     }
@@ -349,10 +363,10 @@ impl Extensions {
 pub(crate) fn emit_runtime(
     code: &mut String,
     linked: bool,
-    module: &Module,
+    features: Features,
     target: &EmitTarget<'_>,
 ) {
-    let (client, spatial) = (module.has_client_engine, module.has_spatial);
+    let (client, spatial) = (features.has_client_engine, features.has_spatial);
     code.push_str("type EngineHandle = typeof(newproxy(false))\n");
     // Metatables belong to the compiled module, not to an individual test
     // service world. Vector helpers and wire codecs also cache their identity.
@@ -449,7 +463,7 @@ pub(crate) fn emit_runtime(
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }
-    analytics::emit_engine(code, linked, module);
+    analytics::emit_engine(code, linked, features);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

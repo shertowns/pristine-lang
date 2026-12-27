@@ -7,11 +7,11 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(code: &mut String, linked: bool, module: &Module) {
+pub(super) fn emit_engine(code: &mut String, linked: bool, features: engine::Features) {
     let (analytics, spatial, client) = (
-        module.has_analytics,
-        module.has_spatial,
-        module.has_client_engine,
+        features.has_analytics,
+        features.has_spatial,
+        features.has_client_engine,
     );
     if analytics {
         code.push_str(if linked {
@@ -33,7 +33,7 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, module: &Module) {
     }
     let mut methods = String::new();
     let mut services = String::new();
-    if module.extensions.receipts {
+    if features.receipts {
         services.push_str(if linked {
             "local function receiptEnums(): any return Enum end\n"
         } else {
@@ -44,7 +44,7 @@ pub(super) fn emit_engine(code: &mut String, linked: bool, module: &Module) {
             "    bindReceiptHandler = bindProducts(false), processReceipt = bindProducts(true),\n",
         );
     }
-    if module.extensions.ordered {
+    if features.ordered {
         services.push_str(include_str!("ordered.luau"));
         methods.push_str("    orderedBest = orderedBest, orderedTop = orderedTop,\n");
     }

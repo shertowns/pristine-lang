@@ -25,8 +25,8 @@ impl Parser<'_> {
         if !race {
             self.expect("sync")?;
         }
-        self.has_scopes = true;
-        self.has_scheduler = true;
+        self.features.has_scopes = true;
+        self.features.has_scheduler = true;
         let mut arms = Vec::new();
         let wrapped =
             self.peek().s == "{" && self.tokens.get(self.at + 1).is_some_and(|t| t.s == "{") && {
@@ -117,8 +117,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn owner_type(&mut self) -> Result<OwnerKind> {
-        self.has_scopes = true;
-        self.has_scheduler = true;
+        self.features.has_scopes = true;
+        self.features.has_scheduler = true;
         if self.take("Scope") {
             return Ok(OwnerKind::Scope);
         }

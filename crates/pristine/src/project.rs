@@ -611,16 +611,10 @@ impl Build<'_> {
             .order
             .extend(module.order.into_iter().map(|idx| idx + offset));
         self.output.has_realm |= module.has_realm;
-        self.output.has_ui |= module.has_ui;
-        self.output.has_analytics |= module.has_analytics;
-        self.output.extensions.merge(module.extensions);
+        self.output.features.merge(module.features);
+        self.output.test_features.merge(module.test_features);
         self.output.has_asset_types |= module.has_asset_types;
-        self.output.has_spatial |= module.has_spatial;
-        self.output.has_engine |= module.has_engine;
-        self.output.has_client_engine |= module.has_client_engine;
         self.output.remote_uses.append(&mut module.remote_uses);
-        self.output.has_scopes |= module.has_scopes;
-        self.output.has_scheduler |= module.has_scheduler;
         if root && package.capabilities.contains(&Effect::Io("remotes")) {
             self.output.transport_realm = Some(package.realm);
         }

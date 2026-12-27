@@ -159,22 +159,14 @@ const PREFIX_PRECEDENCE: u8 = 11;
 
 #[derive(Default)]
 struct Parser<'a> {
-    providers: Option<crate::providers::Providers>,
     nesting: usize,
     height: usize,
     callback_depth: usize,
     module_id: usize,
     signals: std::collections::HashMap<String, Type>,
-    has_ui: bool,
-    has_analytics: bool,
-    extensions: engine::Extensions,
+    features: engine::Features,
     has_asset_types: bool,
-    has_spatial: bool,
-    has_engine: bool,
-    has_client_engine: bool,
     has_realm: bool,
-    has_scopes: bool,
-    has_scheduler: bool,
     branches: bool,
     activation: usize,
     scope_names: Vec<String>,
@@ -326,7 +318,7 @@ impl<'a> Parser<'a> {
             ));
         }
         if self.take("Connection") {
-            self.has_scopes = true;
+            self.features.has_scopes = true;
             return Ok(Type::Owner(OwnerKind::Connection));
         }
         if matches!(self.peek().s, "Scope" | "TaskScope") {
@@ -351,16 +343,16 @@ impl<'a> Parser<'a> {
             } else {
                 channels::Kind::Receiver
             };
-            self.has_scopes = true;
-            self.has_scheduler = true;
+            self.features.has_scopes = true;
+            self.features.has_scheduler = true;
             return Ok(Applied::intern(
                 &mut self.applied,
                 Applied::Endpoint(kind, payload, constructor.starts_with("Oneshot")),
             ));
         }
         if self.take("Spawner") {
-            self.has_scopes = true;
-            self.has_scheduler = true;
+            self.features.has_scopes = true;
+            self.features.has_scheduler = true;
             return Ok(Type::Realm(RealmType::Spawner(self.task_bound()?)));
         }
         if self.take("Panic") {
@@ -406,8 +398,8 @@ impl<'a> Parser<'a> {
             }
             let shape = match constructor {
                 "Completion" => {
-                    self.has_scopes = true;
-                    self.has_scheduler = true;
+                    self.features.has_scopes = true;
+                    self.features.has_scheduler = true;
                     self.has_realm = true;
                     Applied::Completion(first)
                 }
@@ -443,9 +435,9 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.at += 1;
-            self.has_ui = true;
-            self.has_scopes = true;
-            self.has_scheduler = true;
+            self.features.has_ui = true;
+            self.features.has_scopes = true;
+            self.features.has_scheduler = true;
             Ok(Type::Ui(kind))
         } else if self.take("AppScope") {
             self.has_realm = true;
@@ -465,8 +457,8 @@ impl<'a> Parser<'a> {
                 || self.aliases.contains_key(self.peek().s))
         }) {
             self.at += 1;
-            self.has_engine = true;
-            self.has_spatial = true;
+            self.features.has_engine = true;
+            self.features.has_spatial = true;
             Ok(Type::Spatial(kind))
         } else if let Some(class) = HandleClass::named(self.peek().s).filter(|_| {
             // A declared record, alias or type parameter named e.g. Frame
@@ -474,8 +466,8 @@ impl<'a> Parser<'a> {
             !self.types.contains_key(self.peek().s) && !self.aliases.contains_key(self.peek().s)
         }) {
             self.at += 1;
-            self.has_engine = true;
-            self.has_client_engine |= class.is_client_only();
+            self.features.has_engine = true;
+            self.features.has_client_engine |= class.is_client_only();
             Ok(Type::Engine(class))
         } else if self.take("int") {
             Ok(Type::Int)
@@ -668,6 +660,7 @@ pub(super) fn module_at(
     let mut remote_origins: std::collections::HashMap<String, (String, String, usize)> =
         Default::default();
     let mut functions = Vec::new();
+    let mut test_features = engine::Features::default();
     let mut tests = Vec::new();
     while !p.peek().s.is_empty() {
         if p.peek().s == "mod" {
@@ -750,6 +743,9 @@ pub(super) fn module_at(
                 }
             }
         } else if matches!(p.peek().s, "test" | "property") {
+            // The test runner includes the application's runtime, never the
+            // reverse. Keep even the types of property parameters test-local.
+            let production = std::mem::take(&mut p.features);
             let property = p.peek().s == "property";
             p.at += 1;
             let t = p.peek();
@@ -769,6 +765,7 @@ pub(super) fn module_at(
                 None
             };
             let (body, providers) = p.test_body(property)?;
+            test_features.merge(std::mem::replace(&mut p.features, production));
             tests.push(Test {
                 params,
                 source: None,
@@ -820,8 +817,8 @@ pub(super) fn module_at(
                         .get(p.at + 1)
                         .is_some_and(|n| p.types.contains_key(n.s))
                 {
-                    p.has_scopes = true;
-                    p.has_scheduler = true;
+                    p.features.has_scopes = true;
+                    p.features.has_scheduler = true;
                     let mut declaration = p.declaration()?;
                     declaration.resource = true;
                     declarations.push(declaration);
@@ -902,15 +899,9 @@ pub(super) fn module_at(
             constants,
             has_asset_types: p.has_asset_types,
             remotes,
-            has_client_engine: p.has_client_engine,
-            has_ui: p.has_ui,
-            has_analytics: p.has_analytics,
-            extensions: p.extensions,
-            has_spatial: p.has_spatial,
-            has_engine: p.has_engine,
+            features: p.features,
+            test_features,
             has_realm: p.has_realm,
-            has_scopes: p.has_scopes,
-            has_scheduler: p.has_scheduler,
             applied: p.applied,
             map_keys: p.map_keys,
             shared_types: p.shared_types,

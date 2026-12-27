@@ -390,6 +390,8 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    test_services: Option<std::collections::BTreeSet<crate::providers::Service>>,
+    enum_aliases: HashMap<String, Type>,
     uses_roblox_enum: bool,
     constants: HashMap<String, constants::Constant>,
     constant_records: HashSet<usize>,
@@ -968,7 +970,7 @@ pub(super) fn module(
     source: Option<&project::SourceFile>,
     function_symbols: &mut HashSet<String>,
 ) -> Result<HashSet<String>> {
-    if m.has_ui && realm != packages::Realm::Client {
+    if (m.features.has_ui || m.test_features.has_ui) && realm != packages::Realm::Client {
         return Err(error(
             "E0231",
             Span { start: 0, end: 0 },
@@ -980,6 +982,19 @@ pub(super) fn module(
         constants::Constant::collect_types(&constant.value, &mut constant_records)?;
     }
     let mut c = Checker {
+        test_services: None,
+        enum_aliases: m
+            .aliases
+            .iter()
+            .filter_map(|(name, alias)| {
+                let Type::Nominal(id) = alias.body else {
+                    return None;
+                };
+                let decl = m.declarations.get(id.checked_sub(linked.len())?)?;
+                (alias.params == 0 && matches!(decl.shape, Shape::Enum(_)))
+                    .then(|| (name.clone(), alias.body))
+            })
+            .collect(),
         uses_roblox_enum: false,
         constants,
         constant_records,
@@ -1213,6 +1228,8 @@ pub(super) fn module(
     c.bounds.clear();
     let mut names = HashSet::new();
     m.remote_uses = std::mem::take(&mut c.remote_uses);
+    m.features.has_engine |= c.uses_roblox_enum;
+    m.features.has_spatial |= std::mem::take(&mut c.uses_roblox_enum);
     // Tests have ordinary serial entry points and no BindToClose handler.
     c.context.context = Context::Serial;
     let inline_effects: Effects = Effect::ALL
@@ -1231,6 +1248,7 @@ pub(super) fn module(
         c.propagates = false;
         c.enclosing_result = None;
         c.context.invocation = inline_effects.clone();
+        c.test_services = t.providers.as_ref().map(|config| config.services.clone());
         let test_res: Result<()> = (|| {
             if let Some(config) = &t.providers {
                 use crate::providers::Service;
@@ -1297,8 +1315,8 @@ pub(super) fn module(
             ));
         }
     }
-    m.has_engine |= c.uses_roblox_enum;
-    m.has_spatial |= c.uses_roblox_enum;
+    m.test_features.has_engine |= c.uses_roblox_enum;
+    m.test_features.has_spatial |= c.uses_roblox_enum;
     m.applied = c.applied;
     Ok(c.address_taken)
 }

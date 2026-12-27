@@ -194,8 +194,8 @@ impl<'a> Parser<'a> {
                         self.close_angle()?;
                         self.expect("(")?;
                         self.expect(")")?;
-                        self.has_scopes = true;
-                        self.has_scheduler = true;
+                        self.features.has_scopes = true;
+                        self.features.has_scheduler = true;
                         statements.push(Statement::Channel(first, second, item, one));
                         self.take(";");
                         continue;
@@ -267,8 +267,8 @@ impl<'a> Parser<'a> {
                     if ty.is_some_and(|ty| ty != Type::Owner(kind)) {
                         return Err(self.expected("inferred TaskScope binding"));
                     }
-                    self.has_scopes = true;
-                    self.has_scheduler = true;
+                    self.features.has_scopes = true;
+                    self.features.has_scheduler = true;
                     self.scope_names.push(name.text.clone());
                     statements.push(Statement::OpenScope(name, kind, cleanup));
                     self.take(";");
@@ -284,8 +284,8 @@ impl<'a> Parser<'a> {
                 let span = self.peek().span;
                 self.at += 1;
                 self.branches = true;
-                self.has_scopes = true;
-                self.has_scheduler = true;
+                self.features.has_scopes = true;
+                self.features.has_scheduler = true;
                 statements.push(Statement::Branch(
                     Name {
                         text: format!("0branches_{}", self.activation),
@@ -362,8 +362,8 @@ impl<'a> Parser<'a> {
             {
                 let span = self.peek().span;
                 self.at += 1;
-                self.has_scopes = true;
-                self.has_scheduler = true;
+                self.features.has_scopes = true;
+                self.features.has_scheduler = true;
                 statements.push(Statement::Defer(span, self.block()?, false));
             } else if self.take("assert") {
                 statements.push(Statement::Assert(self.expr(0)?));

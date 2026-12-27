@@ -142,8 +142,8 @@ impl<'a> Parser<'a> {
                     "onServer" => remote::Op::OnServer,
                     _ => remote::Op::OnClient,
                 };
-                self.has_engine |= op != remote::Op::OnClient;
-                self.has_scopes |= op != remote::Op::SendTo;
+                self.features.has_engine |= op != remote::Op::OnClient;
+                self.features.has_scopes |= op != remote::Op::SendTo;
                 self.expect("(")?;
                 let args = self.list(")", |p| {
                     if matches!(op, remote::Op::OnClient | remote::Op::OnServer)
@@ -168,33 +168,31 @@ impl<'a> Parser<'a> {
                 self.expect(")")?;
                 ExprKind::JsonEncode(Box::new(value))
             } else if name.text == "UiCore" {
-                self.has_ui = true;
-                self.has_scopes = true;
-                self.has_scheduler = true;
+                self.features.has_ui = true;
+                self.features.has_scopes = true;
+                self.features.has_scheduler = true;
                 ExprKind::UiBuilder
             } else if let Some(realm) = self.realm_expression(&name)? {
                 ExprKind::Realm(realm)
             } else if name.text == "parent_to" && self.take("(") {
-                self.has_engine = true;
+                self.features.has_engine = true;
                 ExprKind::Engine(engine::Operation::ParentTo, self.list(")", |p| p.expr(0))?)
-            } else if let Some(op) = self.provider_expr(&name)? {
-                op
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;
-                self.extensions.record(op);
-                self.has_spatial |= matches!(
+                self.features.record(op);
+                self.features.has_spatial |= matches!(
                     op,
                     engine::Operation::Spatial(_)
                         | engine::Operation::MoveTo
                         | engine::Operation::ApplyImpulse
                 );
-                self.has_analytics |= op == engine::Operation::LogCustomEvent;
-                self.has_client_engine |= op.is_client()
+                self.features.has_analytics |= op == engine::Operation::LogCustomEvent;
+                self.features.has_client_engine |= op.is_client()
                     || matches!(op, engine::Operation::Narrow(c) if c.is_client_only());
-                self.has_scopes |=
+                self.features.has_scopes |=
                     op.is_subscription() || op == engine::Operation::FollowCameraSubject;
-                self.has_engine = true;
+                self.features.has_engine = true;
                 self.expect("(")?;
                 ExprKind::Engine(
                     op,
@@ -235,8 +233,8 @@ impl<'a> Parser<'a> {
                 self.expect(")")?;
                 ExprKind::ProfileScope(Box::new(label), Box::new(body))
             } else if name.text == "sleep" && self.take("(") {
-                self.has_scopes = true;
-                self.has_scheduler = true;
+                self.features.has_scopes = true;
+                self.features.has_scheduler = true;
                 let seconds = self.expr(0)?;
                 self.expect(")")?;
                 ExprKind::Sleep(Box::new(seconds))
@@ -397,7 +395,7 @@ impl<'a> Parser<'a> {
                         if let Some(ty) = self.signals.get(&n.text) {
                             let op = match field.text.as_str() {
                                 "connect" => {
-                                    self.has_scopes = true;
+                                    self.features.has_scopes = true;
                                     SignalOp::Connect
                                 }
                                 "emit" => SignalOp::Emit,
