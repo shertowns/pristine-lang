@@ -351,6 +351,17 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
             if not mount.drawing then clear(mount) end
         end
     end
+    -- Screen creation can also come from a direct update between detach
+    -- and the deferred ancestry callback. Whichever path wins must own the
+    -- new screen's size listener, even if the atom never changes again.
+    local function ensureScreen(surface: any, mount: any): boolean
+        if not mount.screen then mount.screen = host.screen(surfaceMeta[surface]) end
+        if not mount.screen then return false end
+        if mount.onResize and not mount.stopSize then
+            mount.stopSize = host.watchSize(mount.screen,mount.onResize)
+        end
+        return true
+    end
     api.update = function(surface: any, spec: any): boolean
         local mount = surfaces[surface]
         if not mount or mount.drawing then return false end
@@ -359,11 +370,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         mount.drawing = true
         local ok, err = pcall(function(): boolean
             if mount.screen and not host.attached(mount.screen) then clear(mount) end
-            if not valid then return false end
-            if not mount.screen then
-                mount.screen = host.screen(surfaceMeta[surface])
-                if not mount.screen then return false end
-            end
+            if not valid or not ensureScreen(surface,mount) then return false end
             mount.root = patch(mount,mount.root,spec,mount.screen,1,false)
             return true
         end)
@@ -402,9 +409,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                         -- Measure the actual ScreenGui after Roblox applies
                         -- insets. Keep one subscription per live screen.
                         if mount.screen and not host.attached(mount.screen) then clear(mount) end
-                        if not mount.screen then mount.screen = host.screen(surfaceMeta[surface]) end
-                        if mount.screen then
-                            if not mount.stopSize then mount.stopSize = host.watchSize(mount.screen,refresh) end
+                        if ensureScreen(surface,mount) then
                             local w,h = host.size(mount.screen)
                             if w > 0 and h > 0 then api.update(surface, render(atom_values[state],w,h)) end
                         end
@@ -419,6 +424,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                 error(err, 0)
             end
         end
+        if sized then mount.onResize = refresh end
         local watchers = atom_watchers[state]
         if not watchers then
             watchers = {}
@@ -428,6 +434,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         local function dispose()
             if not active then return end
             active = false
+            mount.onResize = nil
             if stopWatching then stopWatching(); stopWatching = nil end
             local current = atom_watchers[state]
             if current then
