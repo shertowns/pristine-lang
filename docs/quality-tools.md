@@ -123,3 +123,7 @@ Each provided test starts with fresh stores, players, pass ownership and a clock
 - `Marketplace.simulated()` supports `set_pass(user_id, pass_id, owned)`, `prompts()` and `deliver(user_id, product_id, purchase_id, currency_spent)`. Delivery invokes the scoped receipt handler and returns its confirmation decision. It returns false for a missing or disposed handler, malformed fields or a callback failure. A prompt grants nothing.
 
 See the [executable fixture](../crates/pristine/tests/fixtures/providers.pr) for player, character and marketplace examples. The provider surface is only available in the test body. There is no runtime switch to select mocks in a linked place.
+
+## Reproduce timer interleavings
+
+Headless `run` and `test` use virtual timers in both the interpreter and emitted Luau. Ready work runs in FIFO batches. A zero sleep yields to the next batch. When the ready queue empties, time advances to the earliest outstanding deadline. Equal deadlines wake in registration order. Cancellation removes a pending wake. Real execution time and the fixed service clock do not affect these deadlines. A stalled program with no runnable work or outstanding timers reports `R0007`. A game built for Roblox keeps native task scheduling and engine-owned yields.

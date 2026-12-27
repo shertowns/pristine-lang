@@ -204,3 +204,44 @@ fn suspended_helper_preserves_dependency_panic_location() {
         "{stderr}"
     );
 }
+
+#[test]
+fn headless_timers_use_fifo_virtual_deadlines_and_retract_cancelled_wakes() {
+    let source = r#"
+        test "one clock for nested scopes" {
+            let order = atom<Array<int>>([])
+            let tasks = TaskScope.new()
+            spawn(tasks) {
+                sleep(86400)
+                order.update(|xs| xs.push(3))
+                sleep(0.125)
+                order.update(|xs| xs.push(4))
+            }
+            spawn(tasks) { sleep(1) order.update(|xs| xs.push(1)) }
+            spawn(tasks) { sleep(1) order.update(|xs| xs.push(2)) }
+            join(tasks)
+            assert order.get() == [1,2,3,4]
+        }
+        test "equal deadlines in a race" {
+            let first = race { sleep(1) 7 } { sleep(1) 8 }
+            assert first == 7
+        }
+        test "cancelling the last timer" {
+            let tasks = TaskScope.new()
+            spawn(tasks) { sleep(999999) assert false }
+            sleep(0)
+            close(tasks)
+            sleep(0.1)
+        }
+    "#;
+    let module = pristine::compile(source).unwrap();
+    let code = module.emit(pristine::EmitTarget::Tests, None).unwrap();
+    assert!(!code.contains("@lune/task"));
+    support::luau_analyze::check_clean("virtual", &code);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("timers.pr");
+    fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert!(support::assert_ok(support::cli("test", &file, flags)).contains("3 tests passed"));
+    }
+}

@@ -44,27 +44,17 @@ pub(super) fn embedded_host(platform: Platform) -> String {
         .strip_prefix("--!strict\n")
         .unwrap_or(LUAU)
         .replace("export type ", "type ");
-    let (task, schedule) = match platform {
-        Platform::Roblox => ("task", "task_clock.delay(seconds, fire)"),
-        // Start the timer worker before exposing its cancellation handle.
-        // Cancelling a queued Lune delay can leave a closed thread in its scheduler.
-        Platform::Lune => (
-            "(require :: any)('@lune/task')",
-            "task_clock.spawn(function() task_clock.wait(seconds); fire() end)",
-        ),
-    };
-    format!(
-        r#"local task_runtime = (function()
-{source}
-end)()
-local task_clock = {task}
+    let adapter = match platform {
+        Platform::Lune => include_str!("virtual_host.luau"),
+        Platform::Roblox => {
+            r#"local task_clock = task
 local task_state = task_runtime.host(task_clock.defer, nil, function(seconds, wake)
     local pending = true
     local function fire()
         pending = false
         wake()
     end
-    local timer = {schedule}
+    local timer = task_clock.delay(seconds, fire)
     return function()
         if pending then
             pending = false
@@ -73,5 +63,7 @@ local task_state = task_runtime.host(task_clock.defer, nil, function(seconds, wa
     end
 end)
 "#
-    )
+        }
+    };
+    format!("local task_runtime = (function()\n{source}\nend)()\n{adapter}")
 }

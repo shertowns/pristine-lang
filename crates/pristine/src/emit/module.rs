@@ -1388,7 +1388,7 @@ impl Module {
         }
         let task_entry = features.has_scopes && !matches!(target, Target::Module);
         if task_entry {
-            out.push_str("task_runtime.entry(function()\n");
+            out.push_str("task_entry(function()\n");
         }
         match target {
             Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
