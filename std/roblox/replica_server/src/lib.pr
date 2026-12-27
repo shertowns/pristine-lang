@@ -6,23 +6,32 @@ use syncing::{Codec, replica, Ready, Peer, PristineReady, PristineReplica,
 type Source<T> = (Lifetime,atom<T>)
 type Stream<T> = (Peer<T>,Option<Source<T>>,string)
 type Entry<T> = atom<Stream<T>>
-type Registry<T> = atom<Map<Player,Entry<T>>>
+// Use identity for lookup and registration order for delivery. Native
+// Player table hashes vary across processes, even for the same UserId.
+type Listing<T> = (Map<Player,Entry<T>>,Array<(Player,Entry<T>)>)
+type Registry<T> = atom<Listing<T>>
 pub type Distributor<T> = (Lifetime,Codec<T>,Registry<T>)
 
 fn entry<T:data>(s:Distributor<T>, p:Player) -> Entry<T> uses reads,writes in no_yield {
-    var slots = s.2.get()
+    let listing = s.2.get()
+    var slots = listing.0
     if let old = slots[p] { return old }
     let fresh = atom<Stream<T>>((peer<T>(),None,""))
     slots.set(p,fresh)
-    s.2.set(slots)
+    s.2.set((slots,listing.1.push((p,fresh))))
     fresh
 }
 
 fn forget<T:data>(s:Distributor<T>, p:Player) uses reads,writes in no_yield {
-    var slots = s.2.get()
+    let listing = s.2.get()
+    var slots = listing.0
     if let slot = slots[p] {
         slots.remove(p)
-        s.2.set(slots)
+        var kept:Array<(Player,Entry<T>)> = []
+        for pair in listing.1 {
+            if pair.0 != p { kept = kept.push(pair) }
+        }
+        s.2.set((slots,kept))
         if let source = slot.get().1[] { Engine.endLifetime(source.0) }
     }
 }
@@ -43,9 +52,9 @@ pub fn listen<T:data>(parent:Lifetime, codec:Codec<T>)
     let life = Engine.lifetime(parent)
     var installed = false
     defer { if !installed { Engine.endLifetime(life) } }
-    let slots:Registry<T> = atom<Map<Player,Entry<T>>>(Map.new())
+    let slots:Registry<T> = atom<Listing<T>>((Map.new(),[]))
     let server = (life,codec,slots)
-    Engine.onCleanup(life,|| { slots.set(Map.new()) })
+    Engine.onCleanup(life,|| { slots.set((Map.new(),[])) })
     Engine.playerRemoving(life,|p| { forget(server,p) })
     let connection = PristineReady.onServer(|p,r| { handshake(server,p,r) })
     life.own(connection)
@@ -73,7 +82,7 @@ pub fn owns_stream<T:data>(s:Distributor<T>, p:Player, session:string, generatio
     -> bool uses reads in no_yield
 {
     if !Engine.alive(s.0) || !Engine.connected(p) { return false }
-    if let slot = s.2.get()[p] {
+    if let slot = s.2.get().0[p] {
         let v = slot.get()
         return v.1 != None && active_session(v.0,session,generation)
     }
@@ -81,7 +90,7 @@ pub fn owns_stream<T:data>(s:Distributor<T>, p:Player, session:string, generatio
 }
 
 pub fn delivery_issue<T:data>(s:Distributor<T>, p:Player) -> string uses reads in no_yield {
-    if let slot = s.2.get()[p] { slot.get().2 } else { "" }
+    if let slot = s.2.get().0[p] { slot.get().2 } else { "" }
 }
 
 fn deliver<T:data>(p:Player, slot:Entry<T>, codec:Codec<T>, now:number)
@@ -112,13 +121,15 @@ fn deliver<T:data>(p:Player, slot:Entry<T>, codec:Codec<T>, now:number)
 pub fn flush<T:data>(s:Distributor<T>) -> int uses reads,writes,io(remotes) in no_yield {
     let now = Engine.clock()
     var issues = 0
-    for (p,slot) in s.2.get() {
+    for pair in s.2.get().1 {
+        let p = pair.0
+        let slot = pair.1
         if !Engine.alive(s.0) { break }
         // A final handshake can run while PlayerRemoving still sees p
         // inside Players. Sweep any such entry after actual detachment.
         if !Engine.underPlayers(p) {
             forget(s,p)
-        } else if s.2.get().get(p) == Some(slot) && !deliver(p,slot,s.1,now) {
+        } else if s.2.get().0.get(p) == Some(slot) && !deliver(p,slot,s.1,now) {
             issues = issues + 1
         }
     }
@@ -157,7 +168,7 @@ test "the registry admits only present owners and forgets the exact session" {
         let root = Scope.new()
         let life = Engine.lifetime(root)
         let codec = replica<int>("coins",1,|_n| Ok("1"),|_s| Ok(1),|_a,_b| Ok(""),|_a,_d| Ok(1))
-        let slots:Registry<int> = atom<Map<Player,Entry<int>>>(Map.new())
+        let slots:Registry<int> = atom<Listing<int>>((Map.new(),[]))
         let server = (life,codec,slots)
         let p = Players.simulate(42)
         let source = atom(3)
@@ -168,11 +179,11 @@ test "the registry admits only present owners and forgets the exact session" {
                 Players.leave(p)
                 let other = Players.simulate(42)
                 forget(server,p)
-                assert !Engine.alive(binding) && slots.get().len() == 0
+                assert !Engine.alive(binding) && slots.get().0.len() == 0 && slots.get().1.len() == 0
                 let leaving = Players.simulate(16)
                 let _ = entry(server,leaving)
                 Players.leave(leaving)
-                assert flush(server) == 0 && slots.get().len() == 0
+                assert flush(server) == 0 && slots.get().0.len() == 0 && slots.get().1.len() == 0
                 assert bind_owner(server,p,source) == Err("absent")
                 match bind_owner(server,other,atom(5)) {
                     Ok(next) => {
