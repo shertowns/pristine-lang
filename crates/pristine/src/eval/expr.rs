@@ -851,6 +851,10 @@ impl Module {
                     ty: e.ty.unwrap(),
                 })))
             }),
+            ExprKind::Engine(engine::Operation::Provider(op), args) => Box::pin(async move {
+                let args = self.eval_args(args, env).await?;
+                self.provider_op(*op, &args, env, e.span).await
+            }),
             ExprKind::Engine(op, args) if op.is_subscription() => Box::pin(async move {
                 if op.is_client() {
                     return Err(error(
@@ -861,9 +865,9 @@ impl Module {
                     .into());
                 }
                 Ok(match op {
-                    engine::Operation::OnTouched
-                    | engine::Operation::OnPromptTriggered
-                    | engine::Operation::CharacterAdded => Value::Unit,
+                    engine::Operation::OnTouched | engine::Operation::OnPromptTriggered => {
+                        Value::Unit
+                    }
                     engine::Operation::MessagingSubscribe => {
                         self.variant_value(e.ty.unwrap(), "Ok", Some(Value::Unit))
                     }
@@ -881,6 +885,9 @@ impl Module {
                 let Some(Applied::Result(opt_ty, _)) = Applied::of(ty, &self.applied) else {
                     unreachable!()
                 };
+                if let Some(err) = self.model_services.borrow_mut().faults.before_write() {
+                    return Ok(self.service_error(ty, err));
+                }
                 let current = self
                     .model_services
                     .borrow()
@@ -905,6 +912,9 @@ impl Module {
                         .borrow_mut()
                         .datastores
                         .insert((store, key), s.clone());
+                    if let Some(err) = self.model_services.borrow_mut().faults.committed() {
+                        return Ok(self.service_error(ty, err));
+                    }
                 }
                 Ok(self.variant_value(ty, "Ok", Some(next_val)))
             }),

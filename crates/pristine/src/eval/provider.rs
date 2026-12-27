@@ -1,0 +1,73 @@
+use super::*;
+use crate::providers::Op;
+
+impl Module {
+    pub(super) async fn provider_op(
+        &self,
+        op: Op,
+        args: &[Value],
+        env: &Env,
+        span: Span,
+    ) -> Eval<Value> {
+        use Op::*;
+        use Value::*;
+        match (op, args) {
+            (Advance, [Number(seconds)]) => {
+                let mut services = self.model_services.borrow_mut();
+                let next = services.clock_seconds + seconds;
+                if *seconds < 0.0 || !next.is_finite() {
+                    return Err(error("E0301", span, "invalid clock advance").into());
+                }
+                services.clock_seconds = next;
+            }
+            (Simulate, [Int(id)]) => {
+                if self
+                    .model_players
+                    .borrow()
+                    .iter()
+                    .any(|p| p.model_user_id() == Some(*id))
+                {
+                    return Err(error("E0301", span, "duplicate simulated user").into());
+                }
+                let player = ModelInstance::player(&format!("Player{id}"), *id);
+                self.model_players.borrow_mut().push(player.clone());
+                self.deliver_model_player(ModelPlayerEvent::Added, player.clone(), env)
+                    .await?;
+                return Ok(Engine(player));
+            }
+            (Leave, [Engine(player)]) => {
+                if let Some(i) = {
+                    let list = self.model_players.borrow();
+                    list.iter().position(|p| p == player)
+                } {
+                    self.model_players.borrow_mut().remove(i);
+                    self.deliver_model_player(ModelPlayerEvent::Removing, player.clone(), env)
+                        .await?;
+                }
+            }
+            (Respawn, [Engine(player)]) => {
+                if !self.model_players.borrow().contains(player) {
+                    return Err(error("E0301", span, "simulated player has left").into());
+                }
+                let model = ModelInstance::new("Model", "Character", vec![], false, false);
+                player.set_character(Some(model.clone()));
+                self.deliver_character(player, &model, env).await?;
+                return Ok(Engine(model));
+            }
+            (SetPass, [Int(user), Int(pass), Bool(owned)]) => {
+                self.set_model_game_pass(*user, *pass, *owned);
+            }
+            (Prompts, []) => {
+                return Ok(Int(
+                    self.model_services.borrow().purchase_prompts.len() as i64
+                ))
+            }
+            (Writes, []) => return Ok(Int(self.model_services.borrow().faults.writes)),
+            (FailRead, []) => self.model_services.borrow_mut().faults.fail_read = true,
+            (FailWrite, []) => self.model_services.borrow_mut().faults.fail_write = true,
+            (LoseReply, []) => self.model_services.borrow_mut().faults.lose_reply = true,
+            _ => unreachable!("checked provider arguments"),
+        }
+        Ok(Unit)
+    }
+}

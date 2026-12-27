@@ -165,6 +165,8 @@ impl<'a> Parser<'a> {
             } else if name.text == "parent_to" && self.take("(") {
                 self.has_engine = true;
                 ExprKind::Engine(engine::Operation::ParentTo, self.list(")", |p| p.expr(0))?)
+            } else if let Some(op) = self.provider_expr(&name)? {
+                op
             } else if name.text == "Engine" && self.take(".") {
                 let member = self.name()?;
                 let op = engine::Operation::named(&member)?;

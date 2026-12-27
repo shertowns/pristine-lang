@@ -96,3 +96,30 @@ JSON codecs share one schema descriptor per type across named fields. The decode
 Pristine splits long operands into typed functions called at the original evaluation sites. The [emitter](../crates/pristine/src/emit/outline.rs) counts both nested argument slots and the inputs a wide expression can capture. Helpers can receive pattern variables or read-only locals as parameters. A helper that writes a variable stays within that variable's scope.
 
 [Compiler limit tests](../crates/pristine/tests/compiler_limits.rs) check large call trees, nested matches and closures, vector arithmetic, array builders, tuple unpacking, conditional side effects and intermediate overflow against the interpreter and all six Luau profiles. [Release qualification](production-readiness.md#reproduce-the-local-checks) also compiles every example script with the standalone Luau compiler at all three optimization levels. Recursive compiler passes and reference evaluation use [stacker](https://docs.rs/stacker/latest/stacker/fn.maybe_grow.html) to grow the native stack as needed. Source builds require a C toolchain for that dependency.
+
+## Test Roblox services in isolation
+
+An ordinary test can put its entire body in one `provide` block. Setup and teardown belong to the test, including when an assertion fails. The application still calls `Engine` normally. Run the same case with `pristine test PROJECT` and `pristine test PROJECT --release`. The latter runs emitted Luau under Lune. Neither command contacts Roblox.
+
+```pristine
+test "a committed write can lose its reply" {
+    provide { Clock.fixed(1000), DataStore.simulated() } {
+        DataStore.lose_next_reply()
+        let result = Engine.datastoreSet("gear", "42", "flippers")
+        assert result == Err("simulated lost reply")
+        Clock.advance(1.0)
+        assert Engine.serverTime() == 1001.0
+        assert Engine.datastoreGetFresh("gear", "42") == Ok(Some("flippers"))
+        assert DataStore.writes() == 1
+    }
+}
+```
+
+Each provided test starts with fresh stores, players, pass ownership and a clock at zero unless specified. The provider list enables the corresponding typed controls. Normal realm and capability checks apply. The example uses a server manifest with `reads`, `writes`, `yields` and `datastore`. Properties remain pure.
+
+- `Clock.fixed(seconds)` accepts a nonnegative literal. `Clock.advance(delta)` moves the monotonic and synchronized clocks forward. It does not fire task timers.
+- `DataStore.simulated()` supports `fail_next_read()`, `fail_next_write()`, `lose_next_reply()` and `writes()`. The first two inject errors before access. Losing a reply affects the next committed mutation. A cancelled transform consumes no lost reply.
+- `Players.simulated()` supports `simulate(user_id)`, `respawn(player)` and `leave(player)`. These deliver scoped events. Rejoining creates a fresh Player identity.
+- `Marketplace.simulated()` supports `set_pass(user_id, pass_id, owned)` and `prompts()`. A prompt grants nothing.
+
+See the [executable fixture](../crates/pristine/tests/fixtures/providers.pr) for player, character and marketplace examples. The provider surface is only available in the test body. There is no runtime switch to select mocks in a linked place.

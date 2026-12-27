@@ -10,6 +10,7 @@ static TREE_EDIT: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModelServices {
+    pub(crate) faults: providers::Faults,
     pub(crate) datastores: HashMap<(String, String), String>,
     pub(crate) http_responses: HashMap<String, String>,
     pub(crate) game_passes: std::collections::HashSet<(i64, i64)>,
@@ -503,6 +504,9 @@ impl Module {
                 return Ok(Value::Array(found));
             }
             DatastoreGet | DatastoreGetFresh => {
+                if let Some(err) = self.model_services.borrow_mut().faults.before_read() {
+                    return Ok(self.service_error(ty, err));
+                }
                 let [Value::String(store), Value::String(key)] = args else {
                     return Err(error("E0301", span, "datastoreGet requires store and key"));
                 };
@@ -520,6 +524,9 @@ impl Module {
                 return Ok(self.variant_value(ty, "Ok", Some(inner)));
             }
             DatastoreSet => {
+                if let Some(err) = self.model_services.borrow_mut().faults.before_write() {
+                    return Ok(self.service_error(ty, err));
+                }
                 let [Value::String(store), Value::String(key), Value::String(value)] = args else {
                     return Err(error(
                         "E0301",
@@ -531,9 +538,15 @@ impl Module {
                     .borrow_mut()
                     .datastores
                     .insert((store.clone(), key.clone()), value.clone());
+                if let Some(err) = self.model_services.borrow_mut().faults.committed() {
+                    return Ok(self.service_error(ty, err));
+                }
                 return Ok(self.variant_value(ty, "Ok", Some(Value::Unit)));
             }
             DatastoreRemove => {
+                if let Some(err) = self.model_services.borrow_mut().faults.before_write() {
+                    return Ok(self.service_error(ty, err));
+                }
                 let [Value::String(store), Value::String(key)] = args else {
                     return Err(error(
                         "E0301",
@@ -545,6 +558,9 @@ impl Module {
                     .borrow_mut()
                     .datastores
                     .remove(&(store.clone(), key.clone()));
+                if let Some(err) = self.model_services.borrow_mut().faults.committed() {
+                    return Ok(self.service_error(ty, err));
+                }
                 return Ok(self.variant_value(ty, "Ok", Some(Value::Unit)));
             }
             MessagingPublish => {

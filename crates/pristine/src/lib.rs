@@ -11,6 +11,7 @@ mod callable;
 use callable::{Callable, SignalOp};
 mod engine;
 mod engine_model;
+mod providers;
 pub mod spatial;
 pub use engine::HandleClass;
 pub use engine_model::ModelInstance;
@@ -923,6 +924,7 @@ impl Function {
 }
 #[derive(Debug)]
 struct Test {
+    providers: Option<providers::Providers>,
     params: Option<Vec<(Name, Type)>>,
     source: Option<Arc<SourceFile>>,
     name: Name,

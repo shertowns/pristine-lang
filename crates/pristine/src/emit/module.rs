@@ -308,6 +308,9 @@ impl Module {
                 );
             }
         }
+        if target.is_tests() && self.tests.iter().any(|t| t.providers.is_some()) {
+            out.push_str(include_str!("../test_providers.luau"));
+        }
         if self.functions.iter().any(|f| f.scene().is_some()) {
             out.push_str(if part.is_some() {
                 "local sceneRoot: any = game\n"
@@ -1504,6 +1507,13 @@ impl Module {
                     let code = emitter.block(&t.body, "    ");
                     let test_marks = emitter.stmt_marks.take().unwrap_or_default();
                     let test_start = out.len();
+                    if let Some(config) = &t.providers {
+                        let time = config
+                            .time
+                            .map_or_else(|| "nil".into(), |n| format!("{n:?}"));
+                        let players = config.services.contains(&providers::Service::Players);
+                        emitln!(out, "do\n    local __original = engine\n    local __provided: any\n    engine, __provided = __provide({time}, {players})");
+                    }
                     if structured {
                         out.push_str("do\n    local __pr_row = '-'\n    local __ok, __err = xpcall(function()\n");
                     } else if collect_outcomes {
@@ -1547,6 +1557,9 @@ impl Module {
                             "    end, function(e: any): string return debug.traceback(tostring(e), 2) end)\n    if __ok then\n        print('__PRISTINE_TEST_PASS__\\t' .. __pr_escape({0:?}))\n    else\n        print('__PRISTINE_TEST_FAIL__\\t' .. __pr_escape({0:?}) .. '\\t' .. __pr_escape(tostring(__err)))\n    end\nend",
                             t.name.text
                         );
+                    }
+                    if t.providers.is_some() {
+                        out.push_str("    engine = __original\nend\n");
                     }
                     let test_end = out.len();
                     if collect_map {

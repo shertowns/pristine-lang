@@ -2,6 +2,7 @@ mod contracts;
 mod effects;
 mod expr;
 mod nominal;
+mod providers;
 mod realm;
 mod remote_decl;
 #[path = "parse/generic.rs"]
@@ -157,6 +158,7 @@ const PREFIX_PRECEDENCE: u8 = 11;
 
 #[derive(Default)]
 struct Parser<'a> {
+    providers: Option<crate::providers::Providers>,
     nesting: usize,
     height: usize,
     callback_depth: usize,
@@ -763,6 +765,7 @@ pub(super) fn module_at(
             } else {
                 None
             };
+            let (body, providers) = p.test_body(property)?;
             tests.push(Test {
                 params,
                 source: None,
@@ -770,7 +773,8 @@ pub(super) fn module_at(
                     text: strings::literal(t.s, 0)?.0,
                     span: t.span,
                 },
-                body: p.block()?,
+                body,
+                providers,
             });
         } else {
             let public = p.take("pub");

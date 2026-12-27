@@ -145,6 +145,7 @@ macro_rules! define_operations {
         pub(crate) enum Operation {
             Spatial(spatial::Op),
             Narrow(HandleClass),
+            Provider(providers::Op),
             $( $var ),+
         }
 
@@ -153,7 +154,7 @@ macro_rules! define_operations {
 
             const fn unit_flags(self) -> u8 {
                 match self {
-                    Self::Spatial(_) | Self::Narrow(_) => 0,
+                    Self::Spatial(_) | Self::Narrow(_) | Self::Provider(_) => 0,
                     $( Self::$var => 0 $( $( | op_flag_bit!($flag) )+ )?, )+
                 }
             }
@@ -177,6 +178,7 @@ macro_rules! define_operations {
                 match self {
                     Self::Spatial(op) => op.name(),
                     Self::Narrow(_) => "narrow",
+                    Self::Provider(op) => op.name(),
                     $( Self::$var => $name ),+
                 }
             }
@@ -326,7 +328,12 @@ pub(crate) fn emit_runtime(
     client: bool,
     target: &EmitTarget<'_>,
 ) {
-    code.push_str("type EngineHandle = typeof(newproxy(false))\nlocal function newEngine()\n");
+    code.push_str("type EngineHandle = typeof(newproxy(false))\n");
+    code.push_str(if linked {
+        "local function newEngine()\n"
+    } else {
+        "local function newEngine(testWorld: any?)\n"
+    });
     code.push_str("local waitForChild = (function()\n");
     code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
     code.push_str("\nend)()\n");

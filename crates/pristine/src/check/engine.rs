@@ -480,6 +480,29 @@ impl Checker {
         if let Spatial(op) = op {
             return self.spatial(op, args, locals, span);
         }
+        if let Provider(method) = op {
+            use crate::providers::{Op, Service};
+            let (service, parameters, result) = method.signature();
+            if service != Service::Clock {
+                self.require_server(span, "service simulation requires a server crate")?;
+            }
+            self.arguments(args, parameters, locals, span)?;
+            let access = match method {
+                Op::Writes | Op::Prompts => Effect::Reads,
+                _ => Effect::Writes,
+            };
+            let mut effects = vec![access];
+            match service {
+                Service::DataStore => effects.push(Effect::Io("datastore")),
+                Service::Marketplace => effects.push(Effect::Io("marketplace")),
+                _ => {}
+            }
+            if matches!(method, Op::Simulate | Op::Leave | Op::Respawn) {
+                effects.push(Effect::Yields);
+            }
+            self.charge_effects(&effects, Context::Serial, locals, span)?;
+            return Ok(result);
+        }
         if op == GameplaySeed {
             self.arguments(args, &[], locals, span)?;
             self.charge_effects(&[Effect::Io("entropy")], Context::NoYield, locals, span)?;

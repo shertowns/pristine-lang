@@ -3,6 +3,30 @@ local testServiceHost = (function()
     local topics: {[string]: {(any) -> ()}} = {}
     local tagsByInst: {[any]: {[string]: boolean}} = setmetatable({}, {__mode = "k"}) :: any
     local taggedByName: {[string]: {any}} = {}
+    local function beforeRead()
+        if testWorld and testWorld.failRead then
+            testWorld.failRead = false
+            error("simulated read failure", 0)
+        end
+    end
+    local function beforeWrite()
+        if testWorld and testWorld.failWrite then
+            testWorld.failWrite = false
+            error("simulated write failure", 0)
+        end
+    end
+    local function committed()
+        if testWorld then
+            testWorld.writes += 1
+            if testWorld.loseReply then
+                testWorld.loseReply = false
+                error("simulated lost reply", 0)
+            end
+        end
+    end
+    local function prompt(_self: any, _player: any, _id: number)
+        if testWorld then testWorld.prompts += 1 end
+    end
     local mockServices: {[string]: any} = {
         DataStoreService = {
             GetDataStore = function(_self: any, name: string): any
@@ -14,18 +38,25 @@ local testServiceHost = (function()
                 return {
                     GetAsync = function(_s: any, key: string, options: any?): string?
                         assert(options == nil or options.UseCache == false)
+                        beforeRead()
                         return bucket[key]
                     end,
                     SetAsync = function(_s: any, key: string, val: string)
+                        beforeWrite()
                         bucket[key] = val
+                        committed()
                     end,
                     RemoveAsync = function(_s: any, key: string)
+                        beforeWrite()
                         bucket[key] = nil
+                        committed()
                     end,
                     UpdateAsync = function(_s: any, key: string, transform: (any) -> any): string?
+                        beforeWrite()
                         local nextVal = transform(bucket[key])
                         if nextVal ~= nil then
                             bucket[key] = nextVal
+                            committed()
                         end
                         return nextVal
                     end,
@@ -57,11 +88,11 @@ local testServiceHost = (function()
             end,
         },
         MarketplaceService = {
-            UserOwnsGamePassAsync = function(_self: any, _userId: number, _passId: number): boolean
-                return false
+            UserOwnsGamePassAsync = function(_self: any, id: number, pass: number): boolean
+                return testWorld ~= nil and testWorld.passes[id] ~= nil and testWorld.passes[id][pass] == true
             end,
-            PromptProductPurchase = function(_self: any, _player: any, _productId: number) end,
-            PromptGamePassPurchase = function(_self: any, _player: any, _passId: number) end,
+            PromptProductPurchase = prompt,
+            PromptGamePassPurchase = prompt,
         },
         CollectionService = {
             HasTag = function(_self: any, inst: any, tag: string): boolean

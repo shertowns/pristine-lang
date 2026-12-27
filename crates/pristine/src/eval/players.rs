@@ -6,6 +6,7 @@ pub(crate) struct Handlers {
     pub(super) camera: camera::Sessions,
     next: usize,
     pending_frames: std::collections::VecDeque<(bool, f64)>,
+    characters: BTreeMap<usize, ModelInstance>,
     priorities: BTreeMap<usize, i32>,
     at_snapshot: Vec<(ModelPlayerEvent, ModelInstance)>,
     entries: BTreeMap<usize, (engine::Operation, Handler)>,
@@ -26,6 +27,7 @@ impl Handlers {
     pub(super) fn remove(&mut self, id: usize) {
         self.camera.remove(id);
         self.priorities.remove(&id);
+        self.characters.remove(&id);
         self.entries.remove(&id);
     }
 }
@@ -57,7 +59,15 @@ impl Module {
             .scopes
             .get(&n.text)
             .ok_or_else(|| error("E0301", span, "AppScope requires a linked place"))?;
-        let priority = if args.len() == 3 {
+        let character = if op == engine::Operation::CharacterAdded {
+            let Value::Engine(player) = self.eval(&args[1], env).await? else {
+                unreachable!()
+            };
+            Some(player)
+        } else {
+            None
+        };
+        let priority = if args.len() == 3 && character.is_none() {
             let Value::Int(n) = self.eval(&args[1], env).await? else {
                 unreachable!()
             };
@@ -71,6 +81,9 @@ impl Module {
         handlers.next += 1;
         if op == engine::Operation::Spatial(spatial::Op::CameraOverride) {
             handlers.camera.insert(id);
+        }
+        if let Some(player) = character {
+            handlers.characters.insert(id, player);
         }
         handlers.priorities.insert(id, priority);
         handlers.entries.insert(id, (op, handler));
@@ -160,7 +173,30 @@ impl Module {
         Ok(())
     }
 
-    async fn deliver_model_player(
+    pub(super) async fn deliver_character(
+        &self,
+        player: &ModelInstance,
+        model: &ModelInstance,
+        env: &Env,
+    ) -> Eval<()> {
+        let ids = self
+            .player_handlers
+            .borrow()
+            .characters
+            .iter()
+            .filter_map(|(id, target)| (target == player).then_some(*id))
+            .collect::<Vec<_>>();
+        for id in ids {
+            let entry = self.player_handlers.borrow().entries.get(&id).cloned();
+            if let Some((_, handler)) = entry {
+                self.deliver_handler(handler, &[Value::Engine(model.clone())], env)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn deliver_model_player(
         &self,
         event: ModelPlayerEvent,
         player: ModelInstance,

@@ -4,6 +4,7 @@ pub(crate) mod camera;
 mod channel;
 mod expr;
 pub(crate) mod players;
+mod provider;
 mod scheduler;
 mod shared;
 mod stmt;
@@ -765,16 +766,19 @@ impl Module {
             source: t.source.clone(),
             ..Env::default()
         };
-        env.task
-            .clone()
-            .run(self, self.eval_block(&t.body, env))
-            .map_err(|exit| {
-                let mut d = exit.diagnostic();
-                if inputs.is_none() {
-                    d.message = format!("test {:?}: {}", t.name.text, d.message);
-                }
-                d.at(&t.source)
-            })?;
+        let run = || env.task.clone().run(self, self.eval_block(&t.body, env));
+        let result = if let Some(config) = &t.providers {
+            self.with_providers(config, run)
+        } else {
+            run()
+        };
+        result.map_err(|exit| {
+            let mut d = exit.diagnostic();
+            if inputs.is_none() {
+                d.message = format!("test {:?}: {}", t.name.text, d.message);
+            }
+            d.at(&t.source)
+        })?;
         Ok(())
     }
 

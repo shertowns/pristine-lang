@@ -1605,6 +1605,10 @@ impl Emitter<'_> {
                 format!("function({sig})\n{emitted}end")
             }
             ExprKind::Closure(params, body) => self.closure_value(params, body, e.ty.unwrap()),
+            ExprKind::Engine(engine::Operation::Provider(op), args) => {
+                let values = self.emit_exprs_ordered(args);
+                format!("__provided.{}({})", op.name(), values.join(", "))
+            }
             ExprKind::Engine(op, args) if op.is_subscription() => {
                 let (handler, params) = args.split_last().unwrap();
                 let mut values = self.emit_exprs_ordered(params);

@@ -1,0 +1,87 @@
+-- Only test targets can instantiate or control this host. Each provided test
+-- swaps the engine captured by the same compiled functions for one fresh world.
+local function __provide(time: number?, simulatePlayers: boolean): (any, any)
+    local world: any = { writes = 0, passes = {}, prompts = 0 }
+    local api: any = table.clone(newEngine(world) :: any)
+    local control: any = {}
+    local now = time or 0
+    api.clock = function() return now end
+    api.serverTime = api.clock
+    function control.advance(delta: number)
+        assert(delta >= 0 and now + delta < math.huge, "invalid clock advance")
+        now += delta
+        return true
+    end
+    function control.fail_next_read() world.failRead = true; return true end
+    function control.fail_next_write() world.failWrite = true; return true end
+    function control.lose_next_reply() world.loseReply = true; return true end
+    function control.writes() return world.writes end
+    function control.set_pass(id: number, pass: number, owned: boolean)
+        if not world.passes[id] then world.passes[id] = {} end
+        world.passes[id][pass] = owned
+        return true
+    end
+    function control.prompts() return world.prompts end
+    if simulatePlayers then
+        local players: {any} = {}
+        local raw: {[any]: any} = {}
+        local added, removing, characters = {}, {}, {}
+        local function on(list: {any}, owner: any, handler: any)
+            local disconnect = task_state.subscribe(function(invoke: any)
+                table.insert(list, invoke)
+                return function()
+                    local i = table.find(list, invoke)
+                    if i then table.remove(list, i) end
+                end
+            end, handler, nil)
+            owner.own(disconnect)
+            return true
+        end
+        local function fire(list: {any}, value: any)
+            for _, callback in table.clone(list) do callback(value) end
+        end
+        function api.playerAdded(owner: any, handler: any) return on(added, owner, handler) end
+        function api.playerRemoving(owner: any, handler: any) return on(removing, owner, handler) end
+        function api.characterAdded(owner: any, player: any, handler: any)
+            return on(characters[player], owner, handler)
+        end
+        function api.getPlayers() return table.clone(players) end
+        function api.underPlayers(player: any) return table.find(players, player) ~= nil end
+        function api.playerFromCharacter(model: any)
+            for _, player in players do
+                if api.currentCharacter(player, model) then return player end
+            end
+            return nil
+        end
+        function api.kick(_player: any, _message: string) return true end
+        function control.simulate(id: number)
+            for _, p in players do assert(api.userId(p) ~= id, "duplicate simulated user") end
+            local player = (require :: any)("@lune/roblox").Instance.new("Player")
+            player.UserId = id
+            local handle = assert(api.wrap(player))
+            raw[handle] = player
+            characters[handle] = {}
+            table.insert(players, handle)
+            fire(added, handle)
+            return handle
+        end
+        function control.leave(player: any)
+            local i = table.find(players, player)
+            if i then
+                table.remove(players, i)
+                fire(removing, player)
+            end
+            return true
+        end
+        function control.respawn(player: any)
+            assert(api.underPlayers(player), "simulated player has left")
+            local model = (require :: any)("@lune/roblox").Instance.new("Model")
+            model.Name = "Character"
+            raw[player].Character = model
+            local handle = assert(api.wrap(model))
+            fire(characters[player], handle)
+            return handle
+        end
+    end
+    return table.freeze(api), control
+end

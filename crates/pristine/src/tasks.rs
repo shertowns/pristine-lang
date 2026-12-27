@@ -49,7 +49,7 @@ pub(super) fn embedded_host(platform: Platform) -> String {
         // Start the timer worker before exposing its cancellation handle.
         // Cancelling a queued Lune delay can leave a closed thread in its scheduler.
         Platform::Lune => (
-            "require('@lune/task')",
+            "(require :: any)('@lune/task')",
             "task_clock.spawn(function() task_clock.wait(seconds); fire() end)",
         ),
     };

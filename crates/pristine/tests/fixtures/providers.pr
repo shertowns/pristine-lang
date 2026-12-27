@@ -1,0 +1,75 @@
+pub fn balance() -> Result<Option<string>, string> uses io(datastore), yields {
+    Engine.datastoreGetFresh("scores", "42")
+}
+
+test "ordinary host before" {
+    assert Engine.datastoreSet("scores", "42", "outer") == Ok(())
+}
+
+test "isolated storage and time" {
+    provide { Clock.fixed(1000), DataStore.simulated() } {
+        assert Engine.clock() == 1000.0 && Engine.serverTime() == 1000.0
+        Clock.advance(0.125)
+        assert Engine.serverTime() == 1000.125
+        assert balance() == Ok(None)
+        DataStore.fail_next_write()
+        assert Engine.datastoreSet("scores", "42", "0") == Err("simulated write failure")
+        assert balance() == Ok(None)
+        DataStore.lose_next_reply()
+        assert Engine.datastoreUpdate("scores", "42", |old| Some("100")) == Err("simulated lost reply")
+        DataStore.fail_next_read()
+        assert balance() == Err("simulated read failure")
+        assert balance() == Ok(Some("100"))
+        assert DataStore.writes() == 1
+        assert Engine.datastoreUpdate("scores", "42", |old| None) == Ok(None)
+        assert DataStore.writes() == 1
+        assert Engine.datastoreRemove("scores", "42") == Ok(())
+        assert balance() == Ok(None) && DataStore.writes() == 2
+    }
+}
+
+test "users and passes" {
+    provide { Players.simulated(), Marketplace.simulated() } {
+        let owner = Scope.new()
+        let seen = atom(0)
+        Engine.playerAdded(owner, |p| { seen.update(|n| n + 1) })
+        Engine.playerRemoving(owner, |p| { seen.update(|n| n - 1) })
+        let player = Players.simulate(42)
+        assert seen.get() == 1 && Engine.userId(player) == 42
+        assert Engine.getPlayers().len() == 1
+        let chars = atom(0)
+        Engine.characterAdded(owner, player, |m| { chars.update(|n| n + 1) })
+        let model = Players.respawn(player)
+        assert Engine.currentCharacter(player, model)
+        assert Engine.playerFromCharacter(model) == Some(player)
+        assert chars.get() == 1
+        let other = Players.simulate(43)
+        let avatar = Players.respawn(other)
+        assert !Engine.currentCharacter(player, avatar) && chars.get() == 1
+        Marketplace.set_pass(42, 1, true)
+        assert Engine.userOwnsGamePass(42, 1) == Ok(true)
+        assert Engine.userOwnsGamePass(43, 1) == Ok(false)
+        Engine.promptProductPurchase(player, 8)
+        Engine.promptGamePassPurchase(other, 1)
+        assert Marketplace.prompts() == 2
+        Players.leave(player)
+        assert !Engine.underPlayers(player) && seen.get() == 1
+        dispose(owner)
+        Players.leave(other)
+        let replacement = Players.simulate(42)
+        assert replacement != player && seen.get() == 1
+    }
+}
+
+test "fresh host" {
+    provide { Players.simulated(), DataStore.simulated(), Marketplace.simulated() } {
+        assert balance() == Ok(None) && DataStore.writes() == 0
+        assert Engine.getPlayers().len() == 0
+        assert Engine.userOwnsGamePass(42, 1) == Ok(false)
+        assert Marketplace.prompts() == 0
+    }
+}
+
+test "ordinary host restored" {
+    assert balance() == Ok(Some("outer"))
+}
