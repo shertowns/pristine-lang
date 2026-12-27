@@ -676,8 +676,6 @@ impl Emitter<'_> {
                 res_id + 1
             );
         }
-        // A guarded callback can continue with ", function(...)" on the
-        // closing line. Keep it indented as part of the outer expression.
         format!("function({sig}): {ret_ann}\n{emitted}  end")
     }
 
@@ -712,7 +710,7 @@ impl Emitter<'_> {
             Some(kind) => module::wrap_spatial_value(&call, kind),
             None => call,
         };
-        format!("seal_closure(-{}, ({func}), function({signature}): any\n{guards}    return {result}\nend)", id + 1)
+        format!("seal_closure(-{}, {func}, function({signature}): any\n{guards}    return {result}\nend)", id + 1)
     }
 
     #[inline(never)]
@@ -771,7 +769,20 @@ impl Emitter<'_> {
     }
 
     pub(super) fn expr(&mut self, e: &Expr) -> String {
-        with_stack(|| self.bounded_expr(e, |this| this.expr_inner(e)))
+        with_stack(|| {
+            // Indent a whole multiline expression once. Nested expressions
+            // share the outer indentation, while statements in a callback
+            // establish their own relative indentation. User literals escape
+            // newlines, so every line break here belongs to generated code.
+            let indent = std::mem::take(&mut self.continuation_indent);
+            let value = self.bounded_expr(e, |this| this.expr_inner(e));
+            self.continuation_indent = indent;
+            if indent != 0 && value.contains('\n') {
+                value.replace('\n', &format!("\n{}", " ".repeat(indent)))
+            } else {
+                value
+            }
+        })
     }
 
     fn expr_inner(&mut self, e: &Expr) -> String {

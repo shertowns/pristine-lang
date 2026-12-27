@@ -202,6 +202,7 @@ struct Emitter<'a> {
     float_proofs: release_checks::FloatProofs,
     check_sites: Option<Vec<release_checks::CheckSite>>,
     stmt_spans: Option<Vec<Span>>,
+    continuation_indent: usize,
     tmp_counter: usize,
     function: String,
     file: Option<std::path::PathBuf>,

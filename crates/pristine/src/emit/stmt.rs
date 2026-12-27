@@ -309,6 +309,16 @@ impl Emitter<'_> {
         self.scoped_block_to(b, indent, mode, None)
     }
 
+    // A continued expression must be indented past its statement, including
+    // the inline 'do return' and 'do local' forms. Lifted match arms can
+    // introduce deeper statements without entering a new block.
+    fn with_statement_indent<T>(&mut self, indent: &str, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.continuation_indent, indent.len() + 4);
+        let value = emit(self);
+        self.continuation_indent = saved;
+        value
+    }
+
     fn scoped_block_to(
         &mut self,
         b: &Block,
@@ -317,7 +327,9 @@ impl Emitter<'_> {
         target: Option<ValueTarget<'_>>,
     ) -> String {
         with_stack(|| {
-            self.with_block_outline(b, |this| this.scoped_block_inner(b, indent, mode, target))
+            self.with_statement_indent(indent, |this| {
+                this.with_block_outline(b, |this| this.scoped_block_inner(b, indent, mode, target))
+            })
         })
     }
 
@@ -1535,7 +1547,11 @@ impl Emitter<'_> {
         target: ValueTarget<'_>,
     ) {
         // A chain of match subjects recurses without entering a block.
-        with_stack(|| self.emit_value_inner(out, indent, e, mode, target))
+        with_stack(|| {
+            self.with_statement_indent(indent, |this| {
+                this.emit_value_inner(out, indent, e, mode, target)
+            })
+        })
     }
 
     fn emit_value_inner(

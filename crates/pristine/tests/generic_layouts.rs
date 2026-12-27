@@ -325,11 +325,26 @@ test "table fields keep a common opaque identity" {
 }
 
 #[test]
-fn guarded_closures_inside_a_match_arm_emit_clean_luau() {
+fn multiline_expressions_at_nested_statement_depth_emit_clean_luau() {
     let source = r#"
 fn map(n:int, f:fn(int)->int)->int { f(n) }
 pub fn outer(y:Option<int>) {
     match y { Some(n) => { let _ = map(n,|x| x+n) }, None => {}, }
+}
+pub fn if_let_case(y:Option<int>) {
+    if let n = y[] { let _ = map(n, |x| x + n) }
+}
+pub fn nested_sort_opt(a:bool, b:bool, xs:Array<Option<int>>) -> Array<Option<int>> {
+    if a { if b { return xs.sort_by(|x,y| (x[] ?? 0) - (y[] ?? 0)) } }
+    xs
+}
+fn both(f:fn(int)->int,g:fn(int)->int)->int { f(g(2)) }
+pub fn nested_call(a:bool,b:bool,c:bool,n:int)->int {
+    if a { if b { if c {
+        let f:fn(int)->int = |x| x + n
+        return both(|x| f(x) - n,|x| x+n)
+    } } }
+    n
 }
 "#;
     let module = compile(source).unwrap();
