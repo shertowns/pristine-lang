@@ -1,6 +1,6 @@
 use actions::{action_context,bind_button,bind_direction};
 
-pub record State { scope: Lifetime, events: atom<Array<int>>, watching: bool }
+pub record State { scope: Lifetime, events: atom<Array<int>>, watching: bool, button: Lifetime, axes: Lifetime }
 fn touch() -> Option<GuiButton> uses reads in no_yield {
     if let gui = Engine.localGui()[] {
         if let n = Engine.findChild(gui,"Salvage")[] { return Engine.asGuiButton(n) }
@@ -8,6 +8,9 @@ fn touch() -> Option<GuiButton> uses reads in no_yield {
     None
 }
 
+fn value(r:Result<Lifetime,string>, fallback:Lifetime) -> Lifetime {
+    match r { Ok(life) => life, Err(_) => fallback }
+}
 pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
     let root = Engine.lifetime(app)
     let events = atom<Array<int>>([])
@@ -25,9 +28,30 @@ pub fn watch(app: AppScope) -> State uses reads,writes in no_yield {
         Err(_) => false,
     }
     if !ok { Engine.endLifetime(root) }
-    State { scope:root, events, watching:ok }
+    State { scope:root, events, watching:ok, button:value(buttons,root), axes:value(movement,root) }
 }
 
+pub fn tracking(state: State) -> int uses reads {
+    let move = if Engine.alive(state.axes) { 2 } else { 0 }
+    if Engine.alive(state.button) { move+1 } else { move }
+}
 pub fn ready(state: State) -> bool { state.watching }
 pub fn log(state: State) -> string uses reads { json_encode(state.events.get()) }
 pub fn stop(state: State) uses reads,writes { Engine.endLifetime(state.scope) }
+
+pub fn fallback(app: AppScope) -> State uses reads,writes in no_yield {
+    let root = Engine.lifetime(app)
+    let events = atom<Array<int>>([])
+    let config = action_context("salvage",10,true)
+    let keys = [Enum.KeyCode.E]
+    let r = bind_button(root,config,keys,touch(),|down| {
+        events.update(|xs| xs.push(if down { 1 } else { 2 }))
+        if !down {
+            let again = bind_button(root,config,keys,None,|held| {
+                events.update(|xs| xs.push(if held { 3 } else { 4 }))
+            })
+            assert value(again,root) != root
+        }
+    })
+    State { scope:root, events, watching:true, button:value(r,root), axes:root }
+}

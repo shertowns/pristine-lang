@@ -5,6 +5,7 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
     local vectorType: string = "Vector2"
     local storage = clientService("ReplicatedStorage")
     local context: any = nil
+    local action: any = nil
     local objects: {any} = {}
     local listeners: {any} = {}
     local window = true
@@ -29,9 +30,14 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
     local function lost()
         if disposed or not slot.active then return end
         accepting = false
-        local ok, err = pcall(slot.reset)
-        slot.close()
-        if not ok then error(err,0) end
+        slot.detach()
+    end
+    local function parentBinding(binding: any)
+        binding.Parent = action
+        listen(binding.Destroying,lost)
+        listen(binding.AncestryChanged,function()
+            if binding.Parent ~= action then lost() end
+        end)
     end
     local function refresh()
         if disposed or not slot.active then return end
@@ -40,7 +46,13 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
         if not accepting then slot.reset() end
     end
     local function receiving(): boolean
-        return accepting and not disposed and slot.active and context.Parent == storage and service:GetFocusedTextBox() == nil
+        if not accepting or disposed or not slot.active then return false end
+        if context.Parent ~= storage or action.Parent ~= context
+            or (not slot.direction and extra ~= nil and not valid(extra,"GuiButton")) then
+            lost()
+            return false
+        end
+        return service:GetFocusedTextBox() == nil
     end
     local function keyCode(key: any): any
         return assert(spatialApi.toEnum("KeyCode",key),"invalid KeyCode")
@@ -51,7 +63,7 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
         context.Name = slot.name
         context.Priority = slot.priority
         context.Sink = slot.sink
-        local action = create("InputAction")
+        action = create("InputAction")
         action.Name = slot.name
         local kinds = geometryTypes().Enum.InputActionType
         action.Type = if slot.direction then kinds.Direction2D else kinds.Bool
@@ -61,12 +73,12 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
                 local binding = create("InputBinding")
                 binding.Up, binding.Down = keyCode(keys[1]), keyCode(keys[2])
                 binding.Left, binding.Right = keyCode(keys[3]), keyCode(keys[4])
-                binding.Parent = action
+                parentBinding(binding)
             end
             if extra ~= nil then
                 local binding = create("InputBinding")
                 binding.KeyCode = keyCode(extra)
-                binding.Parent = action
+                parentBinding(binding)
             end
             listen(action.StateChanged,function(value: any)
                 if receiving() and typeof(value) == vectorType then slot.change(value.X,value.Y) end
@@ -75,13 +87,13 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
             for _, key in keys do
                 local binding = create("InputBinding")
                 binding.KeyCode = keyCode(key)
-                binding.Parent = action
+                parentBinding(binding)
             end
             if extra ~= nil then
                 local button = adapterRaw(extra,"GuiButton")
                 local binding = create("InputBinding")
                 binding.UIButton = button
-                binding.Parent = action
+                parentBinding(binding)
                 listen(button.Destroying,lost)
                 listen(button.AncestryChanged,function()
                     if not disposed and not valid(extra,"GuiButton") then lost() end

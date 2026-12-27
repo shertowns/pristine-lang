@@ -36,7 +36,7 @@ pub fn bind_button(parent: Lifetime, context: ActionContext, keys: Array<KeyCode
             held.set(down)
             changed(down)
         }
-    })
+    },|| { Engine.endLifetime(life) })
     installed(life,result)
 }
 
@@ -61,7 +61,7 @@ pub fn bind_direction(parent: Lifetime, context: ActionContext, keys: Array<KeyC
             position.set(next)
             changed(next)
         }
-    })
+    },|| { Engine.endLifetime(life) })
     installed(life,result)
 }
 
@@ -138,5 +138,55 @@ test "invalid bindings roll back without reserving the name" {
         let last = bind_button(root,c,[Enum.KeyCode.M],None,|_| {})
         let _ = installed_or_fail(last,root)
         dispose(owner)
+    }
+}
+
+test "detaching an idle action ends its lifetime even while the window has lost focus" {
+    provide { Input.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let closed = atom(0)
+        let c = action_context("map",10,false)
+        let idle = bind_button(root,c,[Enum.KeyCode.M],None,|_| { assert false })
+        let life = installed_or_fail(idle,root)
+        let child = Engine.lifetime(life)
+        Engine.onCleanup(child,|| { closed.update(|n| n+1) })
+        Input.blur()
+        Input.detach("map")
+        Input.detach("map")
+        assert closed.get() == 1 && !Engine.alive(life) && !Engine.alive(child) && Engine.alive(root)
+        Input.focus()
+        let axis = bind_direction(root,c,[],Some(Enum.KeyCode.Thumbstick2),0.25,|_| { assert false })
+        let movement = installed_or_fail(axis,root)
+        Input.detach("map")
+        assert !Engine.alive(movement) && Engine.alive(root)
+        dispose(owner)
+    }
+}
+
+test "a held action can install a fallback during the final release" {
+    provide { Input.simulated() } {
+        let owner = Scope.new()
+        let root = Engine.lifetime(owner)
+        let c = action_context("collect",100,false)
+        let keys = [Enum.KeyCode.E]
+        let log = atom<Array<int>>([])
+        let first = bind_button(root,c,keys,None,|down| {
+            log.update(|xs| xs.push(if down { 1 } else { 2 }))
+            if !down {
+                let fallback = bind_button(root,c,keys,None,|held| {
+                    log.update(|xs| xs.push(if held { 3 } else { 4 }))
+                })
+                let _ = installed_or_fail(fallback,root)
+            }
+        })
+        let binding = installed_or_fail(first,root)
+        Input.press("collect")
+        Input.detach("collect")
+        assert !Engine.alive(binding) && Engine.alive(root)
+        Input.press("collect")
+        assert log.get() == [1,2,3]
+        dispose(owner)
+        assert log.get() == [1,2,3,4]
     }
 }

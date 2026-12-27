@@ -262,6 +262,18 @@ fn client_input_uses_typed_keys_non_yielding_callbacks_and_lexical_controls() {
         assert result == Ok(())
         Input.press("carry")
         assert buttons.get() == 1
+        Input.detach("carry")
+        Input.press("carry")
+        assert buttons.get() == 1 && Engine.alive(life)
+        assert Engine.create("TextButton", Engine.workspace()) == None
+        let edges = atom<Array<bool>>([])
+        assert Engine.bindAction(life,"carry",10,true,[Enum.KeyCode.Q],None,|down| {
+            edges.update(|xs| xs.push(down))
+        }) == Ok(())
+        Input.press("carry")
+        Input.detach("carry")
+        Input.detach("carry")
+        assert edges.get() == [true,false]
         dispose(scope)
     } }"#;
     let no_provider = r#"test "no input" {
@@ -301,6 +313,22 @@ fn client_input_uses_typed_keys_non_yielding_callbacks_and_lexical_controls() {
             client.clone(),
             sample.replace("Input.press(\"carry\")", "Input.press(32)"),
             "String",
+        ),
+        (
+            client.clone(),
+            sample.replace(
+                "})\n        assert result",
+                "},|| { sleep(1) })\n        assert result",
+            ),
+            "",
+        ),
+        (
+            client.clone(),
+            sample.replace(
+                "})\n        assert result",
+                "},|wrong| {})\n        assert result",
+            ),
+            "",
         ),
         (client.replace("'writes',", ""), sample.to_owned(), "writes"),
         (client.replace("'reads',", ""), sample.to_owned(), "reads"),

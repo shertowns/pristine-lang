@@ -18,6 +18,12 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
         end
         function control.press(name: string) return send(name,false,true,nil) end
         function control.release(name: string) return send(name,false,false,nil) end
+        function control.detach(name: string)
+            for _, slot in table.clone(inputs) do
+                if slot.name == name then slot.detach() end
+            end
+            return true
+        end
         function control.move(name: string, x: number, y: number) return send(name,true,x,y) end
         function control.focus() focused = true; return true end
         function control.blur()

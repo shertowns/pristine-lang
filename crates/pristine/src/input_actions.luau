@@ -19,7 +19,7 @@ end
 
 local function bindInput(direction: boolean): any
     return function(owner: any, name: string, priority: number, sink: boolean, keys: {any}, extra: any,
-        handler: any, id: number, sealValue: any): any
+        handler: any, lost: any, id: number, sealValue: any): any
         local function failure(message: string): any return wrapResult(false,message,id,sealValue) end
         if not lifetimeAlive(owner) then return failure("action lifetime ended") end
         if not validAction(direction,name,priority,keys,extra) then return failure("invalid action binding") end
@@ -29,14 +29,27 @@ local function bindInput(direction: boolean): any
         local x: any = if direction then 0 else false
         local y = 0
         local remove: any = nil
+        local cleanup: any = nil
         local function close()
             if not slot.active then return end
             activeActions[name] = nil
             slot.active = false
+            if cleanup and cleanup.action then unlinkCleanup(lifetimeState[owner],cleanup) end
+            cleanup = nil
+            handler, lost = nil, nil
             if remove then remove(); remove = nil end
-            handler = nil
         end
-        slot.close = close
+        slot.detach = function()
+            if not slot.active then return end
+            -- A detach handler owns the final state transition. With no
+            -- handler, preserve the original low-level neutral edge.
+            local ended, changed = lost, handler
+            close()
+            if ended then ended()
+            elseif direction then
+                if x ~= 0 or y ~= 0 then changed(0,0) end
+            elseif x then changed(false) end
+        end
         slot.change = function(a: any, b: any)
             if not slot.active or not lifetimeAlive(owner) then return end
             if direction then
@@ -54,7 +67,7 @@ local function bindInput(direction: boolean): any
         if not ok then close(); return failure(tostring(err)) end
         remove = err
         if not slot.active then remove(); return failure("action lifetime ended") end
-        owner.own(close)
+        cleanup = addCleanup(lifetimeState[owner],close)
         if not slot.active then return failure("action lifetime ended") end
         return wrapResult(true,true,id,sealValue)
     end

@@ -59,6 +59,7 @@ const PLAYER: Type = Type::Engine(HandleClass::Player);
 methods! {
     Input."press" => Press(Type::String) -> Type::Unit,
     Input."release" => Release(Type::String) -> Type::Unit,
+    Input."detach" => Detach(Type::String) -> Type::Unit,
     Input."move" => Move(Type::String,Type::Number,Type::Number) -> Type::Unit,
     Input."blur" => Blur() -> Type::Unit,
     Input."focus" => Focus() -> Type::Unit,

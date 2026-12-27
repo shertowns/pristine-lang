@@ -60,6 +60,11 @@ impl Module {
             unreachable!()
         };
         let handler = self.event_handler(&args[6], env).await?;
+        let lost = if let Some(lost) = args.get(7) {
+            Some(self.event_handler(lost, env).await?)
+        } else {
+            None
+        };
         let direction = op == Operation::BindDirection;
         let err = |message| Ok(self.service_error(ty, message));
         let Some(scope) = scope.filter(Scope::active) else {
@@ -83,6 +88,9 @@ impl Module {
         let id = h.next;
         h.next += 1;
         h.inputs.insert(id, (name.clone(), neutral(direction)));
+        if let Some(lost) = lost {
+            h.input_lost.insert(id, lost);
+        }
         h.entries.insert(id, (op, handler));
         scope.own_connection(id);
         Ok(self.variant_value(ty, "Ok", Some(Value::Unit)))
@@ -94,6 +102,28 @@ impl Module {
         args: &[Value],
         env: &Env,
     ) -> Eval<()> {
+        if let (Op::Detach, [Value::String(name)]) = (op, args) {
+            // Release the name before notifying user code, which may rebind
+            // it synchronously. An unheld binding still owns a lifetime.
+            let (handler, values) = {
+                let mut h = self.player_handlers.borrow_mut();
+                let Some((&id, (_, old))) = h.inputs.iter().find(|(_, (n, _))| n == name) else {
+                    return Ok(());
+                };
+                let zero = neutral(old.len() == 2);
+                let next = if let Some(lost) = h.input_lost.get(&id) {
+                    Some((lost.clone(), vec![]))
+                } else if old != &zero {
+                    Some((h.entries[&id].1.clone(), zero))
+                } else {
+                    None
+                };
+                h.remove(id);
+                let Some(next) = next else { return Ok(()) };
+                next
+            };
+            return self.deliver_handler(handler, &values, env).await;
+        }
         let ids = {
             let mut h = self.player_handlers.borrow_mut();
             if matches!(op, Op::Blur | Op::Focus) {

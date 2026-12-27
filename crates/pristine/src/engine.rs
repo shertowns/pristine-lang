@@ -449,7 +449,10 @@ pub(crate) fn emit_runtime(
         code.push_str(" },\n");
     }
     code.push_str("    Workspace = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
-    if client {
+    // Headless clients have no PlayerGui root. Match the reference host:
+    // never manufacture a GUI handle under an ordinary Workspace instance.
+    let native_client = client && (linked || matches!(target, EmitTarget::Module));
+    if native_client {
         code.push_str("    PlayerGui = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
         for class in CLIENT_GUI_CLASSES {
             code.push_str(&format!(
@@ -481,7 +484,7 @@ pub(crate) fn emit_runtime(
     if !linked {
         code.push_str(include_str!("engine_test_services.luau"));
     }
-    if client && (linked || matches!(target, EmitTarget::Module)) {
+    if native_client {
         code.push_str(if linked {
             "local function clientService(name: string): any assert(game:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return game:GetService(name) end\nlocal function clientEnumCameraCustom(): any return Enum.CameraType.Custom end\n"
         } else {

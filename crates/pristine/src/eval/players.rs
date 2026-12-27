@@ -6,6 +6,7 @@ pub(crate) struct Handlers {
     pub(crate) simulated_input: bool,
     input_blocked: bool,
     inputs: BTreeMap<usize, (String, Vec<Value>)>,
+    input_lost: BTreeMap<usize, Handler>,
     pub(super) camera: camera::Sessions,
     next: usize,
     pending_frames: std::collections::VecDeque<(bool, f64)>,
@@ -30,6 +31,7 @@ impl Handlers {
     pub(super) fn remove(&mut self, id: usize) {
         self.camera.remove(id);
         self.inputs.remove(&id);
+        self.input_lost.remove(&id);
         self.priorities.remove(&id);
         self.filters.remove(&id);
         self.entries.remove(&id);

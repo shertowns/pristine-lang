@@ -29,7 +29,7 @@ impl Module {
         use Op::*;
         use Value::*;
         match (op, args) {
-            (Press | Release | Move | Blur | Focus, _) => {
+            (Press | Release | Move | Blur | Focus | Detach, _) => {
                 self.dispatch_input(op, args, env).await?;
             }
             (Advance, [Number(seconds)]) => {

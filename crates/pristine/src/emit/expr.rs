@@ -1615,9 +1615,15 @@ impl Emitter<'_> {
                 format!("__provided.{}({})", op.name(), values.join(", "))
             }
             ExprKind::Engine(op, args) if op.is_subscription() => {
-                let (handler, params) = args.split_last().unwrap();
+                let params = if op.is_action() { 6 } else { args.len() - 1 };
+                let (params, handlers) = args.split_at(params);
                 let mut values = self.emit_exprs_ordered(params);
-                values.push(self.without_vec3_pre(|this| this.emit_handler(handler)));
+                for handler in handlers {
+                    values.push(self.without_vec3_pre(|this| this.emit_handler(handler)));
+                }
+                if op.is_action() && handlers.len() == 1 {
+                    values.push("nil".into());
+                }
                 if op.returns_result() {
                     values.push(format!("-{}", applied_id(e)));
                     values.push("seal".into());

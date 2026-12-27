@@ -65,13 +65,18 @@ impl Checker {
                 subject
             }
             BindAction | BindDirection => {
-                let [params @ .., handler] = args else {
-                    return Err(error(
-                        "E0205",
-                        span,
-                        "expected action configuration and handler",
-                    ));
-                };
+                let (params, handler, lost) =
+                    match args {
+                        [params @ .., handler, lost] if params.len() == 6 => {
+                            (params, handler, Some(lost))
+                        }
+                        [params @ .., handler] if params.len() == 6 => (params, handler, None),
+                        _ => return Err(error(
+                            "E0205",
+                            span,
+                            "expected action configuration, handler and optional detach handler",
+                        )),
+                    };
                 let key = Type::Spatial(crate::spatial::Kind::KeyCode);
                 let keys = Applied::intern(&mut self.applied, Applied::Array(key));
                 let direction = op == BindDirection;
@@ -125,6 +130,9 @@ impl Checker {
                     vec![Type::Bool]
                 };
                 self.check_client_subscription(handler, callback, locals, span)?;
+                if let Some(lost) = lost {
+                    self.check_client_subscription(lost, vec![], locals, span)?;
+                }
                 Applied::intern(&mut self.applied, Applied::Result(Type::Unit, Type::String))
             }
             OnActivated | OnMouseButton1Down | OnMouseButton1Up => {
