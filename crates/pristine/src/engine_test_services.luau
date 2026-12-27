@@ -85,6 +85,7 @@ local testServiceHost = (function()
                     RemoveAsync = function(_s: any, key: string)
                         beforeWrite()
                         bucket[key] = nil
+                        users[name][key] = nil
                         committed()
                     end,
                     UpdateAsync = function(_s: any, key: string, transform: any): string?

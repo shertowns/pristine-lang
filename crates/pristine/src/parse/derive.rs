@@ -50,6 +50,7 @@ impl Parser<'_> {
         let mut types = std::collections::HashMap::from([("T".into(), target)]);
         let mut diff = format!(
             r#"{{
+            let _ = try __read(T, __save(next))
             var changes: Map<string,string> = Map.new()
             changes.set("$v", "{version}")
         "#
@@ -120,10 +121,7 @@ impl Parser<'_> {
                     params: params.iter().map(|(n, t)| (name(n), *t)).collect(),
                     inout: vec![false; params.len()],
                     result,
-                    effects: EffectContract {
-                        context: Context::NoYield,
-                        ..Default::default()
-                    },
+                    effects: EffectContract::default(),
                     ..Function::new(name(&format!("{}_{suffix}", prefix.text)), body)
                 });
                 Ok(())
@@ -154,7 +152,9 @@ impl Parser<'_> {
                 r#"{{
             if version != {version} {{ return Err("unsupported schema version") }}
             let value = try __read(T, raw)
-            Ok(__save(value))
+            let canonical = __save(value)
+            let _ = try __read(T, canonical)
+            Ok(canonical)
         }}"#
             ),
         )?;

@@ -55,3 +55,29 @@ test "encoded byte and value budgets" {
 "#,
     );
 }
+
+#[test]
+fn pure_adapters_bound_both_expanded_canonical_data_and_nested_patch_fields() {
+    run_both_backends(
+        "generated_budgets",
+        r#"
+record Sample { xs: Array<number> }
+pub derive Sample as sample version 1
+pub fn validate(raw: string) -> Result<string,string> { sample_restore(sample_version(),raw) }
+pub fn round_trip(x: Sample) -> Result<Sample,string> { sample_decode(try sample_encode(x)) }
+pub fn update(a: Sample, b: Sample) -> Result<Sample,string> { sample_patch(a,try sample_diff(a,b)) }
+test "short exponent notation expands past byte budget" {
+    let raw = concat(concat("{\"xs\":[",str_join(Array.repeat("1e15",16380),",")),"]}")
+    assert byte_len(raw) < 262144
+    assert validate(raw) == Err("invalid schema document")
+}
+test "a string inside a patch does not hide an oversized field" {
+    let x = Sample { xs:[] }
+    let y = Sample { xs:Array.repeat(0.0,16385) }
+    assert sample_diff(x,y) == Err("invalid schema document")
+    assert round_trip(x) == Ok(x)
+    assert update(x,x) == Ok(x)
+}
+"#,
+    );
+}

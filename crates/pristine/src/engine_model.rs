@@ -580,10 +580,9 @@ impl Module {
                         "datastoreRemove requires store and key",
                     ));
                 };
-                self.model_services
-                    .borrow_mut()
-                    .datastores
-                    .remove(&(store.clone(), key.clone()));
+                let address = (store.clone(), key.clone());
+                self.model_services.borrow_mut().datastores.remove(&address);
+                self.model_services.borrow_mut().user_ids.remove(&address);
                 if let Some(err) = self.model_services.borrow_mut().faults.committed() {
                     return Ok(self.service_error(ty, err));
                 }

@@ -123,3 +123,29 @@ test "pure" { provide { Clock.fixed(3) } { assert Engine.clock() == 3.0 && add(2
         assert!(!cli("check", dir.path(), &[]).status.success());
     }
 }
+
+#[test]
+fn simulated_removal_clears_the_current_association_even_when_the_reply_is_lost() {
+    let dir = temp_project(
+        MANIFEST,
+        r#"
+test "the current version no longer associates a removed key" {
+    provide { DataStore.simulated() } {
+        assert Engine.datastoreUpdateUser("s","k",41,|old| Some("a")) == Ok(Some("a"))
+        assert DataStore.associated("s","k",41)
+        DataStore.fail_next_write()
+        assert Engine.datastoreRemove("s","k") != Ok(())
+        assert DataStore.associated("s","k",41)
+        DataStore.lose_next_reply()
+        assert Engine.datastoreRemove("s","k") != Ok(())
+        assert !DataStore.associated("s","k",41)
+        assert Engine.datastoreUpdate("s","k",|old| Some("b")) == Ok(Some("b"))
+        assert !DataStore.associated("s","k",41)
+    }
+}
+"#,
+    );
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+}
