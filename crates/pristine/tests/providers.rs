@@ -342,3 +342,50 @@ fn client_input_uses_typed_keys_non_yielding_callbacks_and_lexical_controls() {
         );
     }
 }
+
+#[test]
+fn standalone_modules_cannot_acknowledge_a_simulated_save() {
+    let dir = temp_project(
+        MANIFEST,
+        r#"
+pub fn save() -> Result<(), string> uses yields,io(datastore) {
+    Engine.datastoreSet("Saves","User_1","payload")
+}
+pub fn listen(s:Lifetime) uses reads,writes in no_yield {
+    Engine.tagAdded(s,"Chest",|_| {})
+}
+pub fn products(s:Lifetime) -> Result<(), string> uses reads,writes,io(marketplace) in no_yield {
+    Engine.bindReceiptHandler(s,|_,_,_,_| { false })
+}
+test "only a test gets a store" {
+    provide { DataStore.simulated() } { assert save() == Ok(()) }
+}
+"#,
+    );
+    for args in [&[][..], &["--release"]] {
+        let code = assert_ok(cli("emit", dir.path(), args));
+        for marker in [
+            "testServiceHost",
+            "mockServices",
+            "testWorld",
+            "deliverReceipt",
+            "worldTags",
+            "luneRobloxHost",
+            "__provide",
+        ] {
+            assert!(
+                !code.contains(marker),
+                "standalone module included {marker}"
+            );
+        }
+        luau_analyze::check_clean("unlinked", &code);
+        std::fs::write(dir.path().join("unlinked.luau"), code).unwrap();
+        std::fs::write(dir.path().join("probe.luau"), r#"
+local m = require("./unlinked")
+local saved = m.save()
+assert(saved.tag == "Err" and string.find(saved.p_0,"requires linked Roblox service: DataStoreService",1,true))
+"#).unwrap();
+        support::run_lune_in(dir.path(), "probe.luau", &[]);
+        assert_ok(cli("test", dir.path(), args));
+    }
+}

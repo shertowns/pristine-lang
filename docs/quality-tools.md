@@ -125,6 +125,8 @@ Each provided test starts with fresh stores, players, pass ownership and a clock
 
 See the [executable fixture](../crates/pristine/tests/fixtures/providers.pr) for player, character and marketplace examples. The provider surface is only available in the test body. There is no runtime switch to select mocks in a linked place.
 
+Use `pristine run` and `pristine test` for headless service simulations. A standalone `pristine emit` module, including `--release`, has no DataStore, marketplace, messaging or HTTP service. Such calls fail explicitly, so a save cannot succeed only in a local table. The module still exposes development hooks for the task host, UI and analytics. Link the game with `pristine build --rojo` to run against Roblox services.
+
 ## Reproduce timer interleavings
 
 Headless `run` and `test` use virtual timers in both the interpreter and emitted Luau. Ready work runs in FIFO batches. A zero sleep yields to the next batch. When the ready queue empties, time advances to the earliest outstanding deadline. Equal deadlines wake in registration order. Cancellation removes a pending wake. Real execution time and the fixed service clock do not affect these deadlines. A stalled program with no runnable work or outstanding timers reports `R0007`. A game built for Roblox keeps native task scheduling and engine-owned yields.

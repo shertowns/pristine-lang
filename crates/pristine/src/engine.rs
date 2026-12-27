@@ -413,7 +413,8 @@ pub(crate) fn emit_runtime(
     if spatial {
         code.push_str("local spatialKinds: {[string]: any} = {}\n");
     }
-    code.push_str(if linked {
+    let standalone = !linked && matches!(target, EmitTarget::Module);
+    code.push_str(if linked || standalone {
         "local function newEngine()\n"
     } else {
         "local function newEngine(testWorld: any?)\n"
@@ -451,7 +452,7 @@ pub(crate) fn emit_runtime(
     code.push_str("    Workspace = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
     // Headless clients have no PlayerGui root. Match the reference host:
     // never manufacture a GUI handle under an ordinary Workspace instance.
-    let native_client = client && (linked || matches!(target, EmitTarget::Module));
+    let native_client = client && (linked || standalone);
     if native_client {
         code.push_str("    PlayerGui = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
         for class in CLIENT_GUI_CLASSES {
@@ -474,14 +475,12 @@ pub(crate) fn emit_runtime(
     });
     code.push_str(if linked {
         "local linkedRuntime: boolean = true\nlocal function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
+    } else if standalone {
+        include_str!("standalone_services.luau")
     } else {
-        if matches!(target, EmitTarget::Module) {
-            "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return nil end\n"
-        } else {
-            "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return (require :: any)('@lune/roblox') end\n"
-        }
+        "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return (require :: any)('@lune/roblox') end\n"
     });
-    if !linked {
+    if !linked && !standalone {
         code.push_str(include_str!("engine_test_services.luau"));
     }
     if native_client {
@@ -506,7 +505,7 @@ pub(crate) fn emit_runtime(
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }
-    analytics::emit_engine(code, linked, features, matches!(target, EmitTarget::Module));
+    analytics::emit_engine(code, linked, features, standalone);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

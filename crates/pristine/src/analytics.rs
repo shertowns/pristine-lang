@@ -41,6 +41,8 @@ pub(super) fn emit_engine(
     if features.world_events {
         services.push_str(if linked {
             "local function connectedPlayer(raw: any): boolean return raw.Presence == Enum.PlayerPresence.Connected end\nlocal function inGame(raw: any): boolean return raw:IsDescendantOf(game) end\nlocal function destroyingSignal(raw: any): any return raw.Destroying end\n"
+        } else if standalone {
+            "local function connectedPlayer(raw: any): boolean return raw.Presence == getfenv().Enum.PlayerPresence.Connected end\nlocal function inGame(raw: any): boolean local g = getfenv().game; return g ~= nil and raw:IsDescendantOf(g) end\nlocal function destroyingSignal(raw: any): any return raw.Destroying end\n"
         } else {
             include_str!("world_test_events.luau")
         });
@@ -79,6 +81,8 @@ pub(super) fn emit_engine(
     if features.receipts {
         services.push_str(if linked {
             "local function receiptEnums(): any return Enum end\n"
+        } else if standalone {
+            "local function receiptEnums(): any return getfenv().Enum end\n"
         } else {
             include_str!("receipt_test.luau")
         });
@@ -113,7 +117,7 @@ pub(super) fn emit_engine(
         &include_str!("engine.luau")
             .replace(
                 "-- @before-destroy",
-                if !linked && features.world_events {
+                if !linked && !standalone && features.world_events {
                     "if luneRobloxHost() ~= nil then testDestroy(raw); return true end"
                 } else {
                     ""
@@ -121,7 +125,7 @@ pub(super) fn emit_engine(
             )
             .replace(
                 "-- @after-parent",
-                if !linked && features.world_events {
+                if !linked && !standalone && features.world_events {
                     "if luneRobloxHost() ~= nil then testParent(raw) end"
                 } else {
                     ""
