@@ -225,7 +225,7 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `loot` — `LootTable loot_table total_weight select_ticket draw draw_pity`
 - `math` — `INT_MAX INT_MIN checked_add checked_sub checked_product saturating_add saturating_sub ceil_div gcd lcm clamp01 smoothstep mix progress`
 - `motion` — `Spring Keyframe spring_step damp angle_delta turn_toward sine_in_out cubic_out cubic_in_out sample_track`
-- `netcode` — `Prediction<C> Inbox Correction prediction enqueue unconfirmed resend reconcile inbox acknowledged receive_command History<T> history insert_sample sample_at`
+- `netcode` — `Prediction<C> Inbox Correction prediction resume_prediction enqueue unconfirmed resend reconcile inbox acknowledged receive_command advance_inbox History<T> history insert_sample sample_at`
 - `options` — `value_or value_or_else map_option then_option filter_option zip_options flatten_option ok_or collect_options`
 - `palette` — `RGB rgb8 channels color3 to_hex from_hex hsv to_hsv blend_rgb luminance contrast contrasting_text`
 - `priority_queue` — `Job PriorityQueue MAX_CAPACITY priority_queue queue_size peek_min enqueue pop_min`
@@ -244,9 +244,9 @@ Use `seq = { std = "arrays" }` under `[dependencies]`, then `use seq::{map, fold
 - `roblox/leaderboard` — `submit_best top_scores`
 - `roblox/lifecycle` — `PlayerReady CharacterReady watch_players watch_character`
 - `roblox/profile` — `Restore GrantProduct Profile Profiles profiles profile_data active_profile profile_user profile_generation purchase_usage purchase_ready stage_profile save_profile autosave release_profile open_profile commit_purchase autosave_due shutdown_profiles`
-- `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
+- `roblox/replica` — `Ready Packet Codec<T> REPLICA_BYTES replica valid_codec Peer<T> peer active_session valid_ready accept_ready next_packet ReplicaView<T> begin_view restart_view request current waiting problem receive_packet`
 - `roblox/replica_client` — `Subscriber<T> replica_state latest poll restart watch unsubscribe subscribe`
-- `roblox/replica_server` — `Distributor<T> listen bind_owner delivery_issue flush close_server serve`
+- `roblox/replica_server` — `Distributor<T> listen bind_owner owns_stream delivery_issue flush close_server serve`
 - `roblox/ui` — `Theme Click theme ocean panel label counter_text counter fraction meter action_button fade_row keyed_list screen mount_ui`
 - `simulation` — `Clock TickBatch fixed_clock steps skipped alpha remainder_ms reset_clock advance`
 - `state_machine` — `Rule Timeout Change Machine State MAX_TRANSITIONS machine start_machine current entered_ms entry_id deadline_ms send advance`

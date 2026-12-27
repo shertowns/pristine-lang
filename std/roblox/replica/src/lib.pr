@@ -44,6 +44,12 @@ pub fn peer<T>() -> Peer<T> in no_yield {
         pending:false, next_full:0.0, next_send:0.0 },None)
 }
 
+// Gate commands using the same controller that received the snapshot.
+pub fn active_session<T>(p:Peer<T>, session:string, generation:int) -> bool in no_yield {
+    let s = p.0
+    s.session == session && s.generation == generation && s.revision > 0
+}
+
 fn valid_session(session:string) -> bool in no_yield {
     byte_len(session) == 36
 }
@@ -267,14 +273,17 @@ test "latest generation wins a burst and a superseded controller cannot take ove
     var b = begin_view<Wallet>(SECOND)
     var s = peer<Wallet>()
     let first = request(a,c)
+    assert !active_session(s,FIRST,1)
     assert accept_ready(inout s,c,first)
     let stale = sent(next_packet(inout s,c,Some(balance(1)),1.0))
+    assert active_session(s,FIRST,1)
     for _i in range(0,20) {
         assert restart_view(inout a)
         assert accept_ready(inout s,c,request(a,c))
         assert next_packet(inout s,c,Some(balance(2)),1.1) == Ok(None)
     }
     assert !accept_ready(inout s,c,first)
+    assert !active_session(s,FIRST,1)
     let latest = sent(next_packet(inout s,c,Some(balance(2)),1.25))
     assert latest.generation == 21 && latest.full
     assert !receive_packet(inout a,c,stale) && receive_packet(inout a,c,latest)

@@ -8,9 +8,15 @@ pub type Inbox = Sequence
 pub type Correction = (int,int,int)
 
 pub fn prediction<C>(generation: int, capacity: int) -> Option<Prediction<C>> {
-    if generation <= 0 || capacity < 1 { return None }
+    resume_prediction<C>(generation,capacity,0)
+}
+
+// A replacement controller starts from the server's contiguous prefix.
+// Those inputs were already processed by the previous controller.
+pub fn resume_prediction<C>(generation:int, capacity:int, through:int) -> Option<Prediction<C>> {
+    if generation <= 0 || capacity < 1 || through < 0 { return None }
     let empty: Array<C> = []
-    Some((Window { generation, limit:capacity, tick:-1, sent:0, ack:0 },empty))
+    Some((Window { generation, limit:capacity, tick:-1, sent:through, ack:through },empty))
 }
 
 fn consistent<C>(p: Prediction<C>) -> bool {
@@ -74,12 +80,19 @@ pub fn acknowledged(q: Inbox) -> int { q.ack }
 // Rejecting a gameplay action can still consume its ID by returning the old state.
 pub fn receive_command<S,C>(q: inout Inbox, generation: int, id: int, state: S, command: C,
     step: fn(S,C) -> S) -> Result<S,string> {
+    let after = try advance_inbox(q,generation,id)
+    let next = step(state,command)
+    q = after
+    Ok(next)
+}
+
+// Validate sequence order before invoking a game-specific authority check.
+// Publish this inbox only once the resulting state can be acknowledged.
+pub fn advance_inbox(q:Inbox, generation:int, id:int) -> Result<Inbox,string> {
     if generation != q.generation { return Err("session") }
     if id <= q.ack { return Err("stale") }
     if id - q.ack != 1 { return Err("gap") }
-    let next = step(state,command)
-    q.ack = id
-    Ok(next)
+    Ok(Sequence { ..q,ack:id })
 }
 
 // Bounded playback history for remote actors. Keep one per session. Timestamps
@@ -154,6 +167,16 @@ test "prediction, stale tick, partial ACK, retransmission and restart" {
         assert enqueue(inout p,4) == Some(4)
         assert reconcile(inout p,(7,4,4),8124,digit) == Some(8124)
         assert unconfirmed(p) == 0 && unconfirmed(sent) == 3 && unconfirmed(initial) == 0
+    } else { assert false }
+}
+
+test "a fresh controller resumes after an acknowledged prefix" {
+    assert resume_prediction<int>(1,2,-1) == None
+    if let start = resume_prediction<int>(4,2,7)[] {
+        var p = start
+        assert reconcile(inout p,(4,9,7),20,digit) == Some(20)
+        assert enqueue(inout p,3) == Some(8) && resend(p,2) == [(8,3)]
+        assert reconcile(inout p,(4,10,7),19,digit) == Some(193)
     } else { assert false }
 }
 

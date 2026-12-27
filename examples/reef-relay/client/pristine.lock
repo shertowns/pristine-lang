@@ -17,7 +17,7 @@ version = "0.1.0"
 [packages."../protocol".dependencies]
 
 [packages."std:netcode"]
-source_sha256 = "15dd47190faa2869de0b07dd65a29e3094acdad1e10d0ff2d038e39f8b41fe9b"
+source_sha256 = "0fd42fdd282454a9becf19b8038a0c337faf88fcef49da0f4bbcd8460edd613f"
 name = "netcode"
 version = "0.1.0"
 

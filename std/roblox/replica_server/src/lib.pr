@@ -1,7 +1,7 @@
 // One server per topic. Index by Player identity, including readiness that
 // arrived before a profile loaded. A reused user ID never inherits a stream.
 use syncing::{Codec, replica, Ready, Peer, PristineReady, PristineReplica,
-    peer, valid_codec, valid_ready, accept_ready, next_packet};
+    peer, active_session, valid_codec, valid_ready, accept_ready, next_packet};
 
 type Source<T> = (Lifetime,atom<T>)
 type Stream<T> = (Peer<T>,Option<Source<T>>,string)
@@ -67,6 +67,17 @@ pub fn bind_owner<T:data>(s:Distributor<T>, p:Player, state:atom<T>)
         slot.set((latest.0,None,""))
     })
     Ok(life)
+}
+
+pub fn owns_stream<T:data>(s:Distributor<T>, p:Player, session:string, generation:int)
+    -> bool uses reads in no_yield
+{
+    if !Engine.alive(s.0) || !Engine.connected(p) { return false }
+    if let slot = s.2.get()[p] {
+        let v = slot.get()
+        return v.1 != None && active_session(v.0,session,generation)
+    }
+    false
 }
 
 pub fn delivery_issue<T:data>(s:Distributor<T>, p:Player) -> string uses reads in no_yield {
