@@ -7,9 +7,12 @@ pristine resolve examples/treasure-haul --offline
 pristine run examples/treasure-haul demo --release
 pristine test examples/treasure-haul --root-only --fail-empty --json=v1
 pristine fuzz examples/treasure-haul --backend both --release --seed 91 --runs 10
+pristine explore examples/treasure-haul "chest recovery" --require-exhaustive
 ```
 
 The demo prints `Found shell, retry shell, XP 25, receipts 1`.
+
+The [recovery model](src/recovery.pr) explores 110 reachable states and 472 transitions, including a write that finishes after disconnect and a second chest that commits before the first. [Replay a path](../../docs/models.md) to check the same sequence in Luau.
 
 ## From a chest to a save
 

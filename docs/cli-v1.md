@@ -1,6 +1,6 @@
 # Machine-readable CLI reports
 
-Pristine 0.5.0 supports `--json=v1` on `check`, `verify`, `test`, linked `build`, [`lint` and `fuzz`](quality-tools.md). Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
+Pristine supports `--json=v1` on `check`, `verify`, `test`, linked `build`, [`explore`](models.md), [`lint` and `fuzz`](quality-tools.md). Use exactly one format switch. Existing text and `--json` invocations retain their previous formats.
 
 ```sh
 pristine check main.pr --json=v1
@@ -60,6 +60,10 @@ pristine test crates/pristine/tests/fixtures/properties/seeded.pr --json=v1 --se
 ```
 
 This example deliberately fails. Expect code `R0002` and input `n` equal to `{"type":"int","value":2646645908401725}`. To repeat it, execute `result.replay.argv` as an argument vector in the original working directory when `supported` is true. The vector includes the program name. Use the same trusted executable and tool versions. A moved project can supply its new input path. Seeded replay reruns the selection, including shrinking. It checks the source, compiler version and resolved settings against `--replay-fingerprint`. Changed inputs yield `facts.issue == "stale_replay"` if loading and checking still succeed. External tool versions and environmental side effects must be controlled separately.
+
+## Model exploration
+
+For `explore` and `fuzz PATH --model NAME`, inspect `result.verdict` and `result.stats`. Only `exhaustive_pass` covers the entire reachable graph. A `bounded_pass` includes `reason` and returns `outcome = "incomplete"` if `--require-exhaustive` was requested. A counterexample includes the failing phase, code and ID in `result.failure`, the shortest or reduced action sequence in `result.trace` and a guarded `result.replay.argv`. See [model limits and independent Luau confirmation](models.md).
 
 ## Verification
 

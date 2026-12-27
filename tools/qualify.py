@@ -336,6 +336,29 @@ class Qualification:
             kinds.update(check_diagnostics(case, reject["diagnostics"]))
         return {"controls": len(cases), "rejected": len(cases), "repair_facts": dict(kinds)}
 
+    def model_checks(self):
+        game = Path("examples/treasure-haul")
+        full = self.report("explore", game, "--require-exhaustive")["result"]
+        require(full["verdict"] == "exhaustive_pass" and full["stats"]["states"] == 110
+                and full["stats"]["transitions"] == 472, full)
+        bounded = self.report("explore", game, "--max-depth", "1",
+                              "--require-exhaustive", outcome="incomplete")["result"]
+        require(bounded["verdict"] == "bounded_pass" and bounded["reason"] == "max_depth", bounded)
+        for flags in PROFILES:
+            trace = self.report("explore", game, "--trace", "1,0,2,0,1,5,1,2,5",
+                                "--confirm-lune", *flags)["result"]
+            require(trace["verdict"] == "trace_pass" and trace["confirmation"]["status"] == "confirmed", trace)
+        fault = self.work / "duplicate.pr"
+        shutil.copyfile(FIXTURES / "explore/duplicate.pr", fault)
+        sample = self.report("fuzz", fault.name, "--model", "lost confirmation", "--seed", "13",
+                             "--runs", "10", "--confirm-lune", "--release", outcome="failed")["result"]
+        require(sample["verdict"] == "counterexample" and sample["reduction"]["original"] == [1, 1, 0, 1, 1]
+                and sample["trace"]["choices"] == [0, 1, 1] and sample["confirmation"]["status"] == "confirmed", sample)
+        replay = sample["replay"]["argv"]
+        repeated = self.report(*replay[1:-1], outcome="failed")["result"]
+        require(repeated["trace"] == sample["trace"] and repeated["failure"] == sample["failure"], repeated)
+        return {"chest_recovery": full["stats"], "shrunk_failure": repeated["trace"]["choices"]}
+
     def negative_controls(self):
         overflow = self.work / "excess-locals.luau"
         overflow.write_text("".join(f"local v{i} = {i}\n" for i in range(201)))
@@ -363,6 +386,7 @@ class Qualification:
         names = self.packages()
         diagnostic_corpus = self.diagnostic_corpus()
         self.negative_controls()
+        models = self.model_checks()
         n = self.args.compiler_runs
         result = self.report("fuzz", "--seed", self.args.seed, "--runs", str(n),
                              timeout=max(120, n * 10))["result"]
@@ -385,6 +409,7 @@ class Qualification:
                 "property_profiles": ["reference vs dev", "reference vs release"],
                 "bytecode_optimizations": list(OPTIMIZATIONS),
                 "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
+                "models": models,
                 "diagnostic_corpus": diagnostic_corpus, "differential": result}
 
 

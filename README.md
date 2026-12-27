@@ -65,10 +65,12 @@ The [quality tools](docs/quality-tools.md) measure code size, cyclomatic complex
 pristine lint examples/daily-rewards
 pristine fuzz examples/expense-report --seed 42 --runs 10
 pristine fuzz --seed 20261204 --runs 1
+pristine explore examples/treasure-haul --require-exhaustive
 ```
 
 ## Language and tools
 
+- [Model exploration](docs/models.md) — check save and retry sequences, shrink failures and replay them in emitted Luau.
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
 - [Release checks](docs/production-readiness.md) — reproduce the offline checks and run the Studio fixtures.
 - [0.4.0 validation](docs/results-0.4.0.md) — release checks, evaluation controls and measured snapshot costs.

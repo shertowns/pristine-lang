@@ -17,7 +17,7 @@
 - Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
 - Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
 - Reserved keywords: `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
-- Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
+- Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `model`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
 
 ### Top-Level Declarations
 ```pristine
@@ -287,6 +287,7 @@ Linked clients wait during root module loading for the used events in `Replicate
 
 ## 9. Contracts & Verification
 
+- [Models](models.md) use pure functions. Write `model "name" {initial:init,actions:enabled,step:apply,invariant:valid}` for `()->S`, `(S)->Array<A>`, `(S,A)->S` and `(S)->bool|Result<(),string>`.
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn`.
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
 - `pristine verify` sends arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, assignments, branches, constant ranges (≤32 iterations), records, enums, maps and binary64 contracts to Z3. It can follow pure, non-generic, same-package helpers with `ensures` and by-value int/bool signatures up to eight calls deep.
@@ -325,18 +326,19 @@ pristine emit-tree PROJECT [--client CLIENT] --rojo FILE [FLAGS]
 pristine emit PATH [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [FLAGS]
 pristine run PATH FN [ARG ...] [RUN]
 pristine test PATH [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--root-only] [--fail-empty] [RUN]
+pristine explore PATH [NAME] [--require-exhaustive|--runs N|--trace INDICES] [--confirm-lune] [--json=v1]
 pristine verify PATH [--json|--json=v1]
 pristine resolve PROJECT [--offline]
 pristine std [NAME]
 pristine lint PATH [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
-pristine fuzz PATH [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
+pristine fuzz PATH [--model NAME] [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
 pristine check-report PATH [--json]
 pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
 ```
 `PATH` accepts a file or project. `FLAGS` includes `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` includes `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 
-Require exit zero and [v1](cli-v1.md) outcome `ok`. Replay with `result.replay.argv` when supported. [Fuzz](quality-tools.md) root properties with PATH or compiler backends without it. Lint with `--metrics-only` to skip thresholds. See the [linked runner](linked-runner.md).
+Require exit zero and [v1](cli-v1.md) outcome `ok`. Replay via `result.replay.argv`. See [quality tools](quality-tools.md) and [linked runner](linked-runner.md).
 
 ### Diagnostics
 - `E0001`–`E0002` cover lexer and syntax errors, including the nesting limit.
@@ -344,7 +346,7 @@ Require exit zero and [v1](cli-v1.md) outcome `ok`. Replay with `result.replay.a
 - `E0201`–`E0214`: Type mismatch, duplicate name, missing return, unknown field/type/method, arity, non-exhaustive/duplicate match, invalid assignment/inout/refinement.
 - `E0220`–`E0225`: Unknown/undeclared effect, invalid context (`frame`/`no_yield`), authority/capability violation, callable/signal mismatch.
 - `E0230`–`E0232`: Affine resource/endpoint leak, double-move, invalid Roblox handle/property/read-only write.
-- `E0250`–`E0252`: Property test or `remote` schema violation.
+- `E0250`–`E0253` cover properties, `remote` schemas and models.
 - `E0260`–`E0262`: Placement, `scene`, or `asset` error.
 - `E0301` covers invalid arguments and host values. `E0302` includes [compiler and target limits](quality-tools.md#source-size-and-generated-luau).
 - `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.

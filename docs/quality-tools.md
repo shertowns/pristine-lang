@@ -32,6 +32,10 @@ Limits are inclusive. Exceeding any limit returns a nonzero exit. `--metrics-onl
 
 In a [v1 report](cli-v1.md), read `result.summary` and `result.files[].functions[]`. Each routine has its name, kind, name span, start and end lines, LOC, CC, nesting and parameter count. Diagnostics contain `facts.metric`, `facts.actual` and `facts.limit`. Whole-file findings have a null span.
 
+## Explore a sequence of actions
+
+Use [model exploration](models.md) for a stateful protocol. `pristine explore examples/treasure-haul --require-exhaustive` checks the complete chest recovery model. `pristine fuzz examples/treasure-haul --model "chest recovery" --seed 13 --runs 10` samples sequences and shrinks failures. Add `--confirm-lune` to replay a failure in emitted Luau.
+
 ## Fuzz your properties
 
 ```sh
