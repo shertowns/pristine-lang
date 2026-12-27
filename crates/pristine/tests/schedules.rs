@@ -570,3 +570,32 @@ fn a_missing_runner_preserves_the_suite_and_disables_unverifiable_replay() {
         }
     }
 }
+
+#[test]
+fn ready_receives_and_headless_engine_timeouts_schedule_only_real_resumptions() {
+    let dir = support::temp_project(
+        "[crate]\nname='waiting'\nversion='1.0.0'\nrealm='server'\ncapabilities=['reads','writes','yields']",
+        include_str!("fixtures/tasks/engine_turn.pr"),
+    );
+    let m = pristine::project::compile_input(dir.path()).ok().unwrap();
+    let plan = TestPlan {
+        schedule: Some(Schedule::Seed(44)),
+        ..Default::default()
+    };
+    for profile in [EmitOptions::default(), EmitOptions::release()] {
+        let script = m
+            .emit_with_options(EmitTarget::PlannedTests { seed: 1, plan }, profile)
+            .unwrap();
+        support::luau_analyze::check_clean("engine_turn", &script);
+    }
+    for settings in [&[][..], &["--backend", "lune"], &["--release"]] {
+        let r = report(
+            cli(dir.path(), settings).args(["--schedule-seed", "44", "--schedule-runs", "8"]),
+            "ok",
+        );
+        let rows = &r["result"]["tests"];
+        assert_eq!(rows[0]["schedule"]["widths"], json!([2, 2]));
+        assert_eq!(rows[1]["schedule"]["widths"], json!([2]));
+        assert_eq!(rows[2]["schedule"]["widths"], json!([2]));
+    }
+}

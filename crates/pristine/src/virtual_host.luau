@@ -57,7 +57,9 @@ local task_state, task_entry = (function()
             for _, step in batch do step() end
         end
     end
-    state = task_runtime.host(enqueue,nil,schedule)
+    local model: {timeout: Step?} = {timeout=nil}
+    state = task_runtime.host(enqueue,nil,schedule,model)
+    state.engineTimeout = model.timeout
     state.virtualTime = 0
     return state, run
 end)()

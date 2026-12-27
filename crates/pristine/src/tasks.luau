@@ -446,12 +446,14 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 	return endpoint(true), endpoint(false)
 end
 
-local function engineTurn<R>(enqueue: Enqueue, call: () -> R): R
+local function engineTurn<R>(enqueue: Enqueue?, call: () -> R): R
 	local thread = coroutine.running()
 	-- Capture host failures before an owning payload guard can unwind the
 	-- native frames. Subsequent capture calls preserve this report's identity.
 	local inside = true
-	if readyReceives[thread] ~= nil then
+	-- Native calls may yield behind our back. A modeled engine resets
+	-- the budget at its explicit suspension point and needs no probe.
+	if enqueue and readyReceives[thread] ~= nil then
 		enqueue(function()
 			if inside then readyReceives[thread] = nil end
 		end)
@@ -464,13 +466,13 @@ end
 
 -- A source call may enter a dependency with no lexical TaskContext. The
 -- running coroutine still belongs to the same realm's scheduler.
-local function engineCall<T>(enqueue: Enqueue, call: () -> T, abandon: (T) -> ()): T
+local function engineCall<T>(enqueue: Enqueue?, call: () -> T, abandon: (T) -> ()): T
 	local current = active[coroutine.running()]
 	if current then return current.ctx.engine(call, abandon) end
 	return engineTurn(enqueue, call)
 end
 
-local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[any]: number | string}?): TaskScope
+local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[any]: number | string}?, modeled: boolean?): TaskScope
 	local sealed = false
 	local first: Panic? = nil
 	local children: {Step} = {}
@@ -531,7 +533,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 		local function engine<R>(call: () -> R, abandon: (R) -> ()): R
 			checkpoint()
 			-- No scheduler waiter exists while the engine owns this coroutine.
-			local value = engineTurn(enqueue, call)
+			local value = engineTurn(if modeled then nil else enqueue, call)
 			if stopping and not cleaning then
 				cleaning = true
 				abandon(value)
@@ -686,7 +688,7 @@ local function scheduler(defer: Enqueue): (Enqueue, () -> {Step})
 end
 
 -- Every slot owns its arm result from production through the final join.
-local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolean, works: {Work<any>}): {any}
+local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolean, works: {Work<any>}, modeled: boolean): {any}
 	local controls = {cancel = function() end}
 	local values: any = newPayloadBuffer(#works)
 	local winner: number? = nil
@@ -695,7 +697,7 @@ local function group(enqueue: Enqueue, stepElections: () -> {Step}, race: boolea
 		decided = true
 		controls.cancel()
 	end
-	local scope = newScope(enqueue, controls)
+	local scope = newScope(enqueue, controls, nil, modeled)
 	for i, work in works do
 		local produced = false
 		scope.spawn({
@@ -747,8 +749,19 @@ end
 -- Generated code explicitly drains on normal paths. A panic or propagated
 -- exit before the drain transfers the obligation to this yielding handler.
 type Timer = (number, Step) -> Step
-local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: Timer?)
+local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: Timer?, model: {timeout: Step?}?)
 	local enqueue, stepElections = scheduler(defer)
+	local modeled = model ~= nil
+	if model then
+		-- An engine timeout owns exactly one resumption, even if the task
+		-- is cancelled in the meantime. It does not advance virtual timers.
+		model.timeout = function()
+			local owner = coroutine.running()
+			readyReceives[owner] = nil
+			enqueue(function() resumeThread(owner) end)
+			coroutine.yield()
+		end
+	end
 	local kinds: {[any]: number | string} = setmetatable({}, {__mode = "k"}) :: any
 	local function withChannel(one: boolean, body: (any, any) -> any): any
 		local tx, rx = newChannel(enqueue, one)
@@ -758,7 +771,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		end)
 	end
 	local function owned(body: (any) -> any, ctx: Context?, kind: (number | string)?): any
-		local scope = newScope(enqueue, nil, kinds)
+		local scope = newScope(enqueue, nil, kinds, modeled)
         local lifetimeAnchor: any = {}
 		local function issue(): any
 			local handle: any = {}
@@ -865,7 +878,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
             end, nil, "connection")
         end,
 		valid = function(handle: any, kind: number | string) return kinds[handle] == kind end,
-		group = function(race: boolean, works: {Work<any>}) return group(enqueue, stepElections, race, works) end,
+		group = function(race: boolean, works: {Work<any>}) return group(enqueue, stepElections, race, works, modeled) end,
 		profileCall = profileCall,
 		guarded = guarded,
 		controlExit = controlExit,
@@ -882,7 +895,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 		channel = function(one: boolean) return newChannel(enqueue, one) end,
 		owned = owned,
 		engine = function<T>(call: () -> T, abandon: (T) -> ()): T
-			return engineCall(enqueue, call, abandon)
+			return engineCall(if modeled then nil else enqueue, call, abandon)
 		end,
 	}
 end

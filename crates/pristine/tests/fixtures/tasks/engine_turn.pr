@@ -1,0 +1,33 @@
+fn wait_one(name: string, expected: bool) uses reads, writes, yields {
+    let (tx,rx) = channel<int>()
+    tx.send(1)
+    let got = rx.receive()
+    let rest = rx.finish()
+    for extra in rest { assert extra == 0 }
+    assert (got[] ?? 0) == 1
+    let child = Engine.waitForChild(Engine.workspace(), name, 1.0)
+    match child { None => { assert !expected }, Some(h) => { assert expected && h.Name == name } }
+}
+test "ready receive before waiting for a missing child" {
+    let s = TaskScope.new()
+    spawn(s) { wait_one("Missing",false) }
+    spawn(s) { sleep(0.0) }
+    join(s)
+}
+test "an immediate child lookup adds no ready task" {
+    match Engine.create("Folder",Engine.workspace()) {
+        Some(folder) => {
+            folder.setName("Found")
+            let s = TaskScope.new()
+            spawn(s) { wait_one("Found",true) }
+            spawn(s) { sleep(0.0) }
+            join(s)
+            Engine.destroy(folder)
+        },
+        None => { assert false }
+    }
+}
+test "a losing timeout waits for its real resumption" {
+    let win = race { wait_one("Missing",false); 1 } { 2 }
+    assert win == 2
+}

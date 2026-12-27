@@ -421,7 +421,11 @@ pub(crate) fn emit_runtime(
         "local function newEngine(testWorld: any?)\n"
     });
     code.push_str("local waitForChild = (function()\n");
-    code.push_str(bindings::WAIT_FOR_CHILD_LUAU);
+    code.push_str(if linked || standalone {
+        bindings::WAIT_FOR_CHILD_LUAU
+    } else {
+        include_str!("wait_for_child_model.luau")
+    });
     code.push_str("\nend)()\n");
     code.push_str("local grants: {[string]: {[string]: boolean}} = {\n");
     for class in ORDINARY_CLASSES {
