@@ -259,6 +259,14 @@ fn partial_or_suspended_scenarios_cannot_pass() {
         let report = run_failure(&place, &scenario);
         assert_eq!(report["outcome"], "incomplete");
     }
+    let suspended = "return {name='stalled',virtualTime=true,run=function(ctx) ctx:runTask(function() coroutine.yield() end); ctx:shutdown(); return {unexpected=true} end}";
+    fs::write(&scenario, suspended).unwrap();
+    let report = run_failure(&place, &scenario);
+    assert_eq!(report["outcome"], "incomplete");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("suspended"));
     for index in [1, 2] {
         let body = format!("ctx.clients[{index}].submit(1, 'bad id')");
         fs::write(

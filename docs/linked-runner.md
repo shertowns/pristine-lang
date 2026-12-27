@@ -75,7 +75,16 @@ Supply a Luau file returning a table with a name and a synchronous `run(ctx, arg
 - `ctx.server` and `ctx.clients[1..2]` expose the loaded root APIs. `ctx.players[1..2]` are the corresponding player objects. The host supplies the player argument to each server callback. Use `ctx:send(index, remoteName, buffer)` to inject a malformed request from a specific client.
 - Call `ctx:shutdown()` exactly once to drain the server's registered close hook and assert that its remote listeners disconnected. Check post-shutdown behavior before returning a nonempty JSON-compatible table summarizing the assertions.
 
-Use separate invocations for public and private cases. Pin the runner, scenario, tools and assertions outside the submission workspace when scoring. This is a local simulator for trusted synchronous code. Deferred work and timers are unsupported. Keep a process timeout in automation. Live transport, Studio scheduling, real client teardown and persistence require separate validation.
+Use separate invocations for public and private cases. Pin the runner, scenario, tools and assertions outside the submission workspace when scoring. Keep a process timeout in automation. Live transport, Studio scheduling, real client teardown and persistence require separate validation.
+
+### Virtual time and player sessions
+
+By default, the runner rejects host timers and deferred tasks. A trusted scenario can select `virtualTime = true` to run production `detach`, `sleep`, cancellation and close handlers under a local clock. The [automatic replication test](../crates/pristine/tests/fixtures/replica/auto.luau) uses this to drop an early request and wait for recovery without sleeping in real time.
+
+- `ctx:clock()` starts at zero and supplies `os.clock` in each realm. `ctx:advance(seconds)` runs all due callbacks in deadline order, breaking ties in submission order. A zero advance drains only current work. Network queue ticks remain independent.
+- `ctx:runTask(fn, ...)` runs a yielding operation to completion, advancing at most 30 simulated seconds. The runner uses it for the server shutdown hook. A stalled operation, unconsumed server timers, suspended work or exceeding 4,096 queued or 16,384 executed callbacks makes the run incomplete. Ending a client session discards that session’s tasks.
+- `playerServices = true` supplies an isolated `Players` service, deterministic GUIDs and initial connected player objects. Set `ctx:presence(index, state)` or call `ctx:leave(index)` to model loading and departure. With queued delivery, `ctx:restart(index)` removes the old player and boots a new client with the same user ID and a fresh object. `ctx:signal()` makes a fixture-owned signal with `Connect`, `fire` and `empty`.
+- Both options affect only this runner. A real place still uses Roblox services, scheduling and entropy.
 
 ## Replay an adversarial delivery schedule
 

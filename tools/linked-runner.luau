@@ -1,4 +1,4 @@
--- Run one trusted, synchronous two-client scenario in a fresh Lune process.
+-- Run one trusted two-client scenario in a fresh Lune process.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
@@ -241,6 +241,134 @@ local function play(ctx, scenario, program)
     return {checks = checks, instructions = #steps, final = log.observations[#steps].state}
 end
 
+-- Opt-in host for linked applications that use detached work and timers.
+-- Only the scenario can advance time. Ties run in submission order, including
+-- zero-duration sleeps. A detached client owns no work in its next session.
+local function virtualTasks(ctx)
+    local now, steps = 0, 0
+    local ready, suspended = {}, {}
+    local function incomplete(message)
+        report.outcome = "incomplete"
+        error(message, 0)
+    end
+    local function schedule(session, seconds, fn, ...)
+        assert(type(seconds) == "number" and seconds >= 0 and now+seconds < math.huge, "invalid delay")
+        if #ready >= 4096 then incomplete("virtual task queue exceeded 4096 callbacks") end
+        local thread = coroutine.create(fn)
+        table.insert(ready, {at=now+seconds, session=session, thread=thread, arguments=table.pack(...)})
+        return thread
+    end
+    local function close(i)
+        local entry = table.remove(ready, i)
+        coroutine.close(entry.thread)
+    end
+    local function host(session)
+        return {
+            defer=function(fn, ...) return schedule(session, 0, fn, ...) end,
+            delay=function(t, fn, ...) return schedule(session, t, fn, ...) end,
+            cancel=function(thread)
+                for i, entry in ready do
+                    if entry.thread == thread and entry.session == session then close(i); return end
+                end
+                error("unknown virtual timer")
+            end,
+        }
+    end
+    local function step(deadline)
+        local index = nil
+        for i, entry in ready do
+            if entry.at <= deadline and (not index or entry.at < ready[index].at) then index = i end
+        end
+        if not index then return false end
+        steps += 1
+        if steps > 16384 then incomplete("virtual task limit exceeded") end
+        local entry = table.remove(ready, index)
+        now = entry.at
+        local args, thread = entry.arguments, entry.thread
+        local ok, reason = coroutine.resume(thread, table.unpack(args, 1, args.n))
+        if not ok then error(reason, 0) end
+        if coroutine.status(thread) ~= "dead" then suspended[thread] = entry.session or false end
+        return true
+    end
+    function ctx:clock() return now end
+    function ctx:advance(seconds)
+        local deadline = now + seconds
+        assert(seconds >= 0 and deadline < math.huge, "invalid virtual time")
+        while step(deadline) do end
+        now = deadline
+    end
+    function ctx:runTask(fn, ...)
+        local result = nil
+        local thread = schedule(nil, 0, function(...) result = table.pack(fn(...)) end, ...)
+        local deadline = now + 30
+        while coroutine.status(thread) ~= "dead" do
+            if not step(deadline) then incomplete("linked task suspended or exceeded 30 seconds") end
+        end
+        return table.unpack(result, 1, result.n)
+    end
+    local function stop(session)
+        for i = #ready, 1, -1 do
+            if ready[i].session == session then close(i) end
+        end
+        for thread, owner in suspended do
+            if owner == session then
+                if coroutine.status(thread) ~= "dead" then coroutine.close(thread) end
+                suspended[thread] = nil
+            end
+        end
+    end
+    local function finish()
+        if #ready ~= 0 then incomplete("scenario left virtual timers pending") end
+        for thread in suspended do
+            if coroutine.status(thread) ~= "dead" then incomplete("scenario left suspended virtual work") end
+        end
+    end
+    return {host=host, stop=stop, finish=finish}
+end
+
+-- Optional services for fixtures which need a real Player lifecycle.
+-- Leave PlayerRemoving inside the tree, as on the engine, then disconnect.
+local function playerHost(ctx)
+    local service = ctx:instance({ClassName="Players", PlayerAdded=signal(), PlayerRemoving=signal()})
+    ctx.services.Players = service
+    ctx.globals.Enum = setmetatable({PlayerPresence={Connected="Connected"}}, {__index=function(_,k) return rbx.Enum[k] end})
+    local guid = 0
+    ctx.services.HttpService = {GenerateGUID=function(_,braces)
+        assert(not braces)
+        guid += 1
+        return string.format("00000000-0000-4000-8000-%012d",guid)
+    end}
+    function service:GetPlayers()
+        local result = {}
+        for _, p in ctx.players do
+            if p.Parent == self then table.insert(result,p) end
+        end
+        return result
+    end
+    function ctx:presence(index, state)
+        local p = assert(self.players[index])
+        if p.Presence ~= state then
+            p.Presence = state
+            p:GetPropertyChangedSignal("Presence"):fire()
+        end
+    end
+    function ctx:leave(index)
+        local p = assert(self.players[index])
+        if p.Parent ~= service then return end
+        self:presence(index, "Leaving")
+        service.PlayerRemoving:fire(p)
+        p.Parent = nil
+    end
+    return function(p)
+        local changed = signal()
+        p.Parent, p.Presence = service, "Connected"
+        p.CharacterAdded, p.CharacterRemoving = signal(), signal()
+        function p:IsDescendantOf(root) return self.Parent == root end
+        function p:GetPropertyChangedSignal(key) assert(key=="Presence"); return changed end
+        service.PlayerAdded:fire(p)
+    end
+end
+
 local function run(tree, scenario, args, program)
     assert(type(scenario.name) == "string" and (if program then scenario.queued and
         type(scenario.start) == "function" else type(scenario.run) == "function"), "invalid scenario")
@@ -249,6 +377,8 @@ local function run(tree, scenario, args, program)
     report.name = scenario.name
     report.players = scenario.players or {1, 2}
     local ctx = {players = {}, clients = {}, services = {}, globals = {}}
+    local timers = if scenario.virtualTime then virtualTasks(ctx) else nil
+    function ctx:signal() return signal() end
     local objects, playerIndex, generations = {}, {}, {}
     local enqueue, finish, step
     if scenario.queued then
@@ -258,6 +388,7 @@ local function run(tree, scenario, args, program)
         objects[object] = true
         return object
     end
+    local join = if scenario.playerServices then playerHost(ctx) else nil
     assert(#report.players == 2 and report.players[1] ~= report.players[2], "expected two distinct players")
     local function newPlayer(index)
         local id = report.players[index]
@@ -266,6 +397,7 @@ local function run(tree, scenario, args, program)
         generations[player] = (generations[ctx.players[index]] or 0) + 1
         ctx.players[index] = player
         playerIndex[player] = index
+        if join then join(player) end
     end
     for index = 1, 2 do newPlayer(index) end
     if scenario.setup then scenario.setup(ctx) end
@@ -307,6 +439,7 @@ local function run(tree, scenario, args, program)
     end
     local shutdown
     local function endSession(session)
+        if timers then timers.stop(session) end
         -- Model disposal of the simulated RemoteEvent endpoints. This leaves
         -- the production client realm and scheduler unchanged.
         for _, pair in channels do
@@ -317,11 +450,11 @@ local function run(tree, scenario, args, program)
     end
     function ctx:shutdown()
         assert(shutdown and not report.shutdown, "expected exactly one server shutdown")
-        shutdown()
+        if timers then self:runTask(shutdown) else shutdown() end
         for name, pair in channels do
             assert(pair.inbound:empty(), "server listener survived shutdown on " .. name)
         end
-        if program then
+        if program or timers then
             for _, session in self.players do endSession(session) end
         end
         report.shutdown = true
@@ -380,6 +513,11 @@ local function run(tree, scenario, args, program)
             error("linked runner requires synchronous work", 0)
         end
         env.task = {defer = unsupported, delay = unsupported, spawn = unsupported, wait = unsupported}
+        if timers then
+            env.task = timers.host(session)
+            env.os = table.clone(os)
+            env.os.clock = ctx.clock
+        end
         local function load(inst)
             local frame = {realm = realm, script = inst:GetFullName(), player = if index then ctx.players[index].UserId else nil}
             local previous = loading
@@ -411,6 +549,7 @@ local function run(tree, scenario, args, program)
         function ctx:restart(index)
             local old = assert(self.players[index], "unknown client")
             assert(not report.shutdown, "cannot restart after shutdown")
+            if join then self:leave(index) end
             endSession(old)
             newPlayer(index)
             step("restart", nil, {player = old.UserId, generation = generations[self.players[index]]})
@@ -425,6 +564,7 @@ local function run(tree, scenario, args, program)
     local result = if program then play(ctx, scenario, program) else scenario.run(ctx, args)
     report.outcome = "incomplete"
     if finish then finish() end
+    if timers then timers.finish() end
     assert(report.shutdown, "scenario skipped shutdown")
     assert(type(result) == "table" and next(result), "scenario returned no result")
     report.result = result
