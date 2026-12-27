@@ -95,6 +95,41 @@ fn sourcemap_resolves_multi_file_functions_statements_and_lune_failures() {
 }
 
 #[test]
+fn standalone_host_export_does_not_shift_source_locations() {
+    let manifest = "[crate]\nname='screens'\nversion='1.0.0'\nrealm='client'\n";
+    for visibility in ["", "pub "] {
+        let project = support::temp_project(
+            manifest,
+            &format!(
+                "{visibility}fn screen() -> UiView {{ UiCore.text(\"Ready\") }}\n\
+                 pub fn tickets(n:int) -> int {{\n    assert n > 0\n    n\n}}\n"
+            ),
+        );
+        let module = compile_input(project.path()).ok().unwrap();
+        for options in [
+            pristine::EmitOptions::default(),
+            pristine::EmitOptions::release(),
+        ] {
+            let (code, map) = module
+                .emit_with_sourcemap_options(EmitTarget::Module, options)
+                .unwrap();
+            assert_eq!(
+                module
+                    .emit_with_options(EmitTarget::Module, options)
+                    .unwrap(),
+                code
+            );
+            assert!(code.contains("[\"$setTaskHost\"]"));
+            assert!(code.contains("[\"$uiHost\"]"));
+            let line = code.lines().position(|l| l.contains("R0002")).unwrap() + 1;
+            let entry = map.lookup(line).unwrap();
+            assert_eq!(entry.symbol, "tickets");
+            assert_eq!(entry.pr_line, 3);
+        }
+    }
+}
+
+#[test]
 fn pruning_fully_inlined_helpers_keeps_the_next_assert_at_its_original_line() {
     let source = "fn two(n:int)->int { n*2 }\nfn one(n:int)->int { n+1 }\npub fn charge(n:int)->int {\n let k=two(n)+one(n)\n assert k<10\n k\n}\n";
     let project = support::temp_project("[crate]\nname='pruned'\nversion='1.0.0'", source);

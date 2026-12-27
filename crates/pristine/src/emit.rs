@@ -979,7 +979,7 @@ impl Emitter<'_> {
         part: Option<&placement::Part<'_>>,
         callable_bounds: &str,
         assets: Option<&contracts::Assets>,
-    ) -> (String, bool) {
+    ) -> (String, bool, bool) {
         let mut used = HashSet::new();
         let mut helpers = HashSet::new();
         visit_identifiers(body, |span| {
@@ -1007,6 +1007,8 @@ impl Emitter<'_> {
                     | "engine"
                     | "task_state"
                     | "ui_runtime"
+                    | "ui_host"
+                    | "atom_values"
                     | "wire_senders"
                     | "wire_transport"
             ) || (assets.is_some()
@@ -1022,6 +1024,22 @@ impl Emitter<'_> {
             }
         }
         let mut out = String::new();
+        if part.is_none() {
+            // A private renderer may disappear entirely. Its types alone do
+            // not require a reconciler. Keep the public host export and any
+            // atom storage used by non-UI functions independent of it.
+            let ui = used.contains("ui_runtime");
+            if ui || used.contains("atom_values") {
+                out.push_str(include_str!("atom_state.luau"));
+                out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
+            }
+            if ui || used.contains("ui_host") {
+                out.push_str(include_str!("ui_fake.luau"));
+            }
+            if ui {
+                out.push_str(include_str!("ui.luau"));
+            }
+        }
         if let Some(assets) = assets {
             out.push_str(&assets.luau(|guard| used.contains(guard)));
         }
@@ -1099,7 +1117,7 @@ impl Emitter<'_> {
         if used.contains("shallow_snapshot") {
             out.push_str(shallow);
         }
-        (out, used.contains("engine"))
+        (out, used.contains("engine"), used.contains("task_state"))
     }
 
     fn runtime(&mut self) -> String {

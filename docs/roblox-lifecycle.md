@@ -2,6 +2,20 @@
 
 Use a `Lifetime` for a player, character, tagged entity or screen. It is a copyable reference to a group of synchronous cleanup actions. The original `Scope` or `AppScope` owns the group. Children can end earlier. Handlers and tasks can keep the reference and check `Engine.alive(life)` before publishing a result.
 
+Both examples use the following server manifest. The lifetime test only requires the `reads` and `writes` capabilities. The gameplay example uses both bundled packages.
+
+```toml
+[crate]
+name = "salvage"
+version = "0.1.0"
+realm = "server"
+capabilities = ["reads", "writes"]
+
+[dependencies]
+life = { std = "roblox/lifecycle" }
+entities = { std = "roblox/entities" }
+```
+
 ```pristine
 test "lifetime" {
     let count = atom(0)
@@ -32,7 +46,7 @@ Register `Engine.tagAdded(owner,tag,|instance| {...})` and `Engine.tagRemoved(ow
 
 ## Gameplay scopes
 
-Add `life = { std = "roblox/lifecycle" }` on the server. Use `entities = { std = "roblox/entities" }` from either realm. Both packages register handlers explicitly. The following server module requires `reads` and `writes`.
+Use `roblox/lifecycle` on the server and `roblox/entities` in either realm. Both packages register handlers explicitly.
 
 ```pristine
 use life::{watch_players, watch_character};

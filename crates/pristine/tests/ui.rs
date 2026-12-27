@@ -12,6 +12,33 @@ fn cli(root: &Path, action: &str, args: &[&str]) -> Output {
 }
 
 #[test]
+fn standalone_ui_runtime_follows_surviving_reads_and_type_guards() {
+    let manifest =
+        "[crate]\nname='views'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes']\n";
+    for (entry, needs_ui, needs_atoms) in [
+        (r#"pub fn label() -> string { "ui_runtime" }"#, false, false),
+        (
+            "pub fn value() -> int uses reads,writes { atom(9).get() }",
+            false,
+            true,
+        ),
+        ("pub fn display() -> UiView { board() }", true, true),
+        ("pub fn guard(view:UiView) -> UiView { view }", true, true),
+    ] {
+        let project = support::temp_project(
+            manifest,
+            &format!("fn board() -> UiView {{ UiCore.text(\"Ready\") }}\n{entry}"),
+        );
+        for flags in [&[][..], &["--release"]] {
+            let code = success(cli(project.path(), "emit", flags));
+            luau_analyze::check_clean("standalone_ui", &code);
+            assert_eq!(code.contains("local ui_runtime ="), needs_ui, "{entry}");
+            assert_eq!(code.contains("local atom_values ="), needs_atoms, "{entry}");
+        }
+    }
+}
+
+#[test]
 fn client_factory_links_by_alias_across_portable_packages() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

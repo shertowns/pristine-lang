@@ -381,15 +381,17 @@ impl Module {
                 part.write_requires(&mut out);
             }
         }
-        if features.has_ui && part.is_none() {
-            out.push_str(include_str!("../atom_state.luau"));
-            out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
-            out.push_str(include_str!("../ui_fake.luau"));
-            out.push_str(include_str!("../ui.luau"));
-        }
         let provided = target.is_tests() && self.tests.iter().any(|t| t.providers.is_some());
         let has_engine = features.has_engine || provided;
-        if part.is_none() && (features.has_scopes || has_engine && !model_trace) {
+        let injectable = matches!(target, Target::Module)
+            && part.is_none()
+            && (features.has_scopes || has_engine);
+        // An engine adapter needs its host in the prelude. For other modules
+        // decide after pruning whether anything still consumes the host.
+        let deferred_host = injectable && !has_engine;
+        const DEFAULT_HOST: &str =
+            "local task_state: any = {engine = function(call: () -> any) return call() end}\n";
+        if part.is_none() && !deferred_host && (features.has_scopes || has_engine && !model_trace) {
             if features.has_client_engine && matches!(target, Target::Module) {
                 if features.has_scheduler || features.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Standalone));
@@ -398,7 +400,7 @@ impl Module {
                 }
             } else if matches!(target, Target::Module) || !features.has_scopes {
                 // A standalone native module can receive the scheduler host after loading.
-                out.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
+                out.push_str(DEFAULT_HOST);
                 if !matches!(target, Target::Module) {
                     out.push_str("task_state.virtualTime = 0\n");
                 }
@@ -600,9 +602,6 @@ impl Module {
         {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
-            } else if part.is_none() && !features.has_ui {
-                out.push_str(include_str!("../atom_state.luau"));
-                out.push_str("local atom_watchers = setmetatable({} :: {[any]: {[any]: () -> ()}}, {__mode = \"k\"})\n");
             }
             out.push_str("local frozen_snapshot_types: {[number]: boolean} = {");
             for (id, ty) in self.applied.iter().enumerate() {
@@ -1487,11 +1486,6 @@ impl Module {
                         emitln!(out, "    [\"${helper}\"] = engine.spatial.{helper},");
                     }
                 }
-                if (features.has_scopes || features.has_engine) && part.is_none() {
-                    out.push_str(
-                        "    [\"$setTaskHost\"] = function(host: any) task_state = host end,\n",
-                    );
-                }
                 for f in &self.functions {
                     if f.public {
                         if host_entries.contains(f.name.text.as_str()) {
@@ -1520,7 +1514,11 @@ impl Module {
                         }
                     }
                 }
-                out.push_str("}\n");
+                // Leave the last export until runtime_bindings has counted
+                // host reads, without counting the setter itself.
+                if !injectable {
+                    out.push_str("}\n");
+                }
             }
             Target::Tests
             | Target::SeededTests(_)
@@ -2064,7 +2062,7 @@ impl Module {
             || need_failure
             || emitter.need_try_result
             || emitter.need_early_return;
-        let (bindings, uses_engine) = emitter.runtime_bindings(
+        let (bindings, uses_engine, uses_tasks) = emitter.runtime_bindings(
             &out[header_len..],
             part,
             &callable_bounds,
@@ -2078,13 +2076,17 @@ impl Module {
             header_len,
             &profile::runtime(part.is_some(), task_host, emitter.profile_runtime, control),
         );
+        let install_host = !deferred_host || uses_tasks || emitter.profile_runtime || control;
+        if deferred_host && install_host {
+            out.insert_str(header_len, DEFAULT_HOST);
+        }
         if model_trace {
             // Optimization can lower even a complete vector operation to
             // scalars. Bind the datatype adapter only if a real use survived.
             if uses_engine {
                 let mut adapter = String::new();
                 if !features.has_scopes {
-                    adapter.push_str("local task_state: any = {engine = function(call: () -> any) return call() end}\n");
+                    adapter.push_str(DEFAULT_HOST);
                 }
                 engine::emit_runtime(&mut adapter, false, features, &target);
                 insert_rt(&mut out, header_len, &adapter);
@@ -2093,8 +2095,17 @@ impl Module {
                 out.insert_str(header_len, "type EngineHandle = typeof(newproxy(false))\n");
             }
         }
+        // Only prepended helpers move source positions. An unused setter
+        // remains callable for hosts that install it on every scope module.
+        let shift = out.len() - pre_insert_len;
+        if injectable {
+            out.push_str(if install_host {
+                "    [\"$setTaskHost\"] = function(host: any) task_state = host end,\n}\n"
+            } else {
+                "    [\"$setTaskHost\"] = function(_host: any) end,\n}\n"
+            });
+        }
         let map = if collect_map {
-            let shift = out.len() - pre_insert_len;
             sourcemap::SourceMap::from_raw(&out, shift, raw_map)
         } else {
             sourcemap::SourceMap::default()
