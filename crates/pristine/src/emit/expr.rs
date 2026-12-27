@@ -1313,7 +1313,9 @@ impl Emitter<'_> {
             }
             ExprKind::ConstructionBound(bounds, field, arg) => {
                 let arg_s = self.expr(arg);
-                let msg = if self.release {
+                let msg = if self.model_trace {
+                    format!("R0002: constructor field {field} outside refinement interval")
+                } else if self.release {
                     "R0002".to_owned()
                 } else {
                     format!(

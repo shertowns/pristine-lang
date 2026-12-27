@@ -1058,14 +1058,19 @@ impl Emitter<'_> {
                                     expr::wrap_term(&idx)
                                 );
                             } else if self.release {
+                                let fault = err_msg(
+                                    !self.model_trace,
+                                    "R0001",
+                                    "array index out of bounds",
+                                );
                                 if !self.is_cheap_pure(value) {
-                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = _v end");
+                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; local _v = {val}; if {root}[_i] == nil then error(\"{fault}\", 0) end; {root}[_i] = _v end");
                                 } else if !idx.is_empty()
                                     && idx.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                                 {
-                                    emitln!(out, "{w_indent}if {root}[{idx} + 1] == nil then error(\"R0001\", 0) end; {root}[{idx} + 1] = {val}");
+                                    emitln!(out, "{w_indent}if {root}[{idx} + 1] == nil then error(\"{fault}\", 0) end; {root}[{idx} + 1] = {val}");
                                 } else {
-                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"R0001\", 0) end; {root}[_i] = {val} end");
+                                    emitln!(out, "{w_indent}do local _i = ({idx}) + 1; if {root}[_i] == nil then error(\"{fault}\", 0) end; {root}[_i] = {val} end");
                                 }
                             } else {
                                 self.need_arr_set_raw = true;
@@ -2172,13 +2177,15 @@ impl Emitter<'_> {
     ) -> bool {
         if expr::is_single_call_or_grouped(value, "chk_f") {
             let inner = &value[6..value.len() - 1];
-            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end");
+            let fault = err_msg(!self.model_trace, "R0001", "non-finite numeric result");
+            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"{fault}\", 0) end");
             return true;
         }
         if expr::is_single_call_or_grouped(value, "chk_i") {
             let inner = &value[6..value.len() - 1];
             self.helpers.insert("MAX_INT".into());
-            emitln!(out, "{indent}local v_{name}: {ann} = ({inner}) + 0; if v_{name} < -MAX_INT or v_{name} > MAX_INT then error(\"R0001\", 0) end");
+            let fault = err_msg(!self.model_trace, "R0001", "integer overflow");
+            emitln!(out, "{indent}local v_{name}: {ann} = ({inner}) + 0; if v_{name} < -MAX_INT or v_{name} > MAX_INT then error(\"{fault}\", 0) end");
             return true;
         }
         if value.starts_with("math.max(0e0, chk_f(")
@@ -2186,7 +2193,8 @@ impl Emitter<'_> {
             && expr::is_single_call_or_grouped(&value[14..value.len() - 1], "chk_f")
         {
             let inner = &value[20..value.len() - 2];
-            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"R0001\", 0) end; if v_{name} <= 0e0 then v_{name} = 0e0 end");
+            let fault = err_msg(!self.model_trace, "R0001", "non-finite numeric result");
+            emitln!(out, "{indent}local v_{name}: {ann} = {inner}; if v_{name} - v_{name} ~= 0 then error(\"{fault}\", 0) end; if v_{name} <= 0e0 then v_{name} = 0e0 end");
             return true;
         }
         false
@@ -2213,13 +2221,15 @@ impl Emitter<'_> {
     ) -> bool {
         if expr::is_single_call_or_grouped(rhs, "chk_f") {
             let inner = &rhs[6..rhs.len() - 1];
-            emitln!(out, "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"R0001\", 0) end; {lhs} = _v end");
+            let fault = err_msg(!self.model_trace, "R0001", "non-finite numeric result");
+            emitln!(out, "{indent}do local _v = {inner}; if _v - _v ~= 0 then error(\"{fault}\", 0) end; {lhs} = _v end");
             return true;
         }
         if expr::is_single_call_or_grouped(rhs, "chk_i") {
             let inner = &rhs[6..rhs.len() - 1];
             self.helpers.insert("MAX_INT".into());
-            emitln!(out, "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"R0001\", 0) end; {lhs} = _v end");
+            let fault = err_msg(!self.model_trace, "R0001", "integer overflow");
+            emitln!(out, "{indent}do local _v = ({inner}) + 0; if _v < -MAX_INT or _v > MAX_INT then error(\"{fault}\", 0) end; {lhs} = _v end");
             return true;
         }
         false

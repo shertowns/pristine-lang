@@ -181,6 +181,24 @@ impl Options {
     }
 }
 
+// Some runtime codes represent several independent faults. Model traces
+// retain the cause even with release optimizations enabled. An assert is
+// compared by mapped source location below.
+fn cause_matches(code: &str, id: &str, detail: &str) -> bool {
+    match (code, id) {
+        ("R0011", _) => detail == id,
+        (
+            "R0001",
+            "integer overflow" | "non-finite numeric result" | "array index out of bounds",
+        ) => detail.ends_with(&format!("R0001: {id}")),
+        ("R0002", "assertion failed") => !detail.contains("R0002: constructor field "),
+        ("R0002", s) if s.starts_with("constructor field ") => {
+            detail.ends_with(&format!("R0002: {id}"))
+        }
+        _ => true,
+    }
+}
+
 fn confirm(
     m: &Module,
     o: &Options,
@@ -257,7 +275,7 @@ fn confirm(
     let matched = site_matches
         && position == Some(trace.choices.len())
         && if let Some(f) = &r.failure {
-            f.phase == phase && f.code == code && (code != "R0011" || f.id == detail)
+            f.phase == phase && f.code == code && cause_matches(code, &f.id, &detail)
         } else {
             phase == "complete" && code == "ok"
         };
@@ -467,5 +485,41 @@ pub(super) fn run(
         render(out)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cause_matches;
+
+    #[test]
+    fn equal_codes_alone_do_not_confirm_a_counterexample() {
+        assert!(!cause_matches(
+            "R0001",
+            "integer overflow",
+            "R0001: array index out of bounds"
+        ));
+        assert!(!cause_matches(
+            "R0001",
+            "non-finite numeric result",
+            "R0001"
+        ));
+        assert!(cause_matches(
+            "R0001",
+            "array index out of bounds",
+            "script:2: R0001: array index out of bounds"
+        ));
+        let field = "R0002: constructor field x outside refinement interval";
+        assert!(!cause_matches("R0002", "assertion failed", field));
+        assert!(!cause_matches(
+            "R0002",
+            "constructor field x outside refinement interval",
+            "R0002"
+        ));
+        assert!(cause_matches(
+            "R0002",
+            "constructor field x outside refinement interval",
+            field
+        ));
     }
 }

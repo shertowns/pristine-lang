@@ -160,6 +160,8 @@ struct Emitter<'a> {
     has_spatial: bool,
     extern_fns: HashSet<String>,
     release: bool,
+    // A witness is diagnostic output, even under release optimization.
+    model_trace: bool,
     local_fns: HashSet<String>,
     direct_inout_fns: HashMap<String, (bool, Vec<bool>)>,
     dual_inout_fns: HashSet<String>,
@@ -1051,7 +1053,7 @@ impl Emitter<'_> {
             out.push_str(body);
         }
         out.push_str(&failure);
-        if self.release {
+        if self.release && !self.model_trace {
             out = strip_luau_comments(&out)
                 .replace("\"R0001: non-finite numeric result\"", "\"R0001\"")
                 .replace("\"R0001: integer overflow\"", "\"R0001\"");

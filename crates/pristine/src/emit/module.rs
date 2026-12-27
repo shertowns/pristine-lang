@@ -696,6 +696,7 @@ impl Module {
             inline_fns,
             extern_fns,
             release: options.release,
+            model_trace,
             check_sites: report.then(Vec::new),
             sealed_nominals,
             sealed_applied,
@@ -1774,7 +1775,11 @@ impl Module {
                 "local function n_int_text(v: number): string\n    if v == 0 then return \"0\" end\n    if v >= -9999999999999 and v <= 9999999999999 then return tostring(v) end\n    return string.format(\"%.0f\", v)\nend\n",
             );
         }
-        let oob_msg = err_msg(options.release, "R0001", "array index out of bounds");
+        let oob_msg = err_msg(
+            options.release && !model_trace,
+            "R0001",
+            "array index out of bounds",
+        );
         if emitter.need_arr_set_raw {
             out.insert_str(
                 mutation_offset,
@@ -1859,7 +1864,7 @@ impl Module {
         }
         if emitter.need_array_ops {
             let mut ops = array_ops_luau.to_owned();
-            if options.release {
+            if options.release && !model_trace {
                 ops = strip_luau_comments(&ops)
                     .replace("\"R0001: array index out of bounds\"", "\"R0001\"");
             }

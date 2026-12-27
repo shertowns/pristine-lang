@@ -695,3 +695,44 @@ fn the_model_option_has_to_be_a_flag() {
     );
     assert_eq!(r["result"]["verdict"], "sampled_pass");
 }
+
+#[test]
+fn release_witnesses_preserve_numeric_array_and_refinement_failure_causes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("faults.pr");
+    for (body, id) in [
+        ("s+a", "integer overflow"),
+        ("let n=s+a; n", "integer overflow"),
+        ("var n=s; n=n+a; n", "integer overflow"),
+        ("var xs=[1]; xs[a]=s; s", "array index out of bounds"),
+        (
+            "let x=if a>0 {2.0} else {1.0} let _=UnitValue { x }; s",
+            "constructor field x outside refinement interval",
+        ),
+        (
+            "let a1=if a>0 {1e300} else {0.0} let _=a1*a1; s",
+            "non-finite numeric result",
+        ),
+    ] {
+        // This unrelated small internal call cannot establish numeric ranges
+        // for the model driver's independent entry to apply.
+        let code = format!(
+            r#"record UnitValue {{ x:number where 0 <= self && self <= 1 }}
+fn start()->int {{9007199254740991}}
+fn choices(s:int)->Array<int> {{ [1] }}
+fn apply(s:int,a:int)->int {{ {body} }}
+fn elsewhere()->int {{apply(0,0)}}
+fn valid(s:int)->bool {{true}}
+model "edge" {{initial:start,actions:choices,step:apply,invariant:valid}}"#
+        );
+        fs::write(&path, &code).unwrap();
+        for args in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+            let r = command(&path, &args, "failed");
+            assert_eq!(r["result"]["failure"]["id"], id, "{body} {r}");
+            assert_eq!(
+                r["result"]["confirmation"]["status"], "confirmed",
+                "{body} {r}"
+            );
+        }
+    }
+}
