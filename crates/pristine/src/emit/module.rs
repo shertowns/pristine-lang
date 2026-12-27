@@ -929,8 +929,10 @@ impl Module {
                     "    assert(state.realm.inShutdownHandler(), '{msg}')"
                 );
             }
+            let mut pre_marks = StatementMarks::new();
             if f.checked_entry {
                 for pre in &f.requires {
+                    let start = guards.len();
                     let cond = emitter.expr(pre);
                     let msg = err_msg(
                         options.release && !model_trace,
@@ -938,6 +940,9 @@ impl Module {
                         &format!("precondition false at {}", emitter.location(pre.span.start)),
                     );
                     emitln!(guards, "    assert({cond}, \"{msg}\")");
+                    if collect_map {
+                        pre_marks.push((start, guards.len(), pre.span));
+                    }
                 }
             }
             emitter.proofs = int_proofs.remove(&f.name.text).unwrap_or_default();
@@ -1015,7 +1020,7 @@ impl Module {
             emitter.vec3_locals.clear();
             emitter.non_sroa_vec3.clear();
             emitter.vec3_pre = None;
-            let fn_marks = emitter.take_statement_marks(&mut body, &f.source, &f.name.text);
+            let mut fn_marks = emitter.take_statement_marks(&mut body, &f.source, &f.name.text);
             let mut wrap_body = |pre: &str| {
                 body_prefix_len += pre.len();
                 body = format!("{pre}{body}    end)\n");
@@ -1202,7 +1207,16 @@ impl Module {
                     "function functions.f_{}{}({params}): {}\n",
                     f.name.text, type_params, result
                 );
-                let body_offset = fn_header.len() + guards.len() + body_prefix_len;
+                // Checked entry points have no local variant. Rebase body
+                // marks to the start of the guards so individual requires
+                // clauses and ordinary statements share one coordinate space.
+                let body_offset = fn_header.len();
+                let prefix = guards.len() + body_prefix_len;
+                for (start, end, _) in &mut fn_marks {
+                    *start += prefix;
+                    *end += prefix;
+                }
+                fn_marks.extend(pre_marks);
                 let chunk = format!("{fn_header}{guards}{body}end\n");
                 (chunk, body_offset, None)
             };
@@ -1213,53 +1227,56 @@ impl Module {
                     chunk
                 }
             };
-            let mut write_variant =
-                |raw_fn: String, body_offset_in_fn: usize, fn_marks: StatementMarks| {
-                    let fn_start = out.len();
-                    let (emitted_fn, offset_map) = if do_mangle {
-                        mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
-                    } else {
-                        (raw_fn, Vec::new())
-                    };
-                    out.push_str(&emitted_fn);
-                    let fn_end = out.len();
-                    if collect_map {
+            let map_source = emitter.source;
+            let mut write_variant = |out: &mut String,
+                                     raw_fn: String,
+                                     body_offset_in_fn: usize,
+                                     fn_marks: StatementMarks| {
+                let fn_start = out.len();
+                let (emitted_fn, offset_map) = if do_mangle {
+                    mangle_luau_chunk(&raw_fn, &local_fn_map, collect_map)
+                } else {
+                    (raw_fn, Vec::new())
+                };
+                out.push_str(&emitted_fn);
+                let fn_end = out.len();
+                if collect_map {
+                    let (file, pr_line, pr_col) =
+                        sourcemap::resolve_location(&f.source, map_source, f.name.span);
+                    raw_map.push(sourcemap::RawEntry {
+                        start_byte: fn_start,
+                        end_byte: fn_end,
+                        file,
+                        pr_line,
+                        pr_col,
+                        symbol: f.name.text.clone(),
+                    });
+                    for (rel_start, rel_end, span) in fn_marks {
                         let (file, pr_line, pr_col) =
-                            sourcemap::resolve_location(&f.source, emitter.source, f.name.span);
+                            sourcemap::resolve_location(&f.source, map_source, span);
+                        let raw_start = body_offset_in_fn + rel_start;
+                        let raw_end = body_offset_in_fn + rel_end;
+                        let (mapped_start, mapped_end) = if do_mangle {
+                            (
+                                fn_start + offset_map[raw_start],
+                                fn_start + offset_map[raw_end],
+                            )
+                        } else {
+                            (fn_start + raw_start, fn_start + raw_end)
+                        };
                         raw_map.push(sourcemap::RawEntry {
-                            start_byte: fn_start,
-                            end_byte: fn_end,
+                            start_byte: mapped_start,
+                            end_byte: mapped_end,
                             file,
                             pr_line,
                             pr_col,
                             symbol: f.name.text.clone(),
                         });
-                        for (rel_start, rel_end, span) in fn_marks {
-                            let (file, pr_line, pr_col) =
-                                sourcemap::resolve_location(&f.source, emitter.source, span);
-                            let raw_start = body_offset_in_fn + rel_start;
-                            let raw_end = body_offset_in_fn + rel_end;
-                            let (mapped_start, mapped_end) = if do_mangle {
-                                (
-                                    fn_start + offset_map[raw_start],
-                                    fn_start + offset_map[raw_end],
-                                )
-                            } else {
-                                (fn_start + raw_start, fn_start + raw_end)
-                            };
-                            raw_map.push(sourcemap::RawEntry {
-                                start_byte: mapped_start,
-                                end_byte: mapped_end,
-                                file,
-                                pr_line,
-                                pr_col,
-                                symbol: f.name.text.clone(),
-                            });
-                        }
                     }
-                    fn_start..fn_end
-                };
-            let direct_range = write_variant(raw_fn, body_offset_in_fn, fn_marks);
+                }
+                fn_start..fn_end
+            };
+            let direct_range = write_variant(&mut out, raw_fn, body_offset_in_fn, fn_marks);
             if emitter.inline_fns.contains_key(&f.name.text) {
                 let p = std::mem::take(&mut emitter.proofs);
                 emitter.inline_proofs.insert(f.name.text.clone(), p);
@@ -1269,7 +1286,7 @@ impl Module {
             }
             if let Some(wrapper) = public_wrapper {
                 if let Some((offset, marks)) = wrapper_map {
-                    write_variant(wrapper, offset, marks);
+                    write_variant(&mut out, wrapper, offset, marks);
                 } else {
                     out.push_str(&maybe_mangle(wrapper));
                 }
@@ -1307,6 +1324,7 @@ impl Module {
             }
             if f.checked_return {
                 let mut wrapper = String::new();
+                let mut post_marks = StatementMarks::new();
                 emitter.proofs = Default::default();
                 for (index, place) in f.snapshots.iter().enumerate() {
                     let ty = f
@@ -1373,6 +1391,7 @@ impl Module {
                             float_proof: None,
                         });
                     }
+                    let start = wrapper.len();
                     let cond = emitter.expr(post);
                     let msg = err_msg(
                         options.release && !model_trace,
@@ -1383,12 +1402,16 @@ impl Module {
                         ),
                     );
                     emitln!(wrapper, "    assert({cond}, \"{msg}\")");
+                    if collect_map {
+                        post_marks.push((start, wrapper.len(), post.span));
+                    }
                 }
-                let post_fn = format!(
-                    "function functions.post_{}({params}): {result}\n{wrapper}    return v_result\nend\n",
+                let header = format!(
+                    "function functions.post_{}({params}): {result}\n",
                     f.name.text
                 );
-                out.push_str(&maybe_mangle(post_fn));
+                let post_fn = format!("{header}{wrapper}    return v_result\nend\n");
+                write_variant(&mut out, post_fn, header.len(), post_marks);
             }
         }
         emitter.proofs = Default::default();

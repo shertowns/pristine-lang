@@ -259,19 +259,24 @@ fn confirm(
     let position = fields[1].parse::<usize>().ok();
     let code = fields[2];
     let detail = unescape_lune_field(fields[3]);
-    // A runtime assertion carries a source location rather than a user
-    // supplied ID. Reject a different assertion with the same error code.
-    let site_matches = if code == "R0002"
-        && r.failure
-            .as_ref()
-            .is_some_and(|f| f.id == "assertion failed")
-    {
-        let d = &r.failure.as_ref().unwrap().diagnostic;
+    // Several clauses in one function can produce identical codes and
+    // causes. Match both the originating source file and the exact clause.
+    let site_matches = if let Some(f) = r.failure.as_ref().filter(|f| {
+        matches!(
+            (code, f.id.as_str()),
+            ("R0002", "assertion failed")
+                | ("R0003", "precondition false")
+                | ("R0006", "postcondition false")
+        )
+    }) {
+        let d = &f.diagnostic;
         map.frames(&detail)
             .filter_map(|(_, entry)| m.test_frame(entry))
             .next()
             .is_some_and(|(path, start)| {
-                d.source.as_ref().is_some_and(|s| s.path == path) && start == d.span.start
+                d.source.as_ref().is_some_and(|s| s.path == path)
+                    && start == d.span.start
+                    && detail.ends_with(&format!(" at byte {start}"))
             })
     } else {
         true

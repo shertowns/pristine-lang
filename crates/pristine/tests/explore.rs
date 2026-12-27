@@ -816,7 +816,7 @@ fn contract_fault_across_a_verified_dependency_keeps_the_cause() {
     support::write_package(
         &dir.path().join("guard"),
         "[crate]\nname='guard'\nversion='1.0.0'\nverify=true",
-        "pub fn small(x:int)->int requires x<1 { x+1 }",
+        "pub fn small(x:int)->int requires x>=0 requires x<1 { x+1 }",
     );
     let game = COUNTER.replace(
         "if a==0 { 0 } else { if s < 3 { s+1 } else { s } }",
@@ -832,6 +832,11 @@ fn contract_fault_across_a_verified_dependency_keeps_the_cause() {
         let r = command(&root, &args, "failed");
         let check = &r["result"]["confirmation"];
         assert_eq!(check["code"], "R0003", "{r}");
+        assert_eq!(check["diagnostic"]["file"], r["diagnostics"][0]["file"]);
+        assert_eq!(
+            check["diagnostic"]["span"]["start"],
+            r["diagnostics"][0]["span"]["start"]
+        );
         assert_eq!(check["status"], "confirmed", "{r}");
         assert!(
             check["diagnostic"]["message"]
@@ -840,6 +845,36 @@ fn contract_fault_across_a_verified_dependency_keeps_the_cause() {
                 .contains("R0003: precondition false"),
             "{r}"
         );
+    }
+    // Make only the emitted program fail the earlier clause. The phase,
+    // error code, depth, function, source file and source line all match.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let runner = dir.path().join("different_clause");
+        fs::write(
+            &runner,
+            r#"#!/bin/sh
+sed '/R0003: precondition false .* at byte 34"/s/>= 0/< 0/' | "$REAL_LUNE" "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("explore")
+            .arg(&root)
+            .args(["--confirm-lune", "--json=v1"])
+            .env("PRISTINE_LUNE", &runner)
+            .env("REAL_LUNE", support::lune_bin())
+            .output()
+            .unwrap();
+        let r = json_report(out, "failed");
+        let check = &r["result"]["confirmation"];
+        assert_eq!(check["status"], "diverged", "{r}");
+        assert_eq!(check["code"], "R0003");
+        assert_eq!(check["diagnostic"]["span"]["start"], 34);
+        assert_eq!(r["diagnostics"][0]["span"]["start"], 48);
+        assert_eq!(r["diagnostics"][1]["facts"]["issue"], "replay_diverged");
     }
 }
 
@@ -914,4 +949,83 @@ model "m" { initial: start, actions: acts, step: step, invariant: inv }"#;
         assert_eq!(check["diagnostic"]["span"]["start"], site, "{r}");
     }
     strict_trace(&checked(code), "m");
+}
+
+#[test]
+#[ignore = "requires Z3 for the verified caller"]
+fn each_postcondition_points_back_to_its_own_clause_in_the_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let boundary = Path::new("tests/fixtures/contracts/accounts/boundary");
+    for name in ["caller", "dependency"] {
+        let src = boundary.join(name);
+        support::write_package(
+            &dir.path().join(name),
+            &fs::read_to_string(src.join("pristine.toml")).unwrap(),
+            &fs::read_to_string(src.join("src/lib.pr")).unwrap(),
+        );
+    }
+    let code = COUNTER.replace(
+        "if a==0 { 0 } else { if s < 3 { s+1 } else { s } }",
+        "var acct = open_account() purchase(inout acct,a)",
+    );
+    support::write_package(
+        &app,
+        "[crate]\nname='app'\nversion='1.0.0'\n[dependencies]\nshop={path='../caller'}\nledger={path='../dependency'}",
+        &format!("use shop::purchase; use ledger::open_account;{code}"),
+    );
+    support::assert_ok(support::cli("resolve", &app, &[]));
+    let path = dir.path().join("dependency/src/lib.pr");
+    let original = fs::read_to_string(&path).unwrap();
+    for (faulty, clause) in [
+        (
+            original.replace("{ account.coins - price }", "{ account.coins }"),
+            "account.coins ==",
+        ),
+        (
+            original.replace("\n    account.coins\n", "\n    0\n"),
+            "result ==",
+        ),
+    ] {
+        let start = faulty.find(clause).unwrap();
+        fs::write(&path, faulty).unwrap();
+        for args in [vec!["--confirm-lune"], vec!["--confirm-lune", "--release"]] {
+            let r = command(&app, &args, "failed");
+            let check = &r["result"]["confirmation"];
+            assert_eq!(check["code"], "R0006", "{r}");
+            assert_eq!(check["status"], "confirmed", "{r}");
+            let diagnostic = &check["diagnostic"];
+            assert_eq!(diagnostic["file"], r["diagnostics"][0]["file"]);
+            assert_eq!(diagnostic["span"]["start"], start, "{r}");
+            assert_eq!(r["diagnostics"][0]["span"]["start"], start);
+        }
+    }
+}
+
+#[test]
+fn a_forwarded_inout_test_reports_the_inner_assertion_and_the_caller() {
+    let code = r#"pub fn inner(x: inout int) -> int {
+    assert x < 0
+    x = x + 1
+    x
+}
+fn ok_one() -> Result<int, int> { Ok(1) }
+fn outer(x: inout int) -> Result<int, int> {
+    let r = try ok_one()
+    Ok(inner(inout x) + r)
+}
+test "forwarded" { var v = 1; let _ = outer(inout v) }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forwarded.pr");
+    fs::write(&path, code).unwrap();
+    for args in [
+        &["--backend", "lune", "--json=v1"][..],
+        &["--release", "--json=v1"],
+    ] {
+        let r = json_report(support::cli("test", &path, args), "failed");
+        let d = &r["diagnostics"][0];
+        assert_eq!(d["code"], "R0002", "{r}");
+        assert_eq!(d["span"]["start"], code.find("x < 0").unwrap(), "{r}");
+        assert_eq!(d["frames"][0]["symbol"], "inner");
+    }
 }
