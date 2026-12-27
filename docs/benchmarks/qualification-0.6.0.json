@@ -1,0 +1,324 @@
+{
+  "affected": {
+    "after_edit": [
+      0
+    ],
+    "eligible": 2,
+    "unchanged_skipped": 2
+  },
+  "bytecode_optimizations": [
+    0,
+    1,
+    2
+  ],
+  "commands": {
+    "--version": 1,
+    "build": 16,
+    "check": 229,
+    "emit": 159,
+    "explore": 5,
+    "fuzz": 69,
+    "init": 4,
+    "lint": 80,
+    "resolve": 101,
+    "run": 15,
+    "std": 54,
+    "test": 261
+  },
+  "diagnostic_corpus": {
+    "controls": 75,
+    "rejected": 75,
+    "repair_facts": {
+      "effects": 7,
+      "ownership": 32,
+      "type_mismatch": 13
+    }
+  },
+  "differential": {
+    "case": null,
+    "comparisons": 23328000,
+    "completed": 1000,
+    "mode": "compiler",
+    "optimize": [
+      0,
+      1,
+      2
+    ],
+    "profiles": [
+      "dev",
+      "release"
+    ],
+    "programs": 216000,
+    "replay": {
+      "argv": [
+        "pristine",
+        "fuzz",
+        "--seed",
+        "20261228",
+        "--runs",
+        "1000",
+        "--json=v1"
+      ],
+      "supported": true
+    },
+    "runs": 1000,
+    "seed": "20261228"
+  },
+  "libraries": [
+    "arrays",
+    "collections",
+    "combat",
+    "cooldown",
+    "csv",
+    "ecs",
+    "effects",
+    "format",
+    "geometry",
+    "graph",
+    "grid",
+    "input",
+    "inventory",
+    "layout",
+    "leaderboard",
+    "leases",
+    "localization",
+    "loot",
+    "math",
+    "motion",
+    "netcode",
+    "options",
+    "palette",
+    "priority_queue",
+    "progression",
+    "projectiles",
+    "proximity",
+    "random",
+    "rate_limit",
+    "receipts",
+    "replication",
+    "results",
+    "retry",
+    "roblox/commerce",
+    "roblox/entities",
+    "roblox/input",
+    "roblox/leaderboard",
+    "roblox/lifecycle",
+    "roblox/prediction",
+    "roblox/prediction_client",
+    "roblox/prediction_server",
+    "roblox/profile",
+    "roblox/replica",
+    "roblox/replica_client",
+    "roblox/replica_server",
+    "roblox/ui",
+    "simulation",
+    "state_machine",
+    "stats",
+    "text",
+    "time",
+    "timers",
+    "worldgen"
+  ],
+  "linked": [
+    [
+      "dive-steering-dev.rbxlx",
+      "steering"
+    ],
+    [
+      "dive-steering-release.rbxlx",
+      "steering"
+    ],
+    [
+      "reef-relay-dev.rbxlx",
+      "reef_immediate"
+    ],
+    [
+      "reef-relay-dev.rbxlx",
+      "reef_relay"
+    ],
+    [
+      "reef-relay-release.rbxlx",
+      "reef_immediate"
+    ],
+    [
+      "reef-relay-release.rbxlx",
+      "reef_relay"
+    ]
+  ],
+  "linked_traces": {
+    "reef_relay": {
+      "levels": [
+        0,
+        2
+      ],
+      "sha256": "fc7555b606fb322dca86ec638b196631e9b570264be8fca71bec8020365c57c4"
+    }
+  },
+  "luau_lints": {},
+  "models": {
+    "chest_recovery": {
+      "depth": 7,
+      "runs": 1,
+      "states": 110,
+      "transitions": 472
+    },
+    "shrunk_failure": [
+      0,
+      1,
+      1
+    ]
+  },
+  "negative_controls": [
+    "luau_local_limit",
+    "lint_cc",
+    "shrunk_failure",
+    "replay",
+    "stale_replay"
+  ],
+  "property_profiles": [
+    "reference vs dev",
+    "reference vs release"
+  ],
+  "property_runs": 50,
+  "schedules": {
+    "prefix": [
+      0,
+      0,
+      1
+    ],
+    "seeds_per_profile": 8
+  },
+  "test_profiles": [
+    "reference",
+    "dev",
+    "release"
+  ],
+  "tests_per_backend": {
+    "debit.pr": 1,
+    "examples/content-contracts": 1,
+    "examples/damage-ledger.pr": 1,
+    "examples/daily-rewards": 8,
+    "examples/dive-steering/client": 1,
+    "examples/dive-steering/protocol": 1,
+    "examples/dive-steering/server": 1,
+    "examples/easing.pr": 1,
+    "examples/expense-report": 3,
+    "examples/harbor-ferry": 2,
+    "examples/keyed-ui": 1,
+    "examples/native-ui": 1,
+    "examples/reef-patrol": 2,
+    "examples/reef-relay/client": 1,
+    "examples/reef-relay/protocol": 1,
+    "examples/reef-relay/server": 1,
+    "examples/scanner-hash.pr": 2,
+    "examples/treasure-haul": 5,
+    "std/arrays": 4,
+    "std/collections": 4,
+    "std/combat": 3,
+    "std/cooldown": 3,
+    "std/csv": 4,
+    "std/ecs": 3,
+    "std/effects": 2,
+    "std/format": 2,
+    "std/geometry": 4,
+    "std/graph": 3,
+    "std/grid": 4,
+    "std/input": 2,
+    "std/inventory": 3,
+    "std/layout": 4,
+    "std/leaderboard": 3,
+    "std/leases": 3,
+    "std/localization": 5,
+    "std/loot": 3,
+    "std/math": 2,
+    "std/motion": 3,
+    "std/netcode": 6,
+    "std/options": 2,
+    "std/palette": 3,
+    "std/priority_queue": 2,
+    "std/progression": 2,
+    "std/projectiles": 5,
+    "std/proximity": 4,
+    "std/random": 5,
+    "std/rate_limit": 2,
+    "std/receipts": 3,
+    "std/replication": 1,
+    "std/results": 2,
+    "std/retry": 3,
+    "std/roblox/commerce": 5,
+    "std/roblox/entities": 3,
+    "std/roblox/input": 5,
+    "std/roblox/leaderboard": 2,
+    "std/roblox/lifecycle": 3,
+    "std/roblox/prediction": 1,
+    "std/roblox/prediction_client": 1,
+    "std/roblox/prediction_server": 1,
+    "std/roblox/profile": 2,
+    "std/roblox/replica": 4,
+    "std/roblox/replica_client": 1,
+    "std/roblox/replica_server": 1,
+    "std/roblox/ui": 2,
+    "std/simulation": 3,
+    "std/state_machine": 3,
+    "std/stats": 4,
+    "std/text": 4,
+    "std/time": 3,
+    "std/timers": 2,
+    "std/worldgen": 3,
+    "templates/client": 1,
+    "templates/dual/client": 1,
+    "templates/dual/server": 1,
+    "templates/dual/shared": 1,
+    "templates/server": 1,
+    "templates/shared": 1,
+    "tools/studio/profile-recovery": 1,
+    "tools/studio/recovery": 2
+  },
+  "totals": {
+    "bytecode_compilations": 642,
+    "commands": 994,
+    "fuzzed_projects": 32,
+    "libraries": 53,
+    "linked": 6,
+    "luau_lints": 0,
+    "projects": 79,
+    "strict_sources": 214,
+    "tests_per_backend": 200,
+    "trials_per_backend": 111198
+  },
+  "trials_per_backend": {
+    "examples/daily-rewards": 3450,
+    "examples/expense-report": 3450,
+    "examples/harbor-ferry": 3450,
+    "examples/reef-patrol": 3450,
+    "examples/treasure-haul": 6900,
+    "std/combat": 3450,
+    "std/cooldown": 3450,
+    "std/csv": 2399,
+    "std/ecs": 3450,
+    "std/effects": 3450,
+    "std/geometry": 2900,
+    "std/graph": 3450,
+    "std/grid": 3450,
+    "std/inventory": 3450,
+    "std/layout": 3450,
+    "std/leaderboard": 3450,
+    "std/leases": 3450,
+    "std/localization": 2399,
+    "std/loot": 3450,
+    "std/motion": 3450,
+    "std/netcode": 3450,
+    "std/palette": 3450,
+    "std/priority_queue": 3450,
+    "std/progression": 3450,
+    "std/projectiles": 3450,
+    "std/proximity": 3450,
+    "std/receipts": 3450,
+    "std/simulation": 3450,
+    "std/state_machine": 3450,
+    "std/text": 3450,
+    "std/timers": 3450,
+    "std/worldgen": 3450
+  },
+  "version": "0.6.0"
+}

@@ -1,0 +1,37 @@
+{
+  "delivery": {
+    "driver": "17ee97a59b71b4aa827e63fd8b90a3e10f55e5c6ae4170829ca13754932ae741",
+    "runner": "0113b6a500d3209f20d67b85956f78663bf8f125c91a7c1a2f9272542c0a7452",
+    "scenario": "7aa190f962c6ef5a747a0e2307ec10d2ece116ab92b8e820e31313c98188f801",
+    "schedule": "a2f6ca1c73f735aa1bcb1c5bda9e6234d2a0ebfa66f0c7210097b7524b8c7439",
+    "recovery": "ed0ca406155990455e0fc515e90f8790d414db60e2e6dc03a71976ce2954edb8",
+    "configurations": [
+      "dev-0",
+      "dev-1",
+      "dev-2",
+      "release-0",
+      "release-1",
+      "release-2"
+    ],
+    "controls": 54,
+    "mutants": 72,
+    "replays": 126
+  },
+  "policy_controls": {
+    "versions": {
+      "baseline": "0.4.0",
+      "candidate": "0.6.0"
+    },
+    "salts": {
+      "inventory": 1009,
+      "reward": 2732,
+      "revision": 4455,
+      "purchase": 6178,
+      "correction": 7901,
+      "listener": 9624
+    },
+    "controls": 18,
+    "mutants_rejected": 18,
+    "public_and_hidden_runs": 72
+  }
+}

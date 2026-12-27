@@ -1,0 +1,305 @@
+{
+  "manifest": "crates/pristine/tests/fixtures/field/cases.json",
+  "manifest_sha256": "cbfeaacf2cecc84a49d32a33663cbb2c7a8d1025350fdc403a6d7c4095261a28",
+  "compilers": {
+    "baseline": {
+      "version": "pristine 0.4.0"
+    },
+    "candidate": {
+      "version": "pristine 0.6.0"
+    }
+  },
+  "proof_cache": "off",
+  "proof_counts": {
+    "baseline": {
+      "proved": 6,
+      "refuted": 4,
+      "unknown": 8
+    },
+    "candidate": {
+      "proved": 10,
+      "refuted": 6,
+      "unknown": 2
+    }
+  },
+  "runtime_per_compiler_and_backend": {
+    "passed": 10,
+    "assertions_failed": 6,
+    "diagnostic": "R0002"
+  },
+  "test_profiles": [
+    "reference",
+    "lune --release --optimize 2"
+  ],
+  "normal_return_assumptions": [],
+  "runtime_checks": {
+    "postconditions_for_verified_callers": false,
+    "preconditions": false
+  },
+  "refutations": {
+    "diagnostic": "V0001",
+    "reason": "counterexample",
+    "solver_rerun": true,
+    "direct_run_inputs": false
+  },
+  "cases": {
+    "acknowledge": {
+      "sha256": "a58f25c1ec23726d6cf27bb528293902b0f93deb8faf73d9b258f85317cd92cc",
+      "test": "retry then reload",
+      "runtime": "passed",
+      "functions": {
+        "deliver": {
+          "baseline": "proved",
+          "candidate": "proved"
+        }
+      }
+    },
+    "conditional_value": {
+      "sha256": "3b054f80511355c1c95357a1c5a1703f459f0b1ace36aed16d9e8fee96d53f16",
+      "test": "late completion",
+      "runtime": "passed",
+      "functions": {
+        "complete": {
+          "baseline": "proved",
+          "candidate": "proved"
+        }
+      }
+    },
+    "conditional_write": {
+      "sha256": "528fdfc4c064eb5ecb94f9ee1faba6a3ac2fcc52757fabf8232a622815884e5e",
+      "test": "late completion",
+      "runtime": "passed",
+      "functions": {
+        "complete": {
+          "baseline": "unknown",
+          "candidate": "proved"
+        }
+      }
+    },
+    "early_ack_bug": {
+      "sha256": "3531fce583b39082eafa57f5245a53f5e1e52cf6d016b6e6e77e57e56f0cf378",
+      "test": "retry then reload",
+      "runtime": "failed",
+      "functions": {
+        "deliver": {
+          "baseline": "refuted",
+          "candidate": "refuted",
+          "candidate_model": {
+            "n": 1,
+            "s": {
+              "credits": 0,
+              "local_seen": true,
+              "persisted": false
+            }
+          }
+        }
+      }
+    },
+    "integer_conditional_write": {
+      "sha256": "b3db7fad7feefc63d5b13a7fc3081ae15c846d2a91ad1880b0da1a70f620d493",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "passed",
+      "functions": {
+        "apply": {
+          "baseline": "unknown",
+          "candidate": "proved"
+        }
+      }
+    },
+    "integer_id": {
+      "sha256": "9728103f69f2101c1aadd9cad83fc42bb54db7ea2ac52b78e6f56e468432331e",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "passed",
+      "functions": {
+        "apply": {
+          "baseline": "proved",
+          "candidate": "proved"
+        }
+      }
+    },
+    "integer_id_bug": {
+      "sha256": "23e461b925ae8266b7bc4328271d13443bff705c8927f5c8f1e7332ed1da53f9",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "failed",
+      "functions": {
+        "apply": {
+          "baseline": "refuted",
+          "candidate": "refuted",
+          "candidate_model": {
+            "a": {
+              "credits": 0,
+              "seen": [
+                0
+              ]
+            },
+            "amount": 1,
+            "id": 0
+          }
+        }
+      }
+    },
+    "integer_stock": {
+      "sha256": "a9ef2050af5167a89991cb3ab2c100a1bbda51639b0d9d80de502a6bf20c1d21",
+      "test": "reserve survives",
+      "runtime": "passed",
+      "functions": {
+        "take": {
+          "baseline": "proved",
+          "candidate": "proved"
+        },
+        "withdraw": {
+          "baseline": "unknown",
+          "candidate": "unknown",
+          "candidate_reason": {
+            "detail": "unsupported collection type",
+            "kind": "unsupported"
+          }
+        }
+      }
+    },
+    "pair_param": {
+      "sha256": "a3c83ceca916d5c77fa5632c4240502380ff09ee7a6429a4573fcdc87ec3a186",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "passed",
+      "functions": {
+        "apply": {
+          "baseline": "unknown",
+          "candidate": "proved"
+        }
+      }
+    },
+    "pair_param_bug": {
+      "sha256": "096372a31453d3708b89e7b174aeef23fcc5992deb56f63fa26492f52eafb902",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "failed",
+      "functions": {
+        "apply": {
+          "baseline": "unknown",
+          "candidate": "refuted",
+          "candidate_model": {
+            "a": {
+              "credits": 0,
+              "seen": [
+                [
+                  0,
+                  "0"
+                ]
+              ]
+            },
+            "amount": 1,
+            "id": [
+              0,
+              "0"
+            ]
+          }
+        }
+      }
+    },
+    "separate_params": {
+      "sha256": "6616424c9246a215a0bfe4ad348ed5202dea8722cdc9c5449ec4e984eb25cfaf",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "passed",
+      "functions": {
+        "apply": {
+          "baseline": "proved",
+          "candidate": "proved"
+        }
+      }
+    },
+    "separate_params_bug": {
+      "sha256": "f662d5a0fef0648e51030dffffef964e7bd52ec2da16df02a790db6015598404",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "failed",
+      "functions": {
+        "apply": {
+          "baseline": "refuted",
+          "candidate": "refuted",
+          "candidate_model": {
+            "a": {
+              "credits": 0,
+              "seen": [
+                [
+                  0,
+                  "0"
+                ]
+              ]
+            },
+            "amount": 1,
+            "id": "0",
+            "owner": 0
+          }
+        }
+      }
+    },
+    "stale_result_bug": {
+      "sha256": "803d759791b587d129f0ba28b046145e4567bf971aa1377d93fda54cd90bec05",
+      "test": "late completion",
+      "runtime": "failed",
+      "functions": {
+        "complete": {
+          "baseline": "refuted",
+          "candidate": "refuted",
+          "candidate_model": {
+            "e": {
+              "enabled": false,
+              "generation": 0
+            },
+            "ticket": 1,
+            "value": true
+          }
+        }
+      }
+    },
+    "string_id": {
+      "sha256": "36a9506c8f0aa5660a445f10233c841b4b5b5631a8997ca581907525e58826e0",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "passed",
+      "functions": {
+        "apply": {
+          "baseline": "unknown",
+          "candidate": "proved"
+        }
+      }
+    },
+    "string_id_bug": {
+      "sha256": "62f9798a52077b72ebc35db557fab841ed3d0e9e92eeb5c32037f8d5b510c0b4",
+      "test": "duplicate leaves balance unchanged",
+      "runtime": "failed",
+      "functions": {
+        "apply": {
+          "baseline": "unknown",
+          "candidate": "refuted",
+          "candidate_model": {
+            "a": {
+              "credits": 0,
+              "seen": [
+                "-9007199254740710"
+              ]
+            },
+            "amount": 1,
+            "id": "-9007199254740710"
+          }
+        }
+      }
+    },
+    "string_stock": {
+      "sha256": "d0bcc9a4863c828ad07c3ab2ea734046b4b0ecfaaba393c5156a5907add1c257",
+      "test": "reserve survives",
+      "runtime": "passed",
+      "functions": {
+        "take": {
+          "baseline": "proved",
+          "candidate": "proved"
+        },
+        "withdraw": {
+          "baseline": "unknown",
+          "candidate": "unknown",
+          "candidate_reason": {
+            "detail": "unsupported collection type",
+            "kind": "unsupported"
+          }
+        }
+      }
+    }
+  }
+}

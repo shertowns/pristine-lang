@@ -18,7 +18,10 @@ The compiler bundles [53 packages](std/README.md), including 13 under `roblox/`.
 - [Provide](docs/quality-tools.md#test-roblox-services-in-isolation) a fresh clock, player list, input system, store or marketplace to a test. Simulate a lost save response or a receipt delivered before the player finishes loading.
 - [Explore](docs/models.md) finite gameplay models or fuzz action sequences with a seed. Reports distinguish full exploration, cutoffs and samples. Reduce failures and replay the trace in release Luau.
 - Use [seeded schedules](docs/quality-tools.md#reproduce-timer-interleavings) to reproduce timer races and [affected tests](docs/quality-tools.md#rerun-affected-tests) to skip unchanged passing cases. The [linked runner](docs/linked-runner.md) supports virtual service latency, player departure and rejoin, and deterministic delivery across two clients.
-- Generated Luau preserves source positions in parallel workers and nested callbacks. Strict checks cover unused writebacks, multiline expressions, specialized JSON helpers and script placement.
+- An opt-in [Studio recovery check](tools/studio/README.md#session-and-purchase-recovery) exercises a disposable DataStore with a synthetic profile and lost save replies.
+- Queued Luau scenarios can set `scheduleLimit` for up to 4,096 actions. Exceeding it still fails the test if a callback catches the error.
+- Generated Luau preserves source positions in parallel workers and nested callbacks. Standalone modules omit unused UI helpers. Strict checks cover unused writebacks, multiline expressions, specialized JSON helpers and script placement.
+- The compiler validates each reviewed Roblox declaration once and expands inherited bindings on demand. See the [build measurements](docs/results-0.6.0.md#build-measurements).
 
 ### Upgrading from 0.5.0
 

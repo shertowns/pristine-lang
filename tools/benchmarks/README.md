@@ -13,9 +13,11 @@ Use `--full` for larger histories, verification with empty, populated and disabl
 
 For purchase timings, compare `purchase/100/1` across at least two sessions. Check `purchase/0/1`, `purchase/1/100` and the steering build for regressions. These are local observations with simulated services.
 
+The [0.6.0 comparison](../../docs/results-0.6.0.md#build-measurements) uses the 0.5.0 binary as the baseline. Compare the compilers within each session to account for changes in machine load.
+
 ## Frozen transition corpus
 
-The [0.5.0 results](../../docs/results-0.5.0.md#contracts-delivery-and-state) include [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.5.0.json).
+See the [0.6.0 results](../../docs/results-0.6.0.md#models-and-contracts) for [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.6.0.json). The [0.5.0 results](../../docs/results-0.5.0.md#contracts-delivery-and-state) use the same corpus.
 
 Use the release executable built from tag `0.4.0` and a candidate executable on the same host.
 
