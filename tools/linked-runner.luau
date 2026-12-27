@@ -44,8 +44,15 @@ local function failure(reason)
     return issue
 end
 
+-- Lune's stderr writes can yield. Flush outside the checked scenario
+-- coroutine so a diagnostic cannot suspend a synchronous game or timer.
+local messages, remaining = {}, 65536
 local function log(...)
-    stdio.ewrite(stdio.format(...) .. "\n")
+    if remaining <= 0 then return end
+    local line = stdio.format(...) .. "\n"
+    if #line > remaining then line = "[linked runner log truncated]\n"; remaining = 0 end
+    remaining -= #line
+    table.insert(messages, line)
 end
 
 local function signal()
@@ -150,16 +157,25 @@ local function newQueue()
         step("drop", id)
     end
 
+    -- Inspect the next event without exposing frozen bytes or mutable
+    -- schedule entries. Periodic remotes can interleave with gameplay.
+    function queue:peek()
+        local id = pending[1]
+        if not id then return nil end
+        for _, other in pending do
+            if entries[other].due < entries[id].due then id = other end
+        end
+        local event = entries[id].event
+        return id, event.remote, event.player, event.generation
+    end
+
     function queue:deliver(id, remote, userId)
         local entry = get(id)
         local event = entry.event
         if instruction then instruction.event = table.clone(event) end
         assert(event.remote == remote and event.player == userId, "unexpected recipient or event " .. tostring(id))
-        for _, other in pending do
-            local due = entries[other].due
-            assert(due > entry.due or (due == entry.due and other >= id),
-                "event " .. tostring(other) .. " is due before " .. tostring(id))
-        end
+        local nextId = self:peek()
+        assert(id == nextId, "event " .. tostring(nextId) .. " is due before " .. tostring(id))
         remove(id)
         log.tick = entry.due
         step("deliver", id)
@@ -401,7 +417,7 @@ local function run(tree, scenario, args, program)
         if join then join(player) end
     end
     for index = 1, 2 do newPlayer(index) end
-    if scenario.setup then scenario.setup(ctx) end
+    if scenario.setup then scenario.setup(ctx, args) end
 
     local channels, events = {}, {}
     local function channel(name)
@@ -469,6 +485,10 @@ local function run(tree, scenario, args, program)
     local function boot(index)
         local realm = if index then "client" else "server"
         local session = if index then ctx.players[index] else nil
+        -- A shared player service cannot represent two LocalPlayers. Build
+        -- overlays afresh on every boot, including a same-user restart.
+        local client = if index and scenario.client then scenario.client(ctx, index, session) else {}
+        local services = client.services or {}
         local cache = {}
         local function wrap(inst)
             local proxy = {instance = inst}
@@ -482,7 +502,7 @@ local function run(tree, scenario, args, program)
             end
             function proxy:IsA(class) return inst:IsA(class) end
             function proxy:GetService(name)
-                return ctx.services[name] or wrap(tree:GetService(name))
+                return services[name] or ctx.services[name] or wrap(tree:GetService(name))
             end
             function proxy:BindToClose(fn)
                 assert(not index and not shutdown, "unexpected shutdown registrar")
@@ -511,6 +531,7 @@ local function run(tree, scenario, args, program)
             return proxy
         end
         local env = table.clone(ctx.globals)
+        for name, value in client.globals or {} do env[name] = value end
         env._G, env.game, env.print = {}, wrap(tree), log
         env.warn = function(message) error(message, 0) end
         env.typeof = function(value) return if objects[value] then "Instance" else typeof(value) end
@@ -607,6 +628,7 @@ local function main()
 end
 
 local ok, issue = xpcall(main, failure)
+if #messages > 0 then stdio.ewrite(table.concat(messages)) end
 if not ok then report.error = issue end
 if report.schedule and argv[4] == "--schedule-v1" then
     local log = report.schedule

@@ -54,6 +54,7 @@ The first player buys one item, a duplicate request loses its reply, and the pla
 
 Set `queued = true` in the scenario table to enable `ctx.queue`. The queue snapshots the wire bytes at send time. IDs start at one in insertion order. Each callback runs synchronously. A delivery advances the simulated tick to that event’s due time. For equal times, the lower ID goes first.
 
+- `ctx.queue:peek()` returns the next ID, remote, user ID and session generation in delivery order, or `nil` when empty. It leaves the queue unchanged. Use this to drain periodic traffic without assuming fixed event numbers.
 - `ctx.queue:delay(id, ticks)` adds a positive integer delay. `duplicate(id)` enqueues a copy due now. `drop(id)` discards pending work explicitly.
 - `ctx.queue:deliver(id, remote, userId)` checks the next ID, endpoint and player before invoking the callback. `ctx:restart(index)` boots a fresh client for the same user. A delayed response still targets its original session.
 - `ctx.queue:completion(name, fn)` queues a fixture callback. Deliver it by ID and name with no player. Capture the intended snapshot in the fixture. The simulator makes no storage calls.
@@ -71,11 +72,14 @@ Invalid input, a failed assertion, a skipped shutdown, a suspended scenario or a
 Supply a Luau file returning a table with a name and a synchronous `run(ctx, args)` function. Use the existing place conventions, with `ServerScriptService.Boot` and `ReplicatedFirst.Boot` each requiring its root module first. Additional command-line arguments are strings starting at `args[1]`.
 
 - `players` optionally sets two distinct integer IDs. The default is `{1, 2}`. `traceLimit` defaults to 64 and can be zero.
-- Optional `setup(ctx)` runs before bootstrap. Add scenario-specific services to `ctx.services`, globals to `ctx.globals`, and mock instances through `ctx:instance(object)`. The scenario can use the provided `roblox` library for engine values.
+- Optional `setup(ctx, args)` runs before bootstrap and receives the same scenario arguments as `run`. Add scenario-specific services to `ctx.services`, globals to `ctx.globals`, and mock instances through `ctx:instance(object)`. The scenario can use the provided `roblox` library for engine values.
+- Optional `client(ctx, index, player)` runs before each client bootstrap, including restarts. Return `{services = {...}, globals = {...}}` to override shared defaults for that client only. For example, return a client-specific `Players` view with `LocalPlayer = player` and an `Instance` constructor that records this player's UI. The runner still owns `game`, `task`, `require`, `typeof` and the module cache.
 - `ctx.server` and `ctx.clients[1..2]` expose the loaded root APIs. `ctx.players[1..2]` are the corresponding player objects. The host supplies the player argument to each server callback. Use `ctx:send(index, remoteName, buffer)` to inject a malformed request from a specific client.
 - Call `ctx:shutdown()` exactly once to drain the server's registered close hook and assert that its remote listeners disconnected. Check post-shutdown behavior before returning a nonempty JSON-compatible table summarizing the assertions.
 
 Use separate invocations for public and private cases. Pin the runner, scenario, tools and assertions outside the submission workspace when scoring. Keep a process timeout in automation. Live transport, Studio scheduling, real client teardown and persistence require separate validation.
+
+Diagnostics from the scenario are buffered until the run ends and then written to standard error. The runner limits logs to 64 KiB with a truncation notice. This keeps the JSON report separate and prevents I/O from suspending a synchronous callback.
 
 ### Virtual time and player sessions
 

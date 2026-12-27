@@ -246,6 +246,30 @@ fn partial_or_suspended_scenarios_cannot_pass() {
     let place = root.join("shop.rbxlx");
     assert_ok(link(root, "build", &["-o", "shop.rbxlx"]));
     let scenario = root.join("probe.luau");
+    fs::write(
+        &scenario,
+        r#"
+return {name="logging",virtualTime=true,run=function(ctx)
+    print("scenario entered")
+    ctx:runTask(function() warn("inside timer") end)
+    ctx:shutdown()
+    return {logged=true}
+end}"#,
+    )
+    .unwrap();
+    let output = Command::new(lune_bin())
+        .arg("run")
+        .arg(repo().join("tools/linked-runner.luau"))
+        .arg(&place)
+        .arg("1")
+        .arg(&scenario)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(row["completed"], true);
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(diagnostics.contains("scenario entered") && diagnostics.contains("inside timer"));
     for body in [
         "coroutine.yield()",
         "return {skipped = true}",
