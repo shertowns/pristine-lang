@@ -52,9 +52,14 @@ impl Parser<'_> {
         if providers.services.is_empty() {
             return Err(error("E0231", start, "expected at least one test provider"));
         }
-        self.has_engine = true;
+        let production_engine = self.has_engine;
         self.providers = Some(providers);
         let body = self.block()?;
+        // A service-only test must not make an otherwise pure application
+        // install the Engine adapter. Spatial and GUI layouts use it in the ABI.
+        if !self.has_spatial && !self.has_client_engine && !self.has_analytics && !self.has_ui {
+            self.has_engine = production_engine;
+        }
         self.take(";");
         self.expect("}")?;
         Ok((body, self.providers.take()))
@@ -68,6 +73,11 @@ impl Parser<'_> {
             return Ok(None);
         };
         if self.peek().s != "." {
+            return Ok(None);
+        }
+        if self.types.contains_key(&name.text)
+            || self.tokens.get(self.at + 2).is_none_or(|t| t.s != "(")
+        {
             return Ok(None);
         }
         if !providers.services.contains(&service) {

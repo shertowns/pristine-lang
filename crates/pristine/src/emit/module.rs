@@ -280,7 +280,9 @@ impl Module {
                 _ => (),
             }
         }
-        if part.is_none() && (self.has_scopes || self.has_engine) {
+        let provided = target.is_tests() && self.tests.iter().any(|t| t.providers.is_some());
+        let has_engine = self.has_engine || provided;
+        if part.is_none() && (self.has_scopes || has_engine) {
             if self.has_client_engine && matches!(target, Target::Module) {
                 if self.has_scheduler || self.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Roblox));
@@ -294,14 +296,14 @@ impl Module {
                 out.push_str(&tasks::embedded_host(tasks::Platform::Lune));
             }
         }
-        if self.has_engine {
+        if has_engine {
             if part.is_some_and(|p| !p.root) {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
                 engine::emit_runtime(&mut out, part.is_some(), self, &target);
             }
         }
-        if target.is_tests() && self.tests.iter().any(|t| t.providers.is_some()) {
+        if provided {
             out.push_str(include_str!("../test_providers.luau"));
         }
         if self.functions.iter().any(|f| f.scene().is_some()) {
@@ -1504,8 +1506,7 @@ impl Module {
                         let time = config
                             .time
                             .map_or_else(|| "nil".into(), |n| format!("{n:?}"));
-                        let players = config.services.contains(&providers::Service::Players);
-                        emitln!(out, "do\n    local __original = engine\n    local __provided: any\n    engine, __provided = __provide({time}, {players})");
+                        emitln!(out, "do\n    local __original = engine\n    local __provided: any\n    engine, __provided = __provide({time})");
                     }
                     if structured {
                         out.push_str("do\n    local __pr_row = '-'\n    local __ok, __err = xpcall(function()\n");
@@ -1907,7 +1908,7 @@ impl Module {
             || need_failure
             || emitter.need_try_result
             || emitter.need_early_return;
-        let task_host = self.has_scopes || self.has_engine;
+        let task_host = self.has_scopes || has_engine;
         let bindings = emitter.runtime_bindings(
             &out[header_len..],
             part,

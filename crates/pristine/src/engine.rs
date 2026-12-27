@@ -349,6 +349,11 @@ pub(crate) fn emit_runtime(
 ) {
     let (client, spatial) = (module.has_client_engine, module.has_spatial);
     code.push_str("type EngineHandle = typeof(newproxy(false))\n");
+    // Metatables belong to the compiled module, not to an individual test
+    // service world. Vector helpers and wire codecs also cache their identity.
+    if spatial {
+        code.push_str("local spatialKinds: {[string]: any} = {}\n");
+    }
     code.push_str(if linked {
         "local function newEngine()\n"
     } else {

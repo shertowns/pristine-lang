@@ -232,7 +232,9 @@ impl Module {
                     return Err(error("R0002", e.span, "negative sleep").into());
                 }
                 env.task.sleep(duration, e.span).await?;
-                self.model_services.borrow_mut().clock_seconds += duration;
+                if !self.model_services.borrow().fixed_clock {
+                    self.model_services.borrow_mut().clock_seconds += duration;
+                }
                 if self.has_spatial {
                     self.model_frame_event(env).await?;
                 }

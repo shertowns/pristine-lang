@@ -4,15 +4,15 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     type Components = {number}
     -- Per-module frozen metatables identify spatial kinds with O(1) pointer checks
     -- and zero weak-table GC pressure while preserving cross-module isolation.
-    local mtByKind: {[string]: any} = {}
+    local mtByKind = spatialKinds
     local kindByMt: {[any]: string} = {}
     local function kindMt(kind: string): any
         local mt = mtByKind[kind]
         if mt == nil then
             mt = table.freeze({})
             mtByKind[kind] = mt
-            kindByMt[mt] = kind
         end
+        kindByMt[mt] = kind
         return mt
     end
     local MT_VEC3 = kindMt("Vector3")

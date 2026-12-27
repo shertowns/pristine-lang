@@ -14,7 +14,7 @@ pub const WAIT_FOR_CHILD_LUAU: &str = include_str!("../bindings/wait_for_child.l
 
 const API: &[u8] = include_bytes!("../bindings/api.json");
 const REVIEW: &[u8] = include_bytes!("../bindings/review.json");
-const REVIEW_SHA256: &str = "a595f93a5704b83bb4e517d80a6899732b367d6b28b39d95807000c56207c402";
+const REVIEW_SHA256: &str = "d43e4effb22665f67a8434cd7128f7b1960a4ef98ad2c31fc907d35d222e0a81";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -196,6 +196,34 @@ impl Binding {
             contract.authority.extend(callback.contract()?.authority);
         }
         Ok(contract)
+    }
+
+    // The engine API inherits these Variant slots. Ordered stores narrow
+    // them to integers and never supply version or metadata information.
+    fn ordered_store(&mut self) -> Result<()> {
+        for signature in &mut self.overloads {
+            match self.member.as_str() {
+                "GetAsync" => signature.returns = vec!["Result<Option<int>, string>".into()],
+                "SetAsync" => signature.arguments[1] = "int".into(),
+                "UpdateAsync" => {
+                    signature.returns = vec!["Option<int>".into(), "nil".into()];
+                    let cb = self
+                        .callback
+                        .as_mut()
+                        .ok_or("missing ordered update callback")?;
+                    cb.arguments = signature.returns.clone();
+                    cb.returns = vec![vec!["nil".into()], vec!["int".into()]];
+                }
+                "RemoveAsync" => {}
+                _ => {
+                    return Err(format!(
+                        "unreviewed ordered store operation {}",
+                        self.member
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<()> {
@@ -388,6 +416,10 @@ impl Binding {
                     | "InputActionType"
                     | "KeyCode"
                     | "GuiButton"
+                    | "Option<GuiButton>"
+                    | "Option<int>"
+                    | "Result<Option<int>, string>"
+                    | "Result<DataStorePages, string>"
                     | "Model"
                     | "ProductPurchaseDecision"
                     | "handler"
@@ -669,7 +701,7 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                             .unwrap_or_default(),
                         value => value.clone(),
                     };
-                    let binding = Binding {
+                    let mut binding = Binding {
                         receiver: receiver.clone(),
                         declared_on: ancestor.into(),
                         member: member.name.clone(),
@@ -689,6 +721,9 @@ fn assemble(api: &[u8], review: Review) -> Result<Catalog> {
                         result_handling: contract.result_handling,
                         source: contract.source,
                     };
+                    if receiver == "OrderedDataStore" && ancestor == "GlobalDataStore" {
+                        binding.ordered_store()?;
+                    }
                     binding.validate()?;
                     bindings.push(binding);
                 }

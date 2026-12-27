@@ -1232,6 +1232,23 @@ pub(super) fn module(
         c.enclosing_result = None;
         c.context.invocation = inline_effects.clone();
         let test_res: Result<()> = (|| {
+            if let Some(config) = &t.providers {
+                use crate::providers::Service;
+                for service in &config.services {
+                    if *service != Service::Clock && realm != packages::Realm::Server {
+                        return Err(error(
+                            "E0231",
+                            t.name.span,
+                            format!("{service:?} simulation requires a server crate"),
+                        ));
+                    }
+                    c.authority.insert(match service {
+                        Service::DataStore => Effect::Io("datastore"),
+                        Service::Marketplace => Effect::Io("marketplace"),
+                        _ => Effect::Reads,
+                    });
+                }
+            }
             if let Some(params) = &t.params {
                 c.context.invocation.clear();
                 for (name, ty) in params {

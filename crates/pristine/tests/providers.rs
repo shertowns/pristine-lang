@@ -67,3 +67,59 @@ fn providers_are_lexical_typed_and_respect_realm_and_effects() {
         assert!(!out.status.success() && err.contains(why), "{src}: {err}");
     }
 }
+
+#[test]
+fn provided_world_keeps_module_type_identity_clock_and_implicit_player_model() {
+    let dir = temp_project(
+        MANIFEST,
+        r#"
+enum DataStore { Backup, Active }
+test "world" {
+    provide { Clock.fixed(10) } {
+        let mode = DataStore.Backup
+        assert mode != DataStore.Active
+        assert Engine.getPlayers().len() == 0
+        let owner = Scope.new()
+        Engine.playerAdded(owner, |p| { assert false })
+        dispose(owner)
+        sleep(0.01)
+        assert Engine.serverTime() == 10.0 && Engine.clock() == 10.0
+        let root = Engine.workspace()
+        match Engine.create("Part", root) {
+            Some(part) => match Engine.asPart(part) {
+                Some(target) => {
+                    target.setSize(Engine.vector(2.0,3.0,4.0))
+                    assert Engine.x(target.Size) == 2.0
+                },
+                None => { assert false },
+            },
+            None => { assert false },
+        }
+    }
+}
+"#,
+    );
+    for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
+        assert_ok(cli("test", dir.path(), flags));
+    }
+}
+
+#[test]
+fn provided_test_cannot_grant_prod_engine_or_unauthorized_service_controls() {
+    let source = r#"pub fn add(a: int,b: int) -> int { a+b }
+test "pure" { provide { Clock.fixed(3) } { assert Engine.clock() == 3.0 && add(2,2) == 4 } }"#;
+    let dir = temp_project(MANIFEST, source);
+    assert_ok(cli("test", dir.path(), &["--release"]));
+    let code = assert_ok(cli("emit", dir.path(), &["--release"]));
+    assert!(!code.contains("newEngine") && !code.contains("$engineHandle"));
+    for manifest in [
+        MANIFEST.replace("server", "client"),
+        MANIFEST.replace("'datastore',", ""),
+    ] {
+        let dir = temp_project(
+            &manifest,
+            r#"test "unavailable" { provide { DataStore.simulated() } { assert true } }"#,
+        );
+        assert!(!cli("check", dir.path(), &[]).status.success());
+    }
+}

@@ -159,3 +159,44 @@ fn game_service_catalog_keeps_native_authority_and_receipt_decisions_distinct() 
         assert_eq!(cb.nil, "defer_until_confirmed");
     }
 }
+
+#[test]
+fn nullable_buttons_and_inherited_ordered_value_slots_are_accurate() {
+    assert_eq!(
+        lookup("InputBinding", "UIButton", "read")
+            .unwrap()
+            .overloads[0]
+            .returns,
+        ["Option<GuiButton>"]
+    );
+    assert_eq!(
+        lookup("OrderedDataStore", "GetSortedAsync", "call")
+            .unwrap()
+            .overloads[0]
+            .returns,
+        ["Result<DataStorePages, string>"]
+    );
+    assert_eq!(
+        lookup("OrderedDataStore", "SetAsync", "call")
+            .unwrap()
+            .overloads[0]
+            .arguments[1],
+        "int"
+    );
+    assert_eq!(
+        lookup("OrderedDataStore", "GetAsync", "call")
+            .unwrap()
+            .overloads[0]
+            .returns,
+        ["Result<Option<int>, string>"]
+    );
+    assert_eq!(
+        lookup("OrderedDataStore", "UpdateAsync", "call")
+            .unwrap()
+            .callback
+            .as_ref()
+            .unwrap()
+            .arguments,
+        ["Option<int>", "nil"]
+    );
+}

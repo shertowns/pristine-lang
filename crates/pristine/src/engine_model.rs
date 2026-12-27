@@ -21,6 +21,7 @@ pub(crate) struct ModelServices {
     pub(crate) purchase_prompts: Vec<(i64, i64, bool)>,
     pub(crate) workspace: Option<ModelInstance>,
     pub(crate) clock_seconds: f64,
+    pub(crate) fixed_clock: bool,
     pub(crate) server_time: Option<f64>,
 }
 

@@ -102,6 +102,7 @@ impl Module {
     /// runtime error, so test order, filters and repeated runs agree.
     pub(crate) fn with_providers<T>(&self, config: &Providers, body: impl FnOnce() -> T) -> T {
         let saved = self.model_services.take();
+        self.model_services.borrow_mut().fixed_clock = true;
         self.model_services.borrow_mut().clock_seconds = config.time.unwrap_or_default();
         let players = self.model_players.take();
         let handlers = self.player_handlers.take();
