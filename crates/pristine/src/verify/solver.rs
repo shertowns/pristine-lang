@@ -1,24 +1,38 @@
 use super::*;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::process::{Command, Stdio};
 
 pub(super) fn executable() -> PathBuf {
     // Both the proof cache and the solver must use the very same executable.
     // Accept a path (including spaces) or an executable name, never shell text.
-    let name = std::env::var_os("PRISTINE_Z3")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("z3{}", std::env::consts::EXE_SUFFIX)));
-    if name.components().count() != 1 {
+    let name = std::env::var_os("PRISTINE_Z3").unwrap_or_else(|| "z3".into());
+    resolve_executable(
+        name.into(),
+        std::env::var_os("PATH").as_deref(),
+        std::env::consts::EXE_SUFFIX,
+    )
+}
+
+fn resolve_executable(mut name: PathBuf, path: Option<&std::ffi::OsStr>, suffix: &str) -> PathBuf {
+    // On Windows Command can add .exe for us, but the cache hashes the file
+    // directly. Normalize both explicit paths and bare names before lookup.
+    if !suffix.is_empty() && name.file_name().is_some() && name.extension().is_none() {
+        name.as_mut_os_string().push(suffix);
+    }
+    let mut parts = name.components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
         return name;
     }
-    std::env::var_os("PATH")
-        .and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|p| p.join(&name))
-                .find(|p| p.is_file())
-        })
-        .unwrap_or(name)
+    path.and_then(|path| {
+        std::env::split_paths(path)
+            .map(|p| p.join(&name))
+            .find(|p| p.is_file())
+    })
+    .unwrap_or(name)
 }
 
 pub(super) fn timeout_ms() -> Check<u32> {
@@ -177,6 +191,26 @@ fn parse_model(out: &str, types: &[Type]) -> Check<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_solver_and_cache_use_the_same_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin with spaces");
+        std::fs::create_dir(&bin).unwrap();
+        let name = bin.join("z3");
+        let exe = bin.join("z3.exe");
+        std::fs::write(&name, "unrelated file").unwrap();
+        std::fs::write(&exe, "solver").unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        for candidate in [name.clone(), exe.clone(), "z3".into(), "z3.exe".into()] {
+            assert_eq!(resolve_executable(candidate, Some(&path), ".exe"), exe);
+        }
+        assert_eq!(resolve_executable("z3".into(), Some(&path), ""), name);
+        assert_eq!(
+            resolve_executable("./z3".into(), Some(&path), ".exe"),
+            PathBuf::from("./z3.exe")
+        );
+    }
+
     #[test]
     fn process_deadline_tracks_the_solver_timeout() {
         assert_eq!(process_deadline(3000), "-T:5");

@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cli(command: &str, path: &Path, cache: &OsStr, timeout: &str) -> Output {
@@ -43,30 +43,49 @@ fn selected_solver_is_used_for_proofs_and_warm_cache_validation() {
     )
     .unwrap();
     let cache = dir.path().join("cache");
-    let installed = std::env::var_os("PRISTINE_Z3")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let name = std::env::var_os("PRISTINE_Z3")
-                .unwrap_or_else(|| format!("z3{}", std::env::consts::EXE_SUFFIX).into());
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|dir| dir.join(&name))
-                .find(|path| path.is_file())
-        })
-        .expect("install Z3 to run the proof tests");
+    let mut name = PathBuf::from(std::env::var_os("PRISTINE_Z3").unwrap_or_else(|| "z3".into()));
+    if name.extension().is_none() {
+        name.as_mut_os_string().push(std::env::consts::EXE_SUFFIX);
+    }
+    let installed = if name.components().count() > 1 {
+        name
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(&name))
+            .find(|path| path.is_file())
+            .expect("install Z3 to run the proof tests")
+    }
+    .canonicalize()
+    .unwrap();
+    let bin = dir.path().join("solver directory");
+    fs::create_dir(&bin).unwrap();
+    let alternate = bin.join(format!("solver{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&installed, &alternate).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(&installed, &alternate).unwrap();
     let run = |cmd: &str, path: &Path, solver: &Path| {
+        // Include the original directory for installations with adjacent DLLs.
+        let search = std::env::join_paths([bin.as_path(), installed.parent().unwrap()]).unwrap();
         Command::new(env!("CARGO_BIN_EXE_pristine"))
             .arg(cmd)
             .arg(path)
             .env("PRISTINE_Z3", solver)
-            .env("PATH", "")
+            .env("PATH", search)
             .env("PRISTINE_PROOF_CACHE", &cache)
             .env("PRISTINE_PROOF_CACHE_TRACE", "1")
             .output()
             .unwrap()
     };
-    traces(&run("check", &project, &installed), "proof cache miss f");
-    traces(&run("check", &project, &installed), "proof cache hit f");
+    traces(
+        &run("check", &project, &bin.join("solver")),
+        "proof cache miss f",
+    );
+    traces(
+        &run("check", &project, Path::new("solver")),
+        "proof cache hit f",
+    );
+    traces(&run("check", &project, &alternate), "proof cache hit f");
     let missing = dir.path().join("missing solver");
     let out = run("check", &project, &missing);
     assert!(!out.status.success());
@@ -78,6 +97,14 @@ fn selected_solver_is_used_for_proofs_and_warm_cache_validation() {
     let advisory = run("verify", &source, &installed);
     assert!(advisory.status.success(), "{advisory:?}");
     assert!(String::from_utf8_lossy(&advisory.stdout).contains("Callers must validate"));
+    let enforced = run("verify", &project, &installed);
+    assert!(enforced.status.success(), "{enforced:?}");
+    let message = String::from_utf8_lossy(&enforced.stdout);
+    assert!(
+        message.contains("satisfying the declared preconditions"),
+        "{message}"
+    );
+    assert!(!message.contains("Callers must validate"));
 }
 
 #[test]
