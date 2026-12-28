@@ -4,7 +4,7 @@
 
 ## What was exercised
 
-The release checks use failure cases from [daily rewards](../examples/daily-rewards/README.md#connecting-these-rules-to-roblox). The [13 Roblox packages](../std/README.md) include six for servers, four for clients and three shared by both realms.
+The [release checks](production-readiness.md#acceptance-criteria) use failure cases from [daily rewards](../examples/daily-rewards/README.md#connecting-these-rules-to-roblox). The [13 Roblox packages](../std/README.md) include six for servers, four for clients and three shared by both realms.
 
 | Game workflow | Pristine implementation | Failure checked |
 |---|---|---|

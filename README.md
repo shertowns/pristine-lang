@@ -2,11 +2,13 @@
 
 Pristine is a statically typed language that compiles to `--!strict` Luau for Roblox. The CLI can check a single `.pr` file, run its tests on a local reference interpreter or Lune, verify supported contracts with Z3, and link server and client packages into a Roblox place.
 
-[What's new in 0.6.0](CHANGELOG.md) · [All examples](examples/README.md) · [Validation and limits](docs/results-0.6.0.md)
+[Downloads](../../releases/tag/0.6.0) · [Changelog](CHANGELOG.md) · [All examples](examples/README.md) · [Validation and limits](docs/results-0.6.0.md)
 
 ## Try it
 
-Build 0.6.0 from the repository root with Rust and a C toolchain. The command uses the [checked-in Roblox catalogs](crates/pristine/bindings/README.md#choosing-a-catalog) for this build. The shell examples use Bash or Zsh.
+Choose a Linux, Windows or macOS build for x86-64 or ARM64. Follow the [installation steps](CHANGELOG.md#install) to check the download and run the compiler.
+
+To build from source, run these commands from the repository root with Rust and a C toolchain. The build uses the [checked-in Roblox catalogs](crates/pristine/bindings/README.md#choosing-a-catalog). The shell examples use Bash or Zsh.
 
 ```sh
 env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine
@@ -15,7 +17,7 @@ pristine --version
 pristine init --help
 ```
 
-Check for `pristine 0.6.0`. Each command accepts `--help` or `-h`. For a file or directory name that starts with a dash, use an explicit path such as `./-demo`. Use the matching source tag for projects pinned to 0.5.0.
+Check for `pristine 0.6.0`. Each command accepts `--help` or `-h`. For a file or directory name that starts with a dash, use an explicit path such as `./-demo`.
 
 The compiler alone can [run your first function](#write-a-function), test game rules and explore finite models. See [tool setup](#tool-setup) for Luau, Studio builds and verification.
 
@@ -114,5 +116,5 @@ Both setup scripts install into `tools/.bin`. After installation, run `export PA
 - [Isolated Roblox tests](docs/quality-tools.md#test-roblox-services-in-isolation) — control time, players, input, saves and receipts in a test. Replay [task scheduling](docs/quality-tools.md#reproduce-timer-interleavings) or rerun [affected tests](docs/quality-tools.md#rerun-affected-tests).
 - [Model exploration](docs/models.md) — check save and retry sequences, shrink failures and replay them in emitted Luau.
 - [Two-client runner](docs/linked-runner.md) — exercise linked server and client modules with player-specific remote delivery and shutdown checks.
-- [0.6.0 validation](docs/results-0.6.0.md) — game scenarios, Studio coverage, performance and deployment limits. Earlier reports cover [0.5.0](docs/results-0.5.0.md) and [0.4.0](docs/results-0.4.0.md).
+- [0.6.0 validation](docs/results-0.6.0.md) — game scenarios, Studio coverage, performance and deployment limits.
 - [Language and API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) — syntax, effects, builtins, package exports, engine APIs, remotes, Rojo linking and diagnostics.

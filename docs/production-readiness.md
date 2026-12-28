@@ -12,6 +12,8 @@ Pristine targets game logic that can be run in a reference interpreter, emitted 
 6. Run locked workspace tests including ignored cases in both profiles, Clippy, formatting, strict Luau analysis, deterministic differential and property fuzzing, offline controls and independent review. Publish the exact scope, outstanding failures and untested behavior with the decision.
 7. Exercise both entry points and the shared protocol in [Reef Relay](../examples/reef-relay/README.md). Compare queued two-client event digests across development and release. Require a clean shutdown with no pending deliveries.
 8. Require exhaustive exploration of the [chest recovery model](../examples/treasure-haul/src/recovery.pr). Reproduce the same reduced failures, schedule choices and affected selections on a fresh install. Keep a full test run independent of the affected-test cache.
+9. Check realm placement, transitive capabilities and test isolation. For example, `std = "roblox/profile"` resolves to `std:roblox/profile` in a lockfile and `server/std/roblox/profile` in a linked place. Check startup effects and deferred callbacks. Release places must exclude test services.
+10. Test stale writers, receipt redelivery, malformed saves and capacity limits while an autosave is pending. A failed grant must leave the receipt pending. Check cleanup on respawn, departure and shutdown, and exercise slow clients, early readiness and resynchronization after overflow.
 
 ## Library design references
 
@@ -22,6 +24,8 @@ The synthetic examples cover purchases delivered before profile loading, saves w
 - [Zap](https://github.com/red-blox/zap) and [Charm](https://github.com/littensy/charm) motivate typed wire boundaries and observable state. Keep transport scheduling outside the pure update functions.
 - [ProfileStore](https://github.com/MadStudioRoblox/ProfileStore) motivates session ownership. Follow Roblox's [DataStore update](https://create.roblox.com/docs/cloud-services/data-stores) and [verification read](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#disable-caching) guidance.
 - [run-in-roblox](https://github.com/rojo-rbx/run-in-roblox) illustrates a command-line handoff into Studio. Keep local builds reproducible and make entry into a cloud-backed integration test explicit.
+- Blood's [providers](https://github.com/anomalyco/blood/blob/dev/docs/guide/effects.md), [testing](https://github.com/anomalyco/blood/blob/dev/docs/guide/testing.md) and [verification](https://github.com/anomalyco/blood/blob/dev/pkg/verify/README.md) informed Pristine's isolated test services and trace exploration. Pristine keeps Luau garbage collection and uses scoped cleanup for engine resources.
+- The Roblox [purchase persistence guide](https://create.roblox.com/docs/cloud-services/data-stores/player-data-purchasing), [MarketplaceService reference](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService), [Input Action System](https://create.roblox.com/docs/input/input-action-system) and [remote event model](https://create.roblox.com/docs/scripting/events/remote) describe the engine interfaces. Prediction covers application commands and authoritative state. Games control physics and place settings.
 
 ## Reproduce the local checks
 

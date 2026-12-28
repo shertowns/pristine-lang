@@ -1,6 +1,6 @@
 # Offline policy evaluation
 
-This harness scores six bounded programming tasks in released Pristine 0.3.0, Pristine 0.4.0 and strict Luau. It makes no model requests. Run it in the evaluator's checkout. The author sees only an exported prompt, the matching language reference and public feedback in a separate workspace. Keep this directory, the frozen plan, private inputs, assertions and scores out of that workspace.
+The release controls check six bounded programming tasks in the current Pristine compiler, a fixed baseline and strict Luau. The harness makes no model requests. Run it in the evaluator's checkout. The author sees only an exported prompt, the matching language reference and public feedback in a separate workspace. Keep this directory, the frozen plan, private inputs, assertions and scores out of that workspace.
 
 Each submission supplies one expression for a fixed decision function. Inventory, rewards and revision handling start with an empty body. Duplicate purchases, movement correction and listener lifetime start with a seeded error. The evaluator owns the domain, contract, function signature, public example, two-client transport, state and shutdown. This measures small policy decisions. It cannot establish productivity on whole packages, resource management or authoring a protocol from scratch.
 
@@ -9,7 +9,7 @@ Each submission supplies one expression for a fixed decision function. Inventory
 Use Python 3.10+, the repository’s pinned Lune and Luau analyzer, Rojo 7 and Z3. Set `BASELINE` to the Pristine 0.4.0 executable. The candidate must report the version in the current crate manifest. This command checks both Pristine binaries through the v1 CLI and runs the same six policies in strict Luau. It uses reproducible public inputs, records tool and harness hashes and creates no trial slots.
 
 ```sh
-cargo build --locked --release -p pristine
+env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine
 python3 -m unittest discover -s tools/pilot
 python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate target/release/pristine
 ```

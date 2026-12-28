@@ -4,6 +4,20 @@
 
 Pristine 0.6.0 adds 13 Roblox packages for player data, purchases, replication, input and UI. Test service failures offline, explore game state transitions and replay scheduling failures in Luau.
 
+### Install
+
+Choose the archive for your operating system and CPU from the 0.6.0 release. Download `SHA256SUMS` alongside it.
+
+| System | x86-64 | ARM64 |
+|---|---|---|
+| Linux | `pristine-0.6.0-x86_64-unknown-linux-gnu.tar.gz` | `pristine-0.6.0-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS | `pristine-0.6.0-x86_64-apple-darwin.tar.gz` | `pristine-0.6.0-aarch64-apple-darwin.tar.gz` |
+| Windows | `pristine-0.6.0-x86_64-pc-windows-msvc.zip` | `pristine-0.6.0-aarch64-pc-windows-msvc.zip` |
+
+Compare the SHA-256 digest with the line for your download before extracting. On Linux and macOS, use `shasum -a 256 FILE` or `sha256sum FILE`, then `tar -xzf FILE`. On Windows, use `Get-FileHash FILE -Algorithm SHA256` and `Expand-Archive FILE -DestinationPath bin`. Replace `FILE` with the downloaded archive name.
+
+Run `./pristine --version` or `.\bin\pristine.exe --version` and expect `pristine 0.6.0`. Add the executable directory to `PATH` to run `pristine` from other projects. The executables have no verified publisher signature. macOS uses ad hoc signing.
+
 ### Roblox packages
 
 The compiler bundles [53 packages](std/README.md), including 13 under `roblox/`. Inspect any package and its tests with `pristine std NAME`.
@@ -26,10 +40,17 @@ The compiler bundles [53 packages](std/README.md), including 13 under `roblox/`.
 
 ### Upgrading from 0.5.0
 
-- Build with `cargo build --locked --release -p pristine`. Use Lune 0.11.2 for emitted tests, Rojo 7 for place builds and Z3 for contract verification.
+- For a source build, check out tag `0.6.0` and run `env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine` with Rust and a C toolchain. Use Lune 0.11.2 for emitted tests, Rojo 7 for place builds and Z3 for contract verification.
 - Review your package realms and capabilities. The compiler checks dependency initializers that run at startup as well as reachable calls. Run `pristine resolve .` and review `pristine.lock` after adding a bundled dependency.
 - Keep the client and server on compatible schema and simulation versions. Write explicit migrations for old data. Regenerate test, trace and scheduling replays when their compiler or source fingerprint changes.
-- Read [validation and limits](docs/results-0.6.0.md) before deploying. Real product configuration, storage budgets, purchase capacity and independent-server recovery require testing in the destination experience.
+
+### Validation and limits
+
+All 627 workspace tests passed in both debug and release. The installed compiler passed 23,328,000 differential comparisons across 1,000 seeds. All 214 emitted Luau sources passed strict analysis and compiled at three optimization levels.
+
+Studio checks covered DataStore recovery with two modules in one process. Test real purchases, storage budgets, migrations and recovery across independent servers in the destination experience. Review [receipt decisions](docs/roblox-profiles.md#receipt-decisions) before enabling a live economy.
+
+[Validation report](docs/results-0.6.0.md) · [Full diff from 0.5.0](../../compare/0.5.0...0.6.0)
 
 ## 0.5.0 · 2026-12-27
 
@@ -45,27 +66,4 @@ Pristine 0.5.0 bundles 40 standard packages and adds linting, seeded fuzzing and
 - **Compiler fixes** — Preserve evaluation order, isolate retained snapshots and align JSON handling between backends. Split large Luau expressions to stay within register and capture limits. Correct type inference for matches on inlined enum constructors.
 - **[Snapshot performance](../../blob/0.5.0/docs/benchmarks/publication-0.5.0.md)** — Reuse eligible immutable string-keyed maps when a sibling field changes. Median request latency fell by over 52% in two local, matched 100-entry Lune benchmark sessions.
 
-### Build from source
-
-This release is source-only. Download the source archive for tag `0.5.0` and run the following from the extracted directory with Rust and a C toolchain.
-
-```sh
-cargo build --locked --release -p pristine
-./target/release/pristine --version
-```
-
-On Windows the executable is `target\release\pristine.exe`.
-
-### Upgrading from 0.4.0
-
-- For a source build, check out tag `0.5.0` and run `cargo build --locked --release -p pristine`. Install a C toolchain alongside Rust. Use Lune to execute Luau, Rojo to build places and Z3 to verify contracts.
-- Add a bundled dependency such as `seq = { std = "arrays" }` under `[dependencies]`. Run `pristine resolve .`, review the lockfile changes and commit `pristine.lock`.
-- Try [treasure haul](examples/treasure-haul/README.md) for retry-safe rewards or [reef relay](examples/reef-relay/README.md) for two-client prediction and reconciliation. The examples and Studio fixtures are in the source archive.
-
-### Validation and limits
-
-All 495 workspace tests passed in both debug and release. The installed CLI passed 11,664,000 differential comparisons across 500 seeds. All 182 emitted Luau sources passed strict analysis and compiled at three optimization levels.
-
-Studio checks covered real RemoteEvents and DataStore recovery in a disposable experience. Recovery used two module instances in one Studio process. Validate independent servers, service limits and migrations in staging before launching a live economy.
-
-[Validation report](../../blob/0.5.0/docs/results-0.5.0.md) · [Full diff from 0.4.0](../../compare/0.4.0...0.5.0)
+[0.5.0 release and upgrade guide](../../releases/tag/0.5.0) · [Validation report](../../blob/0.5.0/docs/results-0.5.0.md) · [Full diff from 0.4.0](../../compare/0.4.0...0.5.0)

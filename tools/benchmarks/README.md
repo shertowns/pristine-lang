@@ -17,7 +17,7 @@ The [0.6.0 comparison](../../docs/results-0.6.0.md#build-measurements) uses the 
 
 ## Frozen transition corpus
 
-See the [0.6.0 results](../../docs/results-0.6.0.md#models-and-contracts) for [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.6.0.json). The [0.5.0 results](../../docs/results-0.5.0.md#contracts-delivery-and-state) use the same corpus.
+See the [0.6.0 results](../../docs/results-0.6.0.md#models-and-contracts) for [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.6.0.json).
 
 Use the release executable built from tag `0.4.0` and a candidate executable on the same host.
 
@@ -40,7 +40,7 @@ Run `python3 tools/benchmarks/delivery.py target/release/pristine target/deliver
 
 ## Paired publication measurement
 
-Build two release binaries from the same source with only the eligibility check in `emit/module.rs` varied. The [measured comparison](../../docs/benchmarks/publication-0.5.0.md) uses the original recursive traversal as the baseline.
+Build two release binaries from the same source with only the eligibility check in `emit/module.rs` varied. Set `BEFORE` and `AFTER` to their executable paths.
 
 ```sh
 python3 tools/benchmarks/publication.py "$BEFORE" "$AFTER" target/evidence/publication --samples 101
