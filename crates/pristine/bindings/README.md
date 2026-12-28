@@ -74,16 +74,23 @@ pub fn bounds(m: Roblox.Model) -> (CFrame, Vector3) uses reads, writes, io(roblo
 pub fn watch(signal: Roblox.BindableEvent) -> Connection uses writes, io(roblox) {
     signal.onEvent(|args| { assert args.len() == 1 })
 }
+
+pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(roblox) {
+    let label = Roblox.newIn(life, "StringValue")
+    label.setName("Round")
+    label.setParent(parent)
+}
 ```
 
 | Operation | Rule |
 |---|---|
 | `Roblox.game()`, `Roblox.getService("Lighting")`, `Roblox.new("Part")` | Use literal class names. Only creatable classes support construction. The caller manages each new instance’s lifetime. |
-| `Roblox.cast(x, "Part")`, `Roblox.fromHandle(h)` | A cast returns `Option<Roblox.Part>`. The bridge borrows an Engine handle. |
+| `Roblox.newIn(owner, "Part")`, `Roblox.cloneIn(owner, source)` | A `Scope`, `AppScope` or `Lifetime` destroys the instance at cleanup, even after reparenting. A clone returns `Option<Roblox.Instance>`. Registration on an ended lifetime destroys the instance immediately and reports an error. |
+| `Roblox.cast(x, "Part")`, `Roblox.fromHandle(h)` | A cast returns `Option<Roblox.Part>`. A bridged handle retains Engine destruction restrictions. Clone it with `Roblox.cloneIn` or `Engine.clone`. |
 | `part.Material`, `part.setMaterial(Enum.Material.Neon)` | Declare `reads` or `writes` respectively. Instance reads and returns use `Option`. Setters accept subtypes or `None`. |
 | `m.GetBoundingBox()` | Methods require `reads, writes`. Check `native.effects` for `yields` and service capabilities. |
 | `part.onTouched(handler)`, `f.setOnInvoke(handler)` | Handlers cannot yield. Dispose the returned `Connection` or transfer it to a scope. |
-| Signals and raw connections | Signals expose `.Connect(handler)` and `.Wait()`. `Roblox.RBXScriptConnection` exposes `.Connected` and `.Disconnect()`. |
+| Signals and method registrations | Signals expose `.Connect(handler)` and `.Wait()`. Methods returning an RBXScriptConnection, including `SubscribeAsync`, now return `Connection`. Use `dispose(c)` or `owner.own(c)`. Only borrowed host connections use `.Connected` and `.Disconnect()`. |
 
 For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` with a literal member name, as in `Roblox.write(part, "Name", "Spawn")`. The same static checks apply.
 

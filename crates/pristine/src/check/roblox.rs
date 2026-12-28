@@ -22,6 +22,28 @@ fn class_name(arg: &Expr) -> Result<NativeType> {
         .ok_or_else(|| error("E0231", arg.span, format!("unknown Roblox class '{name}'")))
 }
 
+// A custom dump may omit, restrict or shadow these methods. Scoped cleanup
+// must never silently call an inaccessible or suspending destructor.
+fn scoped_method(ty: NativeType, method: &str, span: Span) -> Result<()> {
+    let allowed = Slot::lookup(ty, method).is_some_and(|slot| {
+        let m = slot.member();
+        slot.owner() == "Instance" && m.restriction(Mode::Call).is_none()
+            && !m.yields() && m.parameters.is_empty()
+            && match method {
+                "Clone" => matches!(m.returns.as_slice(), [t] if t.category == "Class" && t.name == "Instance"),
+                _ => m.returns.iter().all(TypeRef::void),
+            }
+    });
+    if !allowed {
+        return Err(error(
+            "E0231",
+            span,
+            format!("scoped instance requires an accessible synchronous Instance.{method}"),
+        ));
+    }
+    Ok(())
+}
+
 fn expected(receiver: NativeType, member: &Name, reason: &str) -> Diagnostic {
     error(
         "E0231",
@@ -235,6 +257,41 @@ impl Checker {
                 // slot, even for names that are not source identifiers.
                 args.remove(1);
                 return self.native_access(receiver, &name, slot, mode, &mut args[1..], locals);
+            }
+            ("newIn", [owner, class]) => {
+                let ty = class_name(class)?;
+                if !ty.class().unwrap().creatable() {
+                    return Err(error(
+                        "E0231",
+                        class.span,
+                        format!("{} cannot be constructed with Instance.new", ty.name()),
+                    ));
+                }
+                scoped_method(ty, "Destroy", class.span)?;
+                self.check_scope_owner(owner, locals)?;
+                self.acquires = true;
+                effects.extend([Effect::Reads, Effect::Writes]);
+                args.pop();
+                (NativeOp::NewIn(ty), Type::Roblox(ty))
+            }
+            ("cloneIn", [owner, source]) => {
+                self.check_scope_owner(owner, locals)?;
+                let Type::Roblox(ty) = self.expr(source, locals, None)? else {
+                    return Err(error(
+                        "E0231",
+                        source.span,
+                        "Roblox.cloneIn expects a native instance",
+                    ));
+                };
+                scoped_method(ty, "Clone", source.span)?;
+                scoped_method(ty, "Destroy", source.span)?;
+                self.acquires = true;
+                effects.extend([Effect::Reads, Effect::Writes]);
+                let instance = Type::Roblox(native("Instance", span)?);
+                (
+                    NativeOp::CloneIn,
+                    Applied::intern(&mut self.applied, Applied::Option(instance)),
+                )
             }
             (op @ ("getService" | "new"), [arg]) => {
                 let ty = class_name(arg)?;

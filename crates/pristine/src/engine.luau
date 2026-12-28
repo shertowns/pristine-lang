@@ -170,6 +170,29 @@ local function dataStore(storeName: string): any
 end
 
 -- @services
+-- Keep weak handle tracking in sync across the native and Engine APIs.
+local function destroyTracked(raw: any): true
+    if disposing[raw] or disposed[raw] then return true end
+    -- @before-destroy
+    -- Destroy detaches the entire tree. Capture it before any callbacks
+    -- run and leave guards belonging to another, nested destroy intact.
+    local pending: {any} = {raw}
+    for _, child in raw:GetDescendants() do
+        if not disposing[child] and not disposed[child] then
+            table.insert(pending, child)
+        end
+    end
+    for _, node in pending do disposing[node] = true end
+    local ok, err = pcall(function() raw:Destroy(); return true end)
+    for _, node in pending do
+        disposing[node] = nil
+        if ok then disposed[node] = true end
+    end
+    if not ok then error(err, 0) end
+    return true
+end
+
+-- @native-services
 return table.freeze({
     guid = function(): string
         local id = text(engineService("HttpService"):GenerateGUID(false))
@@ -254,23 +277,7 @@ return table.freeze({
         else
             raw = access(h, "Instance", "callDestroy")
         end
-        -- @before-destroy
-        -- Destroy detaches the entire tree. Capture it before any callbacks
-        -- run and leave guards belonging to another, nested destroy intact.
-        local pending: {any} = {raw}
-        for _, child in raw:GetDescendants() do
-            if not disposing[child] and not disposed[child] then
-                table.insert(pending, child)
-            end
-        end
-        for _, node in pending do disposing[node] = true end
-        local ok, err = pcall(function() raw:Destroy(); return true end)
-        for _, node in pending do
-            disposing[node] = nil
-            if ok then disposed[node] = true end
-        end
-        if not ok then error(err, 0) end
-        return true
+        return destroyTracked(raw)
     end,
     getAttrString = function(h: EngineHandle, attr: string): string?
         local v = anyInstanceRaw(h):GetAttribute(text(attr))

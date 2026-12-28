@@ -1,6 +1,13 @@
 -- Only the opt-in Roblox namespace passes native objects across this boundary.
 -- No class, member name or conversion is taken from a user-controlled string.
 local nativeApi: any = (function()
+    -- Keep provenance even when the last wrapper is collected. Native aliases
+    -- are the same instance and must observe the original handle's restrictions.
+    local borrowed: {[any]: boolean} = setmetatable({}, {__mode="k"}) :: any
+    local function live(raw: any): any
+        assert(not disposed[raw], "native Roblox instance was destroyed")
+        return raw
+    end
     local function valid(v: any, kind: string): boolean
         if kind == "Variant" then return type(v) == "table" and table.isfrozen(v) end
         if kind == "Tuple" then
@@ -10,7 +17,7 @@ local nativeApi: any = (function()
         if kind == "Dictionary" or kind == "Array" or kind == "Map" then return type(v) == "table" end
         if kind == "Function" then return type(v) == "function" end
         local objectType: string = "Object"
-        if typeof(v) == nativeType then return kind == nativeType or v:IsA(kind) end
+        if typeof(v) == nativeType then return not disposed[v] and (kind == nativeType or v:IsA(kind)) end
         if typeof(v) == objectType then return v:IsA(kind) end
         return typeof(v) == kind
     end
@@ -26,7 +33,7 @@ local nativeApi: any = (function()
         if prefix == "@" then
             if kind == "Variant" then return variant(v) end
             assert(valid(v, kind), "expected native Roblox " .. kind)
-            return v
+            return live(v)
         elseif prefix == "#" then
             assertType(v, "EnumItem", kind)
             local family = if kind == "Enum.Font" then "Font" else kind
@@ -88,6 +95,7 @@ local nativeApi: any = (function()
     end
     local installed: {[any]: {[string]: any}} = setmetatable({}, {__mode="k"}) :: any
     local function call(raw: any, name: string, result: any, ...: any): any
+        live(raw)
         if result == ":connection" then
             local connection = raw[name](raw, ...)
             assert(valid(connection, "RBXScriptConnection"), "expected native Roblox RBXScriptConnection")
@@ -112,10 +120,56 @@ local nativeApi: any = (function()
             connection:Disconnect()
         end
     end
+    local function ownInstance(owner: any, raw: any): any
+        if raw == nil then return nil end
+        local released = false
+        local function release()
+            if released then return end
+            released = true
+            destroyTracked(raw)
+        end
+        -- An ended Lifetime runs an attached cleanup immediately. Never hand
+        -- the caller an instance that was destroyed during registration.
+        local ok, fault = pcall(function() owner.own(release); return true end)
+        if not ok then release(); error(fault, 0) end
+        assert(not released, "scoped creation requires a live owner")
+        return raw
+    end
+    local function copyInstance(raw: any, scoped: boolean): any
+        live(raw)
+        if borrowed[raw] then
+            local row = grants[raw.ClassName]
+            assert(row and row.callClone, "protected Engine handle")
+            assert(scoped, "use Roblox.cloneIn or Engine.clone for a borrowed handle")
+        end
+        local copy = raw:Clone()
+        if copy == nil then return nil end
+        assert(copy ~= raw and copy.ClassName == raw.ClassName, "invalid clone")
+        return fromNative("@Instance", copy)
+    end
     return {
         game = function(): any return fromNative("@DataModel", nativeGame()) end,
         new = function(class: string): any
             return fromNative("@" .. class, nativeNew(class))
+        end,
+        newIn = function(owner: any, class: string): any
+            return ownInstance(owner, fromNative("@" .. class, nativeNew(class)))
+        end,
+        cloneIn = function(owner: any, raw: any): any
+            return ownInstance(owner, copyInstance(raw, true))
+        end,
+        clone = function(raw: any): any return copyInstance(raw, false) end,
+        borrow = function(raw: any): any
+            borrowed[raw] = true
+            return raw
+        end,
+        destroy = function(raw: any): true
+            if disposed[raw] or disposing[raw] then return true end
+            if borrowed[raw] and not createdModels[raw] then
+                local row = grants[raw.ClassName]
+                assert(row and row.callDestroy, "protected Engine handle")
+            end
+            return destroyTracked(raw)
         end,
         getService = function(class: string): any
             return fromNative("@" .. class, nativeGame():GetService(class))
@@ -132,9 +186,10 @@ local nativeApi: any = (function()
             return nil
         end,
         read = function(raw: any, name: string, tag: string): any
-            return fromNative(tag,raw[name])
+            return fromNative(tag,live(raw)[name])
         end,
         write = function(raw: any, name: string, value: any): true
+            live(raw)
             raw[name] = value
             return true
         end,
@@ -158,9 +213,10 @@ local nativeApi: any = (function()
             return subscribe(signal, {"@Tuple"}, handler)
         end,
         connect = function(raw: any, name: string, kinds: {string}, handler: any): () -> ()
-            return subscribe(raw[name], kinds, handler)
+            return subscribe(live(raw)[name], kinds, handler)
         end,
         install = function(raw: any, name: string, kinds: {string}, result: any, handler: any): () -> ()
+            live(raw)
             local function invoke(...: any): ...any
                 local v = handler(decoded(kinds,...))
                 if result == "@Tuple" then return table.unpack(v,1,v.n) end

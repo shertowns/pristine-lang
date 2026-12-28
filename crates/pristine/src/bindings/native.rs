@@ -88,6 +88,8 @@ pub(crate) enum Op {
     Game,
     GetService(NativeType),
     New(NativeType),
+    NewIn(NativeType),
+    CloneIn,
     Cast(NativeType),
     FromHandle,
     Access(Slot, Access),

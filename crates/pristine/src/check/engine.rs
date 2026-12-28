@@ -333,7 +333,7 @@ pub(super) fn check_clone_arms(arms: &[Arm], span: Span) -> Result<()> {
 }
 
 impl Checker {
-    fn check_scope_owner(&mut self, owner: &mut Expr, locals: &Locals) -> Result<()> {
+    pub(super) fn check_scope_owner(&mut self, owner: &mut Expr, locals: &Locals) -> Result<()> {
         let scope_name = match &owner.kind {
             ExprKind::Name(n) if locals.owner_types.get(&n.text) == Some(&OwnerKind::Scope) => {
                 Some(n)

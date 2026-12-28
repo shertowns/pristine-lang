@@ -103,6 +103,12 @@ impl Emitter<'_> {
             ),
             NativeOp::Function | NativeOp::SignalConnect => unreachable!(),
             NativeOp::New(class) => format!("engine.native.new({})", quote(class.name())),
+            NativeOp::NewIn(class) => format!(
+                "engine.native.newIn({}, {})",
+                values[0],
+                quote(class.name())
+            ),
+            NativeOp::CloneIn => format!("engine.native.cloneIn({}, {})", values[0], values[1]),
             NativeOp::GetService(class) => {
                 format!("engine.native.getService({})", quote(class.name()))
             }
@@ -113,7 +119,11 @@ impl Emitter<'_> {
                 let Type::Engine(class) = args[0].ty.unwrap() else {
                     unreachable!()
                 };
-                format!("engine.propRaw({}, {})", values[0], quote(class.name()))
+                format!(
+                    "engine.native.borrow(engine.propRaw({}, {}))",
+                    values[0],
+                    quote(class.name())
+                )
             }
             NativeOp::Pack(kind) => {
                 let joined = (0..args.len()).map(arg).collect::<Vec<_>>().join(", ");
@@ -167,6 +177,17 @@ impl Emitter<'_> {
                         quote(&self.native_tag(result))
                     ),
                     Access::Call => {
+                        if slot.owner() == "Instance" && args.len() == 1 && !m.yields() {
+                            if m.name == "Destroy" && result == Type::Unit {
+                                return format!("engine.native.destroy({raw})");
+                            }
+                            if m.name == "Clone"
+                                && m.returns.len() == 1
+                                && m.returns[0].name == "Instance"
+                            {
+                                return format!("engine.native.clone({raw})");
+                            }
+                        }
                         let (ret, tuple) = self.native_return(result);
                         let method = if m.yields() { "yielding" } else { "call" };
                         let mut call = format!("engine.native.{method}({raw}, {member}, {ret}");

@@ -31,6 +31,69 @@ pub fn bridge(h: Folder) -> string uses reads, io(roblox) {
     Roblox.fromHandle(h).Name
 }
 
+pub fn scopedInstances(parent: Roblox.Folder) -> int uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let life = Engine.lifetime(s)
+    let item = Roblox.newIn(s, "Folder")
+    item.setParent(parent)
+    assert parent.GetChildren().len() == 1
+    match Roblox.cloneIn(life, item) {
+        Some(copy) => { copy.setParent(parent) }
+        None => { assert false }
+    }
+    assert parent.GetChildren().len() == 2
+    Engine.endLifetime(life)
+    assert parent.GetChildren().len() == 1
+    dispose(s)
+    parent.GetChildren().len()
+}
+
+pub fn staleNative(parent: Roblox.Folder) uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let part = Roblox.newIn(s, "Part")
+    part.setParent(parent)
+    dispose(s)
+    part.setName("late")
+}
+
+pub fn endedNative() uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let life = Engine.lifetime(s)
+    dispose(s)
+    let _ = Roblox.newIn(life, "Folder")
+}
+
+pub fn unwindScoped(parent: Roblox.Folder) uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let part = Roblox.newIn(s, "Part")
+    part.setParent(parent)
+    assert false
+    dispose(s)
+}
+
+pub fn destroyBridge(h: Folder) uses reads, writes, io(roblox) {
+    let native = Roblox.fromHandle(h)
+    Roblox.call(native, "Destroy")
+    native.Destroy()
+}
+
+pub fn removeModel(h: Model) uses reads, writes, io(roblox) {
+    Roblox.fromHandle(h).Destroy()
+}
+
+pub fn borrowedCopy(h: Folder) -> Option<Roblox.Instance> uses reads, writes, io(roblox) {
+    Roblox.fromHandle(h).Clone()
+}
+
+pub fn scopedCopy(h: Folder) -> bool uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let cloned = match Roblox.cloneIn(s, Roblox.fromHandle(h)) {
+        Some(_) => true, None => false
+    }
+    dispose(s)
+    cloned
+}
+
 pub fn env() -> number uses reads, io(roblox) {
     Roblox.getService("Lighting").ClockTime
 }

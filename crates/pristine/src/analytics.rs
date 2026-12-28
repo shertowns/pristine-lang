@@ -38,8 +38,9 @@ pub(super) fn emit_engine(
     }
     let mut methods = String::new();
     let mut services = String::new();
+    let mut native = String::new();
     if features.has_native {
-        services.push_str(if linked {
+        native.push_str(if linked {
             "local function nativeGame(): any return game end\nlocal nativeNew = engineInstanceNew\n"
         } else if standalone {
             "local function nativeGame(): any return getfenv().game end\nlocal function nativeNew(name: string): any return getfenv().Instance.new(name) end\n"
@@ -50,11 +51,11 @@ pub(super) fn emit_engine(
             "importRobloxValue".to_owned(),
             "exportRobloxValue".to_owned(),
         ]);
-        services.extend(emit::runtime_helpers(
+        native.extend(emit::runtime_helpers(
             include_str!("roblox_props.luau"),
             &mut conversions,
         ));
-        services.push_str(include_str!("bindings/runtime.luau"));
+        native.push_str(include_str!("bindings/runtime.luau"));
         methods.push_str("    native = nativeApi,\n");
     }
     if features.world_events {
@@ -152,6 +153,7 @@ pub(super) fn emit_engine(
             )
             .replace("-- @spatial-init\n", &init)
             .replace("-- @services\n", &services)
+            .replace("-- @native-services\n", &native)
             .replace("    -- @analytics-methods", &methods),
     );
 }
