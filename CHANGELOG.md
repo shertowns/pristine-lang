@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 · Unreleased
+
+- Native Roblox registrations now return an owned `Connection`, including `SubscribeAsync` and `BindToRenderStep`. A cancelled task releases a subscription that finishes while the task is stopping.
+- Use `Roblox.newIn(owner, "Part")` and `Roblox.cloneIn(owner, source)` for automatic destruction. Native and Engine handles share destruction tracking. Borrowed Engine handles retain their clone and destruction restrictions.
+- The compiler checks more client, server and plugin boundaries. Native `UpdateAsync` transforms must be pure and safe to retry. Frame callbacks require `in frame`. Receipt handlers can yield.
+- [Lint rule L0006](docs/quality-tools.md#recheck-handles-after-a-yield) flags writes through handles that may have gone stale during a suspension.
+- Load local Studio dumps directly in Rust with `--dump FILE` or `PRISTINE_API_DUMP`. Online refresh still uses Python. Select a Z3 executable with `PRISTINE_Z3`.
+
+**Upgrading from 0.7.0** — Replace `c.Disconnect()` on returned registrations with `dispose(c)` or transfer them with `scope.own(c)`. Pass typed callbacks to [checked slots](crates/pristine/bindings/README.md#realms-and-callbacks). Check `native.realm`, `native.restriction` and `native.effects` in `pristine bindings inspect`. Where required, declare `io(moderation)` or `io(capability_control)` and the matching package capability.
+
 ## 0.7.0 · 2026-12-28
 
 - Compile typed `Roblox.*` calls and `Enum.*` values from Studio’s Full API dump. The compiler checks inheritance, argument types, property access, events, callbacks and required effects. Native calls require `io(roblox)`.

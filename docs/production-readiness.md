@@ -65,7 +65,7 @@ printf 'Evidence directory %s\n' "$out"
 
 Check the exit status and the complete JSON reports.
 
-- [Release packaging](../tools/release_build.py) remaps build paths and [checks archive contents](../tools/release_archive.py). After installation it verifies the pinned catalog, inherited members, Luau wrappers, native calls and a local `--dump`.
+- [Release packaging](../tools/release_build.py) remaps build paths and [checks archive contents](../tools/release_archive.py). With an empty `PATH`, the installed CLI must load the pinned catalog, resolve inherited members, emit Luau wrappers and native calls, and parse a local `--dump`.
 - [Qualification](../tools/qualify.py) verifies the archive checksum and installs into a path with spaces. It exercises every bundled package, template and example, [diagnostics](../crates/pristine/tests/fixtures/diagnostics), linked places, scheduling, models, `--affected` and both fuzzers. Generated Luau must pass strict analysis and compile at `-O0`, `-O1` and `-O2`.
 - These tests use simulated services. Run [Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) and [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) separately.
 
@@ -75,7 +75,7 @@ Run [Release builds](../.github/workflows/release.yml) on the default branch wit
 
 ```sh
 gh run download RUN_ID --dir artifacts
-python3 tools/release_archive.py artifacts dist --collect 0.7.0
+python3 tools/release_archive.py artifacts dist --collect 0.8.0
 ```
 
 `--collect` rejects missing, duplicate or unexpected files and checks every digest and executable header. Publish the [six archives](../README.md#install) and `SHA256SUMS` together. A checksum cannot authenticate the publisher.

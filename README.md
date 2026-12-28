@@ -6,6 +6,8 @@ Pristine compiles statically typed game code to `--!strict` Luau for Roblox. Tes
 
 ## Install
 
+The downloads below are for **0.7.0**. Build from source to try the [0.8.0 changes](CHANGELOG.md#080--unreleased).
+
 | System | x86-64 | ARM64 |
 |---|---|---|
 | Linux | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-x86_64-unknown-linux-gnu.tar.gz) | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-aarch64-unknown-linux-gnu.tar.gz) |
@@ -96,8 +98,9 @@ pristine explore examples/treasure-haul --require-exhaustive
 |---|---|
 | Place builds and [Studio checks](tools/studio/README.md) | Rojo 7 |
 | Emitted Luau tests and the [linked runner](docs/linked-runner.md) | Lune 0.11.2 |
-| Contract verification | Z3 |
-| Fetch or load a Roblox API dump | Python 3.9+ |
+| Contract verification | Z3 on `PATH`. In 0.8.0, `PRISTINE_Z3` can select an executable |
+| Fetch the latest Roblox API dump | Python 3.9+ |
+| Load a local Studio dump | Built into 0.8.0. The 0.7.0 release requires Python 3.9+ |
 | [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
 
 The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add it to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.

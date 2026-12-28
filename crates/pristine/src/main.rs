@@ -76,10 +76,10 @@ fn command_help(command: &str) -> Option<String> {
         "init" => lines.push("Create a shared package by default. Use --realm dual for a server, client, shared package and Rojo project."),
         "resolve" => lines.push("Resolve dependencies and write pristine.lock. Use --offline to check an existing lock without fetching packages."),
         "std" => lines.push("List bundled packages or print a package's source and tests."),
-        "bindings" => lines.push("Use the compiler snapshot by default. --latest fetches the Studio Full API dump. --dump selects a local dump. --plugin includes Studio plugin access."),
+        "bindings" => lines.push("Use the compiler snapshot by default. --latest fetches the Studio Full API dump with Python 3.9+. --dump loads a local dump directly in Rust. --plugin includes Studio plugin access."),
         "verify" => lines.push("Use PRISTINE_Z3 to select the solver executable or install z3 on PATH. Set verify = true in the package manifest to require proofs and enforce entry preconditions."),
         "test" => lines.push("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
-        "lint" => lines.push("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
+        "lint" => lines.push("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC. L0006 flags writes through possibly stale Roblox handles after suspension. --metrics-only skips all lint diagnostics."),
         "explore" => lines.push("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
         "fuzz" => lines.push("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),
         _ => {}

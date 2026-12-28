@@ -87,6 +87,10 @@ def smoke(binary, release, source=archive.ROOT):
         env = os.environ.copy()
         env.pop("PRISTINE_API_DUMP", None)
         env["PRISTINE_API_DUMP_OFFLINE"] = "1"
+        # A current archive must handle local dumps by itself. Older tags
+        # predate the Rust loader and still need Python for this smoke test.
+        if (source / "crates/pristine/src/bindings/dump/mod.rs").is_file():
+            env["PATH"] = ""
 
         def run(*args):
             return subprocess.check_output([binary.resolve(), *args], cwd=work, env=env,

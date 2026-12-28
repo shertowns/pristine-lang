@@ -20,7 +20,7 @@ Read one JSON object from stdout even on failure. Logs use stderr. Reject malfor
 ```json
 {
   "schema_version": 1,
-  "compiler_version": "0.7.0",
+  "compiler_version": "0.8.0",
   "command": "check",
   "inputs": {"path": "easing.pr"},
   "outcome": "ok",

@@ -14,7 +14,7 @@
 2. Convert explicitly between `int` (±(2^53−1)), `u32`, `i32` and finite `number`. Use `to_number(n)`, `mod[a, b] ?? 0` and `div_floor[a, b] ?? 0`. There is no `%` operator.
 3. Functions are pure by default. Declare effects with `uses reads, writes, yields, fails, awaits, io(...)`. Set context with `in frame`, `in no_yield` or `in serial` and authority with `authority(...)`. Native calls need the `"roblox"` capability and `io(roblox)`.
 4. Values are snapshots. Pass a mutable place with `f(inout x)`. Closures capture immutable bindings and need an expected function type. Share mutable state with `atom<T>`.
-5. Consume affine resources once. Use `dispose`, `close`, `join`, `scope.own`, `parent_to` or `move`. Scope callbacks with `Lifetime` and recheck `Engine.alive(life)` after yields.
+5. Consume affine resources once. Use `dispose`, `close`, `join`, `scope.own`, `parent_to` or `move`. Own each native registration’s `Connection`. Use `Roblox.newIn` or `Roblox.cloneIn` for scoped instances. Recheck `Engine.alive(life)` after yields.
 6. Inspect real APIs with `pristine bindings inspect Model GetBoundingBox call`. Use `pristine COMMAND --help`, `pristine std [NAME]` and [`--json=v1`](docs/cli-v1.md) for automation.
 
 ## Guides & packages

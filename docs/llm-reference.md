@@ -90,7 +90,7 @@ Operators, low to high, group left to right.
 
 ## 4. Effects, Call Contexts, Authority & Realms
 
-- Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups include `analytics datastore http messaging marketplace remotes entropy roblox`. Manifest `capabilities` uses bare names, defaults to `["fails"]` and covers tests.
+- Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups are `analytics datastore http messaging marketplace remotes entropy roblox moderation capability_control`. Manifest `capabilities` uses bare names, defaults to `["fails"]` and covers tests.
 - Contexts from strictest to loosest are `in frame` (frame-safe, default for pure or fails-only), `in no_yield` (no `yields` or `awaits`), `in serial` (may suspend, default for other effects).
 - `authority(...)` bounds transitive and registered callback effects. Otherwise the compiler infers it.
 - Realms are `shared` (default), `server`, `client` and `plugin`. Server and client may depend on shared code, never on each other.
@@ -132,7 +132,7 @@ Operators, low to high, group left to right.
 - **`OwnerMap<K, V>`**: `let om: OwnerMap<K, V> = OwnerMap.new()` (`writes`), `om.contains(k) -> bool`, `om.insert(k, v)` / `om.remove(k)` / `for (k, v) in om.drain() { ... }` (affine resource map).
 
 ### Concurrency, Scopes, Channels & Profiling
-- `let s = Scope.new()` disposes synchronous owners LIFO on `dispose(s)` or lexical exit. `defer { ... }` runs LIFO on exit or unwind. Use `s.own(handle)`, `let next = move handle`, `dispose(handle)` or async `close(handle)`.
+- Transfer synchronous owners to `let s = Scope.new()` with `s.own(handle)`. Consume the scope on normal exit with `dispose(s)` for LIFO cleanup or move it to another owner. `defer { ... }` runs LIFO on exit or unwind. Use `let next = move handle`, `dispose(handle)` or async `close(handle)`.
 - `let t = TaskScope.new()` or `TaskScope<io(datastore)>.new()` owns tasks and async resources. `join(t)` drains. `close(t)` cancels and drains.
 - `let (a,b) = sync { expr1 } { expr2 }` runs concurrently in source result order. Optional outer braces, no commas. `race { expr1 } { expr2 }` takes the first result, breaks ties in source order and cancels and drains losers. `branch { ... }` starts a scoped child. `sleep(seconds)` requires `yields` and nonnegative finite time.
 - `profile.scope("label", || expr)` sets a MicroProfiler marker.
@@ -184,7 +184,7 @@ Operators, low to high, group left to right.
 
 ### [Full Roblox API](../crates/pristine/bindings/README.md)
 
-Add `"roblox"` to crate capabilities and `io(roblox)` to native functions. Use `Roblox.new("Part")` or `Roblox.getService("Lighting")`. On `Roblox.Part`, `h.Name` needs `reads`, `h.setName(v)` needs `writes`, and methods need both. Dispose or transfer the `Connection` from `h.onTouched(handler)`. Check `native` for additional effects and realm. Execute in Roblox.
+Add `"roblox"` to crate capabilities and `io(roblox)` to functions that call Studio APIs. Use literal names in `Roblox.new("Part")` and `Roblox.getService("Lighting")`. Use `Roblox.newIn(owner, "Part")` or `Roblox.cloneIn(owner, source)` for cleanup via `Scope`, `AppScope` or `Lifetime`. On `Roblox.Part`, `h.Name` needs `reads`, `h.setName(v)` needs `writes`, and methods need both. Dispose or transfer each `Connection` from events and registration methods. Inspect `native` for realm, effects and callback types. `UpdateAsync` transforms must be pure and cannot acquire owners. Recheck handles after suspension (`L0006`).
 
 `Enum.Family.Item` covers every family, including `EasingStyle`, `EasingDirection`, `FontWeight`, `FontStyle`, `HighlightDepthMode`, `FillDirection`, `AutomaticSize`, `PartType`, `HumanoidStateType`. `Enum.Font` differs from `Font`.
 
@@ -341,7 +341,7 @@ pristine bindings generate [CLASS]
 pristine bindings generate --reviewed
 pristine bindings luau [CLASS] [--plugin]
 ```
-Use `--latest` or `--dump FILE` for one bindings command (except `--reviewed`). Set `PRISTINE_API_DUMP` to `latest` or a file path for compilation.
+Use `--latest` or `--dump FILE` for one bindings command (except `--reviewed`). Set `PRISTINE_API_DUMP` to `latest` or a file path for compilation. Local dumps need no Python. Set `PRISTINE_Z3` to override the solver executable.
 
 `PATH` = file/project. `FLAGS` = `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` = `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 

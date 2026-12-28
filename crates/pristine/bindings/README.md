@@ -89,7 +89,7 @@ pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(
 | `Roblox.cast(x, "Part")`, `Roblox.fromHandle(h)` | A cast returns `Option<Roblox.Part>`. A bridged handle retains Engine destruction restrictions. Clone it with `Roblox.cloneIn` or `Engine.clone`. |
 | `part.Material`, `part.setMaterial(Enum.Material.Neon)` | Declare `reads` or `writes` respectively. Instance reads and returns use `Option`. Setters accept subtypes or `None`. |
 | `m.GetBoundingBox()` | Methods require `reads, writes`. Check `native.effects` for `yields` and service capabilities. |
-| `part.onTouched(handler)`, `f.setOnInvoke(handler)` | Handlers cannot yield. Dispose the returned `Connection` or transfer it to a scope. |
+| `part.onTouched(handler)`, `f.setOnInvoke(handler)` | These handlers cannot yield. Dispose the returned `Connection` or transfer it to a scope. |
 | Signals and method registrations | Signals expose `.Connect(handler)` and `.Wait()`. Methods returning an RBXScriptConnection, including `SubscribeAsync`, now return `Connection`. Use `dispose(c)` or `owner.own(c)`. Only borrowed host connections use `.Connected` and `.Disconnect()`. |
 
 For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` with a literal member name, as in `Roblox.write(part, "Name", "Spawn")`. The same static checks apply.
@@ -101,6 +101,27 @@ Read `native.realm`, `native.effects` and any `native.restriction` in `bindings 
 - HTTP requests run on the server or in Studio plugins. Local helpers such as `UrlEncode` remain available in client code. Rendering and local player access require a client package. See [HttpService](https://create.roblox.com/docs/reference/engine/classes/HttpService) and [RunService](https://create.roblox.com/docs/reference/engine/classes/RunService).
 - Native methods with the Roblox `Consequences` capability require a server package and `io(moderation)`. Reading or changing `Sandboxed` or `Capabilities` requires `io(capability_control)`. Add the corresponding names to the package manifest alongside `roblox`. Roblox still enforces its [own permissions](https://create.roblox.com/docs/reference/engine/enums/SecurityCapability).
 - Use `game.bind_to_close` for coordinated shutdown and `Parallel` workers for parallel execution. Pristine rejects direct parallel callback registration and shared table access. Serial Actor messaging is available.
+
+When Studio gives an argument the opaque type `Function`, inspect `native.arguments` for a checked Pristine signature. Pass the original closure or named function to a checked slot.
+
+| Callback | Contract |
+|---|---|
+| [DataStore](https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#UpdateAsync) and MemoryStore map `UpdateAsync` | Pure `fn(Roblox.Tuple) -> Roblox.Tuple in no_yield`. The transform can run repeatedly. It cannot acquire resources. A direct `Roblox.callback(...)` is rechecked. An opaque `Roblox.Function` or an unknown function parameter loses the information needed for this check. |
+| RunService frame events and `BindToRenderStep`, `BindToSimulation`, `BindToAnimation` | Use `in frame`. The three methods take a handler with a `number` time step. Each returns a `Connection`. Disposing a render binding unbinds its name. Use unique names across scripts. |
+| [MarketplaceService](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler) `BindReceiptHandler` and `ProcessReceipt` | Server handlers can yield. They receive `Roblox.Dictionary` and return `Enum.ReceiptDecision` or `Enum.ProductPurchaseDecision` respectively. The registering package needs the callback's capabilities. |
+
+For example, this pure transform reads the current integer from slot zero. Pass it to `store.UpdateAsync("balance", increment)` in a server package. Use a schema-specific policy for malformed or missing data.
+
+```pristine
+pub fn increment(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
+    match Roblox.asInt(args.get(0)) {
+        Some(balance) => Roblox.tuple(balance + 1),
+        None => Roblox.tuple(None)
+    }
+}
+```
+
+### Native values
 
 - `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber` and `asString` return options.
 - `Roblox.array(...)` and `Roblox.tuple(...)` use zero-based `.get(i)` and `.len()`. Tuples preserve nil slots and expand in the final variadic position. `Roblox.dictionary("k", v)` uses `.get("k")`. Use `Roblox.callback(|args| { args })` for a packed-tuple callback.
