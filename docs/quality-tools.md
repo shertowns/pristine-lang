@@ -34,9 +34,11 @@ fn rename_later(part: Part) uses reads, writes, yields {
 }
 ```
 
-Use `Engine.connected(player)` for a player and `Engine.alive(life)` for a lifetime. For a native `Roblox.Part`, use `part.IsDescendantOf(Roblox.game())`. A `Parent != None` check only establishes that an instance has a parent. Check the expected player session, character or owner separately when identity matters.
+Use `Engine.connected(player)` for a player and `Engine.alive(life)` before `life.own(owner)`. For a native `Roblox.Part`, use `part.IsDescendantOf(Roblox.game())`. A `Parent != None` check or the `Some` arm of `match part.Parent` only establishes that an instance has a parent. Check the expected player session, character or owner separately when identity matters.
 
-The lint follows named handles, direct copies, fresh assignments, guards and early exits within one routine. It checks writes and calls with write effects, including player-facing actions such as remote sends. It analyzes callback bodies separately. It can miss handles in containers, changes across loop iterations and writes hidden behind other abstractions. A helper may also declare writes without mutating every handle it receives.
+For client camera changes, get the current camera again with `Engine.currentCamera()` and obtain a fresh `CameraSubject` from that camera or a checked target. The generic `Engine.inDataModel` guard does not cover these handles.
+
+The lint follows named handles, direct copies, casts, `inout` arguments, fresh assignments, guards and early exits within one routine. It checks writes, registrations and calls with write effects, including remote sends. It analyzes callback bodies separately and checks `defer` writes at block exit. It can miss handles stored in containers, changes across loop iterations, cleanup on exceptional exits and writes hidden behind other abstractions. A helper may also declare writes without mutating every handle it receives.
 
 `L0006` fails `lint` and leaves `check` and compilation unchanged. Use `--include-tests` to check test bodies or `--metrics-only` to skip this advisory check and all metric limits. In `--json=v1`, the diagnostic span identifies the use. Its `facts` include `binding`, the `suspension` location and a suggested `guard`.
 

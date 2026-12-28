@@ -556,3 +556,177 @@ fn read_only(player: Player) uses reads, yields, io(datastore) {
     assert_eq!(d["facts"]["suspension"]["line"], 2);
     assert_eq!(d["facts"]["guard"], "Engine.connected(player)");
 }
+
+#[test]
+fn lifetime_ownership_checks_cover_destructuring_and_iteration() {
+    let source = r#"fn optional(opt: Option<Lifetime>) uses reads, writes, yields {
+    if let life = opt[] {
+        sleep(1)
+        let owner = Scope.new()
+        life.own(owner)
+    }
+}
+fn matched(opt: Option<Lifetime>) uses reads, writes, yields {
+    sleep(1)
+    match opt {
+        Some(life) => { let owner = Scope.new() life.own(owner) },
+        None => (),
+    }
+}
+fn tuple(pair: (Lifetime, int)) uses reads, writes, yields {
+    let (life, _) = pair
+    sleep(1)
+    let owner = Scope.new()
+    life.own(owner)
+}
+fn array(items: Array<Lifetime>) uses reads, writes, yields {
+    for life in items {
+        sleep(1)
+        let owner = Scope.new()
+        life.own(owner)
+    }
+}
+fn guarded(opt: Option<Lifetime>) uses reads, writes, yields {
+    sleep(1)
+    if let life = opt[] {
+        if Engine.alive(life) { let owner = Scope.new() life.own(owner) }
+    }
+    let root = Scope.new()
+    sleep(1)
+    let child = Scope.new()
+    root.own(child)
+    dispose(root)
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [
+            ("life".into(), 5, 3),
+            ("life".into(), 11, 9),
+            ("life".into(), 19, 17),
+            ("life".into(), 25, 23),
+        ]
+    );
+}
+
+#[test]
+fn narrowing_and_native_casts_retain_identity_and_parent_matches_guard_one_arm() {
+    let source = r#"fn narrowed(raw: Instance) uses reads, writes, yields {
+    sleep(1)
+    match Engine.asPart(raw) {
+        Some(part) => part.setName("stale"),
+        None => (),
+    }
+}
+fn native(raw: Roblox.Instance) uses reads, writes, yields, io(roblox) {
+    sleep(1)
+    match Roblox.cast(raw, "Part") {
+        Some(part) => part.setName("stale"),
+        None => (),
+    }
+}
+fn guarded(raw: Roblox.Part) uses reads, writes, yields, io(roblox) {
+    sleep(1)
+    match raw.Parent {
+        Some(_) => raw.setName("still attached"),
+        None => raw.setName("unchecked"),
+    }
+}
+fn aliases(raw: Instance) uses reads, writes, yields {
+    sleep(1)
+    match Engine.asPart(raw) {
+        Some(part) => { if Engine.inDataModel(raw) { part.setName("checked") } },
+        None => (),
+    }
+}
+fn register(d: Roblox.DragDetector, f: Roblox.Function) uses reads, writes, yields, io(roblox) {
+    sleep(1)
+    let c = d.AddConstraintFunction(1, f)
+    dispose(c)
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [
+            ("part".into(), 4, 2),
+            ("part".into(), 11, 9),
+            ("raw".into(), 19, 16),
+            ("d".into(), 31, 30),
+        ]
+    );
+}
+
+#[test]
+fn inout_writes_and_consuming_helpers_use_the_invocation_contract() {
+    let source = r#"fn rename(p: inout Part) uses writes { p.setName("changed") }
+fn pair(a: Part, b: Part) uses writes { a.setName("first") b.setName("second") }
+fn consume(owner: Scope) uses reads, writes, yields { sleep(1) dispose(owner) }
+fn update(part: Part) uses reads, writes, yields {
+    var p = part
+    let owner = Scope.new()
+    consume(owner)
+    rename(inout p)
+    pair(p, p)
+    if Engine.inDataModel(p) { rename(inout p) }
+}
+fn release(owner: Scope) uses reads, writes { dispose(owner) }
+fn immediate(part: Part) uses reads, writes {
+    let owner = Scope.new()
+    release(owner)
+    part.setName("safe")
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [("p".into(), 8, 7), ("p".into(), 9, 7)]
+    );
+}
+
+#[test]
+fn deferred_writes_see_suspensions_after_registration() {
+    let source = r#"fn deferred(part: Part) uses reads, writes, yields {
+    defer { part.setName("cleanup") }
+    part.setName("immediate")
+    sleep(1)
+}
+fn guarded(part: Part) uses reads, writes, yields {
+    defer { if Engine.inDataModel(part) { part.setName("checked") } }
+    sleep(1)
+}"#;
+    assert_eq!(stale_sites(source, &[]), [("part".into(), 2, 4)]);
+}
+
+#[test]
+fn client_camera_advice_uses_fresh_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("pristine.toml"),
+        "[crate]\nname='view'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes','yields']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.pr"),
+        r#"fn stale(camera: Camera, subject: CameraSubject) uses reads, writes, yields {
+    sleep(1)
+    Engine.setCameraSubject(camera, subject)
+}
+fn fresh(part: Part) uses reads, writes, yields {
+    sleep(1)
+    if !Engine.inDataModel(part) { return }
+    match Engine.currentCamera() {
+        Some(camera) => Engine.setCameraSubject(camera, Engine.partSubject(part)),
+        None => (),
+    }
+}"#,
+    )
+    .unwrap();
+    let report = lint(root, &[], "failed");
+    let issues = report["diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 2, "{report}");
+    for (d, binding) in issues.iter().zip(["camera", "subject"]) {
+        assert_eq!(d["code"], "L0006");
+        assert_eq!(d["facts"]["binding"], binding);
+        assert_eq!(d["span"]["line"], 3);
+        let guard = d["facts"]["guard"].as_str().unwrap();
+        assert!(guard.contains("fresh") && !guard.contains("inDataModel"), "{guard}");
+    }
+}

@@ -56,14 +56,17 @@ impl Flow {
             .and_then(direct)
             .and_then(|(n, _)| self.locals.get(&n.text))
             .copied();
-        self.locals.insert(
-            name.text.clone(),
-            alias.unwrap_or(Binding {
-                origin: Some(source.map_or(name.span.start, |e| e.span.start)),
-                suspension: None,
-                lifetime: ty == Some(Type::Realm(RealmType::Lifetime)),
-            }),
-        );
+        let mut binding = alias.unwrap_or(Binding {
+            origin: Some(source.map_or(name.span.start, |e| e.span.start)),
+            suspension: None,
+            lifetime: false,
+        });
+        // An extracted Lifetime shares the option's history, but its own
+        // type determines whether it can be the receiver of an `own` call.
+        if let Some(ty) = ty {
+            binding.lifetime = ty == Type::Realm(RealmType::Lifetime);
+        }
+        self.locals.insert(name.text.clone(), binding);
     }
 
     fn ended() -> Self {
@@ -120,10 +123,17 @@ impl Flow {
 fn direct(expr: &Expr) -> Option<(&Name, Type)> {
     match &expr.kind {
         ExprKind::Name(n) => Some((n, expr.ty?)),
+        ExprKind::Inout(p) if p.fields.is_empty() => Some((&p.root, expr.ty?)),
         ExprKind::ExtractOption(value) => direct(value),
-        ExprKind::Engine(Engine::AsInstance | Engine::Native(Native::FromHandle), args) => {
-            args.first().and_then(direct)
-        }
+        ExprKind::Variant(n, args) if n.text == "Some" => args.first().and_then(direct),
+        ExprKind::Engine(
+            Engine::AsInstance
+            | Engine::Narrow(_)
+            | Engine::PartSubject
+            | Engine::HumanoidSubject
+            | Engine::Native(Native::FromHandle | Native::Cast(_)),
+            args,
+        ) => args.first().and_then(direct),
         _ => None,
     }
 }
@@ -165,7 +175,10 @@ fn engine_effects(op: Engine, result: Option<Type>) -> (bool, bool) {
                 // Limit this advisory check to assignments and commands.
                 let writes = match access {
                     Access::Read => false,
-                    Access::Call => result == Some(Type::Unit) || member.returns_connection(),
+                    Access::Call => matches!(
+                        result,
+                        Some(Type::Unit | Type::Owner(OwnerKind::Connection))
+                    ),
                     Access::Write | Access::Connect | Access::Install => true,
                 };
                 (member.yields(), writes)
@@ -225,6 +238,12 @@ fn suggested_guard(name: &str, ty: Type) -> Option<String> {
     match ty {
         Type::Realm(RealmType::Lifetime) => Some(format!("Engine.alive({name})")),
         Type::Engine(HandleClass::Player) => Some(format!("Engine.connected({name})")),
+        // Client cameras are excluded from the runtime's generic Instance
+        // predicate. A CameraSubject cannot be passed to inDataModel either.
+        Type::Engine(HandleClass::Camera) => Some("a fresh camera from Engine.currentCamera()".into()),
+        Type::Engine(HandleClass::CameraSubject) => {
+            Some("a fresh camera subject from the current camera or a live target".into())
+        }
         Type::Engine(c) if c.is_instance_like() => Some(format!("Engine.inDataModel({name})")),
         Type::Roblox(class)
             if class.class().is_some_and(|c| !c.service())
@@ -238,6 +257,13 @@ fn suggested_guard(name: &str, ty: Type) -> Option<String> {
 }
 
 impl<'m> Analysis<'m> {
+    fn shape(&self, expr: &Expr) -> Option<&'m Applied> {
+        let Type::Applied(id) = expr.ty? else {
+            return None;
+        };
+        self.applied.get(id)
+    }
+
     pub(super) fn new(module: &'m Module) -> Self {
         let effects = module
             .functions
@@ -280,14 +306,28 @@ impl<'m> Analysis<'m> {
     }
 
     fn block(&mut self, body: &Block, flow: &mut Flow) {
+        let mut deferred = Vec::new();
         for statement in &body.statements {
             if flow.exited {
-                return;
+                break;
             }
-            self.statement(statement, flow);
+            if let Statement::Defer(_, cleanup, _) = statement {
+                deferred.push(cleanup);
+            } else {
+                self.statement(statement, flow);
+            }
         }
         if let Some(value) = &body.value {
             self.expr(value, flow);
+        }
+        // A suspension after registration runs before deferred writes. Check
+        // cleanup in reverse order without exporting its guards to the caller.
+        if !deferred.is_empty() {
+            let mut exit = flow.clone();
+            exit.exited = false;
+            for cleanup in deferred.into_iter().rev() {
+                self.block(cleanup, &mut exit);
+            }
         }
     }
 
@@ -316,27 +356,36 @@ impl<'m> Analysis<'m> {
                         ExprKind::Tuple(items) => items.get(i),
                         _ => None,
                     };
-                    flow.bind(name, value, value.and_then(|v| v.ty));
+                    let ty = match self.shape(e) {
+                        Some(Applied::Tuple(items)) => items.get(i).copied(),
+                        _ => value.and_then(|v| v.ty),
+                    };
+                    flow.bind(name, value, ty);
                 }
             }
             Own(owner, _) if flow.locals.get(&owner.text).is_some_and(|b| b.lifetime) => {
                 self.write(flow, owner, Type::Realm(RealmType::Lifetime));
             }
+            PassOwner(op, _) if op.text != "dispose" => {
+                if self.effects.get(op.text.as_str()).is_some_and(|effects| invocation(effects).0) {
+                    flow.suspend(op.span);
+                }
+            }
             Assert(cond) => *flow = self.condition(cond, std::mem::take(flow)).0,
             If(bind, cond, yes, no) => self.branch(flow, bind.as_ref(), cond, yes, no),
             Drain(owner, _) => flow.suspend(owner.span),
-            Defer(_, body, _) | Spawn(_, body, _) | Branch(_, body, _) => {
+            Spawn(_, body, _) | Branch(_, body, _) => {
                 self.block(body, &mut flow.clone())
             }
-            Group { arms, bindings, .. } => {
+            Group { arms, bindings, types, .. } => {
                 for (body, _) in arms {
                     self.block(body, &mut flow.clone());
                 }
                 if let Some((body, _)) = arms.first() {
                     flow.suspend(body.span);
                 }
-                for name in bindings {
-                    flow.bind(name, None, None);
+                for (name, ty) in bindings.iter().zip(types) {
+                    flow.bind(name, None, Some(*ty));
                 }
             }
             WhileBounded(cond, bound, body) => {
@@ -355,13 +404,17 @@ impl<'m> Analysis<'m> {
                     AstChild::Block(body) => {
                         let mut iteration = flow.clone();
                         match stmt {
-                            ForArray(n, ..)
-                            | ForSet(n, ..)
-                            | ForReceiver(n, ..)
-                            | ForDrained(n, ..) => iteration.bind(n, None, None),
-                            ForMap(k, v, ..) => {
-                                iteration.bind(k, None, None);
-                                iteration.bind(v, None, None);
+                            ForArray(n, source, ..) | ForSet(n, source, ..) => {
+                                if let Some(Applied::Array(item) | Applied::Set(item)) = self.shape(source) {
+                                    iteration.bind(n, None, Some(*item));
+                                }
+                            }
+                            ForReceiver(n, ..) | ForDrained(n, ..) => iteration.bind(n, None, None),
+                            ForMap(k, v, source, ..) => {
+                                if let Some(Applied::Map(key, value)) = self.shape(source) {
+                                    iteration.bind(k, None, Some(*key));
+                                    iteration.bind(v, None, Some(*value));
+                                }
                             }
                             _ => {}
                         }
@@ -502,9 +555,20 @@ impl<'m> Analysis<'m> {
                 let mut exits = Flow::ended();
                 for arm in arms {
                     let mut path = flow.clone();
+                    let (source, ty) = match (self.shape(subject), arm.variant.text.as_str()) {
+                        (Some(Applied::Option(t)), "Some") => {
+                            if let Some(receiver) = parent_receiver(subject) {
+                                path.guard(receiver);
+                            }
+                            (Some(subject.as_ref()), Some(*t))
+                        }
+                        (Some(Applied::Result(t, _)), "Ok")
+                        | (Some(Applied::Result(_, t)), "Err")
+                        | (Some(Applied::Outcome(t)), "Done") => (None, Some(*t)),
+                        _ => (None, None),
+                    };
                     for name in &arm.bindings {
-                        let option = (arm.variant.text == "Some").then_some(subject.as_ref());
-                        path.bind(name, option, None);
+                        path.bind(name, source, ty);
                     }
                     self.block(&arm.body, &mut path);
                     exits.merge(path);
@@ -514,8 +578,12 @@ impl<'m> Analysis<'m> {
             }
             Closure(names, body) | EventHandler(names, body) => {
                 let mut local = flow.clone();
-                for name in names {
-                    local.bind(name, None, None);
+                for (i, name) in names.iter().enumerate() {
+                    let ty = match self.shape(e) {
+                        Some(Applied::Callable(c)) => c.params.get(i).copied(),
+                        _ => None,
+                    };
+                    local.bind(name, None, ty);
                 }
                 return self.block(body, &mut local);
             }
@@ -573,9 +641,12 @@ impl<'m> Analysis<'m> {
             _ => return,
         };
         if writes {
+            let mut seen = std::collections::HashSet::new();
             for arg in args {
                 if let Some((n, ty)) = direct(arg) {
-                    self.write(flow, n, ty);
+                    if seen.insert(n.text.as_str()) {
+                        self.write(flow, n, ty);
+                    }
                 }
             }
         }
