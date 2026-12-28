@@ -1,6 +1,6 @@
 # Interactive native UI HUD
 
-Build the client place from the repository root with [Rojo 7](../../README.md#tool-setup). Open `target/native-ui.rbxlx` in Studio, press Play, select a different quest and close the panel. The last command checks selection and cleanup offline with Lune.
+Build with [Rojo 7](../../README.md#tool-setup), then open `target/native-ui.rbxlx` in Studio. Press Play, select a quest and close the panel. The last command checks cleanup in Lune.
 
 ```sh
 mkdir -p target
@@ -10,8 +10,8 @@ pristine run examples/native-ui scoped_demo --backend lune
 
 ## Follow a click
 
-1. In [the client](src/lib.pr), `make_surface` creates `QuestHud` with display order 20 and keeps it across respawns. `mount_hud` connects the surface to an `atom<HudState>`.
-2. Each `quest_row` captures its quest ID. Clicking the row changes `selected_id`. The close button tracks hover and press separately, then clears both flags when it closes the panel.
-3. `render_hud` reads the new state. The runtime updates retained controls and their `UIStroke` properties in place. Disposing the mount connection releases the UI instances, event listeners and atom watcher.
+1. [The client](src/lib.pr) mounts `QuestHud` on an `atom<HudState>`. It keeps the surface across respawns.
+2. Each `quest_row` captures its ID. Clicking updates `selected_id`. Closing clears hover and pressed state.
+3. `render_hud` updates retained controls in place. Disposing the mount releases instances, listeners and the atom watcher.
 
-See [the UI guide](../../docs/roblox-ui.md) for responsive layouts and [the scoreboard](../keyed-ui/README.md) for keyed rows. The [UI integration tests](../../crates/pristine/tests/ui.rs) exercise both places with simulated Roblox services.
+See [responsive layouts](../../docs/roblox-ui.md), [keyed rows](../keyed-ui/README.md) and [UI integration tests](../../crates/pristine/tests/ui.rs).

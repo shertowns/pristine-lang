@@ -1,8 +1,6 @@
 # Scoped Roblox resources
 
-Use a `Lifetime` for a player, character, tagged entity or screen. It is a copyable reference to a group of synchronous cleanup actions. The original `Scope` or `AppScope` owns the group. Children can end earlier. Handlers and tasks can keep the reference and check `Engine.alive(life)` before publishing a result.
-
-Both examples use the following server manifest. The lifetime test only requires the `reads` and `writes` capabilities. The gameplay example uses both bundled packages.
+`Lifetime` is a copyable handle to synchronous cleanup actions owned by a `Scope` or `AppScope`. Handlers and async tasks keep a `Lifetime` and check `Engine.alive(life)` before committing work.
 
 ```toml
 [crate]
@@ -30,23 +28,19 @@ test "lifetime" {
 }
 ```
 
-- Create a child with `Engine.lifetime(parent)`. A parent can be a Scope, AppScope or Lifetime. Nest at most 64 lifetimes, including lifetimes inside transferred scopes. A group cannot own one of its ancestors. An ended parent returns an inactive child.
-- Register a synchronous callback with `Engine.onCleanup(life,|| {...})`. Transfer an affine connection or synchronous scope with `life.own(handle)`. A late registration is cleaned up immediately. Registering a callback may therefore run it in the current call and requires both `reads` and `writes`.
-- Call `Engine.endLifetime(life)` to close a group. It becomes inactive before callbacks run. Actions run in reverse registration order alongside other owned resources, and repeated closes are harmless. A failed cleanup does not prevent later cleanups. Secondary failures attach to the first. Removing a short-lived child releases its link from the parent.
-- A Lifetime can be passed to scoped Engine operations and shared through an atom. It cannot own a TaskScope or accept a spawn. For storage, task joins and other yielding work, use the app's task scheduler. Recheck the lifetime and session identity after every yield, and release a late load. Ending a Lifetime cannot undo an external operation already in flight.
-- `Map<Instance,T>` uses handle identity. Two chests with the same name remain distinct. Drop entries on removal to release the handles.
-
-The [lifetime tests](../crates/pristine/tests/fixtures/lifetime.pr) include reentrant cleanup, late ownership, identity and a suspended worker.
+- `Engine.lifetime(parent)` accepts a `Scope`, `AppScope` or `Lifetime`. Depth is capped at 64. Cycles are invalid. An ended parent returns an ended child.
+- `Engine.endLifetime(life)` marks the lifetime inactive, then runs all cleanups in reverse order. Errors preserve secondary faults. Repeated calls are safe.
+- `Engine.onCleanup(life, || { ... })` and `life.own(handle)` run immediately on an ended lifetime. Remove `Map<Instance, T>` entries during cleanup to release handle references.
+- Use the app scheduler for yielding work. A lifetime cannot own a `TaskScope`, accept `spawn` or cancel external I/O. Recheck `Engine.alive` and session identity after each yield. Release late loads.
 
 ## Native event sources
 
-On the server, `Engine.connected(player)` checks [Player.Presence](https://create.roblox.com/docs/reference/engine/classes/Player#Presence). `Engine.presenceChanged(owner,player,|| {...})` follows that property. A player can join while their device is still loading. Schedule gameplay once they are connected. `Engine.characterAdded` and `Engine.characterRemoving` deliver the specific model. A deferred callback should check whether its model is still current before updating it.
-
-Register `Engine.tagAdded(owner,tag,|instance| {...})` and `Engine.tagRemoved(owner,tag,|instance| {...})` before iterating `Engine.getTagged(tag)`. Guard additions with `Engine.inDataModel(instance)` and `Engine.hasTag(instance,tag)`. The [CollectionService signals](https://create.roblox.com/docs/reference/engine/classes/CollectionService) also cover entering and leaving the data model. `Engine.onDestroying(owner,instance,|| {...})` covers destruction. Deleting a tag, losing an ancestor or ending the owner can all invalidate the same entity.
+- Check `Engine.connected(player)` and subscribe to `Engine.presenceChanged` on the server. Validate the current character in deferred `characterAdded` and `characterRemoving` callbacks. See [Player.Presence](https://create.roblox.com/docs/reference/engine/classes/Player#Presence).
+- Subscribe to `Engine.tagAdded` and `tagRemoved` before scanning `Engine.getTagged(tag)`. Require `Engine.inDataModel(inst) && Engine.hasTag(inst, tag)` before adding an instance. Watch destruction with `Engine.onDestroying`. See [CollectionService](https://create.roblox.com/docs/reference/engine/classes/CollectionService).
 
 ## Gameplay scopes
 
-Use `roblox/lifecycle` on the server and `roblox/entities` in either realm. Both packages register handlers explicitly.
+Combine `roblox/lifecycle` on the server with the shared `roblox/entities` package.
 
 ```pristine
 use life::{watch_players, watch_character};
@@ -70,14 +64,12 @@ fn init(app: AppScope) uses reads,writes in no_yield {
 }
 ```
 
-Each observer returns a child Lifetime. End it to stop observing without closing the parent. Callbacks run synchronously. Send work to a channel for a yielding worker and recheck the lifetime after each wait. `watch_players` starts once per connected player handle, including already present players. A new handle with the same user ID gets a separate lifetime. Pass that lifetime to `watch_character` so removal ends the observer as well as the current avatar.
+End the returned child `Lifetime` to stop observing. The observed instance survives. Callbacks run synchronously. Forward yielding work through a channel and recheck liveness after waits.
 
-`watch_instance` closes on destruction. If the target has already left the data model it returns an ended lifetime. In a simulated world, destruction still notifies the other listeners if one throws. The first fault retains the additional failures. `watch_tagged` follows both existing and newly tagged instances. A removal signal for an object that is still visible and tagged is treated as obsolete. A streamed-out handle can identify an existing entry for cleanup. Check `Engine.inDataModel` before reading or editing it. Disposing an observer does not destroy the observed objects.
+- `watch_players` fires once per connected player handle. Give `watch_character` the session lifetime. A rejoin creates a new lifetime.
+- `watch_instance` ends on destruction. `watch_tagged` covers existing and new instances, ignores stale removals and cleans up streamed-out handles. Guard access with `Engine.inDataModel`.
+- `bind_entity(scene, inst, life)` gives a live instance one owner per `scene(limit)`. Duplicates, inactive instances and full registries fail. Use `entity_for`, `instance_for` and `scene_world` to query it. Ending `life` advances the entity generation before reuse.
 
-For a bounded ECS registry, create `scene(limit)` and call `bind_entity(scene,instance,life)` in the tag callback. A live instance has one primary owner per scene. A second owner, an inactive object or a full registry returns an explicit error. Use `entity_for` and `instance_for` to map in either direction. Fetch `scene_world(scene)` for each current `std/ecs` query. It returns a snapshot. Closing the lifetime invalidates the entity generation, so even a reused slot cannot inherit old components.
+## Test semantics & deferred signals
 
-## Test semantics
-
-Provided player worlds model immediate signals. A simulated avatar enters Workspace on spawn. CharacterRemoving can still resolve its player. The [PlayerRemoving](https://create.roblox.com/docs/reference/engine/classes/Players#PlayerRemoving) callback sees the departing player in Players. After removal both `Engine.connected` and `Engine.underPlayers` are false. A tagged clone appears only after `parent_to`. Destroying a subtree announces destruction, detaches the subtree and reports tag removals. Querying the liveness of a removed object returns false. Use `Engine.destroy` on the Instance returned by `Engine.create("Model",...)` to remove a script-created model. Player characters remain protected.
-
-Roblox may [defer engine signals](https://create.roblox.com/docs/scripting/events/deferred). Check current membership in any delayed callback and avoid assumptions about the order of unrelated signals. The linked client regression simulates a removal after an object has already streamed out and an old removal after it has returned.
+[Local tests](../crates/pristine/tests/fixtures/lifetime.pr) deliver signals immediately. `PlayerRemoving` still sees the player, tagged clones appear after `parent_to` and characters stay protected from `Engine.destroy`. Roblox may [defer signals](https://create.roblox.com/docs/scripting/events/deferred). Check current membership in each callback, independent of delivery order.

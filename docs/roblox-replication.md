@@ -1,10 +1,8 @@
 # Replicating an owner’s state
 
-Replicate a small, public projection of the player’s game state. Keep leases, receipt IDs, secrets, other players’ data and uncommitted purchases in server code. A client requests the current version of its own projection. It never names the recipient or supplies a new balance.
+Send each player their own balance and title. Keep leases, receipts, secrets, other players' data and uncommitted purchases on the server. Clients request their own view. The server chooses recipients and values.
 
 ## Define the shared record
-
-A shared protocol package can export its codec to both realms. Use one stable topic per projection. Add the bundled dependency to the package manifest.
 
 ```toml
 [crate]
@@ -35,28 +33,29 @@ pub fn wallet(balance:int) -> Wallet {
 pub fn coins(value:Wallet) -> int { value.balance }
 ```
 
-[Generated codecs](roblox-schemas.md) validate JSON before exposing values to the application. The codec version must be positive and fit in a `u32`. The topic takes 1–64 UTF-8 bytes. Choose a projection that always fits in a 32,768-byte JSON snapshot, including escaped characters. A small delta cannot rescue an oversized projection for a new client.
+Use [derived codecs](roblox-schemas.md), a positive `u32` version and a topic of 1–64 UTF-8 bytes. The entire escaped snapshot must fit in 32,768 bytes even when deltas are small.
 
 ## Connect the endpoints
 
-Place two [RemoteEvents](https://create.roblox.com/docs/scripting/events/remote) named `PristineReady` and `PristineReplica` in `ReplicatedStorage.Remotes`. The client and server both depend on the protocol. Each imports its own transport.
+Create [RemoteEvents](https://create.roblox.com/docs/scripting/events/remote) named `PristineReady` and `PristineReplica` in `ReplicatedStorage.Remotes`.
 
-| Realm | Bundled transport | Required capabilities for the automatic driver |
+| Realm | Package | Required capabilities (automatic driver) |
 | --- | --- | --- |
 | Server | `roblox/replica_server` | `reads`, `writes`, `remotes`, `yields` |
 | Client | `roblox/replica_client` | `reads`, `writes`, `remotes`, `entropy`, `yields` |
 
-1. On the [server](../crates/pristine/tests/fixtures/replica/server.pr), call `serve(app,codec())` once for the topic. After loading a player’s data, create an `atom<Wallet>` and call `bind_owner(server,player,source)`. Handle both results. Only one binding may exist for a given Player on that distributor.
-2. Update the atom when the authoritative state changes. The driver samples the latest projection every 100 ms. It sends a snapshot after both readiness and loading, then chooses a delta only when it is smaller. Rapid writes coalesce. Check `delivery_issue(server,player)` for an encoding error. The last sent revision stays intact until a valid value is available. A throttled pass preserves a delivery error until the projection is current again.
-3. On the [client](../crates/pristine/tests/fixtures/replica/client.pr), call `subscribe(app,codec())`. `latest(client)` returns `None` while loading, stale or closed. Pass `replica_state(client)` to [mount_ui](roblox-ui.md) and render `current(view)`. The shared package also exposes `waiting(view)` and `problem(view)` for status indicators.
-4. End the binding’s lifetime to remove the projection while the player remains connected. A later binding can reuse the same topic. `owns_stream` accepts only a connected player with a live binding after the server has sent a snapshot for that binding and controller. Even a replacement with identical data requires a new snapshot. This does not establish receipt by the client. Player removal drops the entire slot. `unsubscribe(client)` and `close_server(server)` stop their respective subscriptions. Closed subscriptions stop processing packets immediately. A detached driver returns on its next timer wake, normally within 100 ms on the server or 510 ms on the client. App shutdown cancels the drivers.
+1. On the [server](../crates/pristine/tests/fixtures/replica/server.pr), call `serve(app, codec())` once per topic. After loading a wallet, bind its `atom<Wallet>` with `bind_owner(server, player, source)`. The driver polls every 100 ms. Once bound and ready, it sends a snapshot, batches later writes and uses a delta only when smaller. Check `delivery_issue(server, player)` for encoding errors. The last valid revision stays active.
+2. On the [client](../crates/pristine/tests/fixtures/replica/client.pr), call `subscribe(app, codec())`. While waiting, stale or closed, `latest(client)` returns `None`. Pass `replica_state(client)` to [`mount_ui`](roblox-ui.md) and render `current(view)`, `waiting(view)` and `problem(view)`.
+3. End the binding lifetime to drop the view while the player stays connected. Rebinding requires a new snapshot. `owns_stream` confirms the server sent a snapshot for the active binding. It cannot confirm delivery.
 
-For a game with its own clock, use `listen(parent,codec())` and `watch(parent,codec())` with a `Lifetime`. Call `flush(server)` and `poll(client)` regularly. These operations do not yield. A flush returns the count of streams with encoding failures. Avoid running two drivers for the same topic and session.
+`unsubscribe(client)` and `close_server(server)` stop packet handling immediately. Tasks exit on their next wake (within 100 ms on the server or 510 ms on the client) or at app shutdown.
+
+For manual ticks without yields, pair `listen(parent, codec())` with `flush(server)` and `watch(parent, codec())` with `poll(client)`. Use one driver per topic and session.
 
 ## Loss, reconnection and limits
 
-A fresh controller sends a GUID after installing its listener. `restart(client)` advances its generation, clears the visible value and requests a snapshot. The server coalesces requests, retains eight recently replaced session IDs per player and sends recovery snapshots at most four times per second per stream. The readiness transport accepts 32 requests per second per sender, shared across topics. Keep that budget in mind when splitting state.
+- Each packet carries `(topic, session, generation, version, revision)`. `restart(client)` bumps generation, clears local view and requests a snapshot.
+- The server merges readiness requests and retains the last 8 replaced session IDs per player. It allows 4 recovery snapshots per second per stream and 32 `PristineReady` requests per second per sender across topics.
+- Out-of-order deltas hide the view until a snapshot reaches the missing revision. The client wakes every 510 ms, requesting twice per second while waiting and checking the revision about every two seconds when current. Deploy matching versions on both ends.
 
-Each packet includes topic, session, generation, version and revision. An out-of-order delta hides the stale view and establishes a minimum revision for the next snapshot. A matching full snapshot repairs the gap. A periodic revision check detects loss of the very last update. The automatic client polls every 510 ms to leave a little room for frame jitter. It retries about twice a second while waiting and checks about every two seconds when current. A version mismatch requires compatible application code.
-
-Run `env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo test --locked --offline --test replica` to build and execute the [automatic](../crates/pristine/tests/fixtures/replica/auto.luau), [session replacement](../crates/pristine/tests/fixtures/replica/sessions.luau) and [queued](../crates/pristine/tests/fixtures/replica/queued.luau) scenarios. They exercise linked builds with normal and release emission at optimization levels 0, 1 and 2, using the [local two-client runner](linked-runner.md).
+Run `env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo test --locked --offline --test replica` to test [automatic](../crates/pristine/tests/fixtures/replica/auto.luau), [session replacement](../crates/pristine/tests/fixtures/replica/sessions.luau) and [queued](../crates/pristine/tests/fixtures/replica/queued.luau) scenarios via the [linked runner](linked-runner.md).

@@ -1,49 +1,52 @@
 # Local release measurements
 
-Run from the repository root with Python 3.10+, pinned Lune, Rojo 7 and Z3. Supply one or more release binaries built for the same host. For a paired measurement, use two matching versions with just the optimization under study varied.
+Run from the repository root with Python 3.10+, pinned Lune, Rojo 7 and Z3. Build both compilers for the same host. Change only the optimization you want to measure.
 
 ```sh
 python3 tools/benchmarks/measure.py "$BEFORE" "$AFTER" --samples 101 > first.json
 python3 tools/benchmarks/measure.py "$AFTER" "$BEFORE" --samples 101 > second.json
 ```
 
-Use `--full` for larger histories, verification with empty, populated and disabled caches, and the aggregate proof and mutation. This can take substantially longer. There is one discarded warm-up per compiler and case. Each successive sample reverses execution order. Keep the machine load and tool versions stable.
+`--full` adds larger histories, verification cache modes and aggregate proofs. The runner discards one warm-up per compiler and case, then alternates compiler order. JSON records samples, medians, nearest-rank p95, units, compiler hashes, emitted sizes and tool versions.
 
-`purchase/N/D` seeds N prior buyers with D receipts each, then times 64 successful requests alternating between two current players. Server state setup, module loading, duplicate rejection, rollback and shutdown sit outside the timed interval. The timer includes both directions of simulated transport and checking each response. The steering case measures a two-realm build including Rojo. Compiler invocations use wall time. Transaction samples use Lune's `os.clock()`. JSON includes raw samples, medians, nearest-rank p95, units, compiler hashes, emitted script sizes and tool versions.
-
-For purchase timings, compare `purchase/100/1` across at least two sessions. Check `purchase/0/1`, `purchase/1/100` and the steering build for regressions. These are local observations with simulated services.
-
-The [0.6.0 comparison](../../docs/results-0.6.0.md#build-measurements) uses the 0.5.0 binary as the baseline. Compare the compilers within each session to account for changes in machine load.
+`purchase/N/D` seeds `N` buyers with `D` receipts each. It times 64 alternating requests across two players using `os.clock()`. This includes simulated transport and excludes setup and shutdown. Compare `purchase/100/1` across two or more sessions. Check `purchase/0/1`, `purchase/1/100` and `steering` (linked Rojo build time) for regressions. These timings describe the local host.
 
 ## Frozen transition corpus
 
-See the [0.6.0 results](../../docs/results-0.6.0.md#models-and-contracts) for [per-function verdicts and counterexamples](../../docs/benchmarks/field-0.6.0.json).
-
-Use the release executable built from tag `0.4.0` and a candidate executable on the same host.
+Build [the fixed baseline](../../docs/production-readiness.md#full-offline-release-suite) and candidate on the same host. Set `CANDIDATE` to your new binary. Use fresh output directories.
 
 ```sh
 python3 tools/benchmarks/field.py "$BASELINE" target/evidence/tag --baseline
 python3 tools/benchmarks/field.py "$CANDIDATE" target/evidence/candidate
 ```
 
-[The case manifest](../../crates/pristine/tests/fixtures/field/cases.json) pins the sources, test identities and expected verdict for each named function. Use a fresh directory per run. Both runs require 10 passing controls and 6 assertion failures on the reference runtime and on release Luau at level 2. Each saves the exact v1 reports and checks that tool fingerprints are unchanged at the end.
+[The corpus](../../crates/pristine/tests/fixtures/field/cases.json) fixes the verdicts for 18 functions.
 
-The harness checks the compiler version, root test selection, profile and completion counts. It requires the same advisory contract settings and normal-return assumptions in both builds. A refutation must include a counterexample and a postcondition failure. These aggregate inputs have no direct CLI invocation, so each report offers a solver rerun and marks execution by `run` as unsupported. Only an unsupported construct counts toward the expected unknowns. A missing tool, timeout or incomplete test run fails the comparison.
+| Compiler | Proved | Refuted | Unknown |
+|---|---:|---:|---:|
+| Baseline | 6 | 4 | 8 |
+| Candidate | 10 | 6 | 2 |
 
-The separate [lease fixture](../../crates/pristine/tests/fixtures/delivery/lease.pr) exercises expired work, duplicate completions and reuse of the same worker identity. [Delivery cases](../../crates/pristine/tests/fixtures/delivery/schedules.json) pin the order, event IDs, expected values and first failing checkpoints for injected defects. These stay outside the 18-function count.
+The two map-of-records `withdraw` wrappers stay unknown. Both builds must pass 10 runtime controls and trigger 6 expected failures on the reference runtime and release Luau (`-O2`). Keep tool hashes stable and rerun the solver for aggregate refutations. [Lease](../../crates/pristine/tests/fixtures/delivery/lease.pr) and [delivery](../../crates/pristine/tests/fixtures/delivery/schedules.json) cases run separately.
 
-For the initial publication traversal count, emit each of `profile.pr`, `flat.pr`, `fast.pr` and `split_profile.pr` in [publication](publication) with `--release` and pass the emitted file to `tools/.bin/lune run tools/benchmarks/publication/inspect.luau FILE`. The two invocations of each program use separate instances for instrumentation and timings. The split publication is a comparison only. It cannot provide an atomic update across both fields.
+To count traversals, emit a [publication fixture](publication) with `--release` and run `tools/.bin/lune run tools/benchmarks/publication/inspect.luau FILE`. `split_profile.pr` updates fields separately and serves only as a comparison.
 
 ## Linked fault controls
 
-Run `python3 tools/benchmarks/delivery.py target/release/pristine target/delivery` to rebuild both realms with the frozen independent lease transition. The command checks the reference transitions, all six generated profiles, every expected observation, the designated first failure of each defect, and a fresh replay for each result. Keep the output directory to reuse the recorded absolute argument vectors. See [the script API and replay example](../../docs/linked-runner.md#replay-an-adversarial-delivery-schedule).
+```sh
+python3 tools/benchmarks/delivery.py target/release/pristine target/delivery
+```
+
+This rebuilds both realms under six optimization profiles and checks transitions, observations and the first expected failure for each defect. Keep the output directory to reuse [recorded replays](../../docs/linked-runner.md#replay-an-adversarial-delivery-schedule).
 
 ## Paired publication measurement
 
-Build two release binaries from the same source with only the eligibility check in `emit/module.rs` varied. Set `BEFORE` and `AFTER` to their executable paths.
+Build two release binaries from the same source. Vary only the eligibility check in `emit/module.rs`.
 
 ```sh
 python3 tools/benchmarks/publication.py "$BEFORE" "$AFTER" target/evidence/publication --samples 101
 ```
 
-The harness assembles `change.pr` and `server.pr` with `profile.pr`, builds both linked projects and runs two paired sessions with opposite starting orders. `inputs.json` includes compiler and tool hashes and emitted sizes. Session files include raw timings and separate traversal counters. Inspect `decision.json` for the [admission criteria](../../docs/production-readiness.md#acceptance-criteria). Short samples are smoke runs. Timing thresholds are specific to a quiet local host and stay outside shared CI.
+The runner assembles `change.pr`, `server.pr` and `profile.pr` and reverses the order in the second session. Keep `inputs.json`, `session-*.json` and `decision.json`. Run on a stable host outside shared CI.
+
+For both sessions require at least 101 samples, no unchanged entries and fewer than 20 edges on `profile/100` and `profile/2000`. Check for at least 5× median speedup on `profile/2000` and 10% on `linked/100`. Reject p95 regressions over 5%.

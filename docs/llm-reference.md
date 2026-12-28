@@ -13,28 +13,28 @@
 ## 2. Syntax & Grammar
 
 ### Keywords and literals
-- Only `//` line comments are supported.
-- Strings: `"..."` UTF-8 (escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`); equality is exact UTF-8 byte comparison.
-- Numbers: decimal `42`, hex `0xff` (default `int`, inferred as `u32`/`i32`/`number` from context); floats require `.` or `e`/`E` (`0.5`, `1e-3`, finite `number`).
-- Reserved keywords: `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
-- Contextual keywords: `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `model`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
+- Use `//` for line comments.
+- Strings compare by UTF-8 bytes. Escape with `\\`, `\"`, `\n`, `\r`, `\t`, `\0`.
+- Decimal `42` and hex `0xff` default to `int`. Context can infer `u32`, `i32` or `number`. Finite floats use `.`, `e` or `E` (`0.5`, `1e-3`).
+- The lexer reserves `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
+- Context determines the meaning of `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `model`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
 
 ### Top-Level Declarations
 ```pristine
-use dep::symbol;  // import a function, const, type or remote
-use dep::{a, b, c};  // grouped import (trailing comma optional)
+use dep::symbol;
+use dep::{a, b, c};  // optional trailing comma
 use "hyphen-dep"::{Score, add};  // quote hyphenated aliases
 mod submodule;  // inline submodule.pr or submodule/mod.pr
 
-pub const LIMIT: int = 100  // scalar or nested record literal only; pub exports frozen Luau value
-pub type Alias = OtherType;  // Declare aliases before use, even for names like Frame.
+pub const LIMIT: int = 100  // scalar or nested record literal, frozen on export
+pub type Alias = OtherType;  // declare before use
 pub type Health = number where 0 <= self && self <= 1000;
 
 record Point { x: int, y: int }  // nominal value record (private fields outside crate unless wire/const)
-resource record Session { conn: Connection, id: int } // affine record containing owned handles
-enum Hit { Blocked, Damage(amount: int) } // nominal tagged union
+resource record Session { conn: Connection, id: int }
+enum Hit { Blocked, Damage(amount: int) }
 
-signal OnScored: fn(int) -> () uses reads, writes in no_yield;  // package-private no_yield signal
+signal OnScored: fn(int) -> () uses reads, writes in no_yield;  // package-private
 
 resource Lease(id: int) { deinit uses writes { release(id) } }  // sync RAII resource
 resource AsyncLease(id: int) { async close uses io(datastore) { end(id) } }  // async TaskScope resource
@@ -184,7 +184,7 @@ Operators, low to high, group left to right.
 
 ### [Full Roblox API](../crates/pristine/bindings/README.md)
 
-Use `Roblox.Part`, `Roblox.new("Part")` or `Roblox.getService("Lighting")` with `io(roblox)`. Read `h.Name` with `reads`, call `h.setName(v)` with `writes`. Methods need both. `h.onTouched(fn)` returns a `Connection`. Inspect `native` for effects and signatures.
+Add `"roblox"` to crate capabilities and `io(roblox)` to native functions. Use `Roblox.new("Part")` or `Roblox.getService("Lighting")`. On `Roblox.Part`, `h.Name` needs `reads`, `h.setName(v)` needs `writes`, and methods need both. Dispose or transfer the `Connection` from `h.onTouched(handler)`. Check `native` for additional effects and realm. Execute in Roblox.
 
 `Enum.Family.Item` covers every family, including `EasingStyle`, `EasingDirection`, `FontWeight`, `FontStyle`, `HighlightDepthMode`, `FillDirection`, `AutomaticSize`, `PartType`, `HumanoidStateType`. `Enum.Font` differs from `Font`.
 
@@ -333,30 +333,36 @@ pristine lint PATH [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
 pristine fuzz PATH [--model NAME] [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
 pristine check-report PATH [--json]
-pristine bindings props|stats|generate|luau|enums [NAME] [--latest|--dump FILE]
+pristine bindings stats
+pristine bindings props [CLASS] [--json]
+pristine bindings enums [FAMILY] [--json]
 pristine bindings inspect CLASS MEMBER call|read|write|connect|install
+pristine bindings generate [CLASS]
+pristine bindings generate --reviewed
+pristine bindings luau [CLASS] [--plugin]
 ```
+Use `--latest` or `--dump FILE` for one bindings command (except `--reviewed`). Set `PRISTINE_API_DUMP` to `latest` or a file path for compilation.
+
 `PATH` = file/project. `FLAGS` = `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` = `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 
 Check exit 0 and [v1](cli-v1.md) `ok`. Replay `result.replay.argv`. See [quality tools](quality-tools.md) and [linked runner](linked-runner.md).
 
 ### Diagnostics
-- `E0001`–`E0002` cover syntax and nesting limits.
-- `E0101`: Invalid numeric literal.
-- `E0201`–`E0214`: Type mismatch, duplicate name, missing return, unknown field/type/method, arity, non-exhaustive/duplicate match, invalid assignment/inout/refinement.
-- `E0220`–`E0225`: Effect or context error (`frame`/`no_yield`), authority/capability violation, callable/signal mismatch.
-- `E0230`–`E0232`: Affine resource/endpoint leak, double-move, invalid Roblox handle/property/read-only write.
-- `E0250`–`E0254` cover properties, `remote` schemas, models and schedules.
-- `E0260`–`E0262`: Placement, `scene`, or `asset` error.
-- `E0301` covers invalid arguments and host values. `E0302` includes [compiler and target limits](quality-tools.md#source-size-and-generated-luau).
-- `E0401`–`E0402`: Missing/ambiguous/cyclic `mod`, unknown or private `use` import.
-- `R0001` numeric error or array write bounds, `R0002` assertion/refinement failure, `R0003` precondition, `R0004` unhandled failure, `R0005` recursive signal, `R0006` postcondition, `R0007` stalled or incomplete run.
-- `V0000` proved, `V0001` refuted, `V0002` unknown, `V0003` timeout, `V0004` no declared contracts.
-- `L0001`–`L0005` cover file LOC, function LOC, cyclomatic complexity, nesting and parameters in order.
+
+| Code | Check |
+|---|---|
+| `E0001`–`E0002`, `E0101` | Syntax, nesting, numeric literals |
+| `E0201`–`E0214` | Names, types, return values, arity, match coverage, assignments, refinements |
+| `E0220`–`E0225` | Effects, contexts, authority, capabilities, callables and signals |
+| `E0230`–`E0232` | Affine ownership, endpoints, Roblox handles and properties |
+| `E0250`–`E0254` | Properties, remotes, models, schedules |
+| `E0260`–`E0262` | Placement, scenes and assets |
+| `E0301`, `E0302` | Host values, arguments and [compiler limits](quality-tools.md#source-size-and-generated-luau) |
+| `E0401`–`E0402` | Modules and imports |
 
 ## 11. Verified Canonical Examples
 
-### Pure Logic, Generics, Containers, Contracts & Tests
+### Damage, contracts and collections
 ```pristine
 record Stats { hp: int, max_hp: int, shield: int }
 type Pair<A, B> = (A, B);
@@ -367,7 +373,9 @@ fn map<A, B>(xs: Array<A>, f: fn(A) -> B) -> Array<B> {
     out
 }
 
-fn double_int(n: int) -> int { n * 2 }
+pub fn double_scores(xs: Array<int>) -> Array<int> {
+    map(xs, |x| { x * 2 })
+}
 
 pub fn take_damage(s: Stats, dmg: int) -> Stats
     requires s.hp >= 0 && s.max_hp >= s.hp && s.shield >= 0 && dmg >= 0
@@ -393,13 +401,13 @@ pub fn summarize(scores: Map<string, int>, tags: Set<string>) -> Pair<number, in
     (to_number(base), tag_bytes + tags.len())
 }
 
-test "damage, generics, and containers" {
+test "damage and score" {
+    assert double_scores([1, 2]) == [2, 4]
     let s = Stats { hp: 100, max_hp: 100, shield: 20 }
     let s1 = take_damage(s, 15)
     assert s1.hp == 100 && s1.shield == 5
     let s2 = take_damage(s1, 30)
     assert s2.hp == 75 && s2.shield == 0
-    assert map([1, 2, 3], double_int) == [2, 4, 6]
     var m: Map<string, int> = Map.new()
     m["hero"] = 42
     let tags: Set<string> = Set.new().insert("b").insert("a")
@@ -408,7 +416,7 @@ test "damage, generics, and containers" {
 }
 ```
 
-### Atomic State & Transactional Update
+### Atomic updates
 ```pristine
 record Wallet { coins: int, receipts: Set<string> }
 
@@ -435,7 +443,7 @@ test "transact commits or rolls back" {
 }
 ```
 
-### Structured Concurrency, Channels & Affine Cleanup
+### Channels and cleanup
 ```pristine
 pub fn parallel_sum() -> int uses writes, yields {
     let (tx, rx) = oneshot<int>()
@@ -458,7 +466,7 @@ test "sync channels" {
 }
 ```
 
-### Client Crate: `UiCore`, Client `Engine.*` & Dump-Driven Properties (`realm = "client"`)
+### Client UI and Engine properties (`realm = "client"`)
 ```pristine
 record Hud { open: bool, clicks: int }
 

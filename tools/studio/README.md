@@ -1,6 +1,6 @@
 # Studio integration checks
 
-Run the commands from the repository root. Before the offline checks, fetch the locked dependencies and install the [required tools](../../README.md#tool-setup). In the same shell, select the [checked-in Roblox catalogs](../../crates/pristine/bindings/README.md#choosing-a-catalog).
+Start at the repository root with [the required tools](../../README.md#tool-setup) and [checked-in catalogs](../../crates/pristine/bindings/README.md#choosing-a-catalog).
 
 ```sh
 unset PRISTINE_API_DUMP
@@ -9,7 +9,7 @@ export PRISTINE_API_DUMP_OFFLINE=1
 
 ## Local Play with real RemoteEvents
 
-Build a new, unpublished place from the [purchase example](../../crates/pristine/tests/fixtures/transactions/linked) and the [Play hosts](play). Install Rojo 7 and use a release build of Pristine.
+Build an unpublished place from the [purchase fixture](../../crates/pristine/tests/fixtures/transactions/linked) and [Play hosts](play) with Rojo 7. Use `--dev` and a separate output path for a development build.
 
 ```sh
 cargo build --locked --offline --release -p pristine
@@ -17,29 +17,27 @@ python3 tools/studio/prepare-play.py target/release/pristine -o target/transport
 cargo test --locked --offline --test linked_runner local_studio_play
 ```
 
-Open the generated file locally in Studio and start Play with one client. Keep it unpublished. The two test scripts require Studio and zero game and place IDs. They use synthetic accounts in memory and need no Studio API access. The early client waits for the linked endpoints, subscribes to receipts and sends two purchases, two duplicate IDs, an unaffordable purchase and an unknown item. The client checks every targeted receipt. The server independently checks the balance, inventory and accepted IDs. Look for this line in Output, then stop Play.
+Keep `target/transport.rbxlx` unpublished. Open it locally with Studio API access disabled and both `GameId` and `PlaceId` equal to zero. Press Play with one client. Look for this line in Output, then stop Play.
 
 ```text
 [PRISTINE_TRANSPORT] 6 receipts passed, 2 coins, 2 purchases
 ```
 
-To compare development emission, pass `--dev` and choose another new output path. The offline test builds both places, checks all emitted sources and runs the two-client scenario in Lune. Studio Play additionally exercises Roblox replication and startup order.
-
 ## Recovery across two server module instances
 
-The [server fixture](recovery/src/lib.pr) writes the coin balance and the receipt in a single transform. Duplicate and conflicting attempts cancel. An acknowledgment is possible only after a fresh read finds the matching amount. The synthetic credit-only profile uses [std/receipts](../../std/receipts/src/lib.pr), rejects inconsistent amounts and stops admitting new entries at 4,096 receipts. It has no compaction or schema migration policy.
+[The recovery module](recovery/src/lib.pr) writes the coin balance and [receipt](../../std/receipts/src/lib.pr) together. It rejects conflicts and confirms the amount with an uncached read before acknowledging. It holds up to 4,096 receipts without compaction or migration.
 
-Run the offline suite from the repository root.
+Run the simulated-service and probe tests offline.
 
 ```sh
 cargo test --locked --offline --test recovery
 ```
 
-The test builds six linked variants, checks each under strict Luau analysis and runs a [host double](../../crates/pristine/tests/fixtures/recovery.luau) with competing proposals, an acknowledgment lost after a commit, a failed read, a stale cache, invalid data and metadata that changes between proposals. A separate [probe test](../../crates/pristine/tests/fixtures/recovery_probe.luau) runs the full generated chunk against a local store. It checks refusal outside the selected Studio Edit session, occupied keys, read failures, loss of a write response, a transient removal error and a removal that reports success while leaving a key behind. These deterministic faults do not exercise Roblox service availability.
+Covers six linked variants under strict Luau analysis, the [recovery host double](../../crates/pristine/tests/fixtures/recovery.luau), the [credit probe](../../crates/pristine/tests/fixtures/recovery_probe.luau) and the [profile probe](../../crates/pristine/tests/fixtures/profile_recovery_probe.luau) without contacting Roblox.
 
 ### Optional DataStore integration
 
-Use only a published, disposable test experience with Studio API access enabled and permission for DataStore entry reads, creation, updates and removal. Studio can access real player data. See [Roblox's access warning](https://create.roblox.com/docs/cloud-services/data-stores#enable-studio-access). Keep the game and universe IDs separate.
+> Use only a **disposable published test experience** with Studio API access and DataStore read, create, update and remove permissions. [Studio can access real player data](https://create.roblox.com/docs/cloud-services/data-stores#enable-studio-access). Keep place and universe IDs separate. Never publish a generated probe.
 
 ```sh
 cargo build --locked --release -p pristine
@@ -47,25 +45,25 @@ python3 tools/studio/prepare-recovery.py target/release/pristine \
   --place-id "$PLACE_ID" --universe-id "$UNIVERSE_ID" -o target/probe.luau
 ```
 
-Preparation runs locally and prints two unique keys and the SHA-256 of the linked module. Keep these until cleanup is verified. Run the generated chunk once in the designated Studio Edit environment. It checks both IDs and [Edit mode](https://create.roblox.com/docs/reference/engine/classes/RunService#IsEdit) before requesting the store, verifies absence of both keys, then invokes the generated server module twice with the actual DataStore service. Only shutdown registration is intercepted. No instances are added to the place. The fixture discards the first successful response, verifies the saved decision from a new module, retries, checks a conflicting amount and a second receipt, preserves metadata and refuses to replace damaged input. This simulates losing a response and reloading the application within one Studio process. It cannot certify cross-server behavior or service outages.
+Save the printed keys and module SHA-256. Run the generated chunk once in Studio Edit mode for that experience.
 
-The probe attempts cleanup even on assertion failure. It checks each removal with [caching disabled](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#disable-caching). If Studio terminates mid-run or the probe reports residual keys, verify and remove only the printed keys from `PristineReadiness_v1` in the same experience. [Version history](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#versioning) and the store namespace can persist. Never include a generated probe in a published place.
+1. The probe checks both IDs, [`IsEdit()`](https://create.roblox.com/docs/reference/engine/classes/RunService#IsEdit) and key absence.
+2. Two module instances in one Studio process exercise a lost reply, reload, retry, conflict, metadata preservation and corrupt input against real `DataStoreService`. This leaves cross-server failover untested.
+3. The probe removes its keys and verifies absence with [caching disabled](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#disable-caching). After interruption or a cleanup error, remove only the printed keys from `PristineReadiness_v1`. The namespace and [version history](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#versioning) may remain.
 
 ### Session and purchase recovery
 
-Use the same disposable experience requirements for [the profile fixture](profile-recovery/src/lib.pr). The default command above still selects the credit-only fixture. Pass `--profile` to exercise [the session library](../../docs/roblox-profiles.md) in a separate run.
+Use the same disposable experience rules for [profile recovery](profile-recovery/src/lib.pr). Pass `--profile` and use a fresh output file. This tests [server profiles](../../docs/roblox-profiles.md) without Marketplace calls.
 
 ```sh
 python3 tools/studio/prepare-recovery.py target/release/pristine --profile \
   --place-id "$PLACE_ID" --universe-id "$UNIVERSE_ID" -o target/profile-probe.luau
 ```
 
-Keep the printed random `p_…` scope, synthetic `User_…` key and module digest. The generated chunk uses only this scope and key in `PristineReadiness_v1`. Check Studio API access and run the chunk once in Edit mode. It calls no marketplace APIs. Use a fresh output file and a fresh scope for each run.
+Save the printed `p_…` scope, synthetic `User_…` key and module digest. Run once in Edit mode.
 
-1. An uncached read must find no entry. The first server module claims the profile, rejects a competing session, records a synthetic purchase for nine credits and releases the profile.
-2. A new copy of the module adds a pending three-credit award in its claim. It recognizes the receipt on replay, rejects a different price and releases the profile. The host drops the reply after the paid grant and again after the recovery claim. The library must confirm both writes from fresh reads.
-3. The host verifies five revisions, two generations, one purchase, the user association and a final balance of 12. It runs the local shutdown callbacks and checks the scope marker in metadata before removing the entry. A final uncached read must find no value.
+1. The first instance checks key absence, claims the profile, rejects an overlapping claim, commits a 9-credit purchase and releases. An uncached read confirms the dropped reply.
+2. The second claims with a pending 3-credit edit, confirms another dropped reply, recognizes the replay, rejects a conflicting price and releases.
+3. Expect 5 revisions, 2 generations, 1 purchase and a balance of `12`. The probe checks user association, shutdown callbacks and `pristine_probe` metadata, then deletes and checks uncached absence.
 
-The only writer should be this probe. Roblox removal has no comparison step between the metadata check and the removal. If the run reports `CHECK CLEANUP` or is interrupted, inspect the printed scope and key. Remove a remaining value only if its `pristine_probe` metadata matches the random token after `p_`. Keep any unrelated data. Removing the entry can leave version history.
-
-`cargo test --locked --offline --test recovery` executes the [complete generated probe](../../crates/pristine/tests/fixtures/profile_recovery_probe.luau) against an in-memory service. This covers wrong targets, existing entries, concurrent proposals, missing confirmations, throttling and failed cleanup without connecting to Roblox.
+Use one writer because removal has no compare-and-delete. If interrupted or `CHECK CLEANUP` appears, inspect the printed scope and key. Delete only if `pristine_probe` matches the token after `p_`. Version history may remain.

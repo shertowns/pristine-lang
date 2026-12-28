@@ -1,8 +1,8 @@
 # Expense report
 
-Each input row contains a category and signed cents. Use `report` for tab-separated input or `csv_report` for CSV. [The program](src/lib.pr) reads rows with a one-based record number, groups them by category and sorts the categories. Refunds reduce the total. Invalid quoting, malformed rows and overflowing subtotals produce an error and no partial report.
+[Group signed cents by category](src/lib.pr) with `report` for TSV or `csv_report` for CSV. Refunds reduce the total. Malformed rows, invalid quotes and overflow return an error without a partial report. Record numbers start at one.
 
-From the repository root, run the reference interpreter and compare it with release Luau in [Lune](../../README.md#tool-setup).
+Run from the repository root with [Lune](../../README.md#tool-setup) for release tests.
 
 ```sh
 pristine run examples/expense-report demo
@@ -12,23 +12,23 @@ pristine lint examples/expense-report
 pristine fuzz examples/expense-report --seed 42 --runs 10 --backend both --release
 ```
 
-The demo prints
+The demo sorts the categories alphabetically.
 
 ```text
 Lunch 8.25
 Train 9.99
 ```
 
-Try another batch in Bash or Zsh. The CLI prints `Ok(Books 12.50)` with the signed amounts combined. Pass the input as a quoted Pristine string literal.
+Pass a quoted Pristine string in Bash or Zsh. The refund brings the total to `Ok(Books 12.50)`.
 
 ```sh
 pristine run examples/expense-report report '"Books\t1500\nBooks\t-250"'
 ```
 
-The CSV version also accepts a quoted category containing a comma.
+Quoted CSV categories can contain commas.
 
 ```sh
 pristine run examples/expense-report csv_report '"\"Lunch, team\",990\nTaxi,-50"'
 ```
 
-The [manifest](pristine.toml) imports `arrays` as `seq` and pulls in `math` through `stats`. See the [package guide](../../std/README.md) for parsing, error handling and numeric limits.
+The [manifest](pristine.toml) imports `arrays` as `seq`. See the [package guide](../../std/README.md) for parsing and numeric limits.

@@ -1,6 +1,6 @@
 # Reactive Roblox HUDs
 
-Install `std/roblox/ui` in a client crate. The HUD below shows a diver's oxygen, coins and cargo. Pressing a row selects it locally. Keep rewards and purchase decisions on the server.
+Install `std/roblox/ui` in a client crate to mount reactive screens over an `atom<T>`. Keep rewards and purchase authority on the server.
 
 ```toml
 [crate]
@@ -38,33 +38,31 @@ pub fn open(parent: Lifetime, state: atom<Cargo>) -> Lifetime uses reads,writes 
 }
 ```
 
-Use one atom for fields that change together. Pass a stable unique ID to `keyed_list` if two items can have the same title. Children with the same key and widget kind keep their instances through reorder and state updates. `action_button` removes the click handler when disabled. Choose colors with `theme` or start with `ocean`.
+Group fields that change together in one atom. `keyed_list` retains an instance when its key and widget kind match. `action_button` detaches its click handler when disabled.
 
 ## Mounting and recovery
 
-- `mount_ui` creates a child lifetime. Call `Engine.endLifetime` to close it or let the parent close it. Reusing an already mounted surface returns an ended child and leaves the original owner in charge.
-- `screen` persists through respawns by default. `.reset_on_spawn(true)` permits a fresh screen. A reactive mount waits for `LocalPlayer` and `PlayerGui` without blocking and redraws from the latest atom if Roblox replaces its screen. An imperative `surface.mount()` needs an explicit `surface.update(view)`.
-- `is_mounted()` checks ownership. `is_current()` additionally requires an attached screen and a valid latest frame. Duplicate sibling keys, more than 8,192 views, depth above 96 or a fade on a non-canvas view reject the whole frame. The previous attached tree stays visible with handlers suspended until a valid update.
-
-Render functions and key selectors must run without yielding or performing service effects. Named functions, local aliases and inline callbacks follow the same rules. A callback can create a local resource with effect-free cleanup if it consumes the resource before returning. Calling it still counts as acquisition, so a property or an atom transform cannot use that callback. Put gameplay changes in event handlers.
+- `mount_ui` returns a child `Lifetime`. A second mount returns an ended child and leaves the active owner in place.
+- `screen` persists across respawns unless you set `.reset_on_spawn(true)`. Reactive mounts wait for `LocalPlayer` and `PlayerGui` and redraw after replacement. Imperative mounts require `surface.update(view)`.
+- `is_mounted()` checks ownership. `is_current()` also requires an attached screen and a valid frame.
+- Duplicate sibling keys, more than 8,192 views, depth above 96 or `.fade(...)` on a non-canvas reject the frame. The previous tree stays visible with handlers suspended.
+- Renderers and key selectors cannot yield or call services. Consume local resources with effect-free cleanup before returning. Properties and atom transforms forbid those resources. Put mutations in event handlers.
 
 ## Resize a HUD
 
-Use `mount_responsive(parent,layer,model,|snapshot,width,height| ...)` when the same model needs a different layout on a phone. The renderer gets integer dimensions from the mounted [ScreenGui](https://create.roblox.com/docs/reference/engine/classes/ScreenGui) and runs on a state change or a change to [AbsoluteSize](https://create.roblox.com/docs/reference/engine/classes/GuiBase2d#AbsoluteSize). The runtime waits for a positive size and coalesces resize notifications. A replacement screen gets a new size subscription. Ending the lifetime also cancels a queued redraw. Use `layer.mount_sized(model,render)` for a connection you own directly.
+`mount_responsive(parent, layer, model, |snapshot, width, height| ...)` renders once [AbsoluteSize](https://create.roblox.com/docs/reference/engine/classes/GuiBase2d#AbsoluteSize) is positive. It coalesces resizes and resubscribes on screen replacement. Use `layer.mount_sized(model, render)` for a raw `Connection`.
 
-Keep controls on the default surface, which respects Roblox’s safe area. For decorative backgrounds, use a separate lower layer with `.full_bleed(true)`. Its screen extends behind the top bar and camera cutouts. Calling `.full_bleed(false)` restores the core UI insets and device clipping.
+Surfaces respect safe-area insets. Keep decorative backgrounds on a lower layer with `.full_bleed(true)`.
 
 ## Transitions
 
-`fade_row` wraps a fixed-height child in a [CanvasGroup](https://create.roblox.com/docs/reference/engine/classes/CanvasGroup). Use small groups because they clip descendants and use texture memory. Screens use sibling Z ordering. On a custom `UiCore.canvas()`, set `.fade(seconds)` to animate entry and changes to `.group_transparency(number)`. Durations clamp to 0–10 seconds. Zero disables animation.
+`fade_row` wraps a fixed-height child in a [CanvasGroup](https://create.roblox.com/docs/reference/engine/classes/CanvasGroup). Keep it small to limit texture memory. Set `.fade(seconds)` on `UiCore.canvas()` to tween entry and `group_transparency`. Duration clamps to 0–10 seconds. Zero disables the transition.
 
-A removed keyed canvas disconnects its event handlers immediately, then fades out via [TweenService](https://create.roblox.com/docs/reference/engine/classes/TweenService). Reintroducing the key during exit reverses the fade from the current opacity. A surface retains at most 64 retiring rows with 2,048 views combined. Excess removals and unmounts destroy their views immediately. Stale [completion events](https://create.roblox.com/docs/reference/engine/classes/TweenBase#Completed) cannot destroy a reclaimed row.
+Removing a key disconnects handlers before fade-out. Restoring it reverses the fade from current opacity. A stale completion cannot destroy the restored row. Above 64 retiring rows or 2,048 combined views, excess rows are destroyed immediately.
 
-Run `cargo test --locked --test ui --test roblox_client` for deterministic clock tests and linked Luau tests with Roblox datatypes and simulated services. Native view rendering requires the Luau client runtime. Test pure formatting and game decisions on either backend.
+Run `cargo test --locked --test ui --test roblox_client` for offline clock and Luau host tests (native rendering runs in the Luau client runtime only).
 
 ## Responsive sizing
-
-Use [Roblox size constraints](https://create.roblox.com/docs/ui/size-modifiers) to fit a board and its labels inside a scrolling or resizable view.
 
 ```pristine
 fn board() -> UiView {
@@ -76,8 +74,10 @@ fn board() -> UiView {
 }
 ```
 
-- `aspect_ratio(width / height)` fits a rectangle inside the object's requested size. The accepted ratio is 0.001 through 1,000. Use 1.0 for a square.
-- `max_size(width,height)` sets a ceiling in positive integer pixels.
-- `text_limits(min,max)` bounds scaled text on a label, button or text input. Set `text_scaled(true)` and use ordered integer sizes from 1 through 100. Roblox clamps both ends of a `UITextSizeConstraint` to this range. Pristine rejects out-of-range frames before modifying the mounted tree.
+| Setting | Valid range |
+|---|---|
+| `aspect_ratio(w / h)` | 0.001 to 1,000. Use 1.0 for a square. |
+| `max_size(w, h)` | Positive integer pixels |
+| `text_limits(min, max)` | Ordered integers from 1 to 100 with `text_scaled(true)` |
 
-Invalid constraints reject the whole frame before any live properties change. A later valid frame can change or remove a constraint on the same widget.
+Invalid constraints reject the whole frame before the mounted tree changes.

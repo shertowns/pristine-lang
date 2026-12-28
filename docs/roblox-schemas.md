@@ -1,6 +1,6 @@
 # Deriving a save and replication schema
 
-Declare the record before `derive`. Choose a prefix for the generated functions and a positive version that fits in `u32`. Export the adapters with `pub derive`. Export a type alias too if another package needs the record type.
+Declare the record first. `pub derive` exports functions under the chosen prefix. Versions must fit in a positive `u32`. Export a type alias for use across packages.
 
 ```pristine
 record Diver { coins: int, gear: Array<string> }
@@ -26,12 +26,14 @@ test "apply a typed patch" {
 | `diver_diff(before,after)` | JSON object with `$v` and a string of encoded JSON for each changed top-level field |
 | `diver_patch(before,delta)` | `Result<Diver,string>` after checking the version, field set, field values and resulting document |
 
-A delta replaces each changed field completely. Repeating a delta is safe. The transport must still check ownership, generation and revision before applying one. Use a snapshot if a delta is too large or a revision is missing. Replicate a dedicated view record so clients never see a profile's receipt history or private fields.
+A delta replaces each changed field. Applying it twice is safe. Check ownership, generation and revision before patching. Send a snapshot for revision gaps or oversized deltas. Replicate a separate view so clients never see receipts or private profile fields.
 
 ## Storage rules
 
-`json_decode_strict<T>(raw)` accepts the same types as `json_decode<T>`. It requires every declared field, including explicit `null` for an absent option, and rejects duplicate or unknown keys at any depth. Integer fields require integer tokens within range. A decimal or exponent cannot silently round to an integer. A document has a maximum of 262,144 UTF-8 bytes, 16,384 JSON values counting the root and all containers, and depth 64 starting at zero. A rejected document returns `Err("invalid schema document")`. The regular decoder keeps its permissive behavior for existing integrations.
+`json_decode_strict<T>` requires every field, including `null` for an absent option. It rejects duplicate or unknown keys at any depth. Integers must be in range and written without a decimal point or exponent.
 
-The adapters check shape. Validate currency, inventory ownership and other game rules in a pure function. For an older version, decode its own strict schema, transform the typed data, check game invariants and call the current encoder. Reject unrecognized versions. Only initialize a missing key. A corrupt document, a missing field or a failed read must never reset progress.
+Documents can contain up to 262,144 UTF-8 bytes and 16,384 JSON values including containers. Maximum depth is 64 with the root at zero. Rejection returns `Err("invalid schema document")`. Existing `json_decode<T>` calls stay permissive.
+
+Decode older versions against their own strict schemas. Transform the data, validate game rules such as inventory ownership, then encode the current version. Reject unknown versions. Initialize only a missing key. Failed reads and corrupt records must never reset progress.
 
 See the [executable schema fixture](../crates/pristine/tests/fixtures/schema.pr) for nested arrays, maps, optionals, enums and a failed patch.

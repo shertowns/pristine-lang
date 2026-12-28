@@ -1,6 +1,7 @@
 """Build and smoke-test a release from a tag on a native runner."""
 import argparse
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -47,11 +48,48 @@ def build_env(source, output):
     return env
 
 
-def smoke(binary, release):
+def check_bindings(run, source, work):
+    crate = source / "crates/pristine"
+    catalog = crate / "bindings/catalog.json"
+    if not catalog.is_file():  # Releases before native bindings.
+        return
+    expected = json.loads(catalog.read_bytes())
+    stats = json.loads(run("bindings", "stats"))
+    if (stats["api_sha256"] != expected["api_sha256"] or stats["build"] != expected["build"]
+            or stats["classes"] != len(expected["classes"]) or stats["enums"] != len(expected["enums"])):
+        raise ValueError("installed compiler does not contain the tagged API catalog")
+    part = json.loads(run("bindings", "generate", "Part"))
+    if not any(row["member"] == "Touched" and row["declared_on"] == "BasePart"
+               and row["access"] == "connect" for row in part["bindings"]):
+        raise ValueError("missing inherited Part.Touched binding")
+    if stats["api_sha256"] not in run("bindings", "luau", "Part"):
+        raise ValueError("Luau wrappers use a different catalog")
+    fixture = crate / "tests/fixtures/bindings/native.pr"
+    (work / "native.pr").write_bytes(fixture.read_bytes())
+    run("check", "native.pr")
+    if "GetBoundingBox" not in run("emit", "native.pr", "--release"):
+        raise ValueError("native method missing from emitted Luau")
+
+    # Exercise the installed extractor without relying on a network or checkout.
+    dump = work / "test dump.json"
+    dump.write_text(json.dumps({
+        "Version": 1, "Classes": [{"Name": "Instance", "Superclass": "<<<ROOT>>>", "Members": []}],
+        "Enums": [{"Name": "Sample", "Items": [{"Name": "One", "Value": 1}]}],
+    }), encoding="utf-8")
+    selected = json.loads(run("bindings", "stats", "--dump", dump.name))
+    if selected["api_sha256"] != archive.sha(dump) or selected["items"] != 1:
+        raise ValueError("installed compiler did not load the supplied API dump")
+
+
+def smoke(binary, release, source=archive.ROOT):
     with tempfile.TemporaryDirectory(prefix="pristine installed ") as tmp:
         work = Path(tmp)
+        env = os.environ.copy()
+        env.pop("PRISTINE_API_DUMP", None)
+        env["PRISTINE_API_DUMP_OFFLINE"] = "1"
+
         def run(*args):
-            return subprocess.check_output([binary.resolve(), *args], cwd=work,
+            return subprocess.check_output([binary.resolve(), *args], cwd=work, env=env,
                                            encoding="utf-8", timeout=60).strip()
 
         if run("--version") != f"pristine {release}":
@@ -67,6 +105,7 @@ def smoke(binary, release):
         if "--!strict" not in (work / "debit.luau").read_text(encoding="utf-8"):
             raise ValueError("missing strict Luau output")
         run("std", "arrays")
+        check_bindings(run, source, work)
 
 
 def build(source, target, directory):
@@ -87,7 +126,7 @@ def build(source, target, directory):
         archive.install(path, installed)
         if archive.sha(binary) != archive.sha(installed):
             raise ValueError("archive round trip changed the binary")
-        smoke(installed, release)
+        smoke(installed, release, source)
         print(f"Verified {path.name}  {archive.sha(path)}")
 
 
@@ -101,7 +140,7 @@ def main():
         build(archive.ROOT, args.target, args.output)
         return
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.tag):
-        parser.error("expected a release tag such as 0.6.0")
+        parser.error("expected a numeric MAJOR.MINOR.PATCH release tag")
     ref = f"refs/tags/{args.tag}^{{commit}}"
     commit = subprocess.check_output(["git", "rev-parse", "--verify", ref],
                                      cwd=archive.ROOT, text=True).strip()

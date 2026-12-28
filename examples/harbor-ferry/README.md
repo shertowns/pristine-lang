@@ -1,6 +1,6 @@
 # Harbor ferry
 
-A ferry can reach Pier 3 directly in ten seconds. A route through piers 2 and 1 takes only six. [The example](src/lib.pr) chooses the cheaper route, cancels the first departure and starts a second crossing. A late cancellation from the first animation must leave the new trip intact.
+[Route the ferry](src/lib.pr) via piers 2 and 1 to reach Pier 3 in six seconds instead of ten. A late cancellation from the first trip must leave the second trip intact.
 
 Run from the repository root with [Pristine and Lune](../../README.md#tool-setup) on `PATH`.
 
@@ -11,11 +11,11 @@ pristine test examples/harbor-ferry --release
 pristine fuzz examples/harbor-ferry --backend both --release --seed 42 --runs 10
 ```
 
-Both runtimes print `Lina chegou ao cais 3 em 6 s` for the demo. No Roblox session is needed.
+Expect `Lina chegou ao cais 3 em 6 s`.
 
-1. Construct the [graph](../../std/graph/src/lib.pr) and [translated signs](../../std/localization/src/lib.pr) once per map. Road costs are seconds. Include a separate edge for each direction of travel.
-2. Keep one [state machine](../../std/state_machine/src/lib.pr) per voyage. Pass the departure ID back with any cancel callback for that same voyage. Discard callbacks when destroying the voyage.
-3. Call `tick` with monotonic milliseconds before processing new input. The first update at or beyond arrival returns `Ok(true)`. A second call at the same time returns `Ok(false)`.
-4. Format the sign on a state or locale change. `pt-BR` selects the Portuguese arrival row. Boarding and crossing fall back to English. `rich_message` escapes dynamic markup. The host remains responsible for filtering user-generated text.
+1. Build the [graph](../../std/graph/src/lib.pr) and [translations](../../std/localization/src/lib.pr) once per map. Add a directed edge for each route with cost in seconds.
+2. Give each trip a [state machine](../../std/state_machine/src/lib.pr). Include the departure ID in cancellation callbacks and discard them on teardown.
+3. Call `tick` with monotonic milliseconds before input. Only the first arrival returns `Ok(true)`.
+4. Refresh signs on state or locale changes. `pt-BR` translates arrival and falls back to English for other states. `rich_message` escapes markup. The host still filters user text.
 
-The example uses a small graph and a full search budget. For a large map, cache routes or cap the work and handle `Err("budget")` separately from `Err("unreachable")`.
+On large maps cache routes or cap the search. Distinguish `Err("budget")` from `Err("unreachable")`.

@@ -1,5 +1,6 @@
 """Exercise the local release package without requiring a compiled CLI."""
 import io
+import json
 import struct
 import subprocess
 import zipfile
@@ -14,6 +15,19 @@ import release_build
 
 
 class SourceArchiveTests(unittest.TestCase):
+    def test_release_rejects_an_installed_compiler_with_a_different_catalog(self):
+        catalog = json.loads((release.ROOT / "crates/pristine/bindings/catalog.json").read_bytes())
+        stats = {"api_sha256": catalog["api_sha256"], "build": catalog["build"],
+                 "classes": len(catalog["classes"]), "enums": len(catalog["enums"])}
+        for key in stats:
+            with self.subTest(key=key):
+                def run(*args):
+                    self.assertEqual(args, ("bindings", "stats"))
+                    return json.dumps({**stats, key: None})
+
+                with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(ValueError, "tagged API"):
+                    release_build.check_bindings(run, release.ROOT, Path(work))
+
     def test_tagged_sources_ignore_windows_checkout_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

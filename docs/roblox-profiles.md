@@ -1,6 +1,6 @@
 # Server profiles
 
-Use one `Profiles` service per store per server. It owns a set of exclusive sessions and a receipt log in each user's document. This package follows Roblox's [player data and purchases](https://create.roblox.com/docs/cloud-services/data-stores/player-data-purchasing) and [cache guidance](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching). Test in a dedicated store before rolling out a new schema.
+Create one `Profiles` service per DataStore per server. It holds an exclusive session and a [purchase log](https://create.roblox.com/docs/cloud-services/data-stores/player-data-purchasing) for each user. Test schema changes in a dedicated store.
 
 ```toml
 [crate]
@@ -32,47 +32,54 @@ pub fn create_profiles() -> Result<Profiles,string> uses writes in no_yield {
 }
 ```
 
-Run `pristine resolve` and commit the lock. Read the [schema rules](roblox-schemas.md) before adding migrations. The pure restore function takes the stored payload version and JSON text, validates them, and returns a canonical payload at the current version. It must accept its own output. A missing key starts with validated defaults. Read errors, unrecognized versions and malformed documents stop loading. Never overwrite them with defaults.
+Only a missing key gets the initial wallet. If a read fails or [validation](roblox-schemas.md) rejects the document, admission stops before any overwrite. Keep `restore` pure, accept its own output and reject unknown versions.
 
 ## Session lifecycle
 
-1. Call `open_profile(service,user_id)` for a positive Roblox user ID. Recheck that the same player is still connected after the call yields. Release any session acquired for a player who left. Keep the returned `Profile` with that player's session. Old tickets stop working on release or takeover.
-2. Use `profile_data(service,ticket)` for the last accepted payload. Apply an edit with `stage_profile` and inspect the result. A staged change is local until `save_profile`, autosave or release confirms it. Editing is excluded during writes. Retry a busy edit by recomputing from current data.
-3. Call `autosave_due(service)` from a single server task about once per second. It renews due leases, even for clean profiles, in parallel across users. A renewal is due one third of the way through the TTL (3000..86400000 ms). Choose a TTL comfortably longer than the worst expected request delay and the poll interval. Record failed counts and stop gameplay for any lost session. An expired idle session is removed and counted once. For a retiring session the scanner reclaims expired state silently. The release caller owns that failure report.
-4. On removal call `release_profile(service,ticket)`. On server close, call `shutdown_profiles(service)` in `game.bind_to_close`. This closes admission, allows up to ten seconds for opening sessions to settle, and joins parallel releases. The result counts failed releases and outstanding loads at the cutoff. A concurrent release waits for an in-flight save and reports the terminal outcome of that ticket, including a conflicting or unconfirmed write. The host's shutdown deadline can still interrupt I/O.
+1. Call `open_profile(service, user_id)` with a positive user ID. After it yields, check that the same `Player` is present. Release the ticket if they left. Release or takeover invalidates old tickets.
+2. Read `profile_data(service, ticket)` and call `stage_profile` with local edits. If a write is in flight, recompute from current data and retry. Changes stay local until `save_profile`, autosave or release confirms them.
+3. Run `autosave_due(service)` once a second from one task. It renews leases in parallel every third of their lifetime (3,000–86,400,000 ms), including clean profiles. Stop play on session loss. Expired idle sessions count once.
+4. Call `release_profile(service, ticket)` on departure. In `game.bind_to_close` call `shutdown_profiles(service)` and check the failed and outstanding counts. It closes admission, waits up to 10 seconds for opens and joins parallel releases. Roblox may interrupt I/O at shutdown.
 
 ## Recover progress during admission
 
-When a previous write lost its reply, the next successful claim may read a version that includes the change. To settle an outstanding obligation as part of the claim, use `open_profile_with_edit(service,user_id,edit)`. Its pure `LoadEdit` callback receives the restored payload under the current schema. Return `Ok(new_payload)` to persist the edit and lease together, `Ok(raw)` to keep the restored payload, or `Err(reason)` to refuse admission before writing. A changed value is validated again and checked for renewal headroom.
+Call `open_profile_with_edit(service, user_id, edit)` to settle a grant while claiming the lease. A pure `LoadEdit` can return `Ok(new_payload)` for validation and size checks, `Ok(raw)` to keep the restored state or `Err(reason)` to refuse admission.
 
-Make this operation idempotent. The transform compares the exact previously read bytes, but a fresh attempt can run the edit again after a lost reply. For a pending reward, store the claim ID alongside the grant. Reapply the change only if the stored revision still matches its expected predecessor. A player disconnecting during the claim can no longer separate a successful claim from that edit. Recheck presence before enabling gameplay and release the ticket on departure.
-
-An obligation held only in server memory can still be lost before the next successful claim, including during an outage, disconnect or crash. Use a durable record when the event itself must survive process loss.
+The edit can run again after a lost reply. Store claim IDs with grants and check the expected prior revision to avoid double payment. Persist pending events that must survive a crash. Recheck player presence after admission.
 
 ## Final edits during release
 
-For progress that can arrive during a yielding save, use `profiles_with_final_save(name,version,initial,restore,ttl_ms,finish)`. On release the service closes admission for the ticket, waits for an in-flight write, then calls `finish(ticket,raw)` with the latest authorized payload. Use the ticket to look up pending edits. The callback may read state, but it cannot write, yield or perform service calls. A session that finished loading after shutdown began might never have acquired game state. Return `Ok(raw)` when there is no matching work.
+Use `profiles_with_final_save(..., finish)` for edits queued during a save. After admission closes and writes finish, `finish(ticket, raw)` can read state. It cannot write, yield or call services. Return `Ok(raw)` if nothing is pending.
 
-Return `Ok(updated)` to include a validated replacement in the same commit that releases the lease. A validated final value is sealed across retries. A rejected edit leaves the session closed to gameplay and reports failure, so an explicit release retry can try the callback again. Retain the pending state until release completes. Handle a busy timeout, expired lease or unconfirmed write as a failure and recover from durable state. An edit that exists only in memory can still be lost in a process crash.
+Retries reuse a validated replacement. A rejected edit keeps gameplay closed and reports failure. Keep pending state until release succeeds.
 
 ## Recovery and receipts
 
-The key is `User_<id>`. Writes associate the Roblox user ID and preserve existing metadata and associations. Use this key and any separate leaderboard keys in your [deletion procedure](https://create.roblox.com/docs/cloud-services/data-stores/right-to-be-forgotten). A proposal contains a generation, owner, lease times and revision. The atomic transform accepts only the exact expected bytes. An uncertain reply triggers an uncached read and at most one retry of the same proposal. A confirmed old value permits a later retry. A conflicting value or unresolved result retires the session. A crashed owner eventually loses its lease. Clock samples up to five seconds behind the last recorded observation use that observation as a floor. Larger reversals fail closed. Do not mix external writers or independent clocks with this protocol.
+Store profiles under `User_<id>`. Updates preserve metadata and associate the user. Include profile and leaderboard keys in [deletion templates](https://create.roblox.com/docs/cloud-services/data-stores/right-to-be-forgotten).
 
-`commit_purchase` writes the validated grant, purchase ID, product ID and amount spent in the same update. Only a confirmed grant becomes visible. `Ok(true)` means granted now and `Ok(false)` means the exact sale was already saved. Both allow acknowledgment. Defer on every error. Keep grant functions pure and deterministic.
+- Use one writer and clock. Updates compare exact bytes. After an uncertain reply, the service [bypasses the cache](https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching) and retries the same proposal at most once. Conflicts and unresolved writes retire the session. Clock rollback up to 5 seconds uses the last observed time. Larger rollbacks stop the operation.
+- Keep grants pure and deterministic. `commit_purchase` saves the grant, purchase ID (1–128 bytes), product ID and spend in one update. Acknowledge `Ok(true)` for a new grant and `Ok(false)` for an exact replay. Defer errors. Leaderboards and external grants have no shared transaction.
+- In [models](models.md), `propose_purchase(log, id, product, spent)` returns `Ok(Some(log))` for a new proposal or `Ok(None)` for a replay. Only `commit_purchase` confirms storage.
 
-For a pure [model](models.md), start a `PurchaseLog` with `Map.new()` and call `propose_purchase(log,id,product,spent)`. This is the decision used by `commit_purchase`. For a new purchase, apply the grant and use the proposed log from `Ok(Some(log))` together. A matching replay yields `Ok(None)` and skips the grant. The caller must model the storage outcome separately. Only the live commit path validates the replacement against the profile schema, checks the encoded document size, and confirms a write. Never acknowledge a purchase on the strength of a proposal alone.
+Monitor `purchase_usage(service, ticket)`. Migrate before reaching 1,024 receipts or the JSON size limit. The service never evicts receipts. Edits reserve 64 bytes for numeric growth. `purchase_ready` and `prompt_product` require a writable session, a free slot and at least 1 KiB of space.
 
-The entire encoded document, including the escaped payload, fits within the strict JSON limits. Purchase IDs are nonempty and at most 128 bytes. The log stops at 1024 entries or the document limit, whichever is reached first. No entry is silently evicted. Use `purchase_usage(service,ticket)` for the receipt count and encoded byte count, including staged edits. Edits and grants reserve 64 bytes for numeric field growth. `purchase_ready` and `prompt_product` require a writable session, an unused receipt slot and at least 1 KiB of space. Reserve more in game policy for larger rewards, simultaneous purchases and purchases initiated outside the game. Plan a storage migration before hitting the limit. There is no cross-key transaction with a leaderboard or an external grant.
-
-Run `pristine test std/roblox/profile` and `pristine test std/roblox/profile --release` from a checkout for executable recovery cases. These use simulated services and never require Studio credentials. To test the generated server module against an actual DataStore, follow the [isolated Studio recovery procedure](../tools/studio/README.md#session-and-purchase-recovery). It requires a disposable experience and writes a temporary synthetic profile.
+Run `pristine test std/roblox/profile --release` offline. For live checks use a [disposable Studio experience](../tools/studio/README.md#session-and-purchase-recovery).
 
 ## Receipt decisions
 
-Add `shop = { std = "roblox/commerce" }` and the `marketplace` capability. Create `products(service,resolve,grant,saved)` on the server. Resolve takes the current Player handle and returns that exact player's loaded ticket if available. Grant is a pure function from payload, product ID and actual currency spent to a validated replacement payload. Reject any unrecognized ID. Saved takes the player, ticket, product ID and a boolean indicating whether this is a fresh commit. Refresh the replicated view here. The callback runs only while the same player and session are still active after the write. Keep this callback idempotent and perform all durable changes in Grant.
+Add `shop = { std = "roblox/commerce" }` and the `"marketplace"` capability. Create `products(service, resolve, grant, saved)` on the server.
 
-Call `install_products(app,shop)` once during startup and handle registration failure before enabling prompts. This registers the [developer product catch-all](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler) for this server. `install_legacy_products` uses the single [ProcessReceipt](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#ProcessReceipt) slot instead. Select one. Coordinate ownership with any external scripts or filtered handlers. Pristine cannot detect or preserve a separately installed write-only legacy callback. A closed owner cannot register. After successful legacy registration the adapter stays installed for that server and defers deliveries when no policy is active. No automatic fallback occurs on registration failure.
+- `resolve(player)` returns that player's loaded ticket.
+- `grant(payload, product_id, spent)` makes all durable changes in a pure function. Reject unknown IDs.
+- `saved(player, ticket, product_id, is_fresh)` runs if the same player and session remain after commit. Use it for idempotent UI or replica updates.
 
-When the player is absent, session resolution fails, a save is in flight, the product is unknown, or the write cannot be confirmed, the handler defers to Roblox. If the owner closes during a commit, the reply is deferred. A later delivery can recover the same persisted grant. An identical prior sale is acknowledged even if a previous reply was lost. Prompts are UI requests. Authorize a pass only after `has_pass` returns `Ok(true)` for a player who is still present. Pass ownership uses [Roblox's cached ownership query](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#UserOwnsGamePassAsync).
+Install one handler at startup. Check for errors before enabling prompts. There is no automatic fallback.
 
-For custom policies, `Engine.bindReceiptHandler` and `Engine.processReceipt` take a Scope or AppScope and a serial `fn(int,int,string,int) -> bool` for user, product, purchase ID and currency spent. The callback may read, write and yield on storage. Both registrations return `Result<(),string>`. Return true only after durable confirmation. The adapter checks positive user and product IDs, nonnegative integer spend, and nonempty UTF-8 purchase IDs up to 128 bytes.
+| Function | Registration |
+|---|---|
+| `install_products(app, shop)` | Catch-all [`BindReceiptHandler`](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler) |
+| `install_legacy_products(app, shop)` | Sole [`ProcessReceipt`](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#ProcessReceipt) slot for the server lifetime. Defers with no active policy. Cannot detect or preserve another write-only callback. |
+
+The handler defers for absent players, missing sessions, active saves, closure during commit, unknown products or unconfirmed writes. It acknowledges identical redeliveries. For game passes require `Ok(true)` from [`has_pass`](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#UserOwnsGamePassAsync) and check the player is still present.
+
+Custom `Engine.bindReceiptHandler` and `Engine.processReceipt` policies take a `Scope` or `AppScope` and a serial `fn(user: int, product: int, purchase_id: string, spent: int) -> bool`. IDs must be positive, spend nonnegative and the purchase ID 1–128 UTF-8 bytes. Return `true` only after durable confirmation.

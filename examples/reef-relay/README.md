@@ -1,8 +1,8 @@
 # Reef relay
 
-In eight turns, two swimmers try to reach cell 12. Each paddle command requests one or two cells. The client predicts immediately. Only the server knows that a strong stroke at cell two advances just one cell.
+Two swimmers have eight turns to reach cell 12. A strong stroke normally moves two cells. From cell 2 the server advances just one, so clients have to correct their predictions.
 
-Build the project and run both scenarios from the repository root with [Rojo and Lune](../../README.md#tool-setup) on `PATH`.
+Run both scenarios from the repository root with [Rojo 7 and Lune](../../README.md#tool-setup).
 
 ```sh
 mkdir -p target
@@ -13,11 +13,12 @@ lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay
 lune run tools/linked-runner.luau target/relay.rbxlx 2 "$PWD/examples/reef-relay/immediate.luau"
 ```
 
-The place exports gameplay modules. The scenarios supply player lifecycle, turns and transport. To use the modules with your own host, call `open_contest` and `attach` once on the server, `watch` once on each client, then `admit` on the server for each ready player. Retry a lost admission with `resync`. Supply a real player via the server's `$engineHandle` adapter. Call `leave` on disconnect and give each new session a fresh view. Connect input to `paddle`, render `position`, and schedule `retry` within your transport budget when `pending` stays positive.
+[`play.luau`](play.luau) drops admission and a correction, reorders commands and reconnects a player. [`immediate.luau`](immediate.luau) finishes the race and rejects a ninth turn.
 
-- [Server](server/src/lib.pr) gets the sender from the remote, checks both Player identity and generation, and accepts only the next command in that session. An invalid strength consumes a turn. A duplicate receives the current snapshot. Only the best result per account enters the eight-place board.
-- [Client](client/src/lib.pr) keeps at most four pending commands. It stages the prediction before sending so a synchronous response can correct it immediately. With each accepted correction, it replays just the unconfirmed commands.
-- [Queued run](play.luau) drops an admission, reorders commands, loses a correction and reconnects with the same account. The predicted fifth cell becomes cell four. A later stroke reaches six. Reconnecting resets the position and retains the best score. An old Player cannot affect its replacement.
-- [Immediate run](immediate.luau) finishes the course and rejects a ninth turn. Both runs close the server and verify the observed positions.
+1. On the [server](server/src/lib.pr), call `open_contest` and `attach` once. Call `watch` on each [client](client/src/lib.pr).
+2. Call `admit` with the server's `$engineHandle` on readiness, `resync` on lost admission and `leave` on disconnect.
+3. Bind input to `paddle`, render `position` and call `retry` while `pending > 0`. Each client queues up to four strokes and replays unconfirmed ones.
 
-The example uses a turn cap and in-memory scores for the lifetime of one server. It makes no persistence calls. See [netcode](../../std/netcode/src/lib.pr), [leaderboard](../../std/leaderboard/src/lib.pr) and the [linked runner](../../docs/linked-runner.md).
+The server checks player identity, generation and sequence. Invalid strokes cost a turn. Duplicates get a fresh snapshot. The top eight scores live in memory.
+
+See [`std/netcode`](../../std/netcode/src/lib.pr), [`std/leaderboard`](../../std/leaderboard/src/lib.pr) and the [linked runner](../../docs/linked-runner.md).

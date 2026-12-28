@@ -60,21 +60,33 @@ fn canonical_examples_in_llm_reference_compile_run_and_pass_strict_luau() {
         }
         let luau = module.emit(EmitTarget::Module, None).unwrap();
         if code.contains("UiCore") || code.contains("UiView") {
-            luau_analyze::check(
-                &format!("llm_doc_example_{count}"),
-                &luau.replacen(
-                    "--!strict\n",
-                    "--!strict\nlocal task: any = nil :: any\n",
-                    1,
-                ),
-            );
+            luau_analyze::check_with_roblox_globals(&format!("llm_doc_example_{count}"), &luau);
         } else {
-            luau_analyze::check(&format!("llm_doc_example_{count}"), &luau);
+            luau_analyze::check_clean(&format!("llm_doc_example_{count}"), &luau);
         }
     }
     assert!(
         count >= 4,
         "expected at least 4 verified examples, found {count}"
+    );
+}
+
+#[test]
+fn native_binding_guide_compiles_and_emits_strict_luau() {
+    let guide = include_str!("../bindings/README.md");
+    let mut examples = 0;
+    for block in guide.split("```").skip(1).step_by(2) {
+        let Some(source) = block.strip_prefix("pristine\n") else {
+            continue;
+        };
+        examples += 1;
+        let module = compile(source).expect("native bindings example must type-check");
+        let luau = module.emit(EmitTarget::Module, None).unwrap();
+        luau_analyze::check_clean(&format!("native_guide_{examples}"), &luau);
+    }
+    assert!(
+        examples > 0,
+        "missing Pristine example in the bindings guide"
     );
 }
 
@@ -397,6 +409,9 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         // CLI
         "pristine init",
         "bindings props",
+        "bindings generate --reviewed",
+        "bindings luau",
+        "PRISTINE_API_DUMP",
         "--filter",
         "--sourcemap",
         "--release",
