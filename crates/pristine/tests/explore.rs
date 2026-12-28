@@ -648,7 +648,7 @@ test "providers" {{ provide {{Clock.fixed(10),DataStore.simulated()}} {{ assert 
 }
 
 #[test]
-fn the_chest_model_catches_an_actual_stale_commit_across_modules() {
+fn chest_recovery_detects_stale_or_lost_writes_duplicate_grants_and_early_replies() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let src = root.join("src");
@@ -681,21 +681,54 @@ fn the_chest_model_catches_an_actual_stale_commit_across_modules() {
     assert_eq!(pass["result"]["confirmation"]["status"], "confirmed");
     let shipped = support::assert_ok(support::cli("emit", root, &["--release"]));
     assert!(!shipped.contains("xp does not match commits"));
-    let mutation = model.replace("if s.saved != p.before { return s }", "");
-    assert_ne!(model, mutation);
-    fs::write(file, mutation).unwrap();
-    let failure = command(root, &["--confirm-lune", "--release"], "failed");
-    assert_eq!(failure["result"]["trace"]["choices"], json!([1, 2, 4]));
-    assert_eq!(failure["result"]["confirmation"]["status"], "confirmed");
-    assert_eq!(
-        failure["result"]["confirmation"]["id"],
-        "xp does not match commits"
-    );
-    assert_eq!(failure["diagnostics"][0]["file"], "src/recovery.pr");
-    assert_eq!(
-        run(&replay(&pass), "invalid_input")["diagnostics"][0]["facts"]["issue"],
-        "stale_replay"
-    );
+    for (name, original, edit, choices, reason) in [
+        (
+            "recovery",
+            "if s.saved != p.before { return s }",
+            "",
+            json!([1, 2, 4]),
+            "xp does not match commits",
+        ),
+        (
+            "recovery",
+            "saved:p.after,committed,acknowledged",
+            "saved:s.saved,committed,acknowledged",
+            json!([1, 1]),
+            "xp does not match commits",
+        ),
+        (
+            "lib",
+            "if !granted.1 { return Ok((saved, granted.0)) }",
+            "",
+            json!([1, 1]),
+            "retry changed the grant",
+        ),
+        (
+            "recovery",
+            "Session { ..s,pending:Some(draft) }",
+            "var acknowledged = s.acknowledged\n\
+             acknowledged.set(id,draft.item)\n\
+             Session { ..s,acknowledged,pending:Some(draft) }",
+            json!([1]),
+            "unconfirmed reply",
+        ),
+    ] {
+        let path = src.join(format!("{name}.pr"));
+        let source = fs::read_to_string(&path).unwrap();
+        assert_eq!(source.matches(original).count(), 1, "{original}");
+        fs::write(&path, source.replace(original, edit)).unwrap();
+        let failure = command(root, &["--confirm-lune", "--release"], "failed");
+        let bad = &failure["result"];
+        assert_eq!(bad["trace"]["choices"], choices, "{original}");
+        assert_eq!(bad["confirmation"]["status"], "confirmed");
+        assert_eq!(bad["confirmation"]["id"], reason);
+        assert_eq!(failure["diagnostics"][0]["file"], "src/recovery.pr");
+        assert_eq!(
+            run(&replay(&pass), "invalid_input")["diagnostics"][0]["facts"]["issue"],
+            "stale_replay"
+        );
+        fs::write(path, source).unwrap();
+    }
 }
 
 #[test]
