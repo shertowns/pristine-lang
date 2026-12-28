@@ -680,6 +680,37 @@ fn immediate(part: Part) uses reads, writes {
 }
 
 #[test]
+fn lifetime_facts_end_with_the_binding_when_an_owner_reuses_its_name() {
+    let source = r#"fn pattern(opt: Option<Lifetime>) uses reads, writes, yields {
+    if let s = opt[] { sleep(1) } else { return }
+    let s = Scope.new()
+    let child = Scope.new()
+    s.own(child)
+    dispose(s)
+}
+fn branch_local(life: Lifetime, ok: bool) uses reads, writes, yields {
+    if ok { let s = life sleep(1) } else { return }
+    let initial = Scope.new()
+    let s = move initial
+    let child = Scope.new()
+    s.own(child)
+    dispose(s)
+}
+fn matched(app: AppScope, opt: Option<Lifetime>) uses reads, writes, yields {
+    match opt { Some(s) => { sleep(1) }, None => { return } }
+    let s = app
+    let child = Scope.new()
+    s.own(child)
+}
+fn actually_stale(s: Lifetime, ok: bool) uses reads, writes, yields {
+    if ok { sleep(1) } else { return }
+    let child = Scope.new()
+    s.own(child)
+}"#;
+    assert_eq!(stale_sites(source, &[]), [("s".into(), 25, 23)]);
+}
+
+#[test]
 fn liveness_follows_repeated_iterations_and_rechecks_loop_guards() {
     let source = r#"fn repeat_write(part: Part) uses reads, writes, yields {
     for i in range(0, 3) {

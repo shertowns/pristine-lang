@@ -58,6 +58,7 @@ impl Flow {
                     | Type::Applied(_)
             )
         ) {
+            self.locals.remove(&name.text);
             return;
         }
         let alias = source
@@ -75,6 +76,25 @@ impl Flow {
             binding.lifetime = ty == Type::Realm(RealmType::Lifetime);
         }
         self.locals.insert(name.text.clone(), binding);
+    }
+
+    // The checker forbids redeclaration in a live scope. Forget only local
+    // declarations, preserving assignments and guards on outer bindings.
+    fn leave_block(&mut self, body: &Block) {
+        use Statement::*;
+        for stmt in &body.statements {
+            match stmt {
+                Let(n, ..) | Var(n, ..) | PayloadLet(n, _) => {
+                    self.locals.remove(&n.text);
+                }
+                LetTuple(names, _) | Group { bindings: names, .. } => {
+                    for n in names {
+                        self.locals.remove(&n.text);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn ended() -> Self {
@@ -347,6 +367,7 @@ impl<'m> Analysis<'m> {
                 }
             }
         }
+        flow.leave_block(body);
     }
 
     // A return in an event handler or task cannot trigger outer defers.
@@ -441,6 +462,10 @@ impl<'m> Analysis<'m> {
                     };
                     flow.bind(name, value, ty);
                 }
+            }
+            OpenScope(name, ..) | MoveOwner(name, _) => {
+                stmt.for_each_child(|child| self.child(child, flow));
+                flow.locals.remove(&name.text);
             }
             Own(owner, _) if flow.locals.get(&owner.text).is_some_and(|b| b.lifetime) => {
                 self.write(flow, owner, Type::Realm(RealmType::Lifetime));
@@ -552,6 +577,9 @@ impl<'m> Analysis<'m> {
             self.condition(cond, std::mem::take(flow))
         };
         self.block(yes, &mut pass);
+        if let Some(name) = bind {
+            pass.locals.remove(&name.text);
+        }
         self.block(no, &mut fail);
         pass.merge(fail);
         *flow = pass;
@@ -668,6 +696,9 @@ impl<'m> Analysis<'m> {
                         path.bind(name, source, ty);
                     }
                     self.block(&arm.body, &mut path);
+                    for name in &arm.bindings {
+                        path.locals.remove(&name.text);
+                    }
                     exits.merge(path);
                 }
                 *flow = exits;
