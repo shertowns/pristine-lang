@@ -107,6 +107,9 @@ fn every_available_signature_and_enum_item_compiles_and_emits() {
                     continue;
                 }
                 let sig = m.signature(&cls.name, &cls.name, mode);
+                if sig.restriction.is_some() {
+                    continue;
+                }
                 let realm = if sig.realm == "any" {
                     "server"
                 } else {
@@ -116,6 +119,10 @@ fn every_available_signature_and_enum_item_compiles_and_emits() {
                 let mut params = format!("h:Roblox.{}", cls.name);
                 let mut args = format!("h, {:?}", m.name);
                 for (i, ty) in sig.arguments.iter().enumerate() {
+                    if sig.service_name_argument == Some(i) {
+                        args += ", \"Lighting\"";
+                        continue;
+                    }
                     params += &format!(", p{i}:{ty}");
                     args += &format!(", p{i}");
                 }
@@ -146,7 +153,7 @@ fn every_available_signature_and_enum_item_compiles_and_emits() {
     }
     let dir = tempfile::tempdir().unwrap();
     for (realm, probes) in probes {
-        let manifest = format!("[crate]\nname='probe'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields','roblox','remotes','marketplace','http','analytics','messaging','datastore']\n");
+        let manifest = format!("[crate]\nname='probe'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields','roblox','remotes','marketplace','http','analytics','messaging','datastore','moderation','capability_control']\n");
         for batch in probes.chunks(160) {
             let src = batch.join("\n");
             support::write_package(dir.path(), &manifest, &src);
@@ -213,7 +220,7 @@ fn rejects_missing_authority_wrong_types_and_inaccessible_operations() {
         ("fn f(p:Roblox.DataStore) uses io(roblox),reads,writes,yields { let _ = p.GetAsync(\"k\") }", "server crate"),
         ("fn f(p:Roblox.DataStorePages) uses io(roblox),reads,writes { let _ = p.GetCurrentPage() }", "server crate"),
         ("fn f(p:Roblox.MemoryStoreHashMapPages) uses io(roblox),reads,writes { let _ = p.GetCurrentPage() }", "server crate"),
-        ("fn f(p:Roblox.HttpService) uses io(roblox),reads,writes,yields { let _ = p.GetAsync(\"https://example.com\", false, None) }", "http"),
+        ("fn f(p:Roblox.HttpService) uses io(roblox),io(http),reads,writes,yields { let _ = p.GetAsync(\"https://example.com\", false, None) }", "server crate"),
         ("fn f(p:Roblox.RemoteEvent) uses io(roblox),reads,writes { p.FireServer() }", "client crate"),
         ("fn f() uses io(roblox),writes { let _ = Roblox.new(\"BasePart\") }", "cannot be constructed"),
         ("fn f() uses reads,writes,io(roblox) { let s = Scope.new() let _ = Roblox.newIn(s, \"Instance\") dispose(s) }", "cannot be constructed"),
@@ -245,7 +252,7 @@ fn cli_reports_live_shapes_and_audited_overloads_separately() {
         assert_eq!(
             stats["accesses"],
             json!({
-                "total":13727, "scriptable":7227, "plugin_only":833, "restricted":5667
+                "total":13727, "scriptable":7185, "plugin_only":833, "restricted":5709
             })
         );
     }

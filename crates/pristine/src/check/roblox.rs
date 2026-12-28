@@ -3,6 +3,8 @@
 use super::*;
 use bindings::api::{Access as Mode, Kind, Member, TypeRef};
 use bindings::native::{NativeType, Op as NativeOp, Slot};
+use bindings::signature::{service_realm, studio_access};
+use packages::Realm;
 
 fn native(name: &str, span: Span) -> Result<NativeType> {
     NativeType::named(name)
@@ -20,6 +22,37 @@ fn class_name(arg: &Expr) -> Result<NativeType> {
     NativeType::named(name)
         .filter(|t| t.class().is_some())
         .ok_or_else(|| error("E0231", arg.span, format!("unknown Roblox class '{name}'")))
+}
+
+fn wrong_realm(current: Realm, required: Option<Realm>, receiver: &str) -> Option<&'static str> {
+    let required = required?;
+    if current == required || (current == Realm::Plugin && studio_access(receiver)) {
+        return None;
+    }
+    Some(match required {
+        Realm::Server => "operation requires a server crate",
+        Realm::Client => "operation requires a client crate",
+        Realm::Plugin => "operation requires a plugin crate",
+        Realm::Shared => return None,
+    })
+}
+
+fn check_service(ty: NativeType, realm: Realm, span: Span) -> Result<()> {
+    if ty.name() == "SharedTableRegistry" {
+        return Err(error(
+            "E0231",
+            span,
+            "use Parallel workers for isolated parallel execution",
+        ));
+    }
+    if let Some(reason) = wrong_realm(realm, service_realm(ty.name()), ty.name()) {
+        return Err(error(
+            "E0231",
+            span,
+            format!("Roblox.{}: {reason}", ty.name()),
+        ));
+    }
+    Ok(())
 }
 
 // A custom dump may omit, restrict or shadow these methods. Scoped cleanup
@@ -305,6 +338,7 @@ impl Checker {
                             format!("{} is not a Roblox service", ty.name()),
                         ));
                     }
+                    check_service(ty, self.realm, span)?;
                     effects.insert(Effect::Reads);
                     (NativeOp::GetService(ty), Type::Roblox(ty))
                 } else {
@@ -321,6 +355,7 @@ impl Checker {
             }
             ("cast", [value, name]) => {
                 let ty = class_name(name)?;
+                check_service(ty, self.realm, name.span)?;
                 let actual = self.expr(value, locals, None)?;
                 if !matches!(actual,Type::Roblox(c) if c.class().is_some() || c.name()=="Variant") {
                     return Err(error(
@@ -513,13 +548,20 @@ impl Checker {
             return Err(expected(receiver, name, reason));
         }
         let (effects, realm) = m.requirements(receiver.name(), slot.owner(), mode);
-        if let Some(required) = realm.filter(|r| *r != self.realm) {
-            let why = match required {
-                packages::Realm::Server => "operation requires a server crate",
-                packages::Realm::Client => "operation requires a client crate",
-                _ => "operation requires a plugin crate",
-            };
+        if let Some(why) = wrong_realm(self.realm, realm, receiver.name()) {
             return Err(expected(receiver, name, why));
+        }
+        if let Some(reason) = m.native_restriction(slot.owner(), mode) {
+            return Err(expected(receiver, name, reason));
+        }
+        if m.takes_service_literal(slot.owner(), mode) {
+            if let Some(arg) = args.first() {
+                let service = class_name(arg)?;
+                if !service.class().unwrap().service() {
+                    return Err(expected(receiver, name, "expected a service class name"));
+                }
+                check_service(service, self.realm, arg.span)?;
+            }
         }
         let mut handler_authority = Effects::new();
         let ty = match mode {

@@ -94,6 +94,14 @@ pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(
 
 For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` with a literal member name, as in `Roblox.write(part, "Name", "Spawn")`. The same static checks apply.
 
+### Realms and callbacks
+
+Read `native.realm`, `native.effects` and any `native.restriction` in `bindings inspect`. Studio's `scriptable` flag describes host access, which may still require a Pristine adapter. Service lookups take a literal service name, including calls through `DataModel`.
+
+- HTTP requests run on the server or in Studio plugins. Local helpers such as `UrlEncode` remain available in client code. Rendering and local player access require a client package. See [HttpService](https://create.roblox.com/docs/reference/engine/classes/HttpService) and [RunService](https://create.roblox.com/docs/reference/engine/classes/RunService).
+- Native methods with the Roblox `Consequences` capability require a server package and `io(moderation)`. Reading or changing `Sandboxed` or `Capabilities` requires `io(capability_control)`. Add the corresponding names to the package manifest alongside `roblox`. Roblox still enforces its [own permissions](https://create.roblox.com/docs/reference/engine/enums/SecurityCapability).
+- Use `game.bind_to_close` for coordinated shutdown and `Parallel` workers for parallel execution. Pristine rejects direct parallel callback registration and shared table access. Serial Actor messaging is available.
+
 - `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber` and `asString` return options.
 - `Roblox.array(...)` and `Roblox.tuple(...)` use zero-based `.get(i)` and `.len()`. Tuples preserve nil slots and expand in the final variadic position. `Roblox.dictionary("k", v)` uses `.get("k")`. Use `Roblox.callback(|args| { args })` for a packed-tuple callback.
 - `Instances` maps to `Array<Roblox.Instance>`. Scalars, binary strings and supported spatial values convert directly. Host datatypes such as `Roblox.TweenInfo` stay opaque. `Enum.Font` and `Font` are distinct.

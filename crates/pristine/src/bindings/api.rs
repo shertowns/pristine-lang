@@ -114,8 +114,10 @@ impl Member {
         {
             return Some("unsupported optional or tuple connection ownership");
         }
-        self.capabilities_for(access)
-            .find(|c| *c == "InternalTest" || !plugin && *c == "PluginOrOpenCloud")
+        self.capabilities_for(access).find(|c| {
+            matches!(*c, "InternalTest" | "Assistant" | "RemoteCommand")
+                || !plugin && *c == "PluginOrOpenCloud"
+        })
     }
 
     pub fn access_capabilities(&self, access: Access) -> &Value {

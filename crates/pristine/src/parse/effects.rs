@@ -129,6 +129,8 @@ impl Parser<'_> {
                                 "remotes",
                                 "entropy",
                                 "roblox",
+                                "moderation",
+                                "capability_control",
                             ],
                         );
                         error("E0220", group.span, with_hint("unknown io group", hint))

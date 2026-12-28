@@ -80,9 +80,70 @@ pub struct Signature {
     pub returns: Vec<String>,
     pub effects: Vec<String>,
     pub realm: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restriction: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_name_argument: Option<usize>,
+}
+
+/// Apply service-wide rules to both acquisition and inherited member access.
+/// Other services (e.g. HttpService) have a mixture of local and remote calls.
+pub(crate) fn service_realm(name: &str) -> Option<Realm> {
+    match name {
+        "UserInputService" | "ContextActionService" | "CaptureService" => Some(Realm::Client),
+        "ServerScriptService"
+        | "ServerStorage"
+        | "MessagingService"
+        | "DataStoreService"
+        | "MemoryStoreService"
+        | "ModerationService" => Some(Realm::Server),
+        "WebStreamClient" => Some(Realm::Plugin),
+        _ => None,
+    }
+}
+
+pub(crate) fn studio_access(name: &str) -> bool {
+    matches!(
+        name,
+        "ServerScriptService"
+            | "ServerStorage"
+            | "HttpService"
+            | "UserInputService"
+            | "ContextActionService"
+    )
 }
 
 impl Member {
+    pub(crate) fn takes_service_literal(&self, owner: &str, mode: Access) -> bool {
+        owner == "ServiceProvider"
+            && mode == Access::Call
+            && matches!(
+                self.name.as_str(),
+                "GetService" | "getService" | "service" | "FindService"
+            )
+    }
+
+    /// Studio scriptability and support for a Pristine execution context are
+    /// independent. Keep the declaration visible when a host adapter is needed.
+    pub fn native_restriction(&self, owner: &str, mode: Access) -> Option<&'static str> {
+        match (owner, self.name.as_str(), mode) {
+            ("Actor", "BindToMessageParallel", Access::Call)
+            | (
+                "RunService",
+                "BindToAnimationParallel" | "BindToSimulationParallel",
+                Access::Call,
+            )
+            | ("Animator", "RegisterEvaluationParallelCallback", Access::Call)
+            | ("SharedTableRegistry", _, _) => {
+                Some("use Parallel workers for isolated parallel execution")
+            }
+            ("DataModel", "BindToClose" | "OnClose", _) => {
+                Some("use game.bind_to_close in a server crate for coordinated shutdown")
+            }
+            _ => None,
+        }
+    }
+
     /// Studio omits defaults on some CustomLuaState and Variant slots.
     /// Only relax documented overloads when the owner and parameter match.
     pub fn required_args(&self, owner: &str) -> usize {
@@ -158,7 +219,61 @@ impl Member {
         if let Some(group) = group {
             effects.insert(Effect::Io(group));
         }
-        let realm = match (group, self.name.as_str()) {
+        for capability in self.capabilities_for(mode) {
+            match capability {
+                "Consequences" => {
+                    effects.insert(Effect::Io("moderation"));
+                }
+                "CapabilityControl" => {
+                    effects.insert(Effect::Io("capability_control"));
+                }
+                _ => {}
+            }
+        }
+        let realm = if self.restriction(mode).is_some() && self.plugin_restriction(mode).is_none() {
+            Some(Realm::Plugin)
+        } else if effects.contains(&Effect::Io("moderation")) {
+            Some(Realm::Server)
+        } else {
+            service_realm(receiver)
+                .or_else(|| service_realm(owner))
+                .or_else(|| self.member_realm(owner, group))
+        };
+        (effects, realm)
+    }
+
+    fn member_realm(&self, owner: &str, group: Option<&str>) -> Option<Realm> {
+        match (owner, self.name.as_str()) {
+            ("Players", "LocalPlayer")
+            | (
+                "RunService",
+                "RenderStepped" | "PreRender" | "BindToRenderStep" | "UnbindFromRenderStep",
+            )
+            | (
+                "TeleportService",
+                "GetArrivingTeleportGui"
+                | "GetLocalPlayerTeleportData"
+                | "GetTeleportSetting"
+                | "LocalPlayerArrivedFromTeleport"
+                | "SetTeleportGui"
+                | "SetTeleportSetting",
+            ) => return Some(Realm::Client),
+            ("DataModel", "BindToClose" | "OnClose")
+            | ("BadgeService", "AwardBadge" | "AwardBadgeAsync")
+            | ("HttpService", "GetAsync" | "PostAsync" | "RequestAsync" | "GetSecret")
+            | (
+                "TeleportService",
+                "TeleportAsync"
+                | "TeleportPartyAsync"
+                | "TeleportToPrivateServer"
+                | "ReserveServer"
+                | "ReserveServerAsync"
+                | "GetPlayerPlaceInstanceAsync",
+            ) => return Some(Realm::Server),
+            ("HttpService", "CreateWebStreamClient") => return Some(Realm::Plugin),
+            _ => {}
+        }
+        match (group, self.name.as_str()) {
             (Some("datastore" | "messaging" | "analytics"), _)
             | (Some("marketplace"), "ProcessReceipt" | "BindReceiptHandler")
             | (
@@ -170,12 +285,8 @@ impl Member {
                 Some("remotes"),
                 "FireServer" | "InvokeServer" | "OnClientEvent" | "OnClientInvoke",
             ) => Some(Realm::Client),
-            _ if self.restriction(mode).is_some() && self.plugin_restriction(mode).is_none() => {
-                Some(Realm::Plugin)
-            }
             _ => None,
-        };
-        (effects, realm)
+        }
     }
 
     /// The Pristine native signature. Engine adapter overloads stay separate.
@@ -216,6 +327,8 @@ impl Member {
             Access::Call => {}
         }
         Signature {
+            restriction: self.native_restriction(owner, mode),
+            service_name_argument: self.takes_service_literal(owner, mode).then_some(0),
             arguments,
             returns,
             effects: effects.iter().map(ToString::to_string).collect(),
