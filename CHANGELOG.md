@@ -41,7 +41,8 @@ The compiler bundles [53 packages](std/README.md), including 13 under `roblox/`.
 ### Upgrading from 0.5.0
 
 - For a source build, check out tag `0.6.0` and run `env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine` with Rust and a C toolchain. Use Lune 0.11.2 for emitted tests, Rojo 7 for place builds and Z3 for contract verification.
-- Review your package realms and capabilities. The compiler checks dependency initializers that run at startup as well as reachable calls. Run `pristine resolve .` and review `pristine.lock` after adding a bundled dependency.
+- The bundled sources for `ecs`, `leases` and `netcode` changed. If any appear in `pristine.lock`, run `pristine resolve .` in each affected project. Review the updated `source_sha256` entries, check with `pristine resolve . --offline` and commit the lockfile. The offline check alone keeps the old hashes and reports a mismatch.
+- Review your package realms and capabilities. The compiler checks dependency initializers that run at startup as well as reachable calls.
 - Keep the client and server on compatible schema and simulation versions. Write explicit migrations for old data. Regenerate test, trace and scheduling replays when their compiler or source fingerprint changes.
 
 ### Validation and limits
