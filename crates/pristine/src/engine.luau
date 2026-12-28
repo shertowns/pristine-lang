@@ -171,19 +171,23 @@ end
 
 -- @services
 -- Keep weak handle tracking in sync across the native and Engine APIs.
-local function destroyTracked(raw: any): true
+local function destroyTracked(raw: any, childrenOnly: boolean?): true
     if disposing[raw] or disposed[raw] then return true end
     -- @before-destroy
     -- Destroy detaches the entire tree. Capture it before any callbacks
     -- run and leave guards belonging to another, nested destroy intact.
-    local pending: {any} = {raw}
+    local pending: {any} = {}
+    if not childrenOnly then table.insert(pending, raw) end
     for _, child in raw:GetDescendants() do
         if not disposing[child] and not disposed[child] then
             table.insert(pending, child)
         end
     end
     for _, node in pending do disposing[node] = true end
-    local ok, err = pcall(function() raw:Destroy(); return true end)
+    local ok, err = pcall(function()
+        if childrenOnly then raw:ClearAllChildren() else raw:Destroy() end
+        return true
+    end)
     for _, node in pending do
         disposing[node] = nil
         if ok then disposed[node] = true end

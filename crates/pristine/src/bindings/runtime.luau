@@ -182,13 +182,14 @@ local nativeApi: any = (function()
             borrowed[raw] = true
             return raw
         end,
-        destroy = function(raw: any): true
+        destroy = function(raw: any, childrenOnly: boolean?): true
+            if childrenOnly then live(raw) end
             if disposed[raw] or disposing[raw] then return true end
             if borrowed[raw] and not createdModels[raw] then
                 local row = grants[raw.ClassName]
                 assert(row and row.callDestroy, "protected Engine handle")
             end
-            return destroyTracked(raw)
+            return destroyTracked(raw, childrenOnly)
         end,
         getService = function(class: string): any
             return fromNative("@" .. class, nativeGame():GetService(class))

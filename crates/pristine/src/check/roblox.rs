@@ -651,6 +651,15 @@ impl Checker {
         if let Some(reason) = m.native_restriction(slot.owner(), mode) {
             return Err(expected(receiver, name, reason));
         }
+        // The legacy aliases use the same tracked implementation. Check the
+        // canonical operation too in case a custom dump restricts or hides it.
+        if slot.owner() == "Instance" && mode == Mode::Call {
+            match m.name.as_str() {
+                "destroy" => scoped_method(receiver, "Destroy", span)?,
+                "clone" => scoped_method(receiver, "Clone", span)?,
+                _ => {}
+            }
+        }
         if m.render_binding(slot.owner())
             && !Slot::lookup(receiver, "UnbindFromRenderStep").is_some_and(|cleanup| {
                 let unbind = cleanup.member();

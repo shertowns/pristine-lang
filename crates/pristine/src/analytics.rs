@@ -138,7 +138,12 @@ pub(super) fn emit_engine(
             .replace(
                 "-- @before-destroy",
                 if !linked && !standalone && features.world_events {
-                    "if luneRobloxHost() ~= nil then testDestroy(raw); return true end"
+                    "if luneRobloxHost() ~= nil then
+                        if childrenOnly then
+                            for _, child in raw:GetChildren() do testDestroy(child) end
+                        else testDestroy(raw) end
+                        return true
+                    end"
                 } else {
                     ""
                 },

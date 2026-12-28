@@ -81,6 +81,18 @@ pub fn removeModel(h: Model) uses reads, writes, io(roblox) {
     Roblox.fromHandle(h).Destroy()
 }
 
+pub fn removeLegacy(h: Model) uses reads, writes, io(roblox) {
+    Roblox.call(Roblox.fromHandle(h), "destroy")
+}
+
+pub fn copyLegacy(h: Folder) -> Option<Roblox.Instance> uses reads, writes, io(roblox) {
+    Roblox.fromHandle(h).clone()
+}
+
+pub fn clearTree(h: Folder) uses reads, writes, io(roblox) {
+    Roblox.fromHandle(h).ClearAllChildren()
+}
+
 pub fn borrowedCopy(h: Folder) -> Option<Roblox.Instance> uses reads, writes, io(roblox) {
     Roblox.fromHandle(h).Clone()
 }

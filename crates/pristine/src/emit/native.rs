@@ -197,10 +197,15 @@ impl Emitter<'_> {
                             return format!("engine.native.unbindRender({raw}, {})", arg(1));
                         }
                         if slot.owner() == "Instance" && args.len() == 1 && !m.yields() {
-                            if m.name == "Destroy" && result == Type::Unit {
+                            if matches!(m.name.as_str(), "Destroy" | "destroy")
+                                && result == Type::Unit
+                            {
                                 return format!("engine.native.destroy({raw})");
                             }
-                            if m.name == "Clone"
+                            if m.name == "ClearAllChildren" && result == Type::Unit {
+                                return format!("engine.native.destroy({raw}, true)");
+                            }
+                            if matches!(m.name.as_str(), "Clone" | "clone")
                                 && m.returns.len() == 1
                                 && m.returns[0].name == "Instance"
                             {
