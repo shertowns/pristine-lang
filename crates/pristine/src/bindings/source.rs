@@ -1,6 +1,7 @@
 //! A process selects one immutable catalog before assigning type and property
 //! IDs. Installed compilers can select a newer dump without rebuilding Rust.
-use super::{api::Api, Result};
+use super::dump::{self, Snapshot};
+use super::Result;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -10,25 +11,22 @@ pub(super) enum Input<'a> {
 }
 
 pub(super) fn load(source: Input<'_>) -> Result<Snapshot> {
-    // Use the same extractor as Cargo, including its TLS and validation policy.
-    // The distributed CLI can inspect a new dump without a source checkout.
+    if let Input::File(path) = source {
+        return dump::load(path.as_ref());
+    }
+
+    // Only LIVE refresh runs the downloader. Ship its pin file alongside it.
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let script = dir.path().join("extract.py");
     std::fs::write(&script, include_str!("../../bindings/extract.py"))
         .map_err(|e| e.to_string())?;
+    std::fs::write(dir.path().join("pins.json"), dump::PINS).map_err(|e| e.to_string())?;
     for py in ["python3", "python"] {
         let mut cmd = Command::new(py);
         cmd.arg(&script).arg("--emit-dir").arg(dir.path());
-        match source {
-            Input::Latest => {
-                cmd.arg("--fetch").arg("--timeout").arg("15");
-                if let Some(cache) = crate::project::user_cache_dir() {
-                    cmd.arg("--cache-dir").arg(cache.join("roblox"));
-                }
-            }
-            Input::File(path) => {
-                cmd.arg("--allow-unpinned").arg("--").arg(path);
-            }
+        cmd.arg("--fetch").arg("--timeout").arg("15");
+        if let Some(cache) = crate::project::user_cache_dir() {
+            cmd.arg("--cache-dir").arg(cache.join("roblox"));
         }
         let output = match cmd.output() {
             Ok(out) => out,
@@ -46,13 +44,7 @@ pub(super) fn load(source: Input<'_>) -> Result<Snapshot> {
             enums: read("enum_items.txt")?,
         });
     }
-    Err("selecting a new Roblox dump requires Python 3".into())
-}
-
-pub(super) struct Snapshot {
-    pub(super) api: Api,
-    properties: String,
-    enums: String,
+    Err("LIVE refresh requires Python 3.9+. Set PRISTINE_API_DUMP to a local JSON file for offline use.".into())
 }
 
 static SELECTED: OnceLock<Option<Snapshot>> = OnceLock::new();

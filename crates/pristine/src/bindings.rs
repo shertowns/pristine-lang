@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 pub mod api;
 mod cli;
+mod dump;
 pub mod luau;
 pub mod native;
 mod schema;

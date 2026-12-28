@@ -3,6 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "src/bindings/dump/mod.rs"]
+mod dump;
+#[path = "src/bindings/schema.rs"]
+mod schema;
+
 fn python_command() -> Option<&'static str> {
     ["python3", "python"].into_iter().find(|&candidate| {
         Command::new(candidate)
@@ -47,6 +52,7 @@ fn main() {
     let extractor = manifest_dir.join("bindings/extract.py");
 
     println!("cargo:rerun-if-changed=bindings/extract.py");
+    println!("cargo:rerun-if-changed=bindings/pins.json");
     for file in CATALOGS {
         println!("cargo:rerun-if-changed=bindings/{file}");
     }
@@ -62,22 +68,13 @@ fn main() {
     let latest = dump.as_deref() == Some("latest");
     if let Some(dump_path) = dump.filter(|_| !latest) {
         println!("cargo:rerun-if-changed={dump_path}");
-        let py = python_command()
-            .expect("PRISTINE_API_DUMP requires python3 on PATH to extract Roblox catalogs");
-        let out = Command::new(py)
-            .arg(&extractor)
-            .arg("--allow-unpinned")
-            .arg("--emit-dir")
-            .arg(&out_dir)
-            .arg("--")
-            .arg(&dump_path)
-            .output()
-            .expect("failed to invoke bindings/extract.py");
-        assert!(
-            out.status.success(),
-            "bindings/extract.py failed on PRISTINE_API_DUMP={dump_path}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let snapshot =
+            dump::load(Path::new(&dump_path)).unwrap_or_else(|e| panic!("PRISTINE_API_DUMP: {e}"));
+        let catalog = serde_json::to_vec(&snapshot.api).expect("serialize Roblox API catalog");
+        fs::write(out_dir.join("catalog.json"), catalog).expect("write Roblox API catalog");
+        fs::write(out_dir.join("properties.txt"), snapshot.properties)
+            .expect("write property index");
+        fs::write(out_dir.join("enum_items.txt"), snapshot.enums).expect("write enum index");
         return;
     }
 

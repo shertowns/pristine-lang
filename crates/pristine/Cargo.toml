@@ -14,3 +14,8 @@ sha2 = "0.10"
 semver = "1"
 toml = "0.8"
 stacker = "0.1.25"
+
+[build-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"

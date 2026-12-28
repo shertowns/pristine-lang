@@ -8,6 +8,50 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
+fn local_dump_selection_needs_no_python_network_or_temporary_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    let raw = include_bytes!("fixtures/bindings/local_api.json");
+    fs::write(work.join("studio dump.json"), raw).unwrap();
+    fs::write(
+        work.join("local.pr"),
+        "fn mode(p: Roblox.NewClass) -> Enum.NewEnum uses reads, io(roblox) {
+            if p.NewKey == Enum.NewEnum.Old { Enum.NewEnum.NewItem } else { p.NewKey }
+        }",
+    )
+    .unwrap();
+    let run = |source: &str, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pristine"));
+        cmd.current_dir(work)
+            .env("PATH", "")
+            .env("PRISTINE_API_DUMP_OFFLINE", "1")
+            .env("PRISTINE_API_DUMP", source);
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env(key, work.join("missing"));
+        }
+        cmd.args(args).output().unwrap()
+    };
+    // An explicit --dump takes precedence over a stale environment override.
+    let selected = support::assert_ok(run(
+        "absent.json",
+        &["bindings", "stats", "--dump", "studio dump.json"],
+    ));
+    let stats: serde_json::Value = serde_json::from_str(&selected).unwrap();
+    assert_eq!(stats["build"], "local");
+    assert_eq!(stats["classes"], 2);
+    assert_eq!(stats["enums"], 2);
+    assert_eq!(
+        selected,
+        support::assert_ok(run("studio dump.json", &["bindings", "stats"]))
+    );
+    support::assert_ok(run("studio dump.json", &["check", "local.pr"]));
+    fs::write(work.join("studio dump.json"), "{").unwrap();
+    let invalid = run("studio dump.json", &["bindings", "stats"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("extraction failed"));
+}
+
+#[test]
 fn inheritance_security_and_effects_are_checked_separately() {
     let wait = lookup("Folder", "WaitForChild", "call").unwrap();
     assert_eq!(wait.declared_on, "Instance");

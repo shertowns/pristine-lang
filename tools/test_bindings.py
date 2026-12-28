@@ -18,32 +18,9 @@ SPEC.loader.exec_module(extract)
 
 
 def dump():
-    string = {"Category": "Primitive", "Name": "string"}
-    prop = {"Name": "Name", "MemberType": "Property", "ValueType": string,
-            "Security": {"Read": "None", "Write": "None"}, "Default": "A"}
-    return {
-        "Version": 1,
-        "Classes": [
-            {"Name": "NewClass", "Superclass": "Object", "Members": [
-                {**prop, "Security": {"Read": "RobloxSecurity", "Write": "RobloxSecurity"}},
-                {**prop, "Name": "NewKey", "ValueType": {"Category": "Enum", "Name": "NewEnum"},
-                 "Capabilities": {"Write": ["PluginOrOpenCloud"]}},
-                {"Name": "Get Pair", "MemberType": "Function", "Security": "None",
-                 "Parameters": [{"Name": "tag", "Type": string, "Default": "hello"}],
-                 "ReturnType": [string, {"Category": "Group", "Name": "Variant"}],
-                 "Tags": ["Yields", {"PreferredDescriptorName": "GetPair", "ThreadSafety": "Safe"}]},
-                {"Name": "Fired", "MemberType": "Event", "Security": "None", "Parameters": []},
-                {"Name": "OnRequest", "MemberType": "Callback", "Security": "None",
-                 "Parameters": [], "ReturnType": string},
-            ]},
-            {"Name": "Object", "Superclass": "<<<ROOT>>>", "Members": [prop]},
-        ],
-        "Enums": [
-            {"Name": "NewEnum", "Items": [{"Name": "NewItem", "Value": -2,
-                                          "LegacyNames": ["Old", "Old Name"]}]},
-            {"Name": "Empty", "Items": []},
-        ],
-    }
+    # The Rust loader checks the same records without a Python interpreter.
+    path = ROOT / "crates/pristine/tests/fixtures/bindings/local_api.json"
+    return json.loads(path.read_bytes())
 
 
 class CatalogTests(unittest.TestCase):

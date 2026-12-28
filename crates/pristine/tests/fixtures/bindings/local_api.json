@@ -1,0 +1,26 @@
+{
+  "Version": 1,
+  "Classes": [
+    {"Name": "NewClass", "Superclass": "Object", "Members": [
+      {"Name": "Name", "MemberType": "Property", "ValueType": {"Category": "Primitive", "Name": "string"},
+       "Security": {"Read": "RobloxSecurity", "Write": "RobloxSecurity"}, "Default": "A"},
+      {"Name": "NewKey", "MemberType": "Property", "ValueType": {"Category": "Enum", "Name": "NewEnum"},
+       "Security": {"Read": "None", "Write": "None"}, "Default": "A", "Capabilities": {"Write": ["PluginOrOpenCloud"]}},
+      {"Name": "Get Pair", "MemberType": "Function", "Security": "None",
+       "Parameters": [{"Name": "tag", "Type": {"Category": "Primitive", "Name": "string"}, "Default": "hello"}],
+       "ReturnType": [{"Category": "Primitive", "Name": "string"}, {"Category": "Group", "Name": "Variant"}],
+       "Tags": ["Yields", {"PreferredDescriptorName": "GetPair", "ThreadSafety": "Safe"}]},
+      {"Name": "Fired", "MemberType": "Event", "Security": "None", "Parameters": []},
+      {"Name": "OnRequest", "MemberType": "Callback", "Security": "None", "Parameters": [],
+       "ReturnType": {"Category": "Primitive", "Name": "string"}}
+    ]},
+    {"Name": "Object", "Superclass": "<<<ROOT>>>", "Members": [
+      {"Name": "Name", "MemberType": "Property", "ValueType": {"Category": "Primitive", "Name": "string"},
+       "Security": {"Read": "None", "Write": "None"}, "Default": "A"}
+    ]}
+  ],
+  "Enums": [
+    {"Name": "NewEnum", "Items": [{"Name": "NewItem", "Value": -2, "LegacyNames": ["Old", "Old Name"]}]},
+    {"Name": "Empty", "Items": []}
+  ]
+}

@@ -10,14 +10,15 @@ import sys
 import tempfile
 import urllib.request
 
-BUILD = "version-f5b76192db064e09"
+HERE = Path(__file__).resolve().parent
+REVISION = json.loads((HERE / "pins.json").read_bytes())
+BUILD = REVISION["build"]
 URL = f"https://setup.rbxcdn.com/{BUILD}-Full-API-Dump.json"
 LIVE_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE"
-FULL_DIGEST = "5f6076a8db5f6bf5c4469fef1ed9a03c2d4ee05d82dcaddd092b28630672b0de"
+FULL_DIGEST = REVISION["full"]
 # The audited Engine excerpt was originally pinned to the standard dump.
-REVIEW_DIGEST = "a54aff836124321fd6d4d5d8083a2113848e66b15c678eca0b0aa7a0a8b121b3"
+REVIEW_DIGEST = REVISION["reviewed"]
 PINS = (FULL_DIGEST, REVIEW_DIGEST)
-HERE = Path(__file__).resolve().parent
 MAX_DUMP_BYTES = 64 * 1024 * 1024
 
 # The existing Engine handles permit a narrower set of operations than the

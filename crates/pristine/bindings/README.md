@@ -93,14 +93,16 @@ For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` 
 
 ## Choosing a catalog
 
-An installed CLI uses its embedded snapshot by default. To switch, install Python 3.9+ and choose one source per invocation.
+An installed CLI uses its embedded snapshot by default. Choose one override per invocation. Both the CLI and Cargo read local Studio JSON directly in Rust, without Python or a network connection. LIVE refresh requires Python 3.9+.
 
 | Scope | Studio LIVE | Local JSON |
 |---|---|---|
 | One bindings command | `pristine bindings stats --latest` | `pristine bindings stats --dump studio.json` |
 | Compilation or source build | `PRISTINE_API_DUMP=latest` | `PRISTINE_API_DUMP=/path/to/studio.json` |
 
-Explicit LIVE requests check the [current deployment](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and fail if it cannot refresh. The CLI caches validated dumps by deployment. Use the same local file for repeatable checks and builds.
+Use the same local file for repeatable checks and builds. The loader accepts standard and Full Studio API dumps up to 64 MiB. It validates the hierarchy, member types and access metadata before selecting the catalog. A standard dump may refer to a class it omits. That class stays opaque. Invalid files fail the command.
+
+Explicit LIVE requests check the [current deployment](https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64/channel/LIVE) and fail if it cannot refresh. The CLI caches validated dumps by deployment.
 
 When Cargo runs [the build script](../build.rs) without an override, it tries LIVE, caches under `target/pristine-api-cache/` and warns before falling back to checked-in catalogs. Use `PRISTINE_FETCH_API_DUMP=require` to fail on refresh errors. For offline builds set `PRISTINE_API_DUMP_OFFLINE=1` or `CARGO_NET_OFFLINE=true`. Cargo’s `--offline` flag alone does not set those variables.
 
@@ -113,7 +115,7 @@ Downloads use [Python's verified TLS context](https://docs.python.org/3/library/
 
 ## Pin and reproduction
 
-Verify deployment `version-f5b76192db064e09` against [the pinned hashes](extract.py). The extractor writes [catalog.json](catalog.json), [enum_items.txt](enum_items.txt) and [properties.txt](properties.txt) together. The [reviewed Engine adapters](review.json) keep a separate pin.
+Verify deployment `version-f5b76192db064e09` against [the pinned hashes](pins.json). The [maintainer extractor](extract.py) writes [catalog.json](catalog.json), [enum_items.txt](enum_items.txt) and [properties.txt](properties.txt) together. The [reviewed Engine adapters](review.json) keep a separate pin.
 
 ```sh
 curl -fsSL https://setup.rbxcdn.com/version-f5b76192db064e09-Full-API-Dump.json -o /tmp/pristine-api.json
