@@ -25,8 +25,7 @@ pub(super) struct Remote {
 
 pub(crate) fn is_wire_spatial(kind: spatial::Kind) -> bool {
     use spatial::Kind::*;
-    matches!(kind, Vector | Pose | Color | Vector2 | UDim | UDim2)
-        || spatial::Kind::enum_family(kind.name()).is_some()
+    matches!(kind, Vector | Pose | Color | Vector2 | UDim | UDim2) || kind.is_enum()
 }
 
 impl Remote {
@@ -215,7 +214,7 @@ pub(super) fn emit(
                 spatial::Kind::Vector2 => "kind='vector2'".into(),
                 spatial::Kind::UDim => "kind='udim'".into(),
                 spatial::Kind::UDim2 => "kind='udim2'".into(),
-                enum_kind if spatial::Kind::enum_family(enum_kind.name()).is_some() => {
+                enum_kind if enum_kind.is_enum() => {
                     let valid = enum_kind
                         .enum_codes()
                         .into_iter()

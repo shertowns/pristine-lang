@@ -1,0 +1,116 @@
+local fs, luau, process = require("@lune/fs"), require("@lune/luau"), require("@lune/process")
+local rbx = require("@lune/roblox")
+local bytecode = luau.compile(fs.readFile(process.args[1]), {optimizationLevel = tonumber(process.args[2])})
+local game = rbx.Instance.new("DataModel")
+local env = {game = game}
+for k, v in rbx do env[k] = v end
+
+-- Lune implements the instance tree and datatypes but does not supply these
+-- signals, callbacks or the engine's model geometry computation.
+local mocks = {}
+local function fake(class)
+    local obj = {ClassName = class}
+    function obj:IsA(kind) return class == kind or kind == "Instance" end
+    mocks[obj] = "Instance"
+    return obj
+end
+env.typeof = function(v)
+    return mocks[v] or typeof(v)
+end
+local api = luau.load(bytecode, {environment = env, injectGlobals = true})()
+local part = rbx.Instance.new("Part")
+local folder = rbx.Instance.new("Folder")
+assert(api.color(part)[1] == rbx.Enum.Material.Neon.Value and part.Material == rbx.Enum.Material.Neon)
+assert(not pcall(api.color, folder) and not pcall(api.color, {ClassName = "Part"}))
+assert(api.spot(folder) == nil)
+local item = api.make(folder)
+assert(item.Value == "water" and item.Parent == folder)
+assert(api.spot(folder) == item and api.count(folder) == 1)
+assert(api.narrow(part) == nil and api.narrow(item) == item)
+api.clear(item)
+assert(item.Parent == nil and api.count(folder) == 0)
+folder.Name = "Tree"
+assert(api.bridge(api["$engineHandle"](folder)) == "Tree")
+assert(api.change(part) == "Changed" and part.Name == "Changed")
+assert(api.attrs(part) == false and part:GetAttribute("armed") == false)
+assert(api.collections() == 42)
+game:GetService("Lighting").ClockTime = 13.5
+assert(api.env() == 13.5)
+assert(api.root() == game)
+assert(api.fruit()[1] == rbx.Enum.Font.Gotham.Value)
+assert(api.mood()[1] == rbx.Enum.PlaybackState.Completed.Value)
+assert(api.axis()[1] == rbx.Enum.Axis.X.Value)
+
+local model = fake("Model")
+function model:GetBoundingBox() return rbx.CFrame.new(2, 3, 5), rbx.Vector3.new(10, 4, 8) end
+local bounds = api.modelBounds(model)
+assert(table.isfrozen(bounds) and bounds.f_0[2] == 3 and bounds.f_1[3] == 8)
+
+local signal = fake("BindableEvent")
+local invoke, removed = nil, 0
+signal.Event = {Connect = function(_, fn)
+    invoke = fn
+    return {Disconnect = function() removed += 1 end}
+end}
+local connection = api.triggered(signal)
+invoke(false)
+assert(not pcall(invoke, 1, 2))
+connection.close()
+assert(removed == 1)
+invoke(1, 2) -- queued notifications are ignored following disconnect
+local handler = fake("BindableFunction")
+function handler:Invoke(...) return self.OnInvoke(...) end
+local older = api.reply(handler)
+local newer = api.reply(handler)
+older.close()
+local packed = table.pack(handler:Invoke(false, nil, "tail", nil))
+assert(packed.n == 4 and packed[1] == false and packed[3] == "tail" and packed[4] == nil)
+local values = api.invoke(handler)
+assert(values.n == 3 and values[1] == 1 and values[2] == false and values[3] == "ok")
+newer.close()
+assert(handler.OnInvoke == nil)
+local echo = table.pack(api.echo()(nil, 12, false, nil))
+assert(echo.n == 4 and echo[2] == 12 and echo[3] == false)
+local raw = fake("Part")
+local changes = signal.Event
+mocks[changes] = "RBXScriptSignal"
+function changes:Wait() return 7, nil end
+function raw:GetPropertyChangedSignal(key) assert(key == "Name") return changes end
+local watch = api.watch(raw)
+invoke()
+assert(not pcall(invoke, true))
+watch.close()
+local payload = api.awaitSignal(changes)
+assert(payload[1] == 7 and payload.n == 2 and removed == 2)
+local rawConnection = {Connected = true}
+mocks[rawConnection] = "RBXScriptConnection"
+function rawConnection:Disconnect() assert(self.Connected) self.Connected = false end
+api.releaseNative(rawConnection)
+api.releaseNative(rawConnection)
+assert(not rawConnection.Connected)
+local container = fake("Folder")
+function container:WaitForChild(...)
+    assert(select("#", ...) == 1 and (...) == "Name")
+    return item
+end
+assert(api.waitDefault(container) == item)
+raw.AncestryChanged = changes
+local sub = api.ancestry(raw)
+invoke(raw, nil)
+assert(not pcall(invoke, raw, container))
+sub.close()
+assert(api.resetPhysics(raw) == nil)
+local tint = api.tint(part)
+assert(tint[1] == 12 and tint[2] == 34 and tint[3] == 56)
+local move = api.motion(part)
+assert(move[1] == 1 and move[2] == 3 and move[3] == 5)
+local text = rbx.Instance.new("TextLabel")
+assert(api.fontChoice(text)[1] == rbx.Enum.Font.Gotham.Value)
+local source, target = rbx.Instance.new("Beam"), rbx.Instance.new("Beam")
+source.Transparency = rbx.NumberSequence.new(0, 1)
+api.fade(source, target)
+assert(target.Transparency.Keypoints[2].Value == 1)
+local frame = rbx.Instance.new("Frame")
+api.batch(folder, frame)
+assert(folder.Parent == frame)
+print("passed")

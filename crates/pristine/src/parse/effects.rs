@@ -128,6 +128,7 @@ impl Parser<'_> {
                                 "marketplace",
                                 "remotes",
                                 "entropy",
+                                "roblox",
                             ],
                         );
                         error("E0220", group.span, with_hint("unknown io group", hint))

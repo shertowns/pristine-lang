@@ -254,7 +254,7 @@ impl<'a> Reader<'a> {
                         Value::Spatial(spatial::SpatialValue::UDim2([(xs, xo), (ys, yo)]))
                     }))
                 }
-                enum_kind if spatial::Kind::enum_family(enum_kind.name()).is_some() => {
+                enum_kind if enum_kind.is_enum() => {
                     let code = self.i32()?;
                     if !enum_kind.has_enum_code(code) {
                         return Err("enum");

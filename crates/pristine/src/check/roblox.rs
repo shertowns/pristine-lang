@@ -1,0 +1,554 @@
+//! Type-check native Roblox calls against the selected Studio dump. Raw native
+//! objects are distinct from the restricted handles used by Engine.*.
+use super::*;
+use bindings::api::{Access as Mode, Kind, Member, TypeRef};
+use bindings::native::{NativeType, Op as NativeOp, Slot};
+
+fn native(name: &str, span: Span) -> Result<NativeType> {
+    NativeType::named(name)
+        .ok_or_else(|| error("E0231", span, format!("unknown Roblox type '{name}'")))
+}
+
+fn class_name(arg: &Expr) -> Result<NativeType> {
+    let ExprKind::String(name) = &arg.kind else {
+        return Err(error(
+            "E0231",
+            arg.span,
+            "Roblox class name must be a string literal",
+        ));
+    };
+    NativeType::named(name)
+        .filter(|t| t.class().is_some())
+        .ok_or_else(|| error("E0231", arg.span, format!("unknown Roblox class '{name}'")))
+}
+
+fn expected(receiver: NativeType, member: &Name, reason: &str) -> Diagnostic {
+    error(
+        "E0231",
+        member.span,
+        format!("Roblox.{}.{}: {reason}", receiver.name(), member.text),
+    )
+}
+
+impl Checker {
+    fn native_type(&mut self, ty: &TypeRef, nullable: bool, span: Span) -> Result<Type> {
+        use bindings::signature::Form;
+        let inner = match ty.form() {
+            Form::Builtin(ty) => ty,
+            Form::Instances => Applied::intern(
+                &mut self.applied,
+                Applied::Array(Type::Roblox(native("Instance", span)?)),
+            ),
+            Form::Enum(name) => {
+                Type::Spatial(spatial::Kind::enum_family(name).ok_or_else(|| {
+                    error(
+                        "E0231",
+                        span,
+                        format!("unknown enum family {name} in Roblox API dump"),
+                    )
+                })?)
+            }
+            Form::Native(name) => Type::Roblox(native(name, span)?),
+        };
+        if nullable || ty.optional() {
+            Ok(Applied::intern(&mut self.applied, Applied::Option(inner)))
+        } else {
+            Ok(inner)
+        }
+    }
+
+    fn native_returns(&mut self, m: &Member, span: Span) -> Result<Type> {
+        match m.returns.as_slice() {
+            [] => Ok(Type::Unit),
+            [ty] => self.native_type(ty, ty.category == "Class", span),
+            many => {
+                let slots = many
+                    .iter()
+                    .map(|t| self.native_type(t, t.category == "Class", span))
+                    .collect::<Result<_>>()?;
+                Ok(Applied::intern(&mut self.applied, Applied::Tuple(slots)))
+            }
+        }
+    }
+
+    fn native_arg(
+        &mut self,
+        arg: &mut Expr,
+        spec: &TypeRef,
+        nullable: bool,
+        locals: &Locals,
+    ) -> Result<()> {
+        if spec.variadic() || spec.name.trim_end_matches('?') == "Variant" {
+            return self.native_dynamic(arg, locals);
+        }
+        let mut ty = self.native_type(spec, false, arg.span)?;
+        let optional = if let Some(Applied::Option(inner)) = Applied::of(ty, &self.applied) {
+            ty = inner;
+            true
+        } else {
+            nullable
+        };
+        let option = if optional {
+            Some(Applied::intern(&mut self.applied, Applied::Option(ty)))
+        } else {
+            None
+        };
+        let hint = match &arg.kind {
+            // Infer the actual subtype inside Some(part) before checking it
+            // against an optional Instance parameter.
+            ExprKind::Variant(n, _) if n.text == "Some" && spec.category == "Class" => None,
+            ExprKind::Variant(..) => option,
+            _ => Some(ty),
+        };
+        let actual = self.expr(arg, locals, hint)?;
+        if Some(actual) == option
+            || matches!((actual, ty), (Type::Roblox(a), Type::Roblox(b)) if a.is_a(b))
+        {
+            return Ok(());
+        }
+        if let (Some(_), Some(Applied::Option(Type::Roblox(a))), Type::Roblox(b)) =
+            (option, Applied::of(actual, &self.applied), ty)
+        {
+            if a.is_a(b) {
+                return Ok(());
+            }
+        }
+        matches_type(actual, ty, arg.span)
+    }
+
+    fn native_dynamic(&mut self, arg: &mut Expr, locals: &Locals) -> Result<()> {
+        let hint = if matches!(&arg.kind, ExprKind::Variant(n, _) if n.text == "None") {
+            let variant = Type::Roblox(native("Variant", arg.span)?);
+            Some(Applied::intern(&mut self.applied, Applied::Option(variant)))
+        } else {
+            None
+        };
+        let ty = self.expr(arg, locals, hint)?;
+        let inner = match Applied::of(ty, &self.applied) {
+            Some(Applied::Option(t)) => t,
+            _ => ty,
+        };
+        match inner {
+            Type::Bool | Type::Int | Type::Number | Type::String | Type::Bytes | Type::Roblox(_) => Ok(()),
+            Type::Spatial(kind) if kind != spatial::Kind::Hit => Ok(()),
+            _ => Err(error("E0231",arg.span,"expected a native Roblox value, scalar or spatial value. Use Roblox.array or Roblox.dictionary for collections")),
+        }
+    }
+
+    fn native_handler(
+        &mut self,
+        handler: &mut Expr,
+        params: Vec<Type>,
+        result: Type,
+        locals: &Locals,
+    ) -> Result<Effects> {
+        if matches!(handler.kind, ExprKind::Closure(..)) {
+            let ExprKind::Closure(params, body) = take_expr(handler).kind else {
+                unreachable!()
+            };
+            handler.kind = ExprKind::EventHandler(params, body);
+        }
+        let target = Callable {
+            params,
+            result,
+            effects: Self::event_callback_contract(Context::NoYield),
+        };
+        self.handler(handler, &target, locals)
+    }
+
+    fn native_charge(
+        &mut self,
+        effects: Effects,
+        mut authority: Effects,
+        locals: &Locals,
+        span: Span,
+    ) -> Result<()> {
+        let context = if effects.contains(&Effect::Yields) {
+            Context::Serial
+        } else {
+            Context::NoYield
+        };
+        authority.extend(&effects);
+        self.charge(
+            &EffectContract {
+                context,
+                invocation: effects,
+                authority,
+            },
+            locals,
+            span,
+        )
+    }
+
+    pub(super) fn roblox_static(
+        &mut self,
+        method: &Name,
+        args: &mut Vec<Expr>,
+        locals: &Locals,
+    ) -> Result<(NativeOp, Type)> {
+        self.uses_native = true;
+        let span = method.span;
+        let mut effects = Effects::from([Effect::Io("roblox")]);
+        let mut authority = Effects::new();
+        let result = match (method.text.as_str(), args.as_mut_slice()) {
+            ("game", []) => {
+                effects.insert(Effect::Reads);
+                (NativeOp::Game, Type::Roblox(native("DataModel", span)?))
+            }
+            ("callback", [handler]) => {
+                // Function parameters in Studio's dump have no declared
+                // signature. Preserve nils and arity in both directions.
+                let tuple = Type::Roblox(native("Tuple", span)?);
+                authority = self.native_handler(handler, vec![tuple], tuple, locals)?;
+                (NativeOp::Function, Type::Roblox(native("Function", span)?))
+            }
+            (op @ ("read" | "write" | "call" | "connect" | "install"), [base, key, ..]) => {
+                let Type::Roblox(receiver) = self.expr(base, locals, None)? else {
+                    return Err(error(
+                        "E0231",
+                        base.span,
+                        "expected a native Roblox receiver",
+                    ));
+                };
+                let ExprKind::String(text) = &key.kind else {
+                    return Err(error(
+                        "E0231",
+                        key.span,
+                        "Roblox member name must be a string literal",
+                    ));
+                };
+                let name = Name {
+                    text: text.clone(),
+                    span: key.span,
+                };
+                let slot = Slot::lookup(receiver, text)
+                    .ok_or_else(|| expected(receiver, &name, "unknown Roblox member"))?;
+                let mode = match op {
+                    "read" => Mode::Read,
+                    "write" => Mode::Write,
+                    "call" => Mode::Call,
+                    "connect" => Mode::Connect,
+                    "install" => Mode::Install,
+                    _ => unreachable!(),
+                };
+                // Discard the literal. The emitted operation carries the checked
+                // slot, even for names that are not source identifiers.
+                args.remove(1);
+                return self.native_access(receiver, &name, slot, mode, &mut args[1..], locals);
+            }
+            (op @ ("getService" | "new"), [arg]) => {
+                let ty = class_name(arg)?;
+                let class = ty.class().unwrap();
+                args.clear();
+                if op == "getService" {
+                    if !class.service() {
+                        return Err(error(
+                            "E0231",
+                            span,
+                            format!("{} is not a Roblox service", ty.name()),
+                        ));
+                    }
+                    effects.insert(Effect::Reads);
+                    (NativeOp::GetService(ty), Type::Roblox(ty))
+                } else {
+                    if !class.creatable() {
+                        return Err(error(
+                            "E0231",
+                            span,
+                            format!("{} cannot be constructed with Instance.new", ty.name()),
+                        ));
+                    }
+                    effects.insert(Effect::Writes);
+                    (NativeOp::New(ty), Type::Roblox(ty))
+                }
+            }
+            ("cast", [value, name]) => {
+                let ty = class_name(name)?;
+                let actual = self.expr(value, locals, None)?;
+                if !matches!(actual,Type::Roblox(c) if c.class().is_some() || c.name()=="Variant") {
+                    return Err(error(
+                        "E0231",
+                        value.span,
+                        "Roblox.cast expects a native instance or Variant",
+                    ));
+                }
+                args.pop();
+                (
+                    NativeOp::Cast(ty),
+                    Applied::intern(&mut self.applied, Applied::Option(Type::Roblox(ty))),
+                )
+            }
+            ("fromHandle", [value]) => {
+                let Type::Engine(class) = self.expr(value, locals, None)? else {
+                    return Err(error(
+                        "E0231",
+                        value.span,
+                        "Roblox.fromHandle expects a borrowed Engine handle",
+                    ));
+                };
+                if matches!(
+                    class,
+                    HandleClass::OwnedInstance | HandleClass::CameraSubject
+                ) {
+                    return Err(error(
+                        "E0231",
+                        value.span,
+                        "expected a borrowed instance handle",
+                    ));
+                }
+                (
+                    NativeOp::FromHandle,
+                    Type::Roblox(native(class.name(), span)?),
+                )
+            }
+            (kind @ ("array" | "tuple" | "dictionary" | "value"), values) => {
+                let name = match kind {
+                    "array" => "Array",
+                    "tuple" => "Tuple",
+                    "dictionary" => "Dictionary",
+                    _ => "Variant",
+                };
+                if (kind == "dictionary" && values.len() % 2 != 0)
+                    || (kind == "value" && values.len() != 1)
+                {
+                    return Err(error("E0205",span,"Roblox.dictionary expects key/value pairs and Roblox.value expects a single value"));
+                }
+                for (i, v) in values.iter_mut().enumerate() {
+                    if kind == "dictionary" && i % 2 == 0 {
+                        let found = self.expr(v, locals, Some(Type::String))?;
+                        matches_type(found, Type::String, v.span)?;
+                    } else {
+                        self.native_dynamic(v, locals)?;
+                    }
+                }
+                let ty = native(name, span)?;
+                (NativeOp::Pack(ty), Type::Roblox(ty))
+            }
+            (kind @ ("asInt" | "asBool" | "asString" | "asNumber"), [v]) => {
+                self.arguments(
+                    std::slice::from_mut(v),
+                    &[Type::Roblox(native("Variant", span)?)],
+                    locals,
+                    span,
+                )?;
+                let ty = match kind {
+                    "asInt" => Type::Int,
+                    "asBool" => Type::Bool,
+                    "asString" => Type::String,
+                    _ => Type::Number,
+                };
+                (
+                    NativeOp::Unbox,
+                    Applied::intern(&mut self.applied, Applied::Option(ty)),
+                )
+            }
+            _ => {
+                return Err(error(
+                    "E0231",
+                    span,
+                    format!(
+                        "unknown Roblox operation or wrong argument count for Roblox.{}",
+                        method.text
+                    ),
+                ))
+            }
+        };
+        self.native_charge(effects, authority, locals, span)?;
+        Ok(result)
+    }
+
+    pub(super) fn roblox_member(
+        &mut self,
+        receiver: NativeType,
+        name: &Name,
+        args: Option<&mut Vec<Expr>>,
+        locals: &Locals,
+    ) -> Result<(NativeOp, Type)> {
+        self.uses_native = true;
+        let is_call = args.is_some();
+        let args = args.map(Vec::as_mut_slice).unwrap_or_default();
+        if matches!(receiver.name(), "Array" | "Tuple" | "Map" | "Dictionary") && is_call {
+            return self.native_collection(receiver, name, args, locals);
+        }
+        if matches!(receiver.name(), "RBXScriptSignal" | "RBXScriptConnection") {
+            let mut effects = Effects::from([Effect::Io("roblox")]);
+            let mut authority = Effects::new();
+            let result = match (receiver.name(), name.text.as_str(), is_call, args) {
+                ("RBXScriptSignal", "Connect", true, [handler]) => {
+                    let tuple = Type::Roblox(native("Tuple", name.span)?);
+                    authority = self.native_handler(handler, vec![tuple], Type::Unit, locals)?;
+                    effects.insert(Effect::Writes);
+                    self.acquires = true;
+                    (NativeOp::SignalConnect, Type::Owner(OwnerKind::Connection))
+                }
+                ("RBXScriptSignal", "Wait", true, []) => {
+                    effects.extend([Effect::Reads, Effect::Yields]);
+                    (
+                        NativeOp::SignalWait,
+                        Type::Roblox(native("Tuple", name.span)?),
+                    )
+                }
+                ("RBXScriptConnection", "Connected", false, []) => {
+                    effects.insert(Effect::Reads);
+                    (NativeOp::Connected, Type::Bool)
+                }
+                ("RBXScriptConnection", "Disconnect", true, []) => {
+                    effects.insert(Effect::Writes);
+                    (NativeOp::Disconnect, Type::Unit)
+                }
+                _ => {
+                    return Err(expected(
+                        receiver,
+                        name,
+                        "invalid Roblox signal operation or argument count",
+                    ))
+                }
+            };
+            self.native_charge(effects, authority, locals, name.span)?;
+            return Ok(result);
+        }
+        let (slot, mode) = if let Some(slot) = Slot::lookup(receiver, &name.text) {
+            (slot, if is_call { Mode::Call } else { Mode::Read })
+        } else if let Some(slot) = name
+            .text
+            .strip_prefix("set")
+            .and_then(|s| Slot::lookup(receiver, s))
+            .filter(|_| is_call)
+        {
+            (
+                slot,
+                if slot.member().kind == Kind::Callback {
+                    Mode::Install
+                } else {
+                    Mode::Write
+                },
+            )
+        } else if let Some(slot) = name
+            .text
+            .strip_prefix("on")
+            .and_then(|s| Slot::lookup(receiver, s))
+            .filter(|_| is_call)
+        {
+            (slot, Mode::Connect)
+        } else {
+            return Err(expected(receiver, name, "unknown Roblox member"));
+        };
+        self.native_access(receiver, name, slot, mode, args, locals)
+    }
+
+    fn native_access(
+        &mut self,
+        receiver: NativeType,
+        name: &Name,
+        slot: Slot,
+        mode: Mode,
+        args: &mut [Expr],
+        locals: &Locals,
+    ) -> Result<(NativeOp, Type)> {
+        let span = name.span;
+        let m = slot.member();
+        let restriction = if self.realm == packages::Realm::Plugin {
+            m.plugin_restriction(mode)
+        } else {
+            m.restriction(mode)
+        };
+        if let Some(reason) = restriction {
+            return Err(expected(receiver, name, reason));
+        }
+        let (effects, realm) = m.requirements(receiver.name(), slot.owner(), mode);
+        if let Some(required) = realm.filter(|r| *r != self.realm) {
+            let why = match required {
+                packages::Realm::Server => "operation requires a server crate",
+                packages::Realm::Client => "operation requires a client crate",
+                _ => "operation requires a plugin crate",
+            };
+            return Err(expected(receiver, name, why));
+        }
+        let mut handler_authority = Effects::new();
+        let ty = match mode {
+            Mode::Read => {
+                if !args.is_empty() {
+                    return Err(expected(
+                        receiver,
+                        name,
+                        "property getter expects no arguments",
+                    ));
+                }
+                self.native_type(m.value_type.as_ref().unwrap(), m.nullable_property(), span)?
+            }
+            Mode::Write => {
+                let [value] = args else {
+                    return Err(expected(
+                        receiver,
+                        name,
+                        "property setter expects one argument",
+                    ));
+                };
+                let spec = m.value_type.as_ref().unwrap();
+                self.native_arg(value, spec, m.nullable_property(), locals)?;
+                Type::Unit
+            }
+            Mode::Call => {
+                let min = m.required_args(slot.owner());
+                if args.len() < min || (!m.variadic() && args.len() > m.parameters.len()) {
+                    let max = if m.variadic() {
+                        "many".to_string()
+                    } else {
+                        m.parameters.len().to_string()
+                    };
+                    return Err(expected(
+                        receiver,
+                        name,
+                        &format!("expected {}..{} arguments, got {}", min, max, args.len()),
+                    ));
+                }
+                for (i, arg) in args.iter_mut().enumerate() {
+                    let p = &m.parameters[i.min(m.parameters.len() - 1)];
+                    self.native_arg(arg, &p.ty, m.nullable_parameter(slot.owner(), p), locals)?;
+                }
+                self.native_returns(m, span)?
+            }
+            Mode::Connect | Mode::Install => {
+                let [handler] = args else {
+                    return Err(expected(receiver, name, "expected one callback"));
+                };
+                // Use the ordinary affine Connection contract for both event
+                // subscriptions and removable callback registrations.
+                let params = m
+                    .parameters
+                    .iter()
+                    .map(|p| self.native_type(&p.ty, m.nullable_parameter(slot.owner(), p), span))
+                    .collect::<Result<_>>()?;
+                let result = self.native_returns(m, span)?;
+                handler_authority = self.native_handler(handler, params, result, locals)?;
+                self.acquires = true;
+                Type::Owner(OwnerKind::Connection)
+            }
+        };
+        self.native_charge(effects, handler_authority, locals, span)?;
+        Ok((NativeOp::Access(slot, mode), ty))
+    }
+
+    fn native_collection(
+        &mut self,
+        receiver: NativeType,
+        name: &Name,
+        args: &mut [Expr],
+        locals: &Locals,
+    ) -> Result<(NativeOp, Type)> {
+        let span = name.span;
+        let indexed = matches!(receiver.name(), "Array" | "Tuple");
+        let result = match name.text.as_str() {
+            "len" if indexed && args.is_empty() => (NativeOp::Len, Type::Int),
+            "get" => {
+                let key = if indexed { Type::Int } else { Type::String };
+                self.arguments(args, &[key], locals, span)?;
+                (NativeOp::Get, Type::Roblox(native("Variant", span)?))
+            }
+            _ => return Err(expected(receiver, name, "unknown native collection method")),
+        };
+        let effects = Effects::from([Effect::Io("roblox"), Effect::Reads]);
+        self.native_charge(effects, Effects::new(), locals, span)?;
+        Ok(result)
+    }
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Generate typed Pristine and Luau bindings from the complete Roblox Studio Full API dump. The compiler checks inherited members, property access, methods, signals, callbacks and every enum family. Native calls require `io(roblox)`.
+- Inspect the selected snapshot with `pristine bindings stats`. Use `--latest` or `--dump FILE` for binding commands, or set `PRISTINE_API_DUMP` for the compiler. `pristine bindings generate --reviewed` preserves the previous adapter catalog.
+- Fix verified HTTPS downloads on Python installations with an empty default CA store. Builds warn when falling back to checked-in bindings. [Generation and offline use](crates/pristine/bindings/README.md)
+
 ## 0.6.0 · 2026-12-28
 
 Pristine 0.6.0 adds 13 Roblox packages for player data, purchases, replication, input and UI. Test service failures offline, explore game state transitions and replay scheduling failures in Luau.

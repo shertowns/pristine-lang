@@ -24,9 +24,11 @@ fn cache_dir(out_dir: &Path) -> PathBuf {
     out_dir.join("pristine-api-cache")
 }
 
+const CATALOGS: &[&str] = &["catalog.json", "enum_items.txt", "properties.txt"];
+
 fn copy_checked_in(manifest_dir: &Path, out_dir: &Path) {
     let bindings = manifest_dir.join("bindings");
-    for file in ["enum_items.txt", "properties.txt"] {
+    for file in CATALOGS {
         let src = bindings.join(file);
         let dst = out_dir.join(file);
         fs::copy(&src, &dst).unwrap_or_else(|err| {
@@ -45,23 +47,30 @@ fn main() {
     let extractor = manifest_dir.join("bindings/extract.py");
 
     println!("cargo:rerun-if-changed=bindings/extract.py");
-    println!("cargo:rerun-if-changed=bindings/enum_items.txt");
-    println!("cargo:rerun-if-changed=bindings/properties.txt");
+    for file in CATALOGS {
+        println!("cargo:rerun-if-changed=bindings/{file}");
+    }
+    for key in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
     println!("cargo:rerun-if-env-changed=PRISTINE_API_DUMP");
     println!("cargo:rerun-if-env-changed=PRISTINE_API_DUMP_OFFLINE");
     println!("cargo:rerun-if-env-changed=PRISTINE_FETCH_API_DUMP");
     println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
 
-    if let Ok(dump_path) = env::var("PRISTINE_API_DUMP") {
+    let dump = env::var("PRISTINE_API_DUMP").ok();
+    let latest = dump.as_deref() == Some("latest");
+    if let Some(dump_path) = dump.filter(|_| !latest) {
         println!("cargo:rerun-if-changed={dump_path}");
         let py = python_command()
             .expect("PRISTINE_API_DUMP requires python3 on PATH to extract Roblox catalogs");
         let out = Command::new(py)
             .arg(&extractor)
-            .arg(&dump_path)
             .arg("--allow-unpinned")
             .arg("--emit-dir")
             .arg(&out_dir)
+            .arg("--")
+            .arg(&dump_path)
             .output()
             .expect("failed to invoke bindings/extract.py");
         assert!(
@@ -75,43 +84,37 @@ fn main() {
     let offline = env::var("CARGO_NET_OFFLINE").is_ok_and(|v| v == "true" || v == "1")
         || env::var("PRISTINE_API_DUMP_OFFLINE").is_ok_and(|v| v == "1" || v == "true");
     let fetch_mode = env::var("PRISTINE_FETCH_API_DUMP").unwrap_or_default();
+    assert!(
+        !(offline && latest),
+        "PRISTINE_API_DUMP=latest conflicts with offline mode"
+    );
 
     if !offline {
-        if let Some(py) = python_command() {
-            let cache = cache_dir(&out_dir);
+        let failure = if let Some(py) = python_command() {
             let out = Command::new(py)
                 .arg(&extractor)
                 .arg("--fetch")
                 .arg("--cache-dir")
-                .arg(&cache)
+                .arg(cache_dir(&out_dir))
                 .arg("--emit-dir")
                 .arg(&out_dir)
-                .arg("--timeout")
-                .arg("5")
                 .output();
             match out {
                 Ok(res) if res.status.success() => return,
-                Ok(res) => {
-                    let msg = String::from_utf8_lossy(&res.stderr).trim().to_string();
-                    if fetch_mode == "require" {
-                        panic!("failed to fetch newest Roblox Studio API dump: {msg}");
-                    }
-                    if !fetch_mode.is_empty() {
-                        println!(
-                            "cargo:warning=could not fetch newest Roblox Studio API dump ({msg}); using checked-in bindings catalog"
-                        );
-                    }
-                }
-                Err(err) => {
-                    if fetch_mode == "require" {
-                        panic!("failed to invoke bindings/extract.py: {err}");
-                    }
-                }
+                Ok(res) => String::from_utf8_lossy(&res.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("extractor failed")
+                    .to_owned(),
+                Err(err) => err.to_string(),
             }
-        } else if fetch_mode == "require" {
-            panic!("PRISTINE_FETCH_API_DUMP=require needs python3 on PATH");
+        } else {
+            "Python 3 is unavailable".into()
+        };
+        if latest || fetch_mode == "require" {
+            panic!("failed to fetch newest Roblox Studio API dump: {failure}");
         }
+        println!("cargo:warning=could not fetch newest Roblox Studio API dump ({failure}), using checked-in bindings catalog");
     }
-
     copy_checked_in(&manifest_dir, &out_dir);
 }

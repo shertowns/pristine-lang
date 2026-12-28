@@ -8,6 +8,7 @@ macro_rules! emitln {
 mod expr;
 mod json_aot;
 mod module;
+mod native;
 mod outline;
 mod spatial_sroa;
 mod stmt;
@@ -740,7 +741,7 @@ fn block_can_fail(b: &Block) -> bool {
 
 // Runtime sections are in dependency order. A reverse pass picks up each
 // helper's prerequisites before emitting the selected bodies in source order.
-fn runtime_helpers<'a>(source: &'a str, required: &mut HashSet<String>) -> Vec<&'a str> {
+pub(super) fn runtime_helpers<'a>(source: &'a str, required: &mut HashSet<String>) -> Vec<&'a str> {
     let mut selected = Vec::new();
     let sections = source.split("--@helper ").skip(1).collect::<Vec<_>>();
     for section in sections.into_iter().rev() {
@@ -1548,6 +1549,7 @@ impl Emitter<'_> {
             Type::Ui(kind) => format!("ui_runtime.valid({v}, '{kind:?}')"),
             Type::Realm(_) => "false".into(),
             Type::Spatial(k) => format!("engine.spatial.valid({v}, '{}')", k.name()),
+            Type::Roblox(ty) => format!("engine.native.valid({v}, '{}')", ty.name()),
             Type::Engine(class) => format!("engine.valid({v}, '{}')", class.name()),
             Type::Unit => format!("{v} == true"),
             Type::Param(i) => match self.bounds.get(i as usize).copied().flatten() {

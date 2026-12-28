@@ -8,12 +8,14 @@ macro_rules! kinds {
     ) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum Kind {
+            GeneratedEnum(EnumId),
             $($efam,)+
             $($val,)+
         }
         impl Kind {
             pub fn name(self) -> &'static str {
                 match self {
+                    Self::GeneratedEnum(id) => id.name(),
                     $(Self::$efam => stringify!($efam),)+
                     $(Self::$val => $vname,)+
                 }
@@ -21,15 +23,18 @@ macro_rules! kinds {
             pub(crate) fn named(s: &str) -> Option<Self> {
                 match s {
                     $($vname => Some(Self::$val),)+
-                    $(stringify!($efam) => Some(Self::$efam),)+
-                    _ => None,
+                    _ => Self::enum_family(s),
                 }
             }
             pub(crate) fn enum_family(s: &str) -> Option<Self> {
+                let id = EnumId::named(s)?;
                 match s {
                     $(stringify!($efam) => Some(Self::$efam),)+
-                    _ => None,
+                    _ => Some(Self::GeneratedEnum(id)),
                 }
+            }
+            pub(crate) fn is_enum(self) -> bool {
+                matches!(self, Self::GeneratedEnum(_) $(| Self::$efam)+)
             }
         }
     };
@@ -69,6 +74,7 @@ kinds! {
     }
 }
 mod enums;
+pub use enums::EnumId;
 
 pub type Vector = [f64; 3];
 pub(super) fn engine_number(n: f64) -> f64 {

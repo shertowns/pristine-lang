@@ -82,7 +82,7 @@ Operators, low to high, group left to right.
 - Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. `T: data` permits atom payloads, e.g. `fn read<T: data>(a: atom<T>) -> T uses reads { a.get() }`. Callbacks and affine resources cannot satisfy this bound. Data bounds, options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
 
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
-- **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, plus the 18 `Enum` types (see §6).
+- **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, and all `Enum.Family` types (§6).
 - **Roblox handle types**:
   - Cross-realm / world handles: `Instance`, `Folder`, `AudioPlayer`, `Model`, `Player`, `OwnedInstance` (affine clone owner), `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`.
   - Client handles (built-in, `realm = "client"`): `Camera`, `CameraSubject`, `GuiObject`, `GuiButton`, `Frame`, `ScreenGui`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`, plus native UI types `UiBuilder`, `UiView`, `UiSurface`.
@@ -90,7 +90,7 @@ Operators, low to high, group left to right.
 
 ## 4. Effects, Call Contexts, Authority & Realms
 
-- Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups are `analytics`, `datastore`, `http`, `messaging`, `marketplace`, `remotes` and `entropy`. Manifest `capabilities` lists the bare names, defaults to `["fails"]` and covers tests too.
+- Declare `reads`, `writes`, `yields`, `fails`, `awaits` or `io(group)`. Groups include `analytics datastore http messaging marketplace remotes entropy roblox`. Manifest `capabilities` uses bare names, defaults to `["fails"]` and covers tests.
 - Contexts from strictest to loosest are `in frame` (frame-safe, default for pure or fails-only), `in no_yield` (no `yields` or `awaits`), `in serial` (may suspend, default for other effects).
 - `authority(...)` bounds transitive and registered callback effects. Otherwise the compiler infers it.
 - Realms are `shared` (default), `server`, `client` and `plugin`. Server and client may depend on shared code, never on each other.
@@ -182,11 +182,11 @@ Operators, low to high, group left to right.
 
 - `Engine.bindReceiptHandler(owner,|user,product,id,paid| {...})` or legacy `Engine.processReceipt` installs one serial handler returning `bool`. Use `io(marketplace), writes` and check the registration result. Confirm only durable grants. Test with `Marketplace.deliver(user,product,id,paid)`.
 
-### `Enum.<Family>.<Item>` (18 families from the API dump)
-`EasingStyle`, `EasingDirection`, `KeyCode`, `FontWeight`, `FontStyle`, `Material`, `HighlightDepthMode`, `TextXAlignment`, `TextYAlignment`, `HorizontalAlignment`, `VerticalAlignment`, `FillDirection`, `ScaleType`, `AutomaticSize`, `PartType`, `HumanoidStateType`, `ApplyStrokeMode`, `BorderStrokePosition`.
+### [Full Roblox API](../crates/pristine/bindings/README.md)
 
-### Roblox properties (`h.<Prop>` / `h.set<Prop>(v)`)
-Read `h.Name` with `reads` and call `h.setName(value)` with `writes`. Inspect each class via `pristine bindings props [CLASS] [--json]`.
+Use `Roblox.Part`, `Roblox.new("Part")` or `Roblox.getService("Lighting")` with `io(roblox)`. Read `h.Name` with `reads`, call `h.setName(v)` with `writes`. Methods need both. `h.onTouched(fn)` returns a `Connection`. Inspect `native` for effects and signatures.
+
+`Enum.Family.Item` covers every family, including `EasingStyle`, `EasingDirection`, `FontWeight`, `FontStyle`, `HighlightDepthMode`, `FillDirection`, `AutomaticSize`, `PartType`, `HumanoidStateType`. `Enum.Font` differs from `Font`.
 
 ### Native Client UI (`UiCore`, `UiBuilder`, `UiView`, `UiSurface`)
 - [Reactive HUDs](roblox-ui.md) use `std/roblox/ui`, keyed lists, transitions and lifetime cleanup.
@@ -276,7 +276,7 @@ let c = Move.onClient(handler)                       // Connection, receives Mov
 Move.sendTo(player, Move.Request { x: 1.0, y: 2.0 }) // targeted send to one Player
 let c = Move.onServer(|player, req| { ... })          // Connection, receives (Player, Move.Request)
 ```
-Supported wire types: scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `number`, `string`, `bytes`, `()`), Roblox datatypes (`Vector3`, `CFrame`, `Color3`, `Vector2`, `UDim`, `UDim2`, all 18 `Enum.*` families), `Option`, `Result`, `Array`, tuples, `Map<string|bytes|int|i32|u32|bool, V>`, and non-recursive plain records/enums (handles and `SpatialHit` are rejected).
+Wire types include scalars (`bool`, `int`, `u32`, `i32`, `number`, refined `number`, `string`, `bytes`, `()`), Roblox values (`Vector3`, `CFrame`, `Color3`, `Vector2`, `UDim`, `UDim2`, all `Enum.*` families), `Option`, `Result`, `Array`, tuples, `Map<string|bytes|int|i32|u32|bool, V>`, and non-recursive plain records/enums. Handles, `Roblox.*` and `SpatialHit` are rejected.
 
 Linked clients wait during root module loading for the used events in `ReplicatedStorage.Remotes`. All waits share a 30-second budget. Missing or mistyped events fail startup before any initializer runs. Sending and subscribing stay non-yielding.
 
@@ -312,9 +312,7 @@ lib = { git = "https://...", tag = "v1.0.0" } # supports tag | branch | rev
 ```
 
 ### Rojo Place Markers
-In any Rojo `.project.json` script or mapped `.luau` file:
-- `-- pristine:module <crate_name>` (or `-- pristine:module server/<crate>` / `client/<crate>` in two-realm builds) — one per authored package. Bundled helpers embed in the root. Optional slots use `std/name`.
-- `-- pristine:bootstrap` (or `-- pristine:bootstrap server` / `client` in two-realm builds) — replaced with the realm startup script (runs each package's optional `fn init(app: AppScope)` in dependency order, then root's optional `pub fn start()`). Server packages cannot be placed under `ReplicatedStorage`/`ReplicatedFirst`.
+In Rojo scripts or mapped Luau files use one `-- pristine:module <crate_name>` per package and a `-- pristine:bootstrap` per realm. Dual builds prefix modules with `server/` or `client/` and append the realm to bootstrap. Bundled helpers embed in the root or use `std/name` slots. Startup runs optional `fn init(app: AppScope)` in dependency order, then root `pub fn start()`. Keep server packages outside `ReplicatedStorage` and `ReplicatedFirst`.
 
 ### CLI Commands
 ```sh
@@ -335,7 +333,8 @@ pristine lint PATH [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
 pristine fuzz PATH [--model NAME] [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
 pristine check-report PATH [--json]
-pristine bindings generate | inspect CLASS MEMBER call|read|write|connect|install | props [CLASS] [--json]
+pristine bindings props|stats|generate|luau|enums [NAME] [--latest|--dump FILE]
+pristine bindings inspect CLASS MEMBER call|read|write|connect|install
 ```
 `PATH` = file/project. `FLAGS` = `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` = `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
 

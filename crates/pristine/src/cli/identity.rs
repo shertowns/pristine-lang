@@ -14,7 +14,11 @@ pub(super) fn digest(path: &Path) -> Result<String, String> {
 }
 
 pub(super) fn compiler() -> Result<String, String> {
-    digest(&env::current_exe().map_err(|e| e.to_string())?)
+    let exe = digest(&env::current_exe().map_err(|e| e.to_string())?)?;
+    match pristine::bindings::override_digest() {
+        Some(api) => Ok(format!("{:x}", Sha256::digest(format!("{exe}:{api}")))),
+        None => Ok(exe),
+    }
 }
 
 pub(super) fn lune() -> Result<String, String> {

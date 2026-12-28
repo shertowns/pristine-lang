@@ -147,6 +147,7 @@ impl Checker {
                 Applied::Tuple(ts) => format!("({})", list(ts)),
             },
             Type::Engine(kind) => kind.name().into(),
+            Type::Roblox(ty) => format!("Roblox.{}", ty.name()),
             Type::Asset(kind) => kind.name().into(),
             Type::Spatial(kind) => kind.name().into(),
             Type::Ui(kind) => format!("Ui{kind:?}"),

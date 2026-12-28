@@ -140,7 +140,8 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         return freezeDeepImpl(v, {})
     end
     local function nativeEnum(kind: string, code: number): any
-        return assert(geometryTypes().Enum[kind]:FromValue(code), "unknown Roblox enum value")
+        local family = if string.sub(kind, 1, 5) == "Enum." then string.sub(kind, 6) else kind
+        return assert(geometryTypes().Enum[family]:FromValue(code), "unknown Roblox enum value")
     end
     local function vector(x: number, y: number, z: number): Components
         if x - x ~= 0 or y - y ~= 0 or z - z ~= 0 then

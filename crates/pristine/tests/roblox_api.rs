@@ -1,0 +1,470 @@
+mod support;
+
+use pristine::bindings::api::{embedded, Access, Kind};
+use pristine::bindings::{luau, native::NativeType, properties};
+use pristine::project::{compile_input, InputError};
+use pristine::{compile, EmitOptions, EmitTarget};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use support::luau_analyze;
+
+const SOURCE: &str = include_str!("fixtures/bindings/native.pr");
+
+#[test]
+fn catalog_covers_all_declarations_and_preserves_audited_access() {
+    let api = embedded();
+    let mut counts = [0; 4];
+    for cls in &api.classes {
+        assert_eq!(
+            NativeType::named(&cls.name).unwrap().class().unwrap().name,
+            cls.name
+        );
+        assert!(properties::is_a(&cls.name, &cls.name));
+        for m in &cls.members {
+            counts[m.kind as usize] += 1;
+            let (owner, found) = api.lookup(&cls.name, &m.name).unwrap();
+            assert_eq!(owner.name, cls.name);
+            assert!(std::ptr::eq(found, m));
+        }
+    }
+    assert_eq!(properties::classes().len(), api.classes.len());
+    if api.api_sha256 == "5f6076a8db5f6bf5c4469fef1ed9a03c2d4ee05d82dcaddd092b28630672b0de" {
+        assert_eq!(api.classes.len(), 983);
+        assert_eq!(api.enums.len(), 682);
+        assert_eq!(api.enums.iter().map(|f| f.items.len()).sum::<usize>(), 3877);
+        assert_eq!(counts[Kind::Property as usize], 4433);
+        assert_eq!(counts[Kind::Function as usize], 3674);
+        assert_eq!(counts[Kind::Event as usize], 1166);
+        assert_eq!(counts[Kind::Callback as usize], 21);
+    }
+    let (owner, m) = api.lookup("Part", "FindFirstChild").unwrap();
+    assert_eq!(owner.name, "Instance");
+    assert_eq!(m.required_args(&owner.name), 1);
+    assert_eq!(m.parameters[1].default, Some(json!("false")));
+    assert_eq!(
+        m.signature("Part", &owner.name, Access::Call).returns,
+        ["Option<Roblox.Instance>"]
+    );
+    assert!(api.lookup("Instance", "WaitForChild").unwrap().1.yields());
+    assert!(api.lookup("BindableEvent", "Fire").unwrap().1.variadic());
+    assert!(api
+        .lookup("Script", "Source")
+        .unwrap()
+        .1
+        .restriction(Access::Read)
+        .is_some());
+    assert!(properties::lookup("DebuggerVariable", "Name").is_none());
+    assert!(pristine::bindings::lookup("Part", "Parent", "read").is_err());
+    assert!(pristine::bindings::lookup("StringValue", "Value", "write").is_err());
+}
+
+// Compile the signatures clients actually see. Batch the probes so failures
+// identify the exact member without generating giant production source files.
+#[test]
+fn every_available_signature_and_enum_item_compiles_and_emits() {
+    let mut probes: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for cls in &embedded().classes {
+        for m in &cls.members {
+            for &mode in m.accesses() {
+                if m.plugin_restriction(mode).is_some() {
+                    continue;
+                }
+                let sig = m.signature(&cls.name, &cls.name, mode);
+                let realm = if sig.realm == "any" {
+                    "server"
+                } else {
+                    sig.realm
+                };
+                let group = probes.entry(realm).or_default();
+                let mut params = format!("h:Roblox.{}", cls.name);
+                let mut args = format!("h, {:?}", m.name);
+                for (i, ty) in sig.arguments.iter().enumerate() {
+                    params += &format!(", p{i}:{ty}");
+                    args += &format!(", p{i}");
+                }
+                let ret = match sig.returns.as_slice() {
+                    [] => String::new(),
+                    [v] => format!(" -> {v}"),
+                    _ => format!(" -> ({})", sig.returns.join(",")),
+                };
+                group.push(format!(
+                    "pub fn probe{}({params}){ret} uses {} {{ Roblox.{}({args}) }}",
+                    group.len(),
+                    sig.effects.join(", "),
+                    mode.name()
+                ));
+            }
+        }
+    }
+    let group = probes.entry("server").or_default();
+    for family in &embedded().enums {
+        let name = &family.name;
+        for item in &family.items {
+            group.push(format!(
+                "pub fn probe{}() -> Enum.{name} {{ Enum.{name}.{} }}",
+                group.len(),
+                item.name
+            ));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (realm, probes) in probes {
+        let manifest = format!("[crate]\nname='probe'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields','roblox','remotes','marketplace','http','analytics','messaging','datastore']\n");
+        for batch in probes.chunks(160) {
+            let src = batch.join("\n");
+            support::write_package(dir.path(), &manifest, &src);
+            let module = compile_input(dir.path()).unwrap_or_else(|e| match e {
+                InputError::Source(e) => {
+                    let i = src[..e.span.start].lines().count().saturating_sub(1);
+                    panic!("{realm} {:?}: {e:?}", batch.get(i))
+                }
+                InputError::Load(e) => panic!("{e}"),
+                InputError::Verification(_) => panic!("unexpected verification request"),
+            });
+            let code = module.emit(EmitTarget::Module, Some(2)).unwrap();
+            luau_analyze::check_clean("studio_signature", &code);
+        }
+    }
+}
+
+#[test]
+fn typed_native_calls_and_connections_run_in_strict_luau() {
+    let module = compile(SOURCE).unwrap();
+    let error = module.run("env", &[]).unwrap_err();
+    assert_eq!(error.code, "E0301");
+    assert!(error.message.contains("Luau host"));
+    for name in ["mood", "fruit", "axis"] {
+        module.run(name, &[]).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("api.luau");
+    let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/native.luau");
+    for options in [EmitOptions::default(), EmitOptions::release()] {
+        let code = module
+            .emit_with_options(EmitTarget::Module, options)
+            .unwrap();
+        luau_analyze::check_clean("native", &code);
+        fs::write(&path, code).unwrap();
+        for level in ["0", "1", "2"] {
+            let out = support::run_lune_file(&test, &[path.to_str().unwrap(), level]);
+            assert_eq!(out.trim(), "passed");
+        }
+    }
+}
+
+#[test]
+fn rejects_missing_authority_wrong_types_and_inaccessible_operations() {
+    for (src, reason) in [
+        ("fn f(p:Roblox.Part) -> string uses reads { p.Name }", "roblox"),
+        ("fn f(p:Roblox.Part) uses io(roblox) { p.setName(\"p\") }", "writes"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads,writes { let _ = p.WaitForChild(\"p\",1.0) }", "yields"),
+        ("fn f(p:Roblox.Part) uses io(roblox),writes { p.setClassName(\"Cheese\") }", "ReadOnly"),
+        ("fn f(p:Roblox.AudioPlayer) uses io(roblox),writes { p.setIsPlaying(false) }", "RobloxSecurity"),
+        ("fn f(p:Roblox.Script) uses io(roblox),reads { let _ = p.Source }", "PluginOrOpenCloud"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads { let _ = Roblox.read(p,\"Pivot Offset\") }", "NotScriptable"),
+        ("fn f(p:Roblox.Part) uses io(roblox),writes { p.setMaterial(Enum.Font.Gotham) }", "Material"),
+        ("fn f(p:Roblox.Part) uses io(roblox),writes { p.setMaterial(3) }", "Material"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads { let _ = p.NoSuchAttribute }", "unknown Roblox member"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads,writes { let _ = p.FindFirstChild() }", "arguments"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads,writes { let _ = p.FindFirstChild(\"p\",true,1) }", "arguments"),
+        ("fn f(p:Roblox.Part,n:string) uses io(roblox),reads { let _ = Roblox.read(p,n) }", "string literal"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads { let _ = Roblox.read(p,\"Name\",1) }", "no arguments"),
+        ("fn f(p:Roblox.Part) uses io(roblox),reads { let _ = Roblox.read(p,\"Destroy\") }", "wrong member kind"),
+        ("fn f(p:Roblox.Part) -> Connection uses io(roblox),writes { p.onTouched(|| {}) }", "parameter"),
+        ("fn f(p:Roblox.Part) -> Connection uses io(roblox),writes,yields { p.onTouched(|x| { sleep(1) }) }", "yield"),
+        ("fn f(p:Roblox.BindableEvent) uses io(roblox),writes { let c = p.onEvent(|_| {}) }", "consume"),
+        ("fn f(p:Roblox.DataStore) uses io(roblox),reads,writes,yields { let _ = p.GetAsync(\"k\") }", "server crate"),
+        ("fn f(p:Roblox.DataStorePages) uses io(roblox),reads,writes { let _ = p.GetCurrentPage() }", "server crate"),
+        ("fn f(p:Roblox.MemoryStoreHashMapPages) uses io(roblox),reads,writes { let _ = p.GetCurrentPage() }", "server crate"),
+        ("fn f(p:Roblox.HttpService) uses io(roblox),reads,writes,yields { let _ = p.GetAsync(\"https://example.com\", false, None) }", "http"),
+        ("fn f(p:Roblox.RemoteEvent) uses io(roblox),reads,writes { p.FireServer() }", "client crate"),
+        ("fn f() uses io(roblox),writes { let _ = Roblox.new(\"BasePart\") }", "cannot be constructed"),
+        ("fn f() uses io(roblox),reads { let _ = Roblox.getService(\"Part\") }", "not a Roblox service"),
+        ("fn f(c:string) uses io(roblox),writes { let _ = Roblox.new(c) }", "string literal"),
+        ("fn f(p:Roblox.UnknownType) {}", "unknown native Roblox type"),
+        ("fn f() -> Enum.Material { Enum.AccessoryType.Hat }", "Material"),
+    ] {
+        let err = compile(src).err().expect(src);
+        assert!(err.message.contains(reason), "{src}: {err:?}");
+    }
+}
+
+#[test]
+fn cli_reports_live_shapes_and_audited_overloads_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let query = |args: &[&str]| -> Value {
+        let out = support::assert_ok(support::cli_in(dir.path(), args));
+        serde_json::from_str(&out).unwrap()
+    };
+    let stats = query(&["bindings", "stats"]);
+    assert_eq!(stats["build"], embedded().build);
+    assert_eq!(stats["classes"], embedded().classes.len());
+    if embedded().api_sha256 == "5f6076a8db5f6bf5c4469fef1ed9a03c2d4ee05d82dcaddd092b28630672b0de" {
+        assert_eq!(
+            stats["accesses"],
+            json!({
+                "total":13727, "scriptable":7227, "plugin_only":833, "restricted":5667
+            })
+        );
+    }
+    let pages = query(&[
+        "bindings",
+        "inspect",
+        "DataStorePages",
+        "GetCurrentPage",
+        "call",
+    ]);
+    assert_eq!(pages["declared_on"], "Pages");
+    assert_eq!(pages["native"]["realm"], "server");
+    assert!(pages["native"]["effects"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("io(datastore)")));
+    let ordinary = query(&[
+        "bindings",
+        "inspect",
+        "FriendPages",
+        "GetCurrentPage",
+        "call",
+    ]);
+    assert_eq!(ordinary["native"]["realm"], "any");
+    let receipt = query(&[
+        "bindings",
+        "inspect",
+        "MarketplaceService",
+        "BindReceiptHandler",
+        "call",
+    ]);
+    assert_eq!(receipt["native"]["realm"], "server");
+    let info = query(&["bindings", "inspect", "Model", "GetBoundingBox", "call"]);
+    assert_eq!(info["native"]["returns"], json!(["CFrame", "Vector3"]));
+    assert_eq!(info["engine_returns"][0]["category"], "DataType");
+    assert_eq!(info["scriptable"], true);
+    let inherited = query(&["bindings", "generate", "StringValue"]);
+    assert!(inherited["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["member"] == "FindFirstChild" && b["declared_on"] == "Instance"));
+    let p = query(&["bindings", "inspect", "Script", "Source", "read"]);
+    assert_eq!(p["scriptable"], false);
+    assert_eq!(p["plugin_scriptable"], true);
+    assert!(p["engine_capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("PluginOrOpenCloud")));
+    let items = query(&["bindings", "enums", "PlaybackState"]);
+    assert!(items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "Completed"));
+    let reviewed = query(&["bindings", "generate", "--reviewed"]);
+    assert_eq!(
+        reviewed["bindings"].as_array().unwrap().len(),
+        pristine::bindings::catalog().unwrap().bindings.len()
+    );
+}
+
+#[test]
+fn luau_module_exports_all_classes_without_side_effects_or_privilege_escalation() {
+    let api = embedded();
+    let code = luau::generate(api, None).unwrap();
+    luau_analyze::check_clean("generated_api", &code);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("api.luau");
+    fs::write(&path, code).unwrap();
+    let plugin = dir.path().join("plugin.luau");
+    fs::write(
+        &plugin,
+        luau::generate_for(api, Some("Plugin"), true).unwrap(),
+    )
+    .unwrap();
+    let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/generated.luau");
+    for level in ["0", "1", "2"] {
+        let out = support::run_lune_file(
+            &test,
+            &[
+                path.to_str().unwrap(),
+                level,
+                plugin.to_str().unwrap(),
+                &api.classes.len().to_string(),
+                &api.enums.len().to_string(),
+            ],
+        );
+        assert_eq!(out.trim(), "passed");
+    }
+}
+
+#[test]
+fn an_installed_compiler_selects_one_complete_snapshot_for_every_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let dump = path.join("future dump.json");
+    let free = json!({"Read":"None","Write":"None"});
+    let ty = json!({"Category":"Enum","Name":"FutureMode"});
+    let future = json!({
+        "Version":1,
+        "Classes":[
+            {"Name":"Part","Superclass":"Instance","Members":[
+                {"MemberType":"Property","Name":"Display","ValueType":ty,"Security":free}
+            ]},
+            {"Name":"FuturePart","Superclass":"Part","Members":[
+                {"MemberType":"Property","Name":"Display","ValueType":ty,
+                    "Security":{"Read":"RobloxSecurity","Write":"RobloxSecurity"}},
+                {"MemberType":"Function","Name":"Get Mode","Parameters":[],"ReturnType":ty,"Security":"None"},
+                {"MemberType":"Event","Name":"ModeChanged","Security":"None","Parameters":[{"Name":"mode","Type":ty}]},
+                {"MemberType":"Property","Name":"code\"]; error('unexpected') --","ValueType":ty,"Security":free}
+            ]},
+            {"Name":"Instance","Superclass":"<<<ROOT>>>","Members":[]}
+        ],
+        "Enums":[{"Name":"FutureMode","Items":[{"Name":"Flying","Value":1234,"LegacyNames":["Gliding"]}]}]
+    });
+    fs::write(&dump, future.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .current_dir(path)
+            .env("PRISTINE_API_DUMP_OFFLINE", "1")
+            .env("PRISTINE_API_DUMP", &dump)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let src = r#"
+        pub fn nativeValue(p: Roblox.FuturePart) -> Enum.FutureMode uses reads,writes,io(roblox) {
+            Roblox.call(p, "Get Mode")
+        }
+        pub fn observe(p: Roblox.FuturePart) -> Connection uses writes,io(roblox) {
+            Roblox.connect(p, "ModeChanged", |mode| { assert mode == Enum.FutureMode.Gliding })
+        }
+        pub fn legacy(p: Part) -> Enum.FutureMode uses reads,writes {
+            p.setDisplay(Enum.FutureMode.Flying)
+            p.Display
+        }
+    "#;
+    fs::write(path.join("future.pr"), src).unwrap();
+    support::assert_ok(run(&["emit", "future.pr", "-o", "future.luau"]));
+    let code = fs::read_to_string(path.join("future.luau")).unwrap();
+    luau_analyze::check_clean("future", &code);
+    assert!(code.contains("Get Mode") && code.contains("FutureMode"));
+    let stats: Value =
+        serde_json::from_str(&support::assert_ok(run(&["bindings", "stats"]))).unwrap();
+    assert_eq!(stats["build"], "local");
+    assert_eq!(stats["classes"], 3);
+    let query: Value = serde_json::from_str(&support::assert_ok(support::cli_in(
+        path,
+        &[
+            "bindings",
+            "inspect",
+            "FuturePart",
+            "Get Mode",
+            "call",
+            "--dump",
+            "future dump.json",
+        ],
+    )))
+    .unwrap();
+    assert_eq!(query["reviewed"], false);
+    assert_eq!(query["native"]["returns"], json!(["Enum.FutureMode"]));
+    let generated = support::assert_ok(run(&["bindings", "luau"]));
+    luau_analyze::check_clean("future_bindings", &generated);
+    let out = support::run_lune(&format!(
+        r#"
+        local api = (function()
+        {generated}
+        end)()
+        assert(api.classes.Part.write.Display and not api.classes.FuturePart.write.Display)
+        assert(not api.classes.FuturePart.read.Display and api.classes.FuturePart.call["Get Mode"])
+        assert(api.enums.FutureMode.Gliding == 1234)
+        print("passed")
+    "#
+    ));
+    assert_eq!(out.trim(), "passed");
+    fs::write(
+        path.join("future.pr"),
+        "fn f(p:Roblox.FuturePart) uses reads,io(roblox) { let _ = p.Display }",
+    )
+    .unwrap();
+    let out = run(&["check", "future.pr"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("RobloxSecurity"));
+    fs::write(&dump, "{ broken").unwrap();
+    let out = run(&["check", "future.pr"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("extraction failed"));
+    assert!(!support::cli_in(
+        path,
+        &[
+            "bindings",
+            "stats",
+            "--dump",
+            "future dump.json",
+            "--latest"
+        ]
+    )
+    .status
+    .success());
+}
+
+#[test]
+fn linked_place_observes_cancellation_after_a_yielding_native_call() {
+    let owner = include_str!("fixtures/bindings/engine_task.pr").replace(
+        "uses reads, writes, yields",
+        "uses reads, writes, yields, io(roblox)",
+    );
+    let manifest = "[crate]\nversion='1.0.0'\ncapabilities=['reads','writes','yields','roblox']\n";
+    let dir = support::temp_project(
+        &format!(
+            "{manifest}name='game'\nrealm='server'\n[dependencies]\nprovider={{path='provider'}}\n"
+        ),
+        &owner,
+    );
+    let root = dir.path();
+    support::write_package(
+        &root.join("provider"),
+        &format!("{manifest}name='provider'\n"),
+        r#"
+        pub fn finish(root: Folder) uses reads, writes, yields, io(roblox) {
+            let item = Roblox.fromHandle(root)
+            let _ = item.WaitForChild("late", 1.0)
+            item.setName("continued")
+        }
+    "#,
+    );
+    fs::write(root.join("scene.project.json"), r#"{"name":"Native cancellation","tree":{
+        "$className":"DataModel",
+        "ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},
+        "ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}},
+        "ReplicatedStorage":{"Provider":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module provider"}}}
+    }}"#).unwrap();
+    fs::write(
+        root.join("run.luau"),
+        include_str!("fixtures/bindings/engine_task.luau"),
+    )
+    .unwrap();
+    support::assert_ok(support::cli_in(
+        root,
+        &[
+            "build",
+            ".",
+            "--rojo",
+            "scene.project.json",
+            "-o",
+            "output.rbxlx",
+        ],
+    ));
+    luau_analyze::check_rbxlx("native_place", &root.join("output.rbxlx"));
+    support::run_lune_in(root, "run.luau", &[]);
+    fs::write(
+        root.join("pristine.toml"),
+        fs::read_to_string(root.join("pristine.toml"))
+            .unwrap()
+            .replace(",'roblox'", ""),
+    )
+    .unwrap();
+    let out = support::cli("check", root, &[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("crate lacks capability 'roblox'"));
+}

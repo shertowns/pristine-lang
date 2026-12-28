@@ -144,6 +144,7 @@ macro_rules! define_operations {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub(crate) enum Operation {
             Spatial(spatial::Op),
+            Native(bindings::native::Op),
             Narrow(HandleClass),
             Provider(providers::Op),
             $( $var ),+
@@ -154,7 +155,7 @@ macro_rules! define_operations {
 
             const fn unit_flags(self) -> u8 {
                 match self {
-                    Self::Spatial(_) | Self::Narrow(_) | Self::Provider(_) => 0,
+                    Self::Native(_) | Self::Spatial(_) | Self::Narrow(_) | Self::Provider(_) => 0,
                     $( Self::$var => 0 $( $( | op_flag_bit!($flag) )+ )?, )+
                 }
             }
@@ -181,6 +182,7 @@ macro_rules! define_operations {
             pub(crate) fn name(self) -> &'static str {
                 match self {
                     Self::Spatial(op) => op.name(),
+                    Self::Native(_) => "roblox",
                     Self::Narrow(_) => "narrow",
                     Self::Provider(op) => op.name(),
                     $( Self::$var => $name ),+
@@ -348,6 +350,7 @@ impl Operation {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Features {
     pub has_engine: bool,
+    pub has_native: bool,
     pub has_client_engine: bool,
     pub has_analytics: bool,
     pub has_spatial: bool,
@@ -362,6 +365,13 @@ pub(crate) struct Features {
 }
 
 impl Features {
+    pub fn native(&mut self) {
+        self.has_native = true;
+        self.has_engine = true;
+        self.has_spatial = true;
+        self.has_scopes = true;
+    }
+
     pub fn record(&mut self, op: Operation) {
         use Operation::*;
         self.ordered |= matches!(op, OrderedBest | OrderedTop);
@@ -386,6 +396,7 @@ impl Features {
 
     pub fn merge(&mut self, other: Self) {
         self.has_engine |= other.has_engine;
+        self.has_native |= other.has_native;
         self.has_client_engine |= other.has_client_engine;
         self.has_analytics |= other.has_analytics;
         self.has_spatial |= other.has_spatial;

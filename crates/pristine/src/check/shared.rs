@@ -33,6 +33,7 @@ impl Checker {
             match t {
                 Type::Realm(RealmType::Lifetime) => kind == Payload::Atom,
                 Type::Engine(_) if kind != Payload::Atom => false,
+                Type::Roblox(_) => false,
                 Type::Asset(_) | Type::Spatial(_) if kind == Payload::Model => false,
                 Type::Param(slot) => kind == Payload::Atom && c.data_bounds.contains(slot as usize),
                 Type::Ui(_)

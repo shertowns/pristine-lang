@@ -146,8 +146,23 @@ fn offline_cli_builds_reproducibly_and_lune_exercises_its_contracts() {
     assert_eq!(bytes, generate());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalog.json");
-    fs::write(&path, bytes).unwrap();
     let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/mock.luau");
+    // Future LIVE deployments do not inherit the reviewed adapter policies
+    // until they have been audited. The pinned output remains available.
+    if pristine::bindings::api::embedded()
+        .reviewed_api_sha256
+        .is_some()
+    {
+        fs::write(&path, bytes).unwrap();
+        support::run_lune_file(&mock, &[path.to_str().unwrap()]);
+    }
+    let reviewed = support::assert_ok(
+        Command::new(cli)
+            .args(["bindings", "generate", "--reviewed"])
+            .output()
+            .unwrap(),
+    );
+    fs::write(&path, reviewed).unwrap();
     support::run_lune_file(&mock, &[path.to_str().unwrap()]);
 }
 

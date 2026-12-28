@@ -27,9 +27,13 @@ const HELP: &str = "pristine --version
 pristine init DIR [--realm shared|server|client|dual]
 pristine resolve PROJECT [--offline]
 pristine std [PACKAGE]
-pristine bindings generate
-pristine bindings inspect CLASS MEMBER call|read|write|connect|install
-pristine bindings props [CLASS] [--json]
+pristine bindings generate [CLASS] [--latest|--dump FILE]
+pristine bindings generate --reviewed
+pristine bindings luau [CLASS] [--plugin] [--latest|--dump FILE]
+pristine bindings inspect CLASS MEMBER call|read|write|connect|install [--latest|--dump FILE]
+pristine bindings props [CLASS] [--json] [--latest|--dump FILE]
+pristine bindings enums [FAMILY] [--json] [--latest|--dump FILE]
+pristine bindings stats [--latest|--dump FILE]
 pristine check FILE_OR_PROJECT [--json|--json=v1]
 pristine check PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [--json=v1]
 pristine build PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json -o PLACE.rbxlx [--json=v1] [--dev-blocked-wait-ms N] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
@@ -49,6 +53,7 @@ pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] 
 pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--affected | --test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
 
 Use pristine COMMAND --help or pristine COMMAND -h for one command.
+PRISTINE_API_DUMP=latest or a dump file selects a Roblox API for this invocation.
 test --json=v1 also accepts --replay-fingerprint SHA256.
 fuzz checks generated programs across backends or runs a project's root properties.
 run and test default to the reference interpreter. --release selects Lune.
@@ -71,6 +76,7 @@ fn command_help(command: &str) -> Option<String> {
         "init" => lines.push("Create a shared package by default. Use --realm dual for a server, client, shared package and Rojo project."),
         "resolve" => lines.push("Resolve dependencies and write pristine.lock. Use --offline to check an existing lock without fetching packages."),
         "std" => lines.push("List bundled packages or print a package's source and tests."),
+        "bindings" => lines.push("Use the compiler snapshot by default. --latest fetches the Studio Full API dump. --dump selects a local dump. --plugin includes Studio plugin access."),
         "test" => lines.push("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
         "lint" => lines.push("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC."),
         "explore" => lines.push("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
@@ -343,6 +349,22 @@ fn execute(
     if command == "--help" || command == "-h" {
         println!("{HELP}");
         return Ok(());
+    }
+    if matches!(
+        command.as_str(),
+        "build"
+            | "emit"
+            | "emit-tree"
+            | "check"
+            | "verify"
+            | "check-report"
+            | "run"
+            | "test"
+            | "lint"
+            | "fuzz"
+            | "explore"
+    ) {
+        pristine::bindings::configure_from_env()?;
     }
     if command == "lint" {
         return lint::run(args, v1);

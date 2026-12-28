@@ -42,12 +42,12 @@ impl PropertyType {
     }
 
     pub fn is_enum(self) -> bool {
-        matches!(self, Self::Spatial(kind) if Kind::enum_family(kind.name()).is_some())
+        matches!(self, Self::Spatial(kind) if kind.is_enum())
     }
 
     pub fn display_name(self) -> std::borrow::Cow<'static, str> {
         if self.is_enum() {
-            format!("Enum.{}", self.runtime_tag()).into()
+            format!("Enum.{}", self.runtime_tag().trim_start_matches("Enum.")).into()
         } else {
             self.runtime_tag().into()
         }
@@ -66,7 +66,8 @@ pub struct PropertySpec {
 struct PropertyTable {
     superclass: HashMap<&'static str, &'static str>,
     specs: Vec<PropertySpec>,
-    by_class_name: HashMap<(&'static str, &'static str), PropertyId>,
+    // None masks an inherited property hidden by a more restrictive declaration.
+    by_class_name: HashMap<(&'static str, &'static str), Option<PropertyId>>,
 }
 
 fn parse_type(token: &str) -> PropertyType {
@@ -99,7 +100,7 @@ fn table() -> &'static PropertyTable {
         let mut superclass = HashMap::new();
         let mut specs = Vec::new();
         let mut by_class_name = HashMap::new();
-        for raw in include_str!(concat!(env!("OUT_DIR"), "/properties.txt")).lines() {
+        for raw in super::source::property_index().lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -125,7 +126,10 @@ fn table() -> &'static PropertyTable {
                         ty: parse_type(ty),
                         writable,
                     });
-                    by_class_name.insert((*declared_on, *name), id);
+                    by_class_name.insert((*declared_on, *name), Some(id));
+                }
+                ["hide", declared_on, name] => {
+                    by_class_name.insert((*declared_on, *name), None);
                 }
                 _ => panic!("malformed property catalog line: {line}"),
             }
@@ -142,7 +146,7 @@ fn ancestors<'a>(tbl: &'static PropertyTable, class: &'a str) -> impl Iterator<I
     let mut next = Some(class);
     let mut hops = 0;
     std::iter::from_fn(move || {
-        let current = next.filter(|&c| c != "<<<ROOT>>>" && hops < 32)?;
+        let current = next.filter(|&c| c != "<<<ROOT>>>" && hops < tbl.superclass.len())?;
         hops += 1;
         next = tbl.superclass.get(current).copied();
         Some(current)
@@ -152,11 +156,9 @@ fn ancestors<'a>(tbl: &'static PropertyTable, class: &'a str) -> impl Iterator<I
 /// Look up a Roblox property by receiver class (walking its superclass chain).
 pub fn lookup(class: &str, name: &str) -> Option<&'static PropertySpec> {
     let tbl = table();
-    ancestors(tbl, class).find_map(|current| {
-        tbl.by_class_name
-            .get(&(current, name))
-            .map(|&id| &tbl.specs[usize::from(id.0)])
-    })
+    ancestors(tbl, class)
+        .find_map(|current| tbl.by_class_name.get(&(current, name)))
+        .and_then(|id| id.map(get))
 }
 
 pub fn get(id: PropertyId) -> &'static PropertySpec {
@@ -195,7 +197,12 @@ pub fn class_properties(class: &str) -> Option<Vec<&'static PropertySpec>> {
             }
         }
     }
-    Some(by_name.into_values().collect())
+    Some(
+        by_name
+            .into_values()
+            .filter(|spec| lookup(class, spec.name).is_some())
+            .collect(),
+    )
 }
 
 #[cfg(test)]

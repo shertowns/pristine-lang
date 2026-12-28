@@ -426,7 +426,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_handler(&mut self, arg: &Expr) -> String {
+    pub(super) fn emit_handler(&mut self, arg: &Expr) -> String {
         if matches!(arg.kind, ExprKind::EventHandler(..)) {
             self.expr(arg)
         } else {
@@ -1677,6 +1677,9 @@ impl Emitter<'_> {
                 format!("function({sig})\n{emitted}  end")
             }
             ExprKind::Closure(params, body) => self.closure_value(params, body, e.ty.unwrap()),
+            ExprKind::Engine(engine::Operation::Native(op), args) => {
+                self.emit_native(*op, args, e.ty.unwrap())
+            }
             ExprKind::Engine(engine::Operation::Provider(op), args) => {
                 let values = self.emit_exprs_ordered(args);
                 format!("__provided.{}({})", op.name(), values.join(", "))

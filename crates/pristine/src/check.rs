@@ -15,6 +15,7 @@ mod payload;
 mod realm;
 mod records;
 mod remote_events;
+mod roblox;
 mod shared;
 mod spawner;
 mod task_scope;
@@ -396,6 +397,7 @@ struct Checker {
     test_services: Option<std::collections::BTreeSet<crate::providers::Service>>,
     enum_aliases: HashMap<String, Type>,
     uses_roblox_enum: bool,
+    uses_native: bool,
     constants: HashMap<String, constants::Constant>,
     constant_records: HashSet<usize>,
     references: Vec<(Span, String)>,
@@ -1005,6 +1007,7 @@ pub(super) fn module(
             })
             .collect(),
         uses_roblox_enum: false,
+        uses_native: false,
         constants,
         constant_records,
         references: vec![],
@@ -1238,6 +1241,9 @@ pub(super) fn module(
     c.bounds.clear();
     c.data_bounds = generic::DataBounds::default();
     let mut names = HashSet::new();
+    if std::mem::take(&mut c.uses_native) {
+        m.features.native();
+    }
     m.features.has_engine |= c.uses_roblox_enum;
     m.features.has_spatial |= std::mem::take(&mut c.uses_roblox_enum);
     let mut model_names = HashSet::new();
@@ -1342,6 +1348,9 @@ pub(super) fn module(
                 "duplicate internal function symbol",
             ));
         }
+    }
+    if c.uses_native {
+        m.test_features.native();
     }
     m.test_features.has_engine |= c.uses_roblox_enum;
     m.test_features.has_spatial |= c.uses_roblox_enum;

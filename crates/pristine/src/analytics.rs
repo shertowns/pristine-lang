@@ -38,6 +38,25 @@ pub(super) fn emit_engine(
     }
     let mut methods = String::new();
     let mut services = String::new();
+    if features.has_native {
+        services.push_str(if linked {
+            "local function nativeGame(): any return game end\nlocal nativeNew = engineInstanceNew\n"
+        } else if standalone {
+            "local function nativeGame(): any return getfenv().game end\nlocal function nativeNew(name: string): any return getfenv().Instance.new(name) end\n"
+        } else {
+            "local function nativeGame(): any error('native Roblox services require a Roblox host') end\nlocal function nativeNew(name: string): any return luneRobloxHost().Instance.new(name) end\n"
+        });
+        let mut conversions = std::collections::HashSet::from([
+            "importRobloxValue".to_owned(),
+            "exportRobloxValue".to_owned(),
+        ]);
+        services.extend(emit::runtime_helpers(
+            include_str!("roblox_props.luau"),
+            &mut conversions,
+        ));
+        services.push_str(include_str!("bindings/runtime.luau"));
+        methods.push_str("    native = nativeApi,\n");
+    }
     if features.world_events {
         services.push_str(if linked {
             "local function connectedPlayer(raw: any): boolean return raw.Presence == Enum.PlayerPresence.Connected end\nlocal function inGame(raw: any): boolean return raw:IsDescendantOf(game) end\nlocal function destroyingSignal(raw: any): any return raw.Destroying end\n"

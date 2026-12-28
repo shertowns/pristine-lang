@@ -515,6 +515,7 @@ impl Module {
                     | Type::Realm(_)
                     | Type::Owner(_)
                     | Type::Engine(_)
+                    | Type::Roblox(_)
                     | Type::Unit
                     | Type::String
                     | Type::Bytes
@@ -886,6 +887,14 @@ impl Module {
                         Value::Unit
                     }
                 })
+            }),
+            ExprKind::Engine(engine::Operation::Native(_), _) => Box::pin(async move {
+                Err(error(
+                    "E0301",
+                    e.span,
+                    "native Roblox operations require a Luau host with Roblox instances",
+                )
+                .into())
             }),
             ExprKind::Engine(engine::Operation::Provider(op), args) => Box::pin(async move {
                 let args = self.eval_args(args, env).await?;

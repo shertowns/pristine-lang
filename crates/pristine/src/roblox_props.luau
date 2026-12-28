@@ -1,4 +1,4 @@
---@helper readRobloxProp
+--@helper importRobloxValue
 local function finiteRobloxProp(value: any, label: string): number
     assert(type(value) == "number" and value > -math.huge and value < math.huge, "nonfinite " .. label)
     return value
@@ -6,8 +6,7 @@ end
 local function assertType(value: any, expected: string, name: string)
     assert(typeof(value) == expected, "expected " .. expected .. " " .. name)
 end
-local function readRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, spatial: any): any
-    local value: any = raw[name]
+local function importRobloxValue(value: any, name: string, kind: string, isEnum: boolean, spatial: any): any
     if kind == "bool" then
         assert(type(value) == "boolean", "expected boolean " .. name)
         return value
@@ -55,8 +54,12 @@ local function readRobloxProp(raw: any, name: string, kind: string, isEnum: bool
     end
     error("unsupported property type " .. kind, 0)
 end
---@helper writeRobloxProp
-local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, value: any, spatial: any): true
+--@helper readRobloxProp importRobloxValue
+local function readRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, spatial: any): any
+    return importRobloxValue(raw[name], name, kind, isEnum, spatial)
+end
+--@helper exportRobloxValue
+local function exportRobloxValue(name: string, kind: string, isEnum: boolean, value: any, spatial: any): any
     local out: any = value
     if kind == "string" then
         assert(type(value) == "string" and utf8.len(value) ~= nil, "invalid UTF-8 " .. name)
@@ -68,6 +71,10 @@ local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boo
             out = assert(conv(value), "invalid " .. kind .. " for " .. name)
         end
     end
-    raw[name] = out
+    return out
+end
+--@helper writeRobloxProp exportRobloxValue
+local function writeRobloxProp(raw: any, name: string, kind: string, isEnum: boolean, value: any, spatial: any): true
+    raw[name] = exportRobloxValue(name, kind, isEnum, value, spatial)
     return true
 end

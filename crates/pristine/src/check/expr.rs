@@ -1052,6 +1052,17 @@ impl Checker {
             ExprKind::EmptySet => hint
                 .filter(|t| matches!(Applied::of(*t, &self.applied), Some(Applied::Set(_))))
                 .ok_or_else(|| error("E0201", e.span, "Set.new() needs an expected Set type"))?,
+            ExprKind::Method(base, method, args)
+                if matches!(&base.kind, ExprKind::Name(n)
+                if n.text == "Roblox" && !locals.types.contains_key("Roblox")) =>
+            {
+                let (op, ty) = self.roblox_static(method, args, locals)?;
+                rewrite = Some(ExprKind::Engine(
+                    engine::Operation::Native(op),
+                    std::mem::take(args),
+                ));
+                ty
+            }
             ExprKind::Method(base, method, args) => {
                 let base_hint = match method.text.as_str() {
                     "insert" | "remove" | "filter" | "remove_all"
@@ -1071,7 +1082,13 @@ impl Checker {
                     _ => None,
                 };
                 let ty = self.expr(base, locals, base_hint)?;
-                if let Type::Ui(kind) = ty {
+                if let Type::Roblox(receiver) = ty {
+                    let (op, result) = self.roblox_member(receiver, method, Some(args), locals)?;
+                    let mut values = std::mem::take(args);
+                    values.insert(0, *take_boxed(base));
+                    rewrite = Some(ExprKind::Engine(engine::Operation::Native(op), values));
+                    result
+                } else if let Type::Ui(kind) = ty {
                     self.ui_method(kind, method, args, locals)?
                 } else if let Some(result) = self.shared_method(ty, method, args, locals)? {
                     result
@@ -1541,7 +1558,14 @@ impl Checker {
             }
             ExprKind::Field(base, n) => {
                 let t = self.expr(base, locals, None)?;
-                if let Some((target, class)) = self.roblox_property_target(t) {
+                if let Type::Roblox(receiver) = t {
+                    let (op, result) = self.roblox_member(receiver, n, None, locals)?;
+                    rewrite = Some(ExprKind::Engine(
+                        engine::Operation::Native(op),
+                        vec![*take_boxed(base)],
+                    ));
+                    result
+                } else if let Some((target, class)) = self.roblox_property_target(t) {
                     let spec = self.lookup_roblox_property(class, &n.text, n.span, false)?;
                     self.charge(
                         &EffectContract {

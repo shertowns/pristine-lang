@@ -221,7 +221,11 @@ fn llm_reference_covers_all_std_exports_builtins_enums_and_stays_compact() {
         "bytes_trim",
         "json_encode(",
         "json_decode<T>(",
-        // Enum families (all 18)
+        // Native API and a representative selection of enum families
+        "Roblox.getService",
+        "bindings inspect",
+        "io(roblox)",
+        "Enum.Font",
         "EasingStyle",
         "EasingDirection",
         "KeyCode",

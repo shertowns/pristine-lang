@@ -177,7 +177,7 @@ fn check_value_safe(
             checked.insert(id);
             Ok(())
         }
-        Type::Engine(_) | Type::Owner(_) | Type::Ui(_) | Type::Realm(_) | Type::Param(_) => {
+        Type::Roblox(_) | Type::Engine(_) | Type::Owner(_) | Type::Ui(_) | Type::Realm(_) | Type::Param(_) => {
             Err(error(
                 "E0224",
                 span,

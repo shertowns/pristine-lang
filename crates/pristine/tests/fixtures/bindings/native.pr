@@ -1,0 +1,132 @@
+pub fn color(part: Roblox.Part) -> Enum.Material uses reads, writes, io(roblox) {
+    part.setMaterial(Enum.Material.Neon)
+    part.Material
+}
+
+pub fn make(root: Roblox.Folder) -> Roblox.StringValue uses writes, io(roblox) {
+    let v = Roblox.new("StringValue")
+    v.setValue("water")
+    v.setName("Drink")
+    v.setParent(root)
+    v
+}
+
+pub fn clear(v: Roblox.StringValue) uses writes, io(roblox) {
+    v.setParent(None)
+}
+
+pub fn spot(f: Roblox.Folder) -> Option<Roblox.Instance> uses io(roblox), reads, writes {
+    f.FindFirstChild("Drink")
+}
+
+pub fn count(f: Roblox.Folder) -> int uses io(roblox), reads, writes {
+    f.GetChildren().len()
+}
+
+pub fn narrow(x: Roblox.Instance) -> Option<Roblox.StringValue> uses io(roblox) {
+    Roblox.cast(x, "StringValue")
+}
+
+pub fn bridge(h: Folder) -> string uses reads, io(roblox) {
+    Roblox.fromHandle(h).Name
+}
+
+pub fn env() -> number uses reads, io(roblox) {
+    Roblox.getService("Lighting").ClockTime
+}
+
+pub fn modelBounds(m: Roblox.Model) -> (CFrame, Vector3) uses io(roblox), reads, writes {
+    m.GetBoundingBox()
+}
+
+pub fn triggered(signal: Roblox.BindableEvent) -> Connection uses io(roblox), writes {
+    signal.onEvent(|args| { assert args.len() == 1 })
+}
+
+pub fn reply(f: Roblox.BindableFunction) -> Connection uses io(roblox), writes {
+    f.setOnInvoke(|args| { args })
+}
+
+pub fn invoke(f: Roblox.BindableFunction) -> Roblox.Tuple uses io(roblox), reads, writes, yields {
+    f.Invoke(Roblox.tuple(1, false, "ok"))
+}
+
+pub fn change(h: Roblox.Part) -> string uses reads, writes, io(roblox) {
+    Roblox.write(h, "Name", "Changed")
+    Roblox.read(h, "Name")
+}
+
+pub fn attrs(h: Roblox.Part) -> Option<bool> uses reads, writes, io(roblox) {
+    Roblox.call(h, "SetAttribute", "armed", false)
+    Roblox.asBool(h.GetAttribute("armed"))
+}
+
+pub fn collections() -> int uses io(roblox), reads {
+    let xs = Roblox.array(1, 42, true)
+    let d = Roblox.dictionary("answer", xs.get(1))
+    match Roblox.asInt(d.get("answer")) { Some(n) => n, None => 0 }
+}
+
+pub fn fruit() -> Enum.Font { Enum.Font.Gotham }
+pub fn mood() -> Enum.PlaybackState { Enum.PlaybackState.Completed }
+pub fn axis() -> Enum.Axis { Enum.Axis.Left }
+
+pub fn root() -> Roblox.DataModel uses io(roblox), reads {
+    Roblox.game()
+}
+
+pub fn echo() -> Roblox.Function uses io(roblox) {
+    Roblox.callback(|args| { args })
+}
+
+pub fn watch(part: Roblox.Part) -> Connection uses io(roblox), reads, writes {
+    part.GetPropertyChangedSignal("Name").Connect(|args| { assert args.len() == 0 })
+}
+
+pub fn awaitSignal(s: Roblox.RBXScriptSignal) -> Roblox.Tuple uses io(roblox), reads, yields {
+    s.Wait()
+}
+
+pub fn releaseNative(c: Roblox.RBXScriptConnection) uses io(roblox), reads, writes {
+    if c.Connected { c.Disconnect() }
+}
+
+pub fn waitDefault(root: Roblox.Folder) -> Option<Roblox.Instance> uses io(roblox), reads, writes, yields {
+    root.WaitForChild("Name")
+}
+
+pub fn ancestry(h: Roblox.Part) -> Connection uses io(roblox), writes {
+    h.onAncestryChanged(|child, parent| {
+        assert match parent { Some(_) => false, None => true }
+    })
+}
+
+pub fn resetPhysics(h: Roblox.Part) -> Option<Roblox.PhysicalProperties> uses io(roblox), reads, writes {
+    h.setCustomPhysicalProperties(None)
+    h.CustomPhysicalProperties
+}
+
+pub fn tint(p: Roblox.Part) -> Color3 uses io(roblox), reads, writes {
+    p.setColor(Engine.rgb(12, 34, 56))
+    p.Color
+}
+
+pub fn motion(p: Roblox.Part) -> Vector3 uses io(roblox), reads, writes {
+    p.setPosition(Engine.vector(1.0, 3.0, 5.0))
+    p.Position
+}
+
+pub fn fontChoice(label: Roblox.TextLabel) -> Enum.Font uses io(roblox), reads, writes {
+    label.setFont(Enum.Font.Gotham)
+    label.Font
+}
+
+pub fn fade(source: Roblox.Beam, dest: Roblox.Beam) uses io(roblox), reads, writes {
+    dest.setTransparency(source.Transparency)
+}
+
+pub fn batch(f: Roblox.Folder, root: Roblox.Frame) uses io(roblox), reads, writes {
+    let v = Roblox.new("Folder")
+    v.setParent(Some(root))
+    f.setParent(v.Parent)
+}

@@ -452,6 +452,8 @@ pub remote SyncEntity {
         blob: bytes,
         pair: (Vector3, int),
         tags: Map<bytes, int>,
+        font: Enum.Font,
+        playback: Enum.PlaybackState,
     },
     limits: { depth: 4, elements: 64, bytes: 512, rate: 20 per 1 s }
 }
@@ -472,6 +474,8 @@ pub fn sample(raw_a: bytes, raw_b: bytes) -> SyncEntity.Request {
         blob: raw_a,
         pair: (Engine.vector(3.0, 4.0, 5.0), 99),
         tags,
+        font: Enum.Font.Gotham,
+        playback: Enum.PlaybackState.Completed,
     }
 }
 
@@ -544,7 +548,13 @@ pub fn same(a: SyncEntity.Request, b: SyncEntity.Request) -> bool {
     );
 
     // 7) Disallowed handle / SpatialHit types still rejected statically with E0252.
-    for bad_field in ["h: Instance", "p: Player", "hit: SpatialHit"] {
+    for bad_field in [
+        "h: Instance",
+        "p: Player",
+        "hit: SpatialHit",
+        "raw: Roblox.Part",
+        "value: Roblox.Variant",
+    ] {
         let bad_src = format!(
             "pub remote Bad {{ request: {{ {bad_field} }}, limits: {{ depth: 2, elements: 8, bytes: 64, rate: 5 per 1 s }} }}"
         );

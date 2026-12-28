@@ -453,6 +453,35 @@ impl<'a> Parser<'a> {
             self.has_asset_types = true;
             self.at += 1;
             Ok(Type::Asset(kind))
+        } else if self.peek().s == "Roblox"
+            && self.tokens.get(self.at + 1).is_some_and(|t| t.s == ".")
+        {
+            self.at += 2;
+            let name = self.name()?;
+            let ty = bindings::native::NativeType::named(&name.text).ok_or_else(|| {
+                error(
+                    "E0204",
+                    name.span,
+                    format!("unknown native Roblox type '{}'", name.text),
+                )
+            })?;
+            self.features.native();
+            Ok(Type::Roblox(ty))
+        } else if self.peek().s == "Enum"
+            && self.tokens.get(self.at + 1).is_some_and(|t| t.s == ".")
+        {
+            self.at += 2;
+            let name = self.name()?;
+            let kind = spatial::Kind::enum_family(&name.text).ok_or_else(|| {
+                error(
+                    "E0204",
+                    name.span,
+                    format!("unknown Roblox enum family '{}'", name.text),
+                )
+            })?;
+            self.features.has_engine = true;
+            self.features.has_spatial = true;
+            Ok(Type::Spatial(kind))
         } else if let Some(kind) = spatial::Kind::named(self.peek().s).filter(|kind| {
             matches!(
                 kind,

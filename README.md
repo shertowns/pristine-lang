@@ -8,10 +8,10 @@ Pristine is a statically typed language that compiles to `--!strict` Luau for Ro
 
 Choose a Linux, Windows or macOS build for x86-64 or ARM64. Follow the [installation steps](CHANGELOG.md#install) to check the download and run the compiler.
 
-To build from source, run these commands from the repository root with Rust and a C toolchain. The build uses the [checked-in Roblox catalogs](crates/pristine/bindings/README.md#choosing-a-catalog). The shell examples use Bash or Zsh.
+To build from source, run these commands from the repository root with Rust and a C toolchain. The build script uses Python 3.9 or newer to refresh the Roblox bindings from Studio LIVE. If the refresh fails, the build warns and uses the [checked-in catalogs](crates/pristine/bindings/README.md#choosing-a-catalog). Set `PRISTINE_API_DUMP_OFFLINE=1` to skip the refresh. The shell examples use Bash or Zsh.
 
 ```sh
-env -u PRISTINE_API_DUMP PRISTINE_API_DUMP_OFFLINE=1 cargo build --locked --release -p pristine
+cargo build --locked --release -p pristine
 export PATH="$PWD/target/release:$PATH"
 pristine --version
 pristine init --help
@@ -62,6 +62,19 @@ pristine emit debit.pr -o debit.luau
 The call prints `0`. These commands work with the binary alone.
 
 With Lune installed, run `pristine test debit.pr --release` to test the optimized Luau output. For automation, use `pristine test debit.pr --json=v1 --root-only --fail-empty`. The [v1 CLI guide](docs/cli-v1.md) covers structured diagnostics, replay and proof outcomes. See the [language and API reference](docs/llm-reference.md) ([llms.txt](llms.txt)) and [bindings guide](crates/pristine/bindings/README.md#converting-geometry-in-a-luau-host).
+
+## Roblox API bindings
+
+The current source build generates [native Roblox bindings](crates/pristine/bindings/README.md) from Studio's Full API dump. Use `Roblox.Part`, `Roblox.getService("Lighting")` and `Enum.Material.Neon` directly in Pristine. Trusted packages declare the `roblox` capability and use `io(roblox)` for native access. The reviewed `Engine` adapters remain available for narrower permissions and reference tests.
+
+```sh
+pristine bindings stats
+pristine bindings inspect Model GetBoundingBox call
+pristine bindings luau --latest > RobloxAPI.luau
+PRISTINE_API_DUMP=latest pristine check harbor/server
+```
+
+Online Cargo builds refresh the catalogs when the build script runs. The installed CLI uses its embedded snapshot by default. To select a newer API without rebuilding, set `PRISTINE_API_DUMP` to `latest` or to a local dump path. See [choosing a catalog](crates/pristine/bindings/README.md#choosing-a-catalog) for offline builds and TLS configuration.
 
 ## Standard library
 

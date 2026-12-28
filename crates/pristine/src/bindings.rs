@@ -1,10 +1,19 @@
-//! Reviewed descriptions for native adapter authors. Looking up a row grants no
-//! source-level extern, raw engine handle, or native package admission.
+//! Studio's complete native API and the separate, audited Engine adapters.
+//! Looking up metadata does not grant a package native authority.
 use crate::packages::effects::{Context, Contract, Effect, Effects};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+
+pub mod api;
+mod cli;
+pub mod luau;
+pub mod native;
+pub mod signature;
+pub(crate) mod source;
+pub use cli::cli;
+pub use source::{configure_from_env, override_digest};
 
 #[path = "bindings/properties.rs"]
 pub mod properties;
@@ -868,105 +877,6 @@ pub fn lookup(receiver: &str, member: &str, access: &str) -> Result<&'static Bin
     Ok(slot.binding.get_or_init(|| {
         Box::new(index.declarations[slot.declaration].for_receiver(receiver, policy))
     }))
-}
-
-pub fn cli(args: Vec<String>) -> Result<()> {
-    let mut json = false;
-    let mut positional: Vec<&str> = Vec::new();
-    for arg in &args {
-        if arg == "--json" {
-            json = true;
-        } else {
-            positional.push(arg.as_str());
-        }
-    }
-    match positional.as_slice() {
-        ["generate"] => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(catalog()?).map_err(|e| e.to_string())?
-            );
-        }
-        ["inspect", receiver, member, access] => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(lookup(receiver, member, access)?)
-                    .map_err(|e| e.to_string())?
-            );
-        }
-        ["props"] => {
-            let classes = properties::classes();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&classes).map_err(|e| e.to_string())?
-                );
-            } else {
-                for class in classes {
-                    println!("{class}");
-                }
-            }
-        }
-        ["props", class] => {
-            let Some(specs) = properties::class_properties(class) else {
-                let classes = properties::classes();
-                let lower = class.to_ascii_lowercase();
-                let hint = classes
-                    .iter()
-                    .find(|c| c.to_ascii_lowercase() == lower)
-                    .or_else(|| {
-                        classes
-                            .iter()
-                            .find(|c| c.to_ascii_lowercase().contains(&lower))
-                    });
-                return Err(match hint {
-                    Some(h) => format!("unknown Roblox property class {class:?} (did you mean {h:?}?)"),
-                    None => format!(
-                        "unknown Roblox property class {class:?}; run `pristine bindings props` to list classes"
-                    ),
-                });
-            };
-            if json {
-                let rows: Vec<_> = specs
-                    .iter()
-                    .map(|s| {
-                        serde_json::json!({
-                            "name": s.name,
-                            "type": s.ty.display_name(),
-                            "writable": s.writable,
-                            "declared_on": s.declared_on,
-                        })
-                    })
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "class": class,
-                        "properties": rows,
-                    }))
-                    .map_err(|e| e.to_string())?
-                );
-            } else {
-                for s in specs {
-                    let mode = if s.writable { "rw" } else { "ro" };
-                    println!(
-                        "{}: {} ({}, {})",
-                        s.name,
-                        s.ty.display_name(),
-                        mode,
-                        s.declared_on
-                    );
-                }
-            }
-        }
-        _ => {
-            return Err(
-                "expected bindings generate, bindings inspect CLASS MEMBER call|read|write|connect|install, or bindings props [CLASS] [--json]"
-                    .into(),
-            );
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -60,6 +60,9 @@ impl Cache {
         };
         let mut inputs = module.proof_inputs.clone();
         inputs.add(b"pristine-declared-proof-v2");
+        if let Some(api) = crate::bindings::override_digest() {
+            inputs.add(api.as_bytes());
+        }
         // The executing image covers the compiler, verifier, embedded runtime
         // model, build features and fixed solver command-line options.
         static COMPILER: OnceLock<Option<[u8; 32]>> = OnceLock::new();

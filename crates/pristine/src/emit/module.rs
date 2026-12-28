@@ -11,7 +11,7 @@ fn display_expr(ty: Type, value: &str) -> String {
         Type::String | Type::Asset(_) => value.to_owned(),
         Type::Ui(_) | Type::Realm(_) => "'<realm value>'".into(),
         Type::Spatial(_) => "'<SpatialValue>'".into(),
-        Type::Owner(_) | Type::Engine(_) => "'<Instance>'".into(),
+        Type::Owner(_) | Type::Engine(_) | Type::Roblox(_) => "'<Instance>'".into(),
         Type::Unit => "'()'".into(),
         Type::Bool | Type::Param(_) => format!("tostring({value})"),
     }
@@ -392,7 +392,9 @@ impl Module {
         const DEFAULT_HOST: &str =
             "local task_state: any = {engine = function(call: () -> any) return call() end}\n";
         if part.is_none() && !deferred_host && (features.has_scopes || has_engine && !model_trace) {
-            if features.has_client_engine && matches!(target, Target::Module) {
+            if (features.has_client_engine || features.has_native)
+                && matches!(target, Target::Module)
+            {
                 if features.has_scheduler || features.has_ui {
                     out.push_str(&tasks::embedded_host(tasks::Platform::Standalone));
                 } else {

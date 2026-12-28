@@ -1,66 +1,435 @@
-class Object <<<ROOT>>>
-class Instance Object
-class PVInstance Instance
-class BasePart PVInstance
-class FormFactorPart BasePart
-class Part FormFactorPart
-class WedgePart FormFactorPart
-class TrussPart BasePart
-class TriangleMeshPart BasePart
-class MeshPart TriangleMeshPart
-class Seat Part
-class VehicleSeat BasePart
-class Humanoid Instance
-class Camera PVInstance
-class GuiBase Instance
-class GuiBase2d GuiBase
-class LayerCollector GuiBase2d
-class ScreenGui LayerCollector
-class BillboardGui LayerCollector
-class SurfaceGuiBase LayerCollector
-class SurfaceGui SurfaceGuiBase
-class GuiObject GuiBase2d
-class Frame GuiObject
-class ScrollingFrame GuiObject
-class CanvasGroup GuiObject
-class TextBox GuiObject
-class GuiButton GuiObject
-class ImageButton GuiButton
-class TextButton GuiButton
-class GuiLabel GuiObject
-class ImageLabel GuiLabel
-class TextLabel GuiLabel
-class Model PVInstance
-class BackpackItem Model
-class Tool BackpackItem
-class Folder Instance
-class AudioPlayer Instance
-class Sound Instance
-class ProximityPrompt Instance
-class Highlight Instance
-class Light Instance
-class PointLight Light
-class SpotLight Light
-class SurfaceLight Light
-class ParticleEmitter Instance
-class Beam Instance
-class Trail Instance
-class Attachment Instance
-class Constraint Instance
-class LinearVelocity Constraint
-class AlignPosition Constraint
+class Accessory Accoutrement
+prop Accessory AccessoryType Enum.AccessoryType rw
+class AccessoryDescription Instance
+prop AccessoryDescription AccessoryType Enum.AccessoryType rw
+prop AccessoryDescription AssetId int rw
+prop AccessoryDescription IsLayered bool rw
+prop AccessoryDescription Order int rw
+prop AccessoryDescription Position Vector3 rw
+prop AccessoryDescription Rotation Vector3 rw
+prop AccessoryDescription Scale Vector3 rw
+class AccountService Instance
+class Accoutrement Instance
+prop Accoutrement AttachmentPoint CFrame rw
+class AchievementService Instance
+class ActivityHistoryEventService Instance
+class Actor Model
+class AdGui SurfaceGuiBase
+prop AdGui AdShape Enum.AdShape rw
+class AdPlacement Instance
+class AdPortal Instance
+class AdService Instance
+class AdvancedDragger Instance
+class AirController ControllerBase
+prop AirController BalanceMaxTorque number rw
+prop AirController BalanceSpeed number rw
+prop AirController MaintainAngularMomentum bool rw
+prop AirController MaintainLinearMomentum bool rw
+prop AirController MoveMaxForce number rw
+prop AirController TurnMaxTorque number rw
+prop AirController TurnSpeedFactor number rw
 class AlignOrientation Constraint
-class Animator Instance
+prop AlignOrientation AlignType Enum.AlignType rw
+prop AlignOrientation CFrame CFrame rw
+prop AlignOrientation LookAtPosition Vector3 rw
+prop AlignOrientation MaxAngularVelocity number rw
+prop AlignOrientation MaxTorque number rw
+prop AlignOrientation Mode Enum.OrientationAlignmentMode rw
+prop AlignOrientation PrimaryAxis Vector3 rw
+prop AlignOrientation PrimaryAxisOnly bool rw
+prop AlignOrientation ReactionTorqueEnabled bool rw
+prop AlignOrientation Responsiveness number rw
+prop AlignOrientation RigidityEnabled bool rw
+prop AlignOrientation SecondaryAxis Vector3 rw
+class AlignPosition Constraint
+prop AlignPosition ApplyAtCenterOfMass bool rw
+prop AlignPosition ForceLimitMode Enum.ForceLimitMode rw
+prop AlignPosition ForceRelativeTo Enum.ActuatorRelativeTo rw
+prop AlignPosition MaxAxesForce Vector3 rw
+prop AlignPosition MaxForce number rw
+prop AlignPosition MaxVelocity number rw
+prop AlignPosition Mode Enum.PositionAlignmentMode rw
+prop AlignPosition Position Vector3 rw
+prop AlignPosition ReactionForceEnabled bool rw
+prop AlignPosition Responsiveness number rw
+prop AlignPosition RigidityEnabled bool rw
+class AnalyticsService Instance
+class AngularVelocity Constraint
+prop AngularVelocity AngularVelocity Vector3 rw
+prop AngularVelocity MaxTorque number rw
+prop AngularVelocity ReactionTorqueEnabled bool rw
+prop AngularVelocity RelativeTo Enum.ActuatorRelativeTo rw
+class AnimatedImageService Instance
+class Animation Instance
+class AnimationBinding Instance
+class AnimationClip Instance
+prop AnimationClip Length number ro
+prop AnimationClip Loop bool rw
+prop AnimationClip Priority Enum.AnimationPriority rw
+class AnimationClipProvider Instance
+class AnimationConstraint Constraint
+prop AnimationConstraint AngularDamping number rw
+prop AnimationConstraint AngularStrength number rw
+prop AnimationConstraint IsKinematic bool rw
+prop AnimationConstraint LinearDamping number rw
+prop AnimationConstraint LinearStrength number rw
+prop AnimationConstraint MaxForce number rw
+prop AnimationConstraint MaxTorque number rw
+prop AnimationConstraint Transform CFrame rw
+class AnimationController Instance
+class AnimationFromVideoCreatorService Instance
+class AnimationFromVideoCreatorStudioService Instance
+class AnimationGraphDefinition AnimationClip
+class AnimationImportData BaseImportData
+prop AnimationImportData ForceNewVersion bool rw
+prop AnimationImportData VersionedAssetId int rw
+class AnimationNode Object
+class AnimationNodeDefinition Instance
+prop AnimationNodeDefinition NodeId string rw
+prop AnimationNodeDefinition NodeType Enum.AnimationNodeType rw
+class AnimationPlayer Instance
+prop AnimationPlayer AutoPlay bool rw
+prop AnimationPlayer Enabled bool rw
+prop AnimationPlayer IsPlaying bool ro
+prop AnimationPlayer Loop bool rw
+prop AnimationPlayer Speed number rw
+prop AnimationPlayer TimePosition number rw
+class AnimationRigData Instance
+class AnimationStreamTrack Instance
 class AnimationTrack Instance
-prop Object ClassName string ro
-prop Instance Archivable bool rw
-prop Instance Name string rw
+prop AnimationTrack IsPlaying bool ro
+prop AnimationTrack Length number ro
+prop AnimationTrack Looped bool rw
+prop AnimationTrack Priority Enum.AnimationPriority rw
+prop AnimationTrack Speed number ro
+prop AnimationTrack TimePosition number rw
+prop AnimationTrack WeightCurrent number ro
+prop AnimationTrack WeightTarget number ro
+class AnimationValueNodeDefinition Instance
+prop AnimationValueNodeDefinition NodeId string rw
+prop AnimationValueNodeDefinition NodeType Enum.AnimationValueNodeType rw
+class AnimationValueOutputDefinition Instance
+class Animator Instance
+prop Animator EvaluationThrottled bool ro
+prop Animator PreferLodEnabled bool rw
+prop Animator RootMotion CFrame ro
+prop Animator RootMotionWeight number ro
+class Annotation Instance
+class AnnotationsService Instance
+class AppAgeSignalsService Instance
+class AppHandle Object
+class AppLifecycleObserverService Instance
+class AppRatingPromptService Instance
+class AppStorageService LocalStorageService
+class AppUpdateService Instance
+class ArcHandles HandlesBase
+class AssetCounterService Instance
+class AssetDeliveryProxy Instance
+prop AssetDeliveryProxy Interface string rw
+prop AssetDeliveryProxy Port int rw
+prop AssetDeliveryProxy StartServer bool rw
+class AssetImportService Instance
+class AssetImportSession ImportSession
+class AssetManagerService Instance
+class AssetPatchSettings Instance
+prop AssetPatchSettings ContentId string rw
+prop AssetPatchSettings OutputPath string rw
+prop AssetPatchSettings PatchId string rw
+class AssetQualityService Instance
+class AssetService Instance
+class AssetSoundEffect CustomSoundEffect
+class Atmosphere Instance
+prop Atmosphere Color Color3 rw
+prop Atmosphere Decay Color3 rw
+prop Atmosphere Density number rw
+prop Atmosphere Glare number rw
+prop Atmosphere Haze number rw
+prop Atmosphere Offset number rw
+prop Atmosphere StartDistance number rw
+class AtmosphereSensor SensorBase
+prop AtmosphereSensor AirDensity number ro
+prop AtmosphereSensor RelativeWindVelocity Vector3 ro
+class Attachment Instance
+prop Attachment Axis Vector3 rw
+prop Attachment CFrame CFrame rw
+prop Attachment SecondaryAxis Vector3 rw
+prop Attachment Visible bool rw
+prop Attachment WorldAxis Vector3 rw
+prop Attachment WorldCFrame CFrame rw
+prop Attachment WorldSecondaryAxis Vector3 rw
+class AudioAnalyzer Instance
+prop AudioAnalyzer PeakLevel number ro
+prop AudioAnalyzer RmsLevel number ro
+prop AudioAnalyzer SpectrumEnabled bool rw
+prop AudioAnalyzer WindowSize Enum.AudioWindowSize rw
+class AudioChannelMixer Instance
+prop AudioChannelMixer Layout Enum.AudioChannelLayout rw
+class AudioChannelSplitter Instance
+prop AudioChannelSplitter Layout Enum.AudioChannelLayout rw
+class AudioChorus Instance
+prop AudioChorus Bypass bool rw
+prop AudioChorus Depth number rw
+prop AudioChorus Mix number rw
+prop AudioChorus Rate number rw
+class AudioCompressor Instance
+prop AudioCompressor Attack number rw
+prop AudioCompressor Bypass bool rw
+prop AudioCompressor MakeupGain number rw
+prop AudioCompressor Ratio number rw
+prop AudioCompressor Release number rw
+prop AudioCompressor Threshold number rw
+class AudioDeviceInput Instance
+prop AudioDeviceInput AccessType Enum.AccessModifierType rw
+prop AudioDeviceInput Active bool ro
+prop AudioDeviceInput Muted bool rw
+prop AudioDeviceInput Volume number rw
+class AudioDeviceOutput Instance
+class AudioDistortion Instance
+prop AudioDistortion Bypass bool rw
+prop AudioDistortion Level number rw
+class AudioEcho Instance
+prop AudioEcho Bypass bool rw
+prop AudioEcho DelayTime number rw
+prop AudioEcho DryLevel number rw
+prop AudioEcho Feedback number rw
+prop AudioEcho RampTime number rw
+prop AudioEcho WetLevel number rw
+class AudioEmitter Instance
+prop AudioEmitter AcousticSimulationEnabled bool rw
+prop AudioEmitter AudioInteractionGroup string rw
+prop AudioEmitter DiffractionEnabled Enum.SimulationMode rw
+prop AudioEmitter DistanceAttenuationMode Enum.DistanceAttenuationMode rw
+prop AudioEmitter OcclusionEnabled Enum.SimulationMode rw
+prop AudioEmitter PositionType Enum.EmitterPositionType rw
+prop AudioEmitter ReverbEnabled Enum.SimulationMode rw
+class AudioEqualizer Instance
+prop AudioEqualizer Bypass bool rw
+prop AudioEqualizer HighGain number rw
+prop AudioEqualizer LowGain number rw
+prop AudioEqualizer MidGain number rw
+class AudioFader Instance
+prop AudioFader Bypass bool rw
+prop AudioFader Volume number rw
+class AudioFilter Instance
+prop AudioFilter Bypass bool rw
+prop AudioFilter FilterType Enum.AudioFilterType rw
+prop AudioFilter Frequency number rw
+prop AudioFilter Gain number rw
+prop AudioFilter Q number rw
+class AudioFlanger Instance
+prop AudioFlanger Bypass bool rw
+prop AudioFlanger Depth number rw
+prop AudioFlanger Mix number rw
+prop AudioFlanger Rate number rw
+class AudioFocusService Instance
+class AudioGate Instance
+prop AudioGate Attack number rw
+prop AudioGate Bypass bool rw
+prop AudioGate Release number rw
+class AudioLimiter Instance
+prop AudioLimiter Bypass bool rw
+prop AudioLimiter MaxLevel number rw
+prop AudioLimiter Release number rw
+class AudioListener Instance
+prop AudioListener AcousticSimulationEnabled bool rw
+prop AudioListener AudioInteractionGroup string rw
+prop AudioListener DiffractionEnabled Enum.SimulationMode rw
+prop AudioListener OcclusionEnabled Enum.SimulationMode rw
+prop AudioListener PositionType Enum.ListenerPositionType rw
+prop AudioListener ReverbEnabled Enum.SimulationMode rw
+class AudioPages Pages
+class AudioPitchShifter Instance
+prop AudioPitchShifter Bypass bool rw
+prop AudioPitchShifter Pitch number rw
+prop AudioPitchShifter WindowSize Enum.AudioWindowSize rw
+class AudioPlayer Instance
+prop AudioPlayer AutoLoad bool rw
+prop AudioPlayer AutoPlay bool rw
+prop AudioPlayer IsPlaying bool ro
+prop AudioPlayer IsReady bool ro
+prop AudioPlayer Looping bool rw
+prop AudioPlayer PlaybackSpeed number rw
+prop AudioPlayer TimeLength number ro
+prop AudioPlayer TimePosition number rw
+prop AudioPlayer Volume number rw
+class AudioRecorder Instance
+prop AudioRecorder IsRecording bool ro
+prop AudioRecorder Layout Enum.AudioChannelLayout rw
+prop AudioRecorder TimeLength number ro
+class AudioReverb Instance
+prop AudioReverb Bypass bool rw
+prop AudioReverb DecayRatio number rw
+prop AudioReverb DecayTime number rw
+prop AudioReverb Density number rw
+prop AudioReverb Diffusion number rw
+prop AudioReverb DryLevel number rw
+prop AudioReverb EarlyDelayTime number rw
+prop AudioReverb HighCutFrequency number rw
+prop AudioReverb LateDelayTime number rw
+prop AudioReverb LowShelfFrequency number rw
+prop AudioReverb LowShelfGain number rw
+prop AudioReverb ReferenceFrequency number rw
+prop AudioReverb WetLevel number rw
+class AudioSearchParams Instance
+class AudioSpeechToText Instance
+prop AudioSpeechToText Enabled bool rw
+prop AudioSpeechToText Text string rw
+prop AudioSpeechToText VoiceDetected bool ro
+class AudioStreamReader Instance
+prop AudioStreamReader Layout Enum.AudioChannelLayout rw
+prop AudioStreamReader SampleFormat Enum.AudioSampleFormat ro
+prop AudioStreamReader SampleRate int ro
+prop AudioStreamReader WindowSize Enum.AudioWindowSize rw
+class AudioStreamWriter Instance
+prop AudioStreamWriter Layout Enum.AudioChannelLayout rw
+prop AudioStreamWriter SampleFormat Enum.AudioSampleFormat ro
+prop AudioStreamWriter SampleRate int ro
+prop AudioStreamWriter WindowSize Enum.AudioWindowSize rw
+class AudioTextToSpeech Instance
+prop AudioTextToSpeech AutoLocalize bool rw
+prop AudioTextToSpeech IsLoaded bool ro
+prop AudioTextToSpeech IsPlaying bool ro
+prop AudioTextToSpeech Looping bool rw
+prop AudioTextToSpeech Pitch number rw
+prop AudioTextToSpeech PlaybackSpeed number rw
+prop AudioTextToSpeech Speed number rw
+prop AudioTextToSpeech Text string rw
+prop AudioTextToSpeech TimeLength number ro
+prop AudioTextToSpeech TimePosition number rw
+prop AudioTextToSpeech VoiceId string rw
+prop AudioTextToSpeech Volume number rw
+class AudioTremolo Instance
+prop AudioTremolo Bypass bool rw
+prop AudioTremolo Depth number rw
+prop AudioTremolo Duty number rw
+prop AudioTremolo Frequency number rw
+prop AudioTremolo Shape number rw
+prop AudioTremolo Skew number rw
+prop AudioTremolo Square number rw
+class AudioWindSynthesizer Instance
+prop AudioWindSynthesizer Enabled bool rw
+prop AudioWindSynthesizer PositionType Enum.AudioPositionType rw
+prop AudioWindSynthesizer Profile Enum.WindSoundProfile rw
+prop AudioWindSynthesizer Volume number rw
+class AuroraScript LuaSourceContainer
+class AuroraScriptObject Instance
+prop AuroraScriptObject FrameId int rw
+prop AuroraScriptObject LODLevel int rw
+prop AuroraScriptObject PriorFrameInvoked int rw
+class AuroraScriptService Instance
+class AuroraService Instance
+prop AuroraService HashRoundingPoint number rw
+prop AuroraService IgnoreRotation bool rw
+prop AuroraService LockStepIdOffset bool rw
+prop AuroraService RollbackOffset int rw
+class AuthService Instance
+class AvatarAbilityRules Instance
+class AvatarAccessoryRules Instance
+prop AvatarAccessoryRules AccessoryMode Enum.AvatarSettingsAccessoryMode rw
+prop AvatarAccessoryRules BackAccessoryOverride int rw
+prop AvatarAccessoryRules EnableEmissives bool rw
+prop AvatarAccessoryRules EnableSound bool rw
+prop AvatarAccessoryRules EnableSpawnEffects bool rw
+prop AvatarAccessoryRules EnableVFX bool rw
+prop AvatarAccessoryRules FaceAccessoryOverride int rw
+prop AvatarAccessoryRules FrontAccessoryOverride int rw
+prop AvatarAccessoryRules HairAccessoryOverride int rw
+prop AvatarAccessoryRules HeadAccessoryOverride int rw
+prop AvatarAccessoryRules LimitBounds Vector3 rw
+prop AvatarAccessoryRules LimitMethod Enum.AvatarSettingsAccessoryLimitMethod rw
+prop AvatarAccessoryRules NeckAccessoryOverride int rw
+prop AvatarAccessoryRules ShoulderAccessoryOverride int rw
+prop AvatarAccessoryRules WaistAccessoryOverride int rw
+class AvatarAnimationRules Instance
+prop AvatarAnimationRules AnimationPacksMode Enum.AvatarSettingsAnimationPacksMode rw
+prop AvatarAnimationRules CheerEmoteOverride int rw
+prop AvatarAnimationRules ClimbAnimationOverride int rw
+prop AvatarAnimationRules Dance2EmoteOverride int rw
+prop AvatarAnimationRules Dance3EmoteOverride int rw
+prop AvatarAnimationRules DanceEmoteOverride int rw
+prop AvatarAnimationRules FallAnimationOverride int rw
+prop AvatarAnimationRules IdleAltAnimationOverride int rw
+prop AvatarAnimationRules IdleAnimationOverride int rw
+prop AvatarAnimationRules JumpAnimationOverride int rw
+prop AvatarAnimationRules LaughEmoteOverride int rw
+prop AvatarAnimationRules MoodAnimationOverride int rw
+prop AvatarAnimationRules PointEmoteOverride int rw
+prop AvatarAnimationRules RunAnimationOverride int rw
+prop AvatarAnimationRules SwimAnimationOverride int rw
+prop AvatarAnimationRules SwimIdleAnimationOverride int rw
+prop AvatarAnimationRules WalkAnimationOverride int rw
+prop AvatarAnimationRules WaveEmoteOverride int rw
+class AvatarBodyRules Instance
+prop AvatarBodyRules AvatarType Enum.GameAvatarType rw
+prop AvatarBodyRules BuildMode Enum.AvatarSettingsBuildMode rw
+prop AvatarBodyRules HeadOverride int rw
+prop AvatarBodyRules LeftArmOverride int rw
+prop AvatarBodyRules LeftLegOverride int rw
+prop AvatarBodyRules RightArmOverride int rw
+prop AvatarBodyRules RightLegOverride int rw
+prop AvatarBodyRules ScaleMode Enum.AvatarSettingsScaleMode rw
+prop AvatarBodyRules TorsoOverride int rw
+class AvatarChatService Instance
+class AvatarClothingRules Instance
+prop AvatarClothingRules ClassicPantsOverride int rw
+prop AvatarClothingRules ClassicShirtOverride int rw
+prop AvatarClothingRules ClassicTShirtOverride int rw
+prop AvatarClothingRules ClothingMode Enum.AvatarSettingsClothingMode rw
+prop AvatarClothingRules DressSkirtAccessoryOverride int rw
+prop AvatarClothingRules JacketAccessoryOverride int rw
+prop AvatarClothingRules LeftShoeAccessoryOverride int rw
+prop AvatarClothingRules LimitBounds Vector3 rw
+prop AvatarClothingRules PantsAccessoryOverride int rw
+prop AvatarClothingRules RightShoeAccessoryOverride int rw
+prop AvatarClothingRules ShirtAccessoryOverride int rw
+prop AvatarClothingRules ShortsAccessoryOverride int rw
+prop AvatarClothingRules SweaterAccessoryOverride int rw
+prop AvatarClothingRules TShirtAccessoryOverride int rw
+class AvatarCollisionRules Instance
+prop AvatarCollisionRules BodyPartsCollidableOnDeath bool rw
+prop AvatarCollisionRules CollisionMode Enum.AvatarSettingsCollisionMode rw
+prop AvatarCollisionRules HitboxSize Vector3 rw
+prop AvatarCollisionRules SingleColliderSize Vector3 rw
+prop AvatarCollisionRules TouchAndQueryDetectionMode Enum.AvatarSettingsTouchAndQueryDetectionMode rw
+class AvatarCreationService Instance
+class AvatarEditorService Instance
+class AvatarEffectDescription Instance
+prop AvatarEffectDescription AssetId int rw
+prop AvatarEffectDescription EffectType Enum.AvatarEffectType rw
+class AvatarImportService Instance
+class AvatarRules Instance
+class AvatarSettings Instance
+class BackendReplicatedStorage Instance
+class BackendServerScriptService Instance
+class BackendServerStorage Instance
+class Backpack Instance
+class BackpackItem Model
+class BadgeService Instance
+class BallSocketConstraint Constraint
+prop BallSocketConstraint LimitsEnabled bool rw
+prop BallSocketConstraint MaxFrictionTorque number rw
+prop BallSocketConstraint Radius number rw
+prop BallSocketConstraint Restitution number rw
+prop BallSocketConstraint TwistLimitsEnabled bool rw
+prop BallSocketConstraint TwistLowerAngle number rw
+prop BallSocketConstraint TwistUpperAngle number rw
+prop BallSocketConstraint UpperAngle number rw
+class BanHistoryPages Pages
+class BaseCoreGuiConfiguration Instance
+prop BaseCoreGuiConfiguration Enabled bool rw
+class BaseImportData Instance
+prop BaseImportData Id string ro
+prop BaseImportData ImportName string rw
+prop BaseImportData ShouldImport bool rw
+class BasePart PVInstance
 prop BasePart Anchored bool rw
 prop BasePart AssemblyAngularVelocity Vector3 rw
 prop BasePart AssemblyCenterOfMass Vector3 ro
 prop BasePart AssemblyLinearVelocity Vector3 rw
 prop BasePart AssemblyMass number ro
 prop BasePart AudioCanCollide bool rw
+prop BasePart BackSurface Enum.SurfaceType rw
+prop BasePart BottomSurface Enum.SurfaceType rw
 prop BasePart CFrame CFrame rw
 prop BasePart CanCollide bool rw
 prop BasePart CanQuery bool rw
@@ -72,6 +441,8 @@ prop BasePart Color Color3 rw
 prop BasePart EnableFluidForces bool rw
 prop BasePart ExtentsCFrame CFrame ro
 prop BasePart ExtentsSize Vector3 ro
+prop BasePart FrontSurface Enum.SurfaceType rw
+prop BasePart LeftSurface Enum.SurfaceType rw
 prop BasePart Locked bool rw
 prop BasePart Mass number ro
 prop BasePart Massless bool rw
@@ -80,72 +451,40 @@ prop BasePart MaterialVariant string rw
 prop BasePart PivotOffset CFrame rw
 prop BasePart Reflectance number rw
 prop BasePart ResizeIncrement int ro
+prop BasePart RightSurface Enum.SurfaceType rw
 prop BasePart RootPriority int rw
 prop BasePart Rotation Vector3 rw
 prop BasePart Size Vector3 rw
+prop BasePart TopSurface Enum.SurfaceType rw
 prop BasePart Transparency number rw
-prop Part Shape Enum.PartType rw
-prop TriangleMeshPart CollisionPrecision number ro
-prop TriangleMeshPart MeshSize Vector3 ro
-prop MeshPart DoubleSided bool rw
-prop Seat Disabled bool rw
-prop VehicleSeat AreHingesDetected int ro
-prop VehicleSeat Disabled bool rw
-prop VehicleSeat HeadsUpDisplay bool rw
-prop VehicleSeat MaxSpeed number rw
-prop VehicleSeat Steer int rw
-prop VehicleSeat SteerFloat number rw
-prop VehicleSeat Throttle int rw
-prop VehicleSeat ThrottleFloat number rw
-prop VehicleSeat Torque number rw
-prop VehicleSeat TurnSpeed number rw
-prop Humanoid AutoJumpEnabled bool rw
-prop Humanoid AutoRotate bool rw
-prop Humanoid AutomaticScalingEnabled bool rw
-prop Humanoid BreakJointsOnDeath bool rw
-prop Humanoid CameraOffset Vector3 rw
-prop Humanoid DisplayName string rw
-prop Humanoid EvaluateStateMachine bool rw
-prop Humanoid FloorMaterial Enum.Material ro
-prop Humanoid Health number rw
-prop Humanoid HealthDisplayDistance number rw
-prop Humanoid HipHeight number rw
-prop Humanoid Jump bool rw
-prop Humanoid JumpHeight number rw
-prop Humanoid JumpPower number rw
-prop Humanoid MaxHealth number rw
-prop Humanoid MaxSlopeAngle number rw
-prop Humanoid MoveDirection Vector3 ro
-prop Humanoid NameDisplayDistance number rw
-prop Humanoid PlatformStand bool rw
-prop Humanoid RequiresNeck bool rw
-prop Humanoid Sit bool rw
-prop Humanoid TargetPoint Vector3 rw
-prop Humanoid UseJumpPower bool rw
-prop Humanoid WalkSpeed number rw
-prop Humanoid WalkToPoint Vector3 rw
-prop Camera CFrame CFrame rw
-prop Camera DiagonalFieldOfView number rw
-prop Camera FieldOfView number rw
-prop Camera Focus CFrame rw
-prop Camera HeadLocked bool rw
-prop Camera HeadScale number rw
-prop Camera MaxAxisFieldOfView number rw
-prop Camera NearPlaneZ number ro
-prop Camera OrthographicSize number rw
-prop Camera VRTiltAndRollEnabled bool rw
-prop Camera ViewStretch number rw
-prop Camera ViewportSize Vector2 ro
-prop GuiBase2d AbsolutePosition Vector2 ro
-prop GuiBase2d AbsoluteRotation number ro
-prop GuiBase2d AbsoluteSize Vector2 ro
-prop GuiBase2d AutoLocalize bool rw
-prop GuiBase2d SelectionGroup bool rw
-prop LayerCollector Enabled bool rw
-prop LayerCollector ResetOnSpawn bool rw
-prop ScreenGui ClipToDeviceSafeArea bool rw
-prop ScreenGui DisplayOrder int rw
-prop ScreenGui IgnoreGuiInset bool rw
+class BasePlayerGui Instance
+class BaseRemoteEvent Instance
+class BaseScript LuaSourceContainer
+prop BaseScript Disabled bool rw
+prop BaseScript Enabled bool rw
+prop BaseScript RunContext Enum.RunContext ro
+class BaseWrap Instance
+prop BaseWrap CageOrigin CFrame ro
+prop BaseWrap CageOriginWorld CFrame ro
+prop BaseWrap ImportOrigin CFrame ro
+prop BaseWrap ImportOriginWorld CFrame ro
+class Beam Instance
+prop Beam Brightness number rw
+prop Beam CurveSize0 number rw
+prop Beam CurveSize1 number rw
+prop Beam Enabled bool rw
+prop Beam FaceCamera bool rw
+prop Beam LightEmission number rw
+prop Beam LightInfluence number rw
+prop Beam Segments int rw
+prop Beam TextureLength number rw
+prop Beam TextureMode Enum.TextureMode rw
+prop Beam TextureSpeed number rw
+prop Beam Width0 number rw
+prop Beam Width1 number rw
+prop Beam ZOffset number rw
+class BevelMesh DataModelMesh
+class BillboardGui LayerCollector
 prop BillboardGui Active bool rw
 prop BillboardGui AlwaysOnTop bool rw
 prop BillboardGui Brightness number rw
@@ -160,24 +499,654 @@ prop BillboardGui Size UDim2 rw
 prop BillboardGui SizeOffset Vector2 rw
 prop BillboardGui StudsOffset Vector3 rw
 prop BillboardGui StudsOffsetWorldSpace Vector3 rw
-prop SurfaceGuiBase Active bool rw
-prop SurfaceGui AlwaysOnTop bool rw
-prop SurfaceGui Brightness number rw
-prop SurfaceGui CanvasSize Vector2 rw
-prop SurfaceGui ClipsDescendants bool rw
-prop SurfaceGui LightInfluence number rw
-prop SurfaceGui MaxDistance number rw
-prop SurfaceGui PixelsPerStud number rw
-prop SurfaceGui ToolPunchThroughDistance number rw
-prop SurfaceGui ZOffset number rw
+class BinaryStringValue ValueBase
+class BindableEvent Instance
+class BindableFunction Instance
+class BlockMesh BevelMesh
+class BloomEffect PostEffect
+prop BloomEffect Intensity number rw
+prop BloomEffect Size number rw
+prop BloomEffect Threshold number rw
+class BlurEffect PostEffect
+prop BlurEffect Size number rw
+class BodyAngularVelocity BodyMover
+prop BodyAngularVelocity AngularVelocity Vector3 rw
+prop BodyAngularVelocity MaxTorque Vector3 rw
+prop BodyAngularVelocity P number rw
+class BodyColors CharacterAppearance
+prop BodyColors HeadColor3 Color3 rw
+prop BodyColors LeftArmColor3 Color3 rw
+prop BodyColors LeftLegColor3 Color3 rw
+prop BodyColors RightArmColor3 Color3 rw
+prop BodyColors RightLegColor3 Color3 rw
+prop BodyColors TorsoColor3 Color3 rw
+class BodyForce BodyMover
+prop BodyForce Force Vector3 rw
+class BodyGyro BodyMover
+prop BodyGyro CFrame CFrame rw
+prop BodyGyro D number rw
+prop BodyGyro MaxTorque Vector3 rw
+prop BodyGyro P number rw
+class BodyMover Instance
+class BodyPartDescription Instance
+prop BodyPartDescription AssetId int rw
+prop BodyPartDescription BodyPart Enum.BodyPart rw
+prop BodyPartDescription Color Color3 rw
+prop BodyPartDescription HeadShape string rw
+class BodyPosition BodyMover
+prop BodyPosition D number rw
+prop BodyPosition MaxForce Vector3 rw
+prop BodyPosition P number rw
+prop BodyPosition Position Vector3 rw
+class BodyThrust BodyMover
+prop BodyThrust Force Vector3 rw
+prop BodyThrust Location Vector3 rw
+class BodyVelocity BodyMover
+prop BodyVelocity MaxForce Vector3 rw
+prop BodyVelocity P number rw
+prop BodyVelocity Velocity Vector3 rw
+class Bone Attachment
+prop Bone Transform CFrame rw
+prop Bone TransformedWorldCFrame CFrame ro
+class BoolValue ValueBase
+prop BoolValue Value bool rw
+class BoxHandleAdornment HandleAdornment
+prop BoxHandleAdornment DoubleSided bool rw
+prop BoxHandleAdornment Shading Enum.AdornShading rw
+prop BoxHandleAdornment Size Vector3 rw
+class BranchService Instance
+class Breakpoint Instance
+class BrickColorValue ValueBase
+class BrowserService Instance
+class BubbleChatConfiguration TextChatConfigurations
+class BubbleChatMessageProperties TextChatMessageProperties
+class BugReporterService Instance
+class BuoyancySensor SensorBase
+prop BuoyancySensor FullySubmerged bool rw
+prop BuoyancySensor TouchingSurface bool rw
+class CFrameValue ValueBase
+prop CFrameValue Value CFrame rw
+class CSGDictionaryService FlyweightService
+class CacheableContentProvider Instance
+class CallingService Instance
+class CalloutService Instance
+class Camera PVInstance
+prop Camera CFrame CFrame rw
+prop Camera CameraType Enum.CameraType rw
+prop Camera DiagonalFieldOfView number rw
+prop Camera FieldOfView number rw
+prop Camera FieldOfViewMode Enum.FieldOfViewMode rw
+prop Camera Focus CFrame rw
+prop Camera HeadLocked bool rw
+prop Camera HeadScale number rw
+prop Camera MaxAxisFieldOfView number rw
+prop Camera NearPlaneZ number ro
+prop Camera OrthographicMode Enum.OrthographicMode rw
+prop Camera OrthographicSize number rw
+prop Camera ProjectionType Enum.ProjectionType rw
+prop Camera VRTiltAndRollEnabled bool rw
+prop Camera ViewStretch number rw
+prop Camera ViewportSize Vector2 ro
+class CanvasGroup GuiObject
+prop CanvasGroup GroupColor3 Color3 rw
+prop CanvasGroup GroupTransparency number rw
+class Capture Object
+class CaptureService Instance
+class CapturesPages Pages
+class CapturesViewConfiguration BaseCoreGuiConfiguration
+class CatalogPages Pages
+class ChangeHistoryService Instance
+class ChangeHistoryStreamingService Instance
+class ChannelSelectorSoundEffect CustomSoundEffect
+prop ChannelSelectorSoundEffect Channel int rw
+class ChannelTabsConfiguration TextChatConfigurations
+class CharacterAppearance Instance
+class CharacterMesh CharacterAppearance
+prop CharacterMesh BaseTextureId int rw
+prop CharacterMesh BodyPart Enum.BodyPart rw
+prop CharacterMesh MeshId int rw
+prop CharacterMesh OverlayTextureId int rw
+class Chat Instance
+class ChatInputBarConfiguration TextChatConfigurations
+class ChatWindowConfiguration TextChatConfigurations
+class ChatWindowMessageProperties TextChatMessageProperties
+class ChorusSoundEffect SoundEffect
+prop ChorusSoundEffect Depth number rw
+prop ChorusSoundEffect Mix number rw
+prop ChorusSoundEffect Rate number rw
+class ClickDetector Instance
+prop ClickDetector MaxActivationDistance number rw
+class ClientReplicator NetworkReplicator
+class ClientStorageService Instance
+class ClimbController ControllerBase
+prop ClimbController AccelerationTime number rw
+prop ClimbController BalanceMaxTorque number rw
+prop ClimbController BalanceSpeed number rw
+prop ClimbController MoveMaxForce number rw
+class Clothing CharacterAppearance
+prop Clothing Color3 Color3 rw
+class CloudCRUDService Instance
+class CloudClientService Instance
+class CloudExecutionService Instance
+class CloudLocalizationTable LocalizationTable
+class Clouds Instance
+prop Clouds Color Color3 rw
+prop Clouds Cover number rw
+prop Clouds Density number rw
+prop Clouds Enabled bool rw
+class ClusterPacketCache Instance
+class Collaborator Instance
+class CollaboratorsService Instance
+class CollectionService Instance
+class Color3Value ValueBase
+prop Color3Value Value Color3 rw
+class ColorCorrectionEffect PostEffect
+prop ColorCorrectionEffect Brightness number rw
+prop ColorCorrectionEffect ColorLutIntensity number rw
+prop ColorCorrectionEffect Contrast number rw
+prop ColorCorrectionEffect Saturation number rw
+prop ColorCorrectionEffect TintColor Color3 rw
+class ColorGradingEffect PostEffect
+prop ColorGradingEffect TonemapperPreset Enum.TonemapperPreset rw
+class CommerceService Instance
+class CompositeValueCurve Instance
+prop CompositeValueCurve CurveType Enum.CompositeValueCurveType rw
+class CompressorSoundEffect SoundEffect
+prop CompressorSoundEffect Attack number rw
+prop CompressorSoundEffect GainMakeup number rw
+prop CompressorSoundEffect Ratio number rw
+prop CompressorSoundEffect Release number rw
+prop CompressorSoundEffect Threshold number rw
+class ComputeFunctionEditingService Instance
+class ComputeFunctionService Instance
+class ConeHandleAdornment HandleAdornment
+prop ConeHandleAdornment DoubleSided bool rw
+prop ConeHandleAdornment Height number rw
+prop ConeHandleAdornment Hollow bool rw
+prop ConeHandleAdornment Radius number rw
+prop ConeHandleAdornment Shading Enum.AdornShading rw
+class ConfigService Instance
+class ConfigSnapshot Object
+prop ConfigSnapshot Error Enum.ConfigSnapshotErrorState ro
+prop ConfigSnapshot Outdated bool ro
+class Configuration Instance
+class ConfigureServerService Instance
+class ConnectivityService Instance
+class Constraint Instance
+prop Constraint Active bool ro
+prop Constraint Enabled bool rw
+prop Constraint Visible bool rw
+class ContentProvider Instance
+class ContextActionService Instance
+class ControlState Instance
+class Controller Instance
+class ControllerBase Instance
+prop ControllerBase Active bool ro
+prop ControllerBase BalanceRigidityEnabled bool rw
+prop ControllerBase MoveSpeedFactor number rw
+class ControllerManager Instance
+prop ControllerManager BaseMoveSpeed number rw
+prop ControllerManager BaseTurnSpeed number rw
+prop ControllerManager FacingDirection Vector3 rw
+prop ControllerManager MovingDirection Vector3 rw
+prop ControllerManager UpDirection Vector3 rw
+class ControllerPartSensor ControllerSensor
+prop ControllerPartSensor HitFrame CFrame rw
+prop ControllerPartSensor HitNormal Vector3 rw
+prop ControllerPartSensor LadderSearchHeight number rw
+prop ControllerPartSensor LadderSearchOffset number rw
+prop ControllerPartSensor SearchDistance number rw
+prop ControllerPartSensor SensedMaterial Enum.Material rw
+prop ControllerPartSensor SensorMode Enum.SensorMode rw
+class ControllerSensor SensorBase
+class ControllerService Instance
+class CookiesService Instance
+class CoreGui BasePlayerGui
+prop CoreGui Version int ro
+class CoreGuiConfiguration Instance
+class CorePackages Instance
+class CoreScript BaseScript
+class CoreScriptDebuggingManagerHelper Instance
+class CoreScriptSyncService Instance
+class CornerWedgePart BasePart
+class CreationDBService Instance
+class CreatorStoreService Instance
+class CrossDMCommandService Instance
+class CrossDMScriptChangeListener Instance
+class CurveAnimation AnimationClip
+class CustomEvent Instance
+class CustomEventReceiver Instance
+class CustomFaceControls FaceControls
+class CustomLog Instance
+class CustomSoundEffect SoundEffect
+class CylinderHandleAdornment HandleAdornment
+prop CylinderHandleAdornment Angle number rw
+prop CylinderHandleAdornment DoubleSided bool rw
+prop CylinderHandleAdornment Height number rw
+prop CylinderHandleAdornment InnerRadius number rw
+prop CylinderHandleAdornment Radius number rw
+prop CylinderHandleAdornment Shading Enum.AdornShading rw
+class CylinderMesh BevelMesh
+class CylindricalConstraint SlidingBallConstraint
+prop CylindricalConstraint AngularActuatorType Enum.ActuatorType rw
+prop CylindricalConstraint AngularLimitsEnabled bool rw
+prop CylindricalConstraint AngularResponsiveness number rw
+prop CylindricalConstraint AngularRestitution number rw
+prop CylindricalConstraint AngularSpeed number rw
+prop CylindricalConstraint AngularVelocity number rw
+prop CylindricalConstraint CurrentAngle number ro
+prop CylindricalConstraint InclinationAngle number rw
+prop CylindricalConstraint LowerAngle number rw
+prop CylindricalConstraint MotorMaxAngularAcceleration number rw
+prop CylindricalConstraint MotorMaxTorque number rw
+prop CylindricalConstraint RotationAxisVisible bool rw
+prop CylindricalConstraint ServoMaxTorque number rw
+prop CylindricalConstraint TargetAngle number rw
+prop CylindricalConstraint UpperAngle number rw
+prop CylindricalConstraint WorldRotationAxis Vector3 ro
+class DataModel ServiceProvider
+prop DataModel CreatorId int ro
+prop DataModel CreatorType Enum.CreatorType ro
+prop DataModel GameId int ro
+prop DataModel Genre Enum.Genre ro
+prop DataModel JobId string ro
+prop DataModel MatchmakingType Enum.MatchmakingType ro
+prop DataModel PlaceId int ro
+prop DataModel PlaceVersion int ro
+prop DataModel PrivateServerId string ro
+prop DataModel PrivateServerOwnerId int ro
+prop DataModel ServerRegion string ro
+class DataModelChangeLogService Instance
+class DataModelDiff Object
+class DataModelMesh Instance
+prop DataModelMesh Offset Vector3 rw
+prop DataModelMesh Scale Vector3 rw
+prop DataModelMesh VertexColor Vector3 rw
+class DataModelSession Instance
+class DataStore GlobalDataStore
+class DataStoreGetOptions Instance
+class DataStoreIncrementOptions Instance
+class DataStoreInfo Instance
+class DataStoreKey Instance
+class DataStoreKeyInfo Instance
+class DataStoreKeyPages Pages
+class DataStoreListingPages Pages
+class DataStoreObjectVersionInfo Instance
+class DataStoreOptions Instance
+class DataStorePages Pages
+class DataStoreService Instance
+class DataStoreSetOptions Instance
+class DataStoreVersionPages Pages
+class Debris Instance
+class DebugSettings Instance
+class DebuggablePluginWatcher Instance
+class DebuggerBreakpoint Instance
+prop DebuggerBreakpoint Condition string rw
+prop DebuggerBreakpoint ContinueExecution bool rw
+prop DebuggerBreakpoint IsEnabled bool rw
+prop DebuggerBreakpoint Line int ro
+prop DebuggerBreakpoint LogExpression string rw
+prop DebuggerBreakpoint isContextDependentBreakpoint bool rw
+class DebuggerConnection Instance
+class DebuggerConnectionManager Instance
+class DebuggerLuaResponse Instance
+class DebuggerManager Instance
+prop DebuggerManager DebuggingEnabled bool ro
+class DebuggerUIService Instance
+class DebuggerVariable Instance
+class DebuggerWatch Instance
+prop DebuggerWatch Expression string rw
+class Decal FaceInstance
+prop Decal AutoLocalize bool rw
+prop Decal Color3 Color3 rw
+prop Decal EmissiveStrength number rw
+prop Decal EmissiveTint Color3 rw
+prop Decal ResampleMode Enum.ResamplerMode rw
+prop Decal Rotation number rw
+prop Decal Transparency number rw
+prop Decal UVOffset Vector2 rw
+prop Decal UVScale Vector2 rw
+prop Decal ZIndex int rw
+class DeferredAssetManagerService Instance
+class DepthOfFieldEffect PostEffect
+prop DepthOfFieldEffect FarIntensity number rw
+prop DepthOfFieldEffect FocusDistance number rw
+prop DepthOfFieldEffect InFocusRadius number rw
+prop DepthOfFieldEffect NearIntensity number rw
+class DesignFoundationsService Instance
+class DeviceDisplayService Instance
+class DeviceIdService Instance
+class Dialog Instance
+prop Dialog BehaviorType Enum.DialogBehaviorType rw
+prop Dialog ConversationDistance number rw
+prop Dialog GoodbyeChoiceActive bool rw
+prop Dialog GoodbyeDialog string rw
+prop Dialog InUse bool rw
+prop Dialog InitialPrompt string rw
+prop Dialog Purpose Enum.DialogPurpose rw
+prop Dialog Tone Enum.DialogTone rw
+prop Dialog TriggerDistance number rw
+prop Dialog TriggerOffset Vector3 rw
+class DialogChoice Instance
+prop DialogChoice GoodbyeChoiceActive bool rw
+prop DialogChoice GoodbyeDialog string rw
+prop DialogChoice ResponseDialog string rw
+prop DialogChoice UserDialog string rw
+class DigitsRigDescription Instance
+prop DigitsRigDescription Index1TposeAdjustment CFrame rw
+prop DigitsRigDescription Index2TposeAdjustment CFrame rw
+prop DigitsRigDescription Index3TposeAdjustment CFrame rw
+prop DigitsRigDescription IndexRange Vector3 rw
+prop DigitsRigDescription IndexSize number rw
+prop DigitsRigDescription Middle1TposeAdjustment CFrame rw
+prop DigitsRigDescription Middle2TposeAdjustment CFrame rw
+prop DigitsRigDescription Middle3TposeAdjustment CFrame rw
+prop DigitsRigDescription MiddleRange Vector3 rw
+prop DigitsRigDescription MiddleSize number rw
+prop DigitsRigDescription Pinky1TposeAdjustment CFrame rw
+prop DigitsRigDescription Pinky2TposeAdjustment CFrame rw
+prop DigitsRigDescription Pinky3TposeAdjustment CFrame rw
+prop DigitsRigDescription PinkyRange Vector3 rw
+prop DigitsRigDescription PinkySize number rw
+prop DigitsRigDescription Ring1TposeAdjustment CFrame rw
+prop DigitsRigDescription Ring2TposeAdjustment CFrame rw
+prop DigitsRigDescription Ring3TposeAdjustment CFrame rw
+prop DigitsRigDescription RingRange Vector3 rw
+prop DigitsRigDescription RingSize number rw
+prop DigitsRigDescription Side Enum.DigitsRigDescriptionSide rw
+prop DigitsRigDescription Thumb1TposeAdjustment CFrame rw
+prop DigitsRigDescription Thumb2TposeAdjustment CFrame rw
+prop DigitsRigDescription Thumb3TposeAdjustment CFrame rw
+prop DigitsRigDescription ThumbRange Vector3 rw
+prop DigitsRigDescription ThumbSize number rw
+class DisplayWakeLock Instance
+class DistortionSoundEffect SoundEffect
+prop DistortionSoundEffect Level number rw
+class DockWidgetPluginGui PluginGui
+prop DockWidgetPluginGui HostWidgetWasRestored bool ro
+class DoubleConstrainedValue ValueBase
+prop DoubleConstrainedValue MaxValue number rw
+prop DoubleConstrainedValue MinValue number rw
+prop DoubleConstrainedValue Value number rw
+class DraftsService Instance
+class DragDetector ClickDetector
+prop DragDetector ApplyAtCenterOfMass bool rw
+prop DragDetector Axis Vector3 rw
+prop DragDetector DragFrame CFrame rw
+prop DragDetector DragStyle Enum.DragDetectorDragStyle rw
+prop DragDetector Enabled bool rw
+prop DragDetector GamepadModeSwitchKeyCode Enum.KeyCode rw
+prop DragDetector KeyboardModeSwitchKeyCode Enum.KeyCode rw
+prop DragDetector MaxDragAngle number rw
+prop DragDetector MaxDragTranslation Vector3 rw
+prop DragDetector MaxForce number rw
+prop DragDetector MaxTorque number rw
+prop DragDetector MinDragAngle number rw
+prop DragDetector MinDragTranslation Vector3 rw
+prop DragDetector Orientation Vector3 rw
+prop DragDetector PermissionPolicy Enum.DragDetectorPermissionPolicy rw
+prop DragDetector ResponseStyle Enum.DragDetectorResponseStyle rw
+prop DragDetector Responsiveness number rw
+prop DragDetector RunLocally bool rw
+prop DragDetector SecondaryAxis Vector3 rw
+prop DragDetector TrackballRadialPullFactor number rw
+prop DragDetector TrackballRollFactor number rw
+prop DragDetector VRSwitchKeyCode Enum.KeyCode rw
+prop DragDetector WorldAxis Vector3 rw
+prop DragDetector WorldSecondaryAxis Vector3 rw
+class Dragger Instance
+class DraggerService Instance
+prop DraggerService AlignDraggedObjects bool rw
+prop DraggerService AngleSnapEnabled bool rw
+prop DraggerService AngleSnapIncrement number rw
+prop DraggerService AnimateHover bool rw
+prop DraggerService CollisionsEnabled bool rw
+prop DraggerService DraggerCoordinateSpace Enum.DraggerCoordinateSpace rw
+prop DraggerService DraggerMovementMode Enum.DraggerMovementMode rw
+prop DraggerService GeometrySnapColor Color3 rw
+prop DraggerService HoverAnimateFrequency number rw
+prop DraggerService HoverThickness number rw
+prop DraggerService JointsEnabled bool rw
+prop DraggerService LinearSnapEnabled bool rw
+prop DraggerService LinearSnapIncrement number rw
+prop DraggerService ShowHover bool rw
+prop DraggerService ShowPivotIndicator bool rw
+class DynamicRotate JointInstance
+prop DynamicRotate BaseAngle number rw
+class EchoSoundEffect SoundEffect
+prop EchoSoundEffect Delay number rw
+prop EchoSoundEffect DryLevel number rw
+prop EchoSoundEffect Feedback number rw
+prop EchoSoundEffect WetLevel number rw
+class EditableImage Object
+class EditableMesh Object
+class EditableService Instance
+class EditorSourceService Instance
+class EncodingService Instance
+class EqualizerSoundEffect SoundEffect
+prop EqualizerSoundEffect HighGain number rw
+prop EqualizerSoundEffect LowGain number rw
+prop EqualizerSoundEffect MidGain number rw
+class EulerRotationCurve Instance
+prop EulerRotationCurve RotationOrder Enum.RotationOrder rw
+class EventIngestService Instance
+class ExampleV2Service Instance
+class ExecutedRemoteCommand Object
+class ExperienceAuthService Instance
+class ExperienceInviteOptions Instance
+class ExperienceNotificationService Instance
+class ExperienceService Instance
+class ExperienceStateCaptureService Instance
+class ExperienceStateRecordingService Instance
+class ExplorerFilter Instance
+class ExplorerFilterAutocompleter Instance
+class ExplorerServiceVisibilityService Instance
+class Explosion Instance
+prop Explosion BlastPressure number rw
+prop Explosion BlastRadius number rw
+prop Explosion DestroyJointRadiusPercent number rw
+prop Explosion ExplosionType Enum.ExplosionType rw
+prop Explosion Position Vector3 rw
+prop Explosion TimeScale number rw
+prop Explosion Visible bool rw
+class ExternalIdentityService Instance
+class FaceAnimatorService Instance
+class FaceControls Instance
+prop FaceControls ChinRaiser number rw
+prop FaceControls ChinRaiserUpperLip number rw
+prop FaceControls Corrugator number rw
+prop FaceControls EyesLookDown number rw
+prop FaceControls EyesLookLeft number rw
+prop FaceControls EyesLookRight number rw
+prop FaceControls EyesLookUp number rw
+prop FaceControls FlatPucker number rw
+prop FaceControls Funneler number rw
+prop FaceControls JawDrop number rw
+prop FaceControls JawLeft number rw
+prop FaceControls JawRight number rw
+prop FaceControls LeftBrowLowerer number rw
+prop FaceControls LeftCheekPuff number rw
+prop FaceControls LeftCheekRaiser number rw
+prop FaceControls LeftDimpler number rw
+prop FaceControls LeftEyeClosed number rw
+prop FaceControls LeftEyeUpperLidRaiser number rw
+prop FaceControls LeftInnerBrowRaiser number rw
+prop FaceControls LeftLipCornerDown number rw
+prop FaceControls LeftLipCornerPuller number rw
+prop FaceControls LeftLipStretcher number rw
+prop FaceControls LeftLowerLipDepressor number rw
+prop FaceControls LeftNoseWrinkler number rw
+prop FaceControls LeftOuterBrowRaiser number rw
+prop FaceControls LeftUpperLipRaiser number rw
+prop FaceControls LipPresser number rw
+prop FaceControls LipsTogether number rw
+prop FaceControls LowerLipSuck number rw
+prop FaceControls MouthLeft number rw
+prop FaceControls MouthRight number rw
+prop FaceControls Pucker number rw
+prop FaceControls RightBrowLowerer number rw
+prop FaceControls RightCheekPuff number rw
+prop FaceControls RightCheekRaiser number rw
+prop FaceControls RightDimpler number rw
+prop FaceControls RightEyeClosed number rw
+prop FaceControls RightEyeUpperLidRaiser number rw
+prop FaceControls RightInnerBrowRaiser number rw
+prop FaceControls RightLipCornerDown number rw
+prop FaceControls RightLipCornerPuller number rw
+prop FaceControls RightLipStretcher number rw
+prop FaceControls RightLowerLipDepressor number rw
+prop FaceControls RightNoseWrinkler number rw
+prop FaceControls RightOuterBrowRaiser number rw
+prop FaceControls RightUpperLipRaiser number rw
+prop FaceControls TongueDown number rw
+prop FaceControls TongueOut number rw
+prop FaceControls TongueUp number rw
+prop FaceControls UpperLipSuck number rw
+class FaceInstance Instance
+prop FaceInstance Face Enum.NormalId rw
+class FacialAgeEstimationService Instance
+class FacialAnimationRecordingService Instance
+class FacialAnimationStreamingServiceStats Instance
+class FacialAnimationStreamingServiceV2 Instance
+class FacialAnimationStreamingSubsessionStats Instance
+class FacsImportData BaseImportData
+class Feature Instance
+prop Feature FaceId Enum.NormalId rw
+prop Feature InOut Enum.InOut rw
+prop Feature LeftRight Enum.LeftRight rw
+prop Feature TopBottom Enum.TopBottom rw
+class FeatureMatchingService Instance
+class FeatureMatchingSession Object
+class FeatureMatchingTable Instance
+prop FeatureMatchingTable SchemaName string ro
+class FeatureRestrictionManager Instance
+class FeatureSearchParams Object
+class File Instance
+class FileManagerService Instance
+class FileMesh DataModelMesh
+class FilePickerService Instance
+class FileSyncReplicationService Instance
+class Fire Instance
+prop Fire Color Color3 rw
+prop Fire Enabled bool rw
+prop Fire Heat number rw
+prop Fire SecondaryColor Color3 rw
+prop Fire Size number rw
+prop Fire TimeScale number rw
+class Flag Tool
+class FlagStand Part
+class FlagStandService Instance
+class FlangeSoundEffect SoundEffect
+prop FlangeSoundEffect Depth number rw
+prop FlangeSoundEffect Mix number rw
+prop FlangeSoundEffect Rate number rw
+class FloatCurve Instance
+prop FloatCurve Length int ro
+class FloorWire GuiBase3d
+prop FloorWire CycleOffset number rw
+prop FloorWire StudsBetweenTextures number rw
+prop FloorWire TextureSize Vector2 rw
+prop FloorWire Velocity number rw
+prop FloorWire WireRadius number rw
+class FluidForceSensor SensorBase
+prop FluidForceSensor BuoyancyForce Vector3 ro
+prop FluidForceSensor BuoyancyTorque Vector3 ro
+prop FluidForceSensor CenterOfPressure Vector3 ro
+prop FluidForceSensor Force Vector3 ro
+prop FluidForceSensor Torque Vector3 ro
+class FlyweightService Instance
+class Folder Instance
+prop Folder IconTint Color3 rw
+class FollowRotationBoneBehavior Instance
+class FollowTwistBoneBehavior Instance
+class ForceField Instance
+prop ForceField Visible bool rw
+class FormFactorPart BasePart
+class Frame GuiObject
+prop Frame Style Enum.FrameStyle rw
+class FriendPages Pages
+class FriendService Instance
+class FriendsCallingInstance Instance
+class FriendsCallingParticipant Instance
+class FriendsCallingService Instance
+class FunctionalTest Instance
+prop FunctionalTest Description string rw
+class GameDownloaderService Instance
+class GamePassService Instance
+class GameSettings Instance
+class GamepadService Instance
+prop GamepadService GamepadCursorEnabled bool ro
+class GeneratedFolder Folder
+class GenerationService Instance
+class GenericChallengeService Instance
+class GenericSettings ServiceProvider
+class Geometry Instance
+class GeometryService Instance
+class GetTextBoundsParams Instance
+prop GetTextBoundsParams Font Font rw
+prop GetTextBoundsParams RichText bool rw
+prop GetTextBoundsParams Size number rw
+prop GetTextBoundsParams Text string rw
+prop GetTextBoundsParams Width number rw
+class GlobalDataStore Instance
+class GlobalSettings GenericSettings
+class Glue JointInstance
+prop Glue F0 Vector3 rw
+prop Glue F1 Vector3 rw
+prop Glue F2 Vector3 rw
+prop Glue F3 Vector3 rw
+class GongService Instance
+class GroundController ControllerBase
+prop GroundController AccelerationLean number rw
+prop GroundController AccelerationTime number rw
+prop GroundController BalanceMaxTorque number rw
+prop GroundController BalanceSpeed number rw
+prop GroundController DecelerationTime number rw
+prop GroundController Friction number rw
+prop GroundController FrictionWeight number rw
+prop GroundController GroundOffset number rw
+prop GroundController StandForce number rw
+prop GroundController StandSpeed number rw
+prop GroundController TurnSpeedFactor number rw
+class GroupImportData BaseImportData
+prop GroupImportData Anchored bool rw
+prop GroupImportData ImportAsModelAsset bool rw
+prop GroupImportData InsertInWorkspace bool rw
+class GroupService Instance
+class GuiBase Instance
+class GuiBase2d GuiBase
+prop GuiBase2d AbsolutePosition Vector2 ro
+prop GuiBase2d AbsoluteRotation number ro
+prop GuiBase2d AbsoluteSize Vector2 ro
+prop GuiBase2d AutoLocalize bool rw
+prop GuiBase2d SelectionBehaviorDown Enum.SelectionBehavior rw
+prop GuiBase2d SelectionBehaviorLeft Enum.SelectionBehavior rw
+prop GuiBase2d SelectionBehaviorRight Enum.SelectionBehavior rw
+prop GuiBase2d SelectionBehaviorUp Enum.SelectionBehavior rw
+prop GuiBase2d SelectionGroup bool rw
+class GuiBase3d GuiBase
+prop GuiBase3d Color3 Color3 rw
+prop GuiBase3d Transparency number rw
+prop GuiBase3d Visible bool rw
+class GuiButton GuiObject
+prop GuiButton AutoButtonColor bool rw
+prop GuiButton Modal bool rw
+prop GuiButton Selected bool rw
+prop GuiButton Style Enum.ButtonStyle rw
+class GuiLabel GuiObject
+class GuiMain ScreenGui
+class GuiObject GuiBase2d
 prop GuiObject Active bool rw
 prop GuiObject AnchorPoint Vector2 rw
 prop GuiObject AutomaticSize Enum.AutomaticSize rw
 prop GuiObject BackgroundColor3 Color3 rw
 prop GuiObject BackgroundTransparency number rw
 prop GuiObject BorderColor3 Color3 rw
+prop GuiObject BorderMode Enum.BorderMode rw
 prop GuiObject BorderSizePixel int rw
 prop GuiObject ClipsDescendants bool rw
+prop GuiObject GuiState Enum.GuiState ro
+prop GuiObject InputSink Enum.InputSink rw
 prop GuiObject Interactable bool rw
 prop GuiObject LayoutOrder int rw
 prop GuiObject Position UDim2 rw
@@ -185,19 +1154,1345 @@ prop GuiObject Rotation number rw
 prop GuiObject Selectable bool rw
 prop GuiObject SelectionOrder int rw
 prop GuiObject Size UDim2 rw
+prop GuiObject SizeConstraint Enum.SizeConstraint rw
 prop GuiObject Visible bool rw
 prop GuiObject ZIndex int rw
+class GuiService Instance
+prop GuiService AutoSelectGuiEnabled bool rw
+prop GuiService GuiNavigationEnabled bool rw
+prop GuiService MenuIsOpen bool ro
+prop GuiService PreferredTextSize Enum.PreferredTextSize ro
+prop GuiService TouchControlsEnabled bool rw
+prop GuiService ViewportDisplaySize Enum.DisplaySize ro
+class GuidRegistryService Instance
+class HSRDataContentProvider CacheableContentProvider
+class HandleAdornment PVAdornment
+prop HandleAdornment AdornCullingMode Enum.AdornCullingMode rw
+prop HandleAdornment AlwaysOnTop bool rw
+prop HandleAdornment CFrame CFrame rw
+prop HandleAdornment SizeRelativeOffset Vector3 rw
+prop HandleAdornment ZIndex int rw
+class Handles HandlesBase
+prop Handles Style Enum.HandlesStyle rw
+class HandlesBase PartAdornment
+class HapticEffect Instance
+prop HapticEffect Looped bool rw
+prop HapticEffect Position Vector3 rw
+prop HapticEffect Radius number rw
+prop HapticEffect Type Enum.HapticEffectType rw
+class HapticService Instance
+class HarmonyService Instance
+class Hat Accoutrement
+class HeapProfilerService Instance
+class HeatmapQueryService Instance
+class HeatmapService Instance
+class HeightmapImporterService Instance
+class HiddenPlayerService Instance
+class HiddenSurfaceRemovalAsset Instance
+class Highlight Instance
+prop Highlight DepthMode Enum.HighlightDepthMode rw
+prop Highlight Enabled bool rw
+prop Highlight FillColor Color3 rw
+prop Highlight FillTransparency number rw
+prop Highlight OutlineColor Color3 rw
+prop Highlight OutlineTransparency number rw
+class HingeConstraint Constraint
+prop HingeConstraint ActuatorType Enum.ActuatorType rw
+prop HingeConstraint AngularResponsiveness number rw
+prop HingeConstraint AngularSpeed number rw
+prop HingeConstraint AngularVelocity number rw
+prop HingeConstraint CurrentAngle number ro
+prop HingeConstraint LimitsEnabled bool rw
+prop HingeConstraint LowerAngle number rw
+prop HingeConstraint MotorMaxAcceleration number rw
+prop HingeConstraint MotorMaxTorque number rw
+prop HingeConstraint Radius number rw
+prop HingeConstraint Restitution number rw
+prop HingeConstraint ServoMaxTorque number rw
+prop HingeConstraint TargetAngle number rw
+prop HingeConstraint UpperAngle number rw
+class Hint Message
+class Hole Feature
+class Hopper Instance
+class HopperBin BackpackItem
+prop HopperBin Active bool rw
+prop HopperBin BinType Enum.BinType rw
+class HttpRbxApiService Instance
+class HttpRequest Instance
+class HttpService Instance
+class Humanoid Instance
+prop Humanoid AutoJumpEnabled bool rw
+prop Humanoid AutoRotate bool rw
+prop Humanoid AutomaticScalingEnabled bool rw
+prop Humanoid BreakJointsOnDeath bool rw
+prop Humanoid CameraOffset Vector3 rw
+prop Humanoid DisplayDistanceType Enum.HumanoidDisplayDistanceType rw
+prop Humanoid DisplayName string rw
+prop Humanoid EvaluateStateMachine bool rw
+prop Humanoid FloorMaterial Enum.Material ro
+prop Humanoid Health number rw
+prop Humanoid HealthDisplayDistance number rw
+prop Humanoid HealthDisplayType Enum.HumanoidHealthDisplayType rw
+prop Humanoid HipHeight number rw
+prop Humanoid Jump bool rw
+prop Humanoid JumpHeight number rw
+prop Humanoid JumpPower number rw
+prop Humanoid MaxHealth number rw
+prop Humanoid MaxSlopeAngle number rw
+prop Humanoid MoveDirection Vector3 ro
+prop Humanoid NameDisplayDistance number rw
+prop Humanoid NameOcclusion Enum.NameOcclusion rw
+prop Humanoid PlatformStand bool rw
+prop Humanoid RequiresNeck bool rw
+prop Humanoid RigType Enum.HumanoidRigType rw
+prop Humanoid Sit bool rw
+prop Humanoid TargetPoint Vector3 rw
+prop Humanoid UseJumpPower bool rw
+prop Humanoid WalkSpeed number rw
+prop Humanoid WalkToPoint Vector3 rw
+class HumanoidController Controller
+class HumanoidDescription Instance
+prop HumanoidDescription BackAccessory string rw
+prop HumanoidDescription BodyTypeScale number rw
+prop HumanoidDescription ClimbAnimation int rw
+prop HumanoidDescription DepthScale number rw
+prop HumanoidDescription Face int rw
+prop HumanoidDescription FaceAccessory string rw
+prop HumanoidDescription FallAnimation int rw
+prop HumanoidDescription FrontAccessory string rw
+prop HumanoidDescription GraphicTShirt int rw
+prop HumanoidDescription HairAccessory string rw
+prop HumanoidDescription HatAccessory string rw
+prop HumanoidDescription Head int rw
+prop HumanoidDescription HeadColor Color3 rw
+prop HumanoidDescription HeadScale number rw
+prop HumanoidDescription HeightScale number rw
+prop HumanoidDescription IdleAnimation int rw
+prop HumanoidDescription JumpAnimation int rw
+prop HumanoidDescription LeftArm int rw
+prop HumanoidDescription LeftArmColor Color3 rw
+prop HumanoidDescription LeftLeg int rw
+prop HumanoidDescription LeftLegColor Color3 rw
+prop HumanoidDescription MoodAnimation int rw
+prop HumanoidDescription NeckAccessory string rw
+prop HumanoidDescription Pants int rw
+prop HumanoidDescription ProportionScale number rw
+prop HumanoidDescription RightArm int rw
+prop HumanoidDescription RightArmColor Color3 rw
+prop HumanoidDescription RightLeg int rw
+prop HumanoidDescription RightLegColor Color3 rw
+prop HumanoidDescription RunAnimation int rw
+prop HumanoidDescription Shirt int rw
+prop HumanoidDescription ShouldersAccessory string rw
+prop HumanoidDescription StaticFacialAnimation bool rw
+prop HumanoidDescription SwimAnimation int rw
+prop HumanoidDescription Torso int rw
+prop HumanoidDescription TorsoColor Color3 rw
+prop HumanoidDescription UseAvatarSettings bool rw
+prop HumanoidDescription WaistAccessory string rw
+prop HumanoidDescription WalkAnimation int rw
+prop HumanoidDescription WidthScale number rw
+class HumanoidRigDescription Instance
+prop HumanoidRigDescription ChestRangeMax Vector3 rw
+prop HumanoidRigDescription ChestRangeMin Vector3 rw
+prop HumanoidRigDescription ChestSize number rw
+prop HumanoidRigDescription ChestTposeAdjustment CFrame rw
+prop HumanoidRigDescription HeadBaseRangeMax Vector3 rw
+prop HumanoidRigDescription HeadBaseRangeMin Vector3 rw
+prop HumanoidRigDescription HeadBaseSize number rw
+prop HumanoidRigDescription HeadBaseTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftAnkleRangeMax Vector3 rw
+prop HumanoidRigDescription LeftAnkleRangeMin Vector3 rw
+prop HumanoidRigDescription LeftAnkleSize number rw
+prop HumanoidRigDescription LeftAnkleTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftClavicleRangeMax Vector3 rw
+prop HumanoidRigDescription LeftClavicleRangeMin Vector3 rw
+prop HumanoidRigDescription LeftClavicleSize number rw
+prop HumanoidRigDescription LeftClavicleTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftElbowRangeMax Vector3 rw
+prop HumanoidRigDescription LeftElbowRangeMin Vector3 rw
+prop HumanoidRigDescription LeftElbowSize number rw
+prop HumanoidRigDescription LeftElbowTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftHipRangeMax Vector3 rw
+prop HumanoidRigDescription LeftHipRangeMin Vector3 rw
+prop HumanoidRigDescription LeftHipSize number rw
+prop HumanoidRigDescription LeftHipTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftKneeRangeMax Vector3 rw
+prop HumanoidRigDescription LeftKneeRangeMin Vector3 rw
+prop HumanoidRigDescription LeftKneeSize number rw
+prop HumanoidRigDescription LeftKneeTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftShoulderRangeMax Vector3 rw
+prop HumanoidRigDescription LeftShoulderRangeMin Vector3 rw
+prop HumanoidRigDescription LeftShoulderSize number rw
+prop HumanoidRigDescription LeftShoulderTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftToeBaseRangeMax Vector3 rw
+prop HumanoidRigDescription LeftToeBaseRangeMin Vector3 rw
+prop HumanoidRigDescription LeftToeBaseSize number rw
+prop HumanoidRigDescription LeftToeBaseTposeAdjustment CFrame rw
+prop HumanoidRigDescription LeftWristRangeMax Vector3 rw
+prop HumanoidRigDescription LeftWristRangeMin Vector3 rw
+prop HumanoidRigDescription LeftWristSize number rw
+prop HumanoidRigDescription LeftWristTposeAdjustment CFrame rw
+prop HumanoidRigDescription NeckRangeMax Vector3 rw
+prop HumanoidRigDescription NeckRangeMin Vector3 rw
+prop HumanoidRigDescription NeckSize number rw
+prop HumanoidRigDescription NeckTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightAnkleRangeMax Vector3 rw
+prop HumanoidRigDescription RightAnkleRangeMin Vector3 rw
+prop HumanoidRigDescription RightAnkleSize number rw
+prop HumanoidRigDescription RightAnkleTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightClavicleRangeMax Vector3 rw
+prop HumanoidRigDescription RightClavicleRangeMin Vector3 rw
+prop HumanoidRigDescription RightClavicleSize number rw
+prop HumanoidRigDescription RightClavicleTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightElbowRangeMax Vector3 rw
+prop HumanoidRigDescription RightElbowRangeMin Vector3 rw
+prop HumanoidRigDescription RightElbowSize number rw
+prop HumanoidRigDescription RightElbowTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightHipRangeMax Vector3 rw
+prop HumanoidRigDescription RightHipRangeMin Vector3 rw
+prop HumanoidRigDescription RightHipSize number rw
+prop HumanoidRigDescription RightHipTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightKneeRangeMax Vector3 rw
+prop HumanoidRigDescription RightKneeRangeMin Vector3 rw
+prop HumanoidRigDescription RightKneeSize number rw
+prop HumanoidRigDescription RightKneeTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightShoulderRangeMax Vector3 rw
+prop HumanoidRigDescription RightShoulderRangeMin Vector3 rw
+prop HumanoidRigDescription RightShoulderSize number rw
+prop HumanoidRigDescription RightShoulderTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightToeBaseRangeMax Vector3 rw
+prop HumanoidRigDescription RightToeBaseRangeMin Vector3 rw
+prop HumanoidRigDescription RightToeBaseSize number rw
+prop HumanoidRigDescription RightToeBaseTposeAdjustment CFrame rw
+prop HumanoidRigDescription RightWristRangeMax Vector3 rw
+prop HumanoidRigDescription RightWristRangeMin Vector3 rw
+prop HumanoidRigDescription RightWristSize number rw
+prop HumanoidRigDescription RightWristTposeAdjustment CFrame rw
+prop HumanoidRigDescription RootRangeMax Vector3 rw
+prop HumanoidRigDescription RootRangeMin Vector3 rw
+prop HumanoidRigDescription RootSize number rw
+prop HumanoidRigDescription RootTposeAdjustment CFrame rw
+prop HumanoidRigDescription SpineRangeMax Vector3 rw
+prop HumanoidRigDescription SpineRangeMin Vector3 rw
+prop HumanoidRigDescription SpineSize number rw
+prop HumanoidRigDescription SpineTposeAdjustment CFrame rw
+prop HumanoidRigDescription WaistRangeMax Vector3 rw
+prop HumanoidRigDescription WaistRangeMin Vector3 rw
+prop HumanoidRigDescription WaistSize number rw
+prop HumanoidRigDescription WaistTposeAdjustment CFrame rw
+class IKControl Instance
+prop IKControl Enabled bool rw
+prop IKControl EndEffectorOffset CFrame rw
+prop IKControl Offset CFrame rw
+prop IKControl Priority int rw
+prop IKControl SmoothTime number rw
+prop IKControl Type Enum.IKControlType rw
+prop IKControl Weight number rw
+class ILegacyStudioBridge Instance
+class IXPService Instance
+class ImageButton GuiButton
+prop ImageButton ImageColor3 Color3 rw
+prop ImageButton ImageRectOffset Vector2 rw
+prop ImageButton ImageRectSize Vector2 rw
+prop ImageButton ImageTransparency number rw
+prop ImageButton IsLoaded bool ro
+prop ImageButton ResampleMode Enum.ResamplerMode rw
+prop ImageButton ScaleType Enum.ScaleType rw
+prop ImageButton SliceScale number rw
+prop ImageButton TileSize UDim2 rw
+class ImageHandleAdornment HandleAdornment
+prop ImageHandleAdornment DoubleSided bool rw
+prop ImageHandleAdornment Size Vector2 rw
+class ImageLabel GuiLabel
+prop ImageLabel ImageColor3 Color3 rw
+prop ImageLabel ImageRectOffset Vector2 rw
+prop ImageLabel ImageRectSize Vector2 rw
+prop ImageLabel ImageTransparency number rw
+prop ImageLabel IsLoaded bool ro
+prop ImageLabel ResampleMode Enum.ResamplerMode rw
+prop ImageLabel ScaleType Enum.ScaleType rw
+prop ImageLabel SliceScale number rw
+prop ImageLabel TileSize UDim2 rw
+class ImageScreenCaptureService Instance
+class ImportSession Instance
+class IncrementalPatchBuilder Instance
+prop IncrementalPatchBuilder AddPathsToBundle bool rw
+prop IncrementalPatchBuilder BuildDebouncePeriod number rw
+prop IncrementalPatchBuilder HighCompression bool rw
+prop IncrementalPatchBuilder SerializePatch bool rw
+prop IncrementalPatchBuilder UseFileLevelCompressionInsteadOfChunk bool rw
+prop IncrementalPatchBuilder ZstdCompression bool rw
+class InputAction Instance
+prop InputAction DisplayName string rw
+prop InputAction Enabled bool rw
+prop InputAction Type Enum.InputActionType rw
+class InputActionLabel GuiObject
+prop InputActionLabel FontFace Font rw
+prop InputActionLabel ImageColor3 Color3 rw
+prop InputActionLabel ImageTransparency number rw
+prop InputActionLabel ResolvedText string ro
+prop InputActionLabel TextColor3 Color3 rw
+prop InputActionLabel TextSize number rw
+prop InputActionLabel TextTransparency number rw
+prop InputActionLabel TextWrapped bool rw
+prop InputActionLabel TextXAlignment Enum.TextXAlignment rw
+prop InputActionLabel TextYAlignment Enum.TextYAlignment rw
+class InputBinding Instance
+prop InputBinding Backward Enum.KeyCode rw
+prop InputBinding ClampMagnitudeToOne bool rw
+prop InputBinding DisplayName string rw
+prop InputBinding Down Enum.KeyCode rw
+prop InputBinding Forward Enum.KeyCode rw
+prop InputBinding KeyCode Enum.KeyCode rw
+prop InputBinding Left Enum.KeyCode rw
+prop InputBinding PointerIndex int rw
+prop InputBinding PressedThreshold number rw
+prop InputBinding PrimaryModifier Enum.KeyCode rw
+prop InputBinding ReleasedThreshold number rw
+prop InputBinding ResponseCurve number rw
+prop InputBinding Right Enum.KeyCode rw
+prop InputBinding Scale number rw
+prop InputBinding SecondaryModifier Enum.KeyCode rw
+prop InputBinding Type Enum.InputBindingType rw
+prop InputBinding Up Enum.KeyCode rw
+prop InputBinding Vector2Scale Vector2 rw
+prop InputBinding Vector3Scale Vector3 rw
+class InputContext Instance
+prop InputContext Enabled bool rw
+prop InputContext Priority int rw
+prop InputContext Sink bool rw
+class InputDebugService Instance
+class InputObject Instance
+prop InputObject Delta Vector3 rw
+prop InputObject KeyCode Enum.KeyCode rw
+prop InputObject Position Vector3 rw
+prop InputObject UserInputState Enum.UserInputState rw
+prop InputObject UserInputType Enum.UserInputType rw
+class InputReplayService Instance
+class InsertService Instance
+class Instance Object
+prop Instance Archivable bool rw
+prop Instance Name string rw
+class InstanceAdornment GuiBase3d
+class InstanceExtensionsService Instance
+class InstanceFileSyncService Instance
+class InstanceRegistryService Instance
+class IntConstrainedValue ValueBase
+prop IntConstrainedValue MaxValue int rw
+prop IntConstrainedValue MinValue int rw
+prop IntConstrainedValue Value int rw
+class IntValue ValueBase
+prop IntValue Value int rw
+class IntegrityService Instance
+class IntentService Instance
+class InternalMessagingService Instance
+class InternalMessagingServiceVerifier Instance
+class InternalSyncItem Instance
+class InternalSyncService Instance
+class IntersectOperation PartOperation
+class InventoryPages Pages
+class JointImportData BaseImportData
+class JointInstance Instance
+prop JointInstance Active bool ro
+prop JointInstance C0 CFrame rw
+prop JointInstance C1 CFrame rw
+prop JointInstance Enabled bool rw
+class JointsService Instance
+class KeyboardService Instance
+class Keyframe Instance
+prop Keyframe Time number rw
+class KeyframeMarker Instance
+prop KeyframeMarker Value string rw
+class KeyframeSequence AnimationClip
+class KeyframeSequenceProvider Instance
+class LanguageService Instance
+class LayerCollector GuiBase2d
+prop LayerCollector Enabled bool rw
+prop LayerCollector ResetOnSpawn bool rw
+prop LayerCollector ZIndexBehavior Enum.ZIndexBehavior rw
+class LegacyStudioBridge ILegacyStudioBridge
+class Light Instance
+prop Light Brightness number rw
+prop Light Color Color3 rw
+prop Light Enabled bool rw
+prop Light Shadows bool rw
+class Lighting Instance
+prop Lighting Ambient Color3 rw
+prop Lighting AmbientOcclusionIntensity number rw
+prop Lighting Brightness number rw
+prop Lighting ClockTime number rw
+prop Lighting ColorShift_Bottom Color3 rw
+prop Lighting ColorShift_Top Color3 rw
+prop Lighting EnvironmentDiffuseScale number rw
+prop Lighting EnvironmentSpecularScale number rw
+prop Lighting ExposureCompensation number rw
+prop Lighting FogColor Color3 rw
+prop Lighting FogEnd number rw
+prop Lighting FogStart number rw
+prop Lighting GeographicLatitude number rw
+prop Lighting GlobalShadows bool rw
+prop Lighting LightAttenuationMode Enum.LightAttenuationMode ro
+prop Lighting LightingStyle Enum.LightingStyle ro
+prop Lighting OutdoorAmbient Color3 rw
+prop Lighting PrioritizeLightingQuality bool ro
+prop Lighting ShadowSoftness number rw
+prop Lighting TimeOfDay string rw
+class LineForce Constraint
+prop LineForce ApplyAtCenterOfMass bool rw
+prop LineForce InverseSquareLaw bool rw
+prop LineForce Magnitude number rw
+prop LineForce MaxForce number rw
+prop LineForce ReactionForceEnabled bool rw
+class LineHandleAdornment HandleAdornment
+prop LineHandleAdornment Length number rw
+prop LineHandleAdornment Thickness number rw
+class LinearVelocity Constraint
+prop LinearVelocity ForceLimitMode Enum.ForceLimitMode rw
+prop LinearVelocity ForceLimitsEnabled bool rw
+prop LinearVelocity LineDirection Vector3 rw
+prop LinearVelocity LineVelocity number rw
+prop LinearVelocity MaxAxesForce Vector3 rw
+prop LinearVelocity MaxForce number rw
+prop LinearVelocity MaxPlanarAxesForce Vector2 rw
+prop LinearVelocity PlaneVelocity Vector2 rw
+prop LinearVelocity PrimaryTangentAxis Vector3 rw
+prop LinearVelocity ReactionForceEnabled bool rw
+prop LinearVelocity RelativeTo Enum.ActuatorRelativeTo rw
+prop LinearVelocity SecondaryTangentAxis Vector3 rw
+prop LinearVelocity VectorVelocity Vector3 rw
+prop LinearVelocity VelocityConstraintMode Enum.VelocityConstraintMode rw
+class LinkedInstanceService Instance
+class LinkingService Instance
+class LiveScriptingService Instance
+class LiveSyncService Instance
+prop LiveSyncService HasSyncedInstances bool ro
+class LoadedFile Object
+class LoadedFileService Instance
+class LocalDebuggerConnection DebuggerConnection
+class LocalScript Script
+class LocalStorageService Instance
+class LocalizationService Instance
+prop LocalizationService RobloxLocaleId string ro
+prop LocalizationService SystemLocaleId string ro
+class LocalizationTable Instance
+prop LocalizationTable SourceLocaleId string rw
+class LodDataEntity Instance
+class LodDataService Instance
+class LogReporterService Instance
+class LogService Instance
+class Logger Object
+class LoginService Instance
+class LuaSettings Instance
+class LuaSourceContainer Instance
+class LuaWebService Instance
+class LuauExpression Object
+class LuauExpressionService Instance
+class LuauScriptAnalyzerService Instance
+class MLModelDeliveryService Instance
+class MLService Instance
+class MLSession Object
+class MakeupDescription Instance
+prop MakeupDescription AssetId int rw
+prop MakeupDescription MakeupType Enum.MakeupType rw
+prop MakeupDescription Order int rw
+class ManualGlue ManualSurfaceJointInstance
+class ManualSurfaceJointInstance JointInstance
+class ManualWeld ManualSurfaceJointInstance
+class MarkerCurve Instance
+prop MarkerCurve Length int ro
+class MarketplaceService Instance
+class MatchmakingService Instance
+class MaterialGenerationService Instance
+class MaterialImportData BaseImportData
+prop MaterialImportData DiffuseFilePath string rw
+prop MaterialImportData DiffuseVersionedAssetId int rw
+prop MaterialImportData EmissiveFilePath string rw
+prop MaterialImportData EmissiveVersionedAssetId int rw
+prop MaterialImportData IsPbr bool ro
+prop MaterialImportData MetalnessFilePath string rw
+prop MaterialImportData MetalnessVersionedAssetId int rw
+prop MaterialImportData NormalFilePath string rw
+prop MaterialImportData NormalVersionedAssetId int rw
+prop MaterialImportData RoughnessFilePath string rw
+prop MaterialImportData RoughnessVersionedAssetId int rw
+class MaterialService Instance
+class MaterialVariant Instance
+class MemStorageConnection Instance
+class MemStorageService Instance
+class MemoryStoreDistributedCounter Instance
+class MemoryStoreHashMap Instance
+class MemoryStoreHashMapPages Pages
+class MemoryStoreQueue Instance
+class MemoryStoreService Instance
+class MemoryStoreSortedMap Instance
+class MeshContentProvider CacheableContentProvider
+class MeshImportData BaseImportData
+prop MeshImportData Anchored bool rw
+prop MeshImportData CageManifold bool ro
+prop MeshImportData CageMeshIntersectedPreview bool rw
+prop MeshImportData CageMeshNotIntersected bool ro
+prop MeshImportData CageNoOverlappingVertices bool ro
+prop MeshImportData CageNonManifoldPreview bool rw
+prop MeshImportData CageOverlappingVerticesPreview bool rw
+prop MeshImportData CageUVMatched bool ro
+prop MeshImportData CageUVMisMatchedPreview bool rw
+prop MeshImportData Dimensions Vector3 ro
+prop MeshImportData DoubleSided bool rw
+prop MeshImportData IgnoreVertexColors bool rw
+prop MeshImportData IrrelevantCageModifiedPreview bool rw
+prop MeshImportData MeshHoleDetectedPreview bool rw
+prop MeshImportData MeshNoHoleDetected bool ro
+prop MeshImportData NoIrrelevantCageModified bool ro
+prop MeshImportData NoOuterCageFarExtendedFromMesh bool ro
+prop MeshImportData OuterCageFarExtendedFromMeshPreview bool rw
+prop MeshImportData PolygonCount number ro
+prop MeshImportData UseImportedPivot bool rw
+prop MeshImportData VersionedAssetId int rw
+class MeshPart TriangleMeshPart
+prop MeshPart DoubleSided bool rw
+prop MeshPart RenderFidelity Enum.RenderFidelity ro
+class Message Instance
+prop Message Text string rw
+class MessageBusConnection Instance
+class MessageBusService Instance
+class MessagingService Instance
+class MetaBreakpoint Instance
+class MetaBreakpointContext Instance
+class MetaBreakpointManager Instance
+class MicroProfilerService Instance
+class Model PVInstance
+prop Model ModelStreamingMode Enum.ModelStreamingMode rw
+prop Model WorldPivot CFrame rw
+class ModelInfoService Instance
+class ModerationService Instance
+class ModuleScript LuaSourceContainer
+class MomentsService Instance
+class Motor JointInstance
+prop Motor CurrentAngle number rw
+prop Motor DesiredAngle number rw
+prop Motor MaxVelocity number rw
+class Motor6D Motor
+class MotorFeature Feature
+class Mouse Instance
+prop Mouse Hit CFrame ro
+prop Mouse Origin CFrame ro
+prop Mouse TargetSurface Enum.NormalId ro
+prop Mouse ViewSizeX int ro
+prop Mouse ViewSizeY int ro
+prop Mouse X int ro
+prop Mouse Y int ro
+class MouseService Instance
+class MultipleDocumentInterfaceInstance Instance
+class NavigationGenerator Instance
+class NavigationLink Instance
+class NavigationMeshConfiguration Instance
+class NavigationModifier Instance
+class NavigationPathFollower Instance
+class NavigationService Instance
+class NegateOperation PartOperation
+class NetworkClient NetworkPeer
+class NetworkMarker Instance
+class NetworkPeer Instance
+class NetworkReplicator Instance
+class NetworkServer NetworkPeer
+class NetworkSettings Instance
+class NoCollisionConstraint Instance
+prop NoCollisionConstraint Enabled bool rw
+class Noise Instance
+class NonReplicatedCSGDictionaryService FlyweightService
+class NotificationService Instance
+class NumberPose PoseBase
+prop NumberPose Value number rw
+class NumberValue ValueBase
+prop NumberValue Value number rw
+class Object <<<ROOT>>>
+prop Object ClassName string ro
+class ObjectValue ValueBase
+class OmniRecommendationsService Instance
+class OpenCloudApiV1 Instance
+class OpenCloudService Instance
+class OperationGraph Instance
+class OrderedDataStore GlobalDataStore
+class OutfitPages Pages
+class OutputLink Object
+class PVAdornment GuiBase3d
+class PVInstance Instance
+class PackageLink Instance
+class PackageService Instance
+class PackageUIService Instance
+class Packages Instance
+class Pages Instance
+prop Pages IsFinished bool ro
+class Pants Clothing
+class ParabolaAdornment PVAdornment
+class Part FormFactorPart
+prop Part Shape Enum.PartType rw
+class PartAdornment GuiBase3d
+class PartOperation TriangleMeshPart
+prop PartOperation RenderFidelity Enum.RenderFidelity ro
+prop PartOperation SmoothingAngle number ro
+prop PartOperation TriangleCount int ro
+prop PartOperation UsePartColor bool rw
+class PartOperationAsset Instance
+class ParticipantHandle Object
+class ParticleEmitter Instance
+prop ParticleEmitter Acceleration Vector3 rw
+prop ParticleEmitter Brightness number rw
+prop ParticleEmitter DetailEnabled bool rw
+prop ParticleEmitter Drag number rw
+prop ParticleEmitter EmissionDirection Enum.NormalId rw
+prop ParticleEmitter Enabled bool rw
+prop ParticleEmitter FlipbookBlendFrames bool rw
+prop ParticleEmitter FlipbookIncompatible string rw
+prop ParticleEmitter FlipbookLayout Enum.ParticleFlipbookLayout rw
+prop ParticleEmitter FlipbookMode Enum.ParticleFlipbookMode rw
+prop ParticleEmitter FlipbookSizeX int rw
+prop ParticleEmitter FlipbookSizeY int rw
+prop ParticleEmitter FlipbookStartRandom bool rw
+prop ParticleEmitter LightEmission number rw
+prop ParticleEmitter LightInfluence number rw
+prop ParticleEmitter LockedToPart bool rw
+prop ParticleEmitter Orientation Enum.ParticleOrientation rw
+prop ParticleEmitter Rate number rw
+prop ParticleEmitter Shape Enum.ParticleEmitterShape rw
+prop ParticleEmitter ShapeInOut Enum.ParticleEmitterShapeInOut rw
+prop ParticleEmitter ShapePartial number rw
+prop ParticleEmitter ShapeStyle Enum.ParticleEmitterShapeStyle rw
+prop ParticleEmitter SpreadAngle Vector2 rw
+prop ParticleEmitter TimeScale number rw
+prop ParticleEmitter VelocityInheritance number rw
+prop ParticleEmitter WarpEnabled bool rw
+prop ParticleEmitter WindAffectsDrag bool rw
+prop ParticleEmitter ZOffset number rw
+class ParticleEmitter2D Instance
+prop ParticleEmitter2D Acceleration Vector2 rw
+prop ParticleEmitter2D Blend number rw
+prop ParticleEmitter2D Brightness number rw
+prop ParticleEmitter2D DetailEnabled bool rw
+prop ParticleEmitter2D Drag number rw
+prop ParticleEmitter2D EmissionAngle number rw
+prop ParticleEmitter2D EmissionMode Enum.ParticleEmitter2DEmissionMode rw
+prop ParticleEmitter2D EmissionOffset Vector2 rw
+prop ParticleEmitter2D EmissionSpread Vector2 rw
+prop ParticleEmitter2D Enabled bool rw
+prop ParticleEmitter2D FlipbookBlendFrames bool rw
+prop ParticleEmitter2D FlipbookLayout Enum.ParticleFlipbookLayout rw
+prop ParticleEmitter2D FlipbookMode Enum.ParticleFlipbookMode rw
+prop ParticleEmitter2D FlipbookSizeX int rw
+prop ParticleEmitter2D FlipbookSizeY int rw
+prop ParticleEmitter2D FlipbookStartRandom bool rw
+prop ParticleEmitter2D LightInfluence number rw
+prop ParticleEmitter2D LockedToParent bool rw
+prop ParticleEmitter2D Rate number rw
+prop ParticleEmitter2D SpreadAngle number rw
+prop ParticleEmitter2D TimeScale number rw
+prop ParticleEmitter2D WarpEnabled bool rw
+prop ParticleEmitter2D ZIndex int rw
+class PartyEmulatorService Instance
+class PatchBundlerFileWatch Instance
+class PatchMapping Instance
+prop PatchMapping FlattenTree bool rw
+prop PatchMapping PatchId string rw
+prop PatchMapping TargetPath string rw
+class Path Instance
+prop Path Status Enum.PathStatus ro
+class Path2D GuiBase
+prop Path2D Closed bool rw
+prop Path2D Color3 Color3 rw
+prop Path2D Thickness number rw
+prop Path2D Visible bool rw
+prop Path2D ZIndex int rw
+class Path3D Instance
+class PathfindingLink Instance
+prop PathfindingLink IsBidirectional bool rw
+prop PathfindingLink Label string rw
+class PathfindingModifier Instance
+prop PathfindingModifier Label string rw
+prop PathfindingModifier PassThrough bool rw
+class PathfindingService Instance
+class PausedState Instance
+class PausedStateBreakpoint PausedState
+class PausedStateException PausedState
+class PerformanceControlService Instance
+class PermissionsService Instance
+class PhysicsActivitySensor SensorBase
+prop PhysicsActivitySensor Active bool ro
+prop PhysicsActivitySensor Position Vector3 rw
+prop PhysicsActivitySensor Size Vector3 rw
+class PhysicsService Instance
+class PhysicsSettings Instance
+class PickedFile Object
+class PinShortcutService Instance
+class PitchShiftSoundEffect SoundEffect
+prop PitchShiftSoundEffect Octave number rw
+class PlaceAssetIdsService Instance
+class PlaceSettings Instance
+class PlaceStatsService Instance
+class PlacesService Instance
+class Plane PlaneConstraint
+class PlaneConstraint Constraint
+class Platform Part
+class PlatformCloudStorageService Instance
+class PlatformFriendsService Instance
+class PlatformLibraries Instance
+class Player Instance
+class PlayerData Instance
+class PlayerDataService Instance
+class PlayerEmulatorService Instance
+class PlayerGui BasePlayerGui
+prop PlayerGui CurrentScreenOrientation Enum.ScreenOrientation ro
+prop PlayerGui ScreenOrientation Enum.ScreenOrientation rw
+class PlayerHydrationService Instance
+class PlayerListConfiguration BaseCoreGuiConfiguration
+prop PlayerListConfiguration Open bool rw
+class PlayerMouse Mouse
+class PlayerRole Instance
+class PlayerScripts Instance
+class PlayerViewService Instance
+class Players Instance
+class Plugin Instance
+prop Plugin CollisionEnabled bool ro
+prop Plugin GridSize number ro
+class PluginAction Instance
+prop PluginAction ActionId string ro
+prop PluginAction AllowBinding bool ro
+prop PluginAction StatusTip string ro
+prop PluginAction Text string ro
+class PluginCapabilities Instance
+class PluginConnection Object
+class PluginConnectionService Instance
+class PluginDebugService Instance
+class PluginDragEvent Instance
+prop PluginDragEvent Data string ro
+prop PluginDragEvent MimeType string ro
+prop PluginDragEvent Position Vector2 ro
+prop PluginDragEvent Sender string ro
+class PluginGui LayerCollector
+prop PluginGui Title string rw
+class PluginGuiService Instance
+class PluginManagementService Instance
+class PluginManager Instance
+class PluginManagerInterface Instance
+class PluginMenu Instance
+prop PluginMenu Icon string rw
+prop PluginMenu Title string rw
+class PluginMouse Mouse
+class PluginPolicyService Instance
+class PluginService Instance
+class PluginToolbar Instance
+class PluginToolbarButton Instance
+prop PluginToolbarButton ClickableWhenViewportHidden bool rw
+prop PluginToolbarButton Enabled bool rw
+class PointLight Light
+prop PointLight Range number rw
+class PointsService Instance
+class PolicyService Instance
+class PopLatencyService Instance
+class Pose PoseBase
+prop Pose CFrame CFrame rw
+class PoseBase Instance
+prop PoseBase EasingDirection Enum.PoseEasingDirection rw
+prop PoseBase EasingStyle Enum.PoseEasingStyle rw
+prop PoseBase Weight number rw
+class PostEffect Instance
+prop PostEffect Enabled bool rw
+class Preloaded Instance
+class PrismaticConstraint SlidingBallConstraint
+class ProceduralBehaviorSchedulerService Instance
+class ProceduralModel Model
+prop ProceduralModel GenerationError string ro
+prop ProceduralModel Size Vector3 rw
+class ProcessInstancePhysicsService Instance
+class ProjectService Instance
+class ProximityPrompt Instance
+prop ProximityPrompt ActionText string rw
+prop ProximityPrompt AutoLocalize bool rw
+prop ProximityPrompt ClickablePrompt bool rw
+prop ProximityPrompt CollisionGroup string rw
+prop ProximityPrompt Enabled bool rw
+prop ProximityPrompt Exclusivity Enum.ProximityPromptExclusivity rw
+prop ProximityPrompt GamepadKeyCode Enum.KeyCode rw
+prop ProximityPrompt HoldDuration number rw
+prop ProximityPrompt KeyboardKeyCode Enum.KeyCode rw
+prop ProximityPrompt MaxActivationDistance number rw
+prop ProximityPrompt MaxIndicatorDistance number rw
+prop ProximityPrompt ObjectText string rw
+prop ProximityPrompt RequiresLineOfSight bool rw
+prop ProximityPrompt Style Enum.ProximityPromptStyle rw
+prop ProximityPrompt UIOffset Vector2 rw
+class ProximityPromptService Instance
+prop ProximityPromptService Enabled bool rw
+prop ProximityPromptService MaxIndicatorsVisible int rw
+prop ProximityPromptService MaxPromptsVisible int rw
+class PublishService Instance
+class PyramidHandleAdornment HandleAdornment
+prop PyramidHandleAdornment DoubleSided bool rw
+prop PyramidHandleAdornment Height number rw
+prop PyramidHandleAdornment Shading Enum.AdornShading rw
+prop PyramidHandleAdornment Sides int rw
+prop PyramidHandleAdornment Size number rw
+class QWidgetPluginGui PluginGui
+class QueueMessage Instance
+class QueueService Instance
+class RTAnimationTracker Instance
+class RayValue ValueBase
+class RbxAnalyticsService Instance
+class RealtimeMedia Instance
+class RecommendationPages Pages
+class RecommendationService Instance
+class ReflectionMetadata Instance
+class ReflectionMetadataCallbacks Instance
+class ReflectionMetadataClass ReflectionMetadataItem
+prop ReflectionMetadataClass ExplorerImageIndex int rw
+prop ReflectionMetadataClass ExplorerOrder int rw
+prop ReflectionMetadataClass Insertable bool rw
+prop ReflectionMetadataClass PreferredParent string rw
+class ReflectionMetadataClasses Instance
+class ReflectionMetadataEnum ReflectionMetadataItem
+class ReflectionMetadataEnumItem ReflectionMetadataItem
+class ReflectionMetadataEnums Instance
+class ReflectionMetadataEvents Instance
+class ReflectionMetadataFunctions Instance
+class ReflectionMetadataItem Instance
+prop ReflectionMetadataItem Browsable bool rw
+prop ReflectionMetadataItem ClassCategory string rw
+prop ReflectionMetadataItem ClientOnly bool rw
+prop ReflectionMetadataItem Constraint string rw
+prop ReflectionMetadataItem Deprecated bool rw
+prop ReflectionMetadataItem EditingDisabled bool rw
+prop ReflectionMetadataItem EditorType string rw
+prop ReflectionMetadataItem FFlag string rw
+prop ReflectionMetadataItem IsBackend bool rw
+prop ReflectionMetadataItem PropertyOrder int rw
+prop ReflectionMetadataItem ScriptContext string rw
+prop ReflectionMetadataItem ServerOnly bool rw
+prop ReflectionMetadataItem SliderScaling string rw
+prop ReflectionMetadataItem UIMaximum number rw
+prop ReflectionMetadataItem UIMinimum number rw
+prop ReflectionMetadataItem UINumTicks number rw
+class ReflectionMetadataMember ReflectionMetadataItem
+class ReflectionMetadataProperties Instance
+class ReflectionMetadataYieldFunctions Instance
+class ReflectionService Instance
+class RelativeGui GuiObject
+class RemoteCommandService Instance
+class RemoteCursorService Instance
+class RemoteDebuggerServer Instance
+class RemoteEvent BaseRemoteEvent
+class RemoteFunction Instance
+class RenderSettings Instance
+class RenderingTest Instance
+prop RenderingTest CFrame CFrame rw
+prop RenderingTest ComparisonDiffThreshold int rw
+prop RenderingTest ComparisonMethod Enum.RenderingTestComparisonMethod rw
+prop RenderingTest ComparisonPsnrThreshold number rw
+prop RenderingTest Description string rw
+prop RenderingTest FieldOfView number rw
+prop RenderingTest PerfTest bool rw
+prop RenderingTest QualityAuto bool rw
+prop RenderingTest QualityLevel int rw
+prop RenderingTest RenderingTestFrameCount int rw
+prop RenderingTest ShouldSkip bool rw
+prop RenderingTest Ticket string rw
+prop RenderingTest Timeout int rw
+class ReplicatedFirst Instance
+class ReplicatedStorage Instance
+class RequestOrchestratorService Instance
+class ReverbSoundEffect SoundEffect
+prop ReverbSoundEffect DecayTime number rw
+prop ReverbSoundEffect Density number rw
+prop ReverbSoundEffect Diffusion number rw
+prop ReverbSoundEffect DryLevel number rw
+prop ReverbSoundEffect WetLevel number rw
+class RibbonNotificationService Instance
+class RigidConstraint Constraint
+class RobloxPluginGuiService Instance
+class RobloxReplicatedStorage Instance
+class RobloxSerializableInstance Instance
+class RobloxServerStorage Instance
+class RocketPropulsion BodyMover
+prop RocketPropulsion CartoonFactor number rw
+prop RocketPropulsion MaxSpeed number rw
+prop RocketPropulsion MaxThrust number rw
+prop RocketPropulsion MaxTorque Vector3 rw
+prop RocketPropulsion TargetOffset Vector3 rw
+prop RocketPropulsion TargetRadius number rw
+prop RocketPropulsion ThrustD number rw
+prop RocketPropulsion ThrustP number rw
+prop RocketPropulsion TurnD number rw
+prop RocketPropulsion TurnP number rw
+class RodConstraint Constraint
+prop RodConstraint CurrentDistance number ro
+prop RodConstraint Length number rw
+prop RodConstraint LimitAngle0 number rw
+prop RodConstraint LimitAngle1 number rw
+prop RodConstraint LimitsEnabled bool rw
+prop RodConstraint Thickness number rw
+class RolloutValidation Instance
+class RolloutValidationService Instance
+class RomarkRbxAnalyticsService Instance
+class RomarkService Instance
+class RootImportData BaseImportData
+prop RootImportData AddModelToInventory bool rw
+prop RootImportData Anchored bool rw
+prop RootImportData AnimationIdForRestPose number rw
+prop RootImportData ExistingPackageId string rw
+prop RootImportData FileDimensions Vector3 ro
+prop RootImportData ImportAsModelAsset bool rw
+prop RootImportData ImportAsPackage bool rw
+prop RootImportData InsertInWorkspace bool rw
+prop RootImportData InsertWithScenePosition bool rw
+prop RootImportData InvertNegativeFaces bool rw
+prop RootImportData KeepZeroInfluenceBones bool rw
+prop RootImportData MergeMeshes bool rw
+prop RootImportData PhysicalConstraintType Enum.PhysicalConstraintType rw
+prop RootImportData PolygonCount number ro
+prop RootImportData PreferredUploadId int rw
+prop RootImportData RestPose Enum.RestPose rw
+prop RootImportData RigScale Enum.RigScale rw
+prop RootImportData RigType Enum.RigType rw
+prop RootImportData RigVisualization bool rw
+prop RootImportData ScaleFactor number rw
+prop RootImportData ScaleUnit Enum.MeshScaleUnit rw
+prop RootImportData UseSceneOriginAsPivot bool rw
+prop RootImportData UsesCages bool rw
+prop RootImportData VersionedAssetId int rw
+prop RootImportData WorldForward Enum.NormalId rw
+prop RootImportData WorldUp Enum.NormalId rw
+class RopeConstraint Constraint
+prop RopeConstraint CurrentDistance number ro
+prop RopeConstraint Length number rw
+prop RopeConstraint Restitution number rw
+prop RopeConstraint Thickness number rw
+prop RopeConstraint WinchEnabled bool rw
+prop RopeConstraint WinchForce number rw
+prop RopeConstraint WinchResponsiveness number rw
+prop RopeConstraint WinchSpeed number rw
+prop RopeConstraint WinchTarget number rw
+class Rotate JointInstance
+class RotateP DynamicRotate
+class RotateV DynamicRotate
+class RotationCurve Instance
+prop RotationCurve Length int ro
+class RtMessagingService Instance
+class RunService Instance
+class RunningAverageItemDouble StatsItem
+class RunningAverageItemInt StatsItem
+class RunningAverageTimeIntervalItem StatsItem
+class RuntimeContentService Instance
+class RuntimeScriptService Instance
+class SafetyService Instance
+class SceneAnalysisService Instance
+class SceneSnapshot Object
+class ScreenGui LayerCollector
+prop ScreenGui ClipToDeviceSafeArea bool rw
+prop ScreenGui DisplayOrder int rw
+prop ScreenGui IgnoreGuiInset bool rw
+prop ScreenGui SafeAreaCompatibility Enum.SafeAreaCompatibility rw
+prop ScreenGui ScreenInsets Enum.ScreenInsets rw
+class ScreenshotCapture Capture
+class ScreenshotHud Instance
+prop ScreenshotHud CameraButtonPosition UDim2 rw
+prop ScreenshotHud CloseButtonPosition UDim2 rw
+prop ScreenshotHud CloseWhenScreenshotTaken bool rw
+prop ScreenshotHud HideCoreGuiForCaptures bool rw
+prop ScreenshotHud HidePlayerGuiForCaptures bool rw
+prop ScreenshotHud Visible bool rw
+class Script BaseScript
+class ScriptBuilder Instance
+class ScriptChangeService Instance
+class ScriptCloneWatcher Instance
+class ScriptCloneWatcherHelper Instance
+class ScriptCommitService Instance
+class ScriptContext Instance
+class ScriptDebugger Instance
+prop ScriptDebugger CurrentLine int ro
+prop ScriptDebugger IsDebugging bool ro
+prop ScriptDebugger IsPaused bool ro
+class ScriptDebuggerService Instance
+class ScriptDiagnosticsService Instance
+class ScriptDocument Instance
+class ScriptEditorService Instance
+class ScriptProfilerService Instance
+class ScriptRegistrationService Instance
+class ScriptRuntime Instance
+class ScriptScannerService Instance
+class ScriptService Instance
+class ScrollingFrame GuiObject
 prop ScrollingFrame AbsoluteCanvasSize Vector2 ro
 prop ScrollingFrame AbsoluteWindowSize Vector2 ro
 prop ScrollingFrame AutomaticCanvasSize Enum.AutomaticSize rw
 prop ScrollingFrame CanvasPosition Vector2 rw
 prop ScrollingFrame CanvasSize UDim2 rw
+prop ScrollingFrame ElasticBehavior Enum.ElasticBehavior rw
+prop ScrollingFrame HorizontalScrollBarInset Enum.ScrollBarInset rw
 prop ScrollingFrame ScrollBarImageColor3 Color3 rw
 prop ScrollingFrame ScrollBarImageTransparency number rw
 prop ScrollingFrame ScrollBarThickness int rw
+prop ScrollingFrame ScrollingDirection Enum.ScrollingDirection rw
 prop ScrollingFrame ScrollingEnabled bool rw
-prop CanvasGroup GroupColor3 Color3 rw
-prop CanvasGroup GroupTransparency number rw
+prop ScrollingFrame VerticalScrollBarInset Enum.ScrollBarInset rw
+prop ScrollingFrame VerticalScrollBarPosition Enum.VerticalScrollBarPosition rw
+class Seat Part
+prop Seat Disabled bool rw
+class Selection Instance
+prop Selection SelectionThickness number ro
+class SelectionBox InstanceAdornment
+prop SelectionBox LineThickness number rw
+prop SelectionBox SurfaceColor3 Color3 rw
+prop SelectionBox SurfaceTransparency number rw
+class SelectionHighlightManager Instance
+class SelectionLasso GuiBase3d
+class SelectionPartLasso SelectionLasso
+class SelectionPointLasso SelectionLasso
+prop SelectionPointLasso Point Vector3 rw
+class SelectionSphere PVAdornment
+prop SelectionSphere SurfaceColor3 Color3 rw
+prop SelectionSphere SurfaceTransparency number rw
+class SelfViewConfiguration BaseCoreGuiConfiguration
+prop SelfViewConfiguration Open bool rw
+class SensorBase Instance
+prop SensorBase UpdateType Enum.SensorUpdateType rw
+class SerializationService Instance
+class ServerReplicator NetworkReplicator
+class ServerScriptService Instance
+class ServerStorage Instance
+class ServiceProvider Instance
+class ServiceVisibilityService Instance
+class SessionCheckService Instance
+class SessionService Instance
+class SessionStorage Instance
+class SharedTableRegistry Instance
+class Shirt Clothing
+class ShirtGraphic CharacterAppearance
+prop ShirtGraphic Color3 Color3 rw
+class SkateboardController Controller
+prop SkateboardController Steer number ro
+prop SkateboardController Throttle number ro
+class SkateboardPlatform Part
+prop SkateboardPlatform Steer int rw
+prop SkateboardPlatform StickyWheels bool rw
+prop SkateboardPlatform Throttle int rw
+class Skin CharacterAppearance
+class Sky Instance
+prop Sky CelestialBodiesShown bool rw
+prop Sky MoonAngularSize number rw
+prop Sky SkyboxOrientation Vector3 rw
+prop Sky StarCount int rw
+prop Sky SunAngularSize number rw
+class SlidingBallConstraint Constraint
+prop SlidingBallConstraint ActuatorType Enum.ActuatorType rw
+prop SlidingBallConstraint CurrentPosition number ro
+prop SlidingBallConstraint LimitsEnabled bool rw
+prop SlidingBallConstraint LinearResponsiveness number rw
+prop SlidingBallConstraint LowerLimit number rw
+prop SlidingBallConstraint MotorMaxAcceleration number rw
+prop SlidingBallConstraint MotorMaxForce number rw
+prop SlidingBallConstraint Restitution number rw
+prop SlidingBallConstraint ServoMaxForce number rw
+prop SlidingBallConstraint Size number rw
+prop SlidingBallConstraint Speed number rw
+prop SlidingBallConstraint TargetPosition number rw
+prop SlidingBallConstraint UpperLimit number rw
+prop SlidingBallConstraint Velocity number rw
+class SlimAnimationDataEntity Instance
+class SlimAnimationReplicationService Instance
+class SlimContentProvider CacheableContentProvider
+class SlimDebugSettings Instance
+class SlimReplicationService Instance
+class SlimService Instance
+class Smoke Instance
+prop Smoke Color Color3 rw
+prop Smoke Enabled bool rw
+prop Smoke Opacity number rw
+prop Smoke RiseVelocity number rw
+prop Smoke Size number rw
+prop Smoke TimeScale number rw
+class SmoothVoxelsUpgraderService Instance
+class Snap JointInstance
+class SocialService Instance
+class SolidModelContentProvider CacheableContentProvider
+class Sound Instance
+prop Sound AcousticSimulationEnabled bool rw
+prop Sound IsLoaded bool ro
+prop Sound Looped bool rw
+prop Sound PlayOnRemove bool rw
+prop Sound PlaybackLoudness number ro
+prop Sound PlaybackRegionsEnabled bool rw
+prop Sound PlaybackSpeed number rw
+prop Sound Playing bool rw
+prop Sound RollOffMaxDistance number rw
+prop Sound RollOffMinDistance number rw
+prop Sound RollOffMode Enum.RollOffMode rw
+prop Sound TimeLength number ro
+prop Sound TimePosition number rw
+prop Sound Volume number rw
+class SoundEffect Instance
+prop SoundEffect Enabled bool rw
+prop SoundEffect Priority int rw
+class SoundGroup Instance
+prop SoundGroup Volume number rw
+class SoundService Instance
+prop SoundService AcousticSimulationEnabled bool rw
+prop SoundService AmbientReverb Enum.ReverbType rw
+prop SoundService CharacterSoundsUseNewApi Enum.RolloutState ro
+prop SoundService DiffractionEnabled bool rw
+prop SoundService DistanceFactor number rw
+prop SoundService DopplerScale number rw
+prop SoundService ListenerCFrame CFrame rw
+prop SoundService ListenerType Enum.ListenerType rw
+prop SoundService OcclusionEnabled bool rw
+prop SoundService RespectFilteringEnabled bool rw
+prop SoundService ReverbEnabled bool rw
+prop SoundService RolloffScale number rw
+class SoundShimService Instance
+class Sparkles Instance
+prop Sparkles Enabled bool rw
+prop Sparkles SparkleColor Color3 rw
+prop Sparkles TimeScale number rw
+class SpawnLocation Part
+class SpawnerService Instance
+class SpecialMesh FileMesh
+prop SpecialMesh MeshType Enum.MeshType rw
+class SphereHandleAdornment HandleAdornment
+prop SphereHandleAdornment DoubleSided bool rw
+prop SphereHandleAdornment Radius number rw
+prop SphereHandleAdornment Shading Enum.AdornShading rw
+class SpotLight Light
+prop SpotLight Angle number rw
+prop SpotLight Face Enum.NormalId rw
+prop SpotLight Range number rw
+class SpringConstraint Constraint
+prop SpringConstraint Coils number rw
+prop SpringConstraint CurrentLength number ro
+prop SpringConstraint Damping number rw
+prop SpringConstraint FreeLength number rw
+prop SpringConstraint LimitsEnabled bool rw
+prop SpringConstraint MaxForce number rw
+prop SpringConstraint MaxLength number rw
+prop SpringConstraint MinLength number rw
+prop SpringConstraint Radius number rw
+prop SpringConstraint Stiffness number rw
+prop SpringConstraint Thickness number rw
+class StackFrame Instance
+class StandalonePluginScripts Instance
+class StandardPages Pages
+class StandardQueue Instance
+class StartPageService Instance
+class StarterCharacterScripts StarterPlayerScripts
+class StarterGear Instance
+class StarterGui BasePlayerGui
+prop StarterGui ScreenOrientation Enum.ScreenOrientation rw
+prop StarterGui ShowDevelopmentGui bool rw
+class StarterPack Instance
+class StarterPlayer Instance
+class StarterPlayerScripts Instance
+class StartupMessageService Instance
+class StateMachineDefinition Instance
+class StateMachineTransitionDefinition Instance
+prop StateMachineTransitionDefinition Priority int rw
+prop StateMachineTransitionDefinition TransitionId string rw
+class Stats Instance
+prop Stats ContactsCount int ro
+prop Stats DataReceiveKbps number ro
+prop Stats DataSendKbps number ro
+prop Stats FrameTime number ro
+prop Stats HeartbeatTime number ro
+prop Stats InstanceCount int ro
+prop Stats MemoryTrackingEnabled bool ro
+prop Stats MovingPrimitivesCount int ro
+prop Stats PhysicsReceiveKbps number ro
+prop Stats PhysicsSendKbps number ro
+prop Stats PhysicsStepTime number ro
+prop Stats PrimitivesCount int ro
+prop Stats RenderCPUFrameTime number ro
+prop Stats RenderGPUFrameTime number ro
+prop Stats SceneDrawcallCount int ro
+prop Stats SceneTriangleCount int ro
+prop Stats ShadowsDrawcallCount int ro
+prop Stats ShadowsTriangleCount int ro
+prop Stats UI2DDrawcallCount int ro
+prop Stats UI2DTriangleCount int ro
+prop Stats UI3DDrawcallCount int ro
+prop Stats UI3DTriangleCount int ro
+class StatsItem Instance
+class Status Model
+class StopWatchReporter Instance
+class StringValue ValueBase
+prop StringValue Value string rw
+class Studio Instance
+class StudioActionOverride Object
+class StudioAssetService Instance
+class StudioAttachment Instance
+prop StudioAttachment AutoHideParent bool rw
+prop StudioAttachment IsArrowVisible bool rw
+prop StudioAttachment Offset Vector2 rw
+prop StudioAttachment SourceAnchorPoint Vector2 rw
+prop StudioAttachment TargetAnchorPoint Vector2 rw
+class StudioCallout Instance
+class StudioCameraService Instance
+class StudioCaptureService Instance
+class StudioData Instance
+class StudioDeviceEmulatorService Instance
+class StudioDeviceSimulatorService Instance
+class StudioObjectBase Instance
+class StudioPublishService Instance
+class StudioScreenshotCapture Instance
+class StudioScriptDebugEventListener Instance
+class StudioSdkService Instance
+class StudioService Instance
+prop StudioService DraggerSolveConstraints bool ro
+prop StudioService GridSize number ro
+prop StudioService RotateIncrement number ro
+prop StudioService ShowConstraintDetails bool ro
+prop StudioService StudioLocaleId string ro
+prop StudioService UseLocalSpace bool rw
+class StudioTestService Instance
+class StudioTheme Instance
+class StudioUserService Instance
+class StudioWidget StudioObjectBase
+class StudioWidgetsService Instance
+class StyleBase Instance
+class StyleDerive Instance
+prop StyleDerive Priority int rw
+class StyleLink Instance
+class StyleQuery Instance
+prop StyleQuery IsActive bool ro
+class StyleRule StyleBase
+prop StyleRule Priority int rw
+prop StyleRule Selector string rw
+prop StyleRule SelectorError string ro
+class StyleSheet StyleBase
+class StylingService Instance
+class SunRaysEffect PostEffect
+prop SunRaysEffect Intensity number rw
+prop SunRaysEffect Spread number rw
+class SurfaceAppearance Instance
+prop SurfaceAppearance AlphaMode Enum.AlphaMode rw
+prop SurfaceAppearance Color Color3 rw
+prop SurfaceAppearance EmissiveStrength number rw
+prop SurfaceAppearance EmissiveTint Color3 rw
+prop SurfaceAppearance ResampleMode Enum.ResamplerMode rw
+prop SurfaceAppearance SurfaceSlot int rw
+class SurfaceGui SurfaceGuiBase
+prop SurfaceGui AlwaysOnTop bool rw
+prop SurfaceGui Brightness number rw
+prop SurfaceGui CanvasSize Vector2 rw
+prop SurfaceGui ClipsDescendants bool rw
+prop SurfaceGui LightInfluence number rw
+prop SurfaceGui MaxDistance number rw
+prop SurfaceGui PixelsPerStud number rw
+prop SurfaceGui SizingMode Enum.SurfaceGuiSizingMode rw
+prop SurfaceGui ToolPunchThroughDistance number rw
+prop SurfaceGui ZOffset number rw
+class SurfaceGuiBase LayerCollector
+prop SurfaceGuiBase Active bool rw
+prop SurfaceGuiBase Face Enum.NormalId rw
+class SurfaceLight Light
+prop SurfaceLight Angle number rw
+prop SurfaceLight Face Enum.NormalId rw
+prop SurfaceLight Range number rw
+class SurfaceSelection PartAdornment
+prop SurfaceSelection TargetSurface Enum.NormalId rw
+class SwimController ControllerBase
+prop SwimController AccelerationTime number rw
+prop SwimController PitchMaxTorque number rw
+prop SwimController PitchSpeedFactor number rw
+prop SwimController RollMaxTorque number rw
+prop SwimController RollSpeedFactor number rw
+class SyncScriptBuilder ScriptBuilder
+prop SyncScriptBuilder CompileTarget Enum.CompileTarget rw
+prop SyncScriptBuilder CoverageInfo bool rw
+prop SyncScriptBuilder DebugInfo bool rw
+prop SyncScriptBuilder PackAsSource bool rw
+class SystemThemeService Instance
+class TaskScheduler Instance
+prop TaskScheduler SchedulerDutyCycle number ro
+prop TaskScheduler SchedulerRate number ro
+prop TaskScheduler ThreadPoolConfig Enum.ThreadPoolConfig rw
+prop TaskScheduler ThreadPoolSize int ro
+class Team Instance
+class TeamCreateData Instance
+class TeamCreatePublishService Instance
+class TeamCreateService Instance
+class Teams Instance
+class TelemetryService Instance
+class TeleportAsyncResult Instance
+class TeleportOptions Instance
+class TeleportService Instance
+class TemporaryCageMeshProvider Instance
+class TemporaryScriptService Instance
+class Terrain BasePart
+prop Terrain Decoration bool ro
+prop Terrain GrassLength number ro
+prop Terrain WaterColor Color3 rw
+prop Terrain WaterReflectance number rw
+prop Terrain WaterTransparency number rw
+prop Terrain WaterWaveSize number rw
+prop Terrain WaterWaveSpeed number rw
+class TerrainDetail Instance
+prop TerrainDetail EmissiveStrength number rw
+prop TerrainDetail EmissiveTint Color3 rw
+prop TerrainDetail Face Enum.TerrainFace rw
+prop TerrainDetail MaterialPattern Enum.MaterialPattern rw
+prop TerrainDetail StudsPerTile number rw
+class TerrainIterateOperation Object
+class TerrainModifyOperation Object
+class TerrainReadOperation Object
+class TerrainRegion Instance
+prop TerrainRegion SizeInCells Vector3 ro
+class TerrainWriteOperation Object
+class TestCase Object
+prop TestCase SuiteName string ro
+prop TestCase TestId string ro
+prop TestCase TestName string ro
+prop TestCase TimeoutSec number ro
+class TestCoordinatorService Instance
+class TestDiscovery Object
+class TestExecutionContext Object
+class TestFailure Object
+prop TestFailure Line int ro
+prop TestFailure Matcher string ro
+prop TestFailure Message string ro
+prop TestFailure StackTrace string ro
+class TestResult Object
+prop TestResult Duration number ro
+prop TestResult FailedChecks int ro
+prop TestResult PassedChecks int ro
+prop TestResult SkipReason string ro
+prop TestResult Status Enum.TestCaseStatus ro
+prop TestResult SuiteName string ro
+prop TestResult TestId string ro
+prop TestResult TestName string ro
+prop TestResult UncaughtError string ro
+class TestRunRequest Object
+class TestRunResult Object
+prop TestRunResult Duration number ro
+prop TestRunResult Failed int ro
+prop TestRunResult Passed int ro
+prop TestRunResult Skipped int ro
+prop TestRunResult Status Enum.TestRunStatus ro
+prop TestRunResult Summary string ro
+prop TestRunResult Total int ro
+class TestService Instance
+prop TestService AutoRuns bool rw
+prop TestService Description string rw
+prop TestService Enabled bool ro
+prop TestService ErrorCount int ro
+prop TestService ExecuteWithStudioRun bool rw
+prop TestService IsPhysicsEnvironmentalThrottled bool rw
+prop TestService IsSleepAllowed bool rw
+prop TestService NumberOfPlayers int rw
+prop TestService SimulateSecondsLag number rw
+prop TestService TestCount int ro
+prop TestService ThrottlePhysicsToRealtime bool rw
+prop TestService Timeout number rw
+prop TestService WarnCount int ro
+class TestSuite Object
+prop TestSuite SuiteName string ro
+prop TestSuite TimeoutSec number ro
+class TextBox GuiObject
 prop TextBox ClearTextOnFocus bool rw
 prop TextBox ContentText string ro
 prop TextBox CursorPosition int rw
@@ -215,6 +2510,7 @@ prop TextBox ShowNativeInput bool rw
 prop TextBox Text string rw
 prop TextBox TextBounds Vector2 ro
 prop TextBox TextColor3 Color3 rw
+prop TextBox TextDirection Enum.TextDirection rw
 prop TextBox TextEditable bool rw
 prop TextBox TextFits bool ro
 prop TextBox TextScaled bool rw
@@ -222,20 +2518,12 @@ prop TextBox TextSize number rw
 prop TextBox TextStrokeColor3 Color3 rw
 prop TextBox TextStrokeTransparency number rw
 prop TextBox TextTransparency number rw
+prop TextBox TextTruncate Enum.TextTruncate rw
 prop TextBox TextWrapped bool rw
 prop TextBox TextXAlignment Enum.TextXAlignment rw
 prop TextBox TextYAlignment Enum.TextYAlignment rw
-prop GuiButton AutoButtonColor bool rw
-prop GuiButton Modal bool rw
-prop GuiButton Selected bool rw
-prop ImageButton ImageColor3 Color3 rw
-prop ImageButton ImageRectOffset Vector2 rw
-prop ImageButton ImageRectSize Vector2 rw
-prop ImageButton ImageTransparency number rw
-prop ImageButton IsLoaded bool ro
-prop ImageButton ScaleType Enum.ScaleType rw
-prop ImageButton SliceScale number rw
-prop ImageButton TileSize UDim2 rw
+class TextBoxService Instance
+class TextButton GuiButton
 prop TextButton ContentText string ro
 prop TextButton FontFace Font rw
 prop TextButton LineHeight number rw
@@ -246,23 +2534,34 @@ prop TextButton RichText bool rw
 prop TextButton Text string rw
 prop TextButton TextBounds Vector2 ro
 prop TextButton TextColor3 Color3 rw
+prop TextButton TextDirection Enum.TextDirection rw
 prop TextButton TextFits bool ro
 prop TextButton TextScaled bool rw
 prop TextButton TextSize number rw
 prop TextButton TextStrokeColor3 Color3 rw
 prop TextButton TextStrokeTransparency number rw
 prop TextButton TextTransparency number rw
+prop TextButton TextTruncate Enum.TextTruncate rw
 prop TextButton TextWrapped bool rw
 prop TextButton TextXAlignment Enum.TextXAlignment rw
 prop TextButton TextYAlignment Enum.TextYAlignment rw
-prop ImageLabel ImageColor3 Color3 rw
-prop ImageLabel ImageRectOffset Vector2 rw
-prop ImageLabel ImageRectSize Vector2 rw
-prop ImageLabel ImageTransparency number rw
-prop ImageLabel IsLoaded bool ro
-prop ImageLabel ScaleType Enum.ScaleType rw
-prop ImageLabel SliceScale number rw
-prop ImageLabel TileSize UDim2 rw
+class TextChannel Instance
+class TextChannelWindow GuiObject
+class TextChatCommand Instance
+class TextChatConfigurations Instance
+class TextChatMessage Instance
+class TextChatMessageProperties Instance
+class TextChatService Instance
+class TextDocument Instance
+class TextFilterResult Instance
+class TextFilterTranslatedResult Instance
+prop TextFilterTranslatedResult SourceLanguage string ro
+class TextGenerator Instance
+prop TextGenerator Seed int rw
+prop TextGenerator SystemPrompt string rw
+prop TextGenerator Temperature number rw
+prop TextGenerator TopP number rw
+class TextLabel GuiLabel
 prop TextLabel ContentText string ro
 prop TextLabel FontFace Font rw
 prop TextLabel LineHeight number rw
@@ -273,107 +2572,63 @@ prop TextLabel RichText bool rw
 prop TextLabel Text string rw
 prop TextLabel TextBounds Vector2 ro
 prop TextLabel TextColor3 Color3 rw
+prop TextLabel TextDirection Enum.TextDirection rw
 prop TextLabel TextFits bool ro
 prop TextLabel TextScaled bool rw
 prop TextLabel TextSize number rw
 prop TextLabel TextStrokeColor3 Color3 rw
 prop TextLabel TextStrokeTransparency number rw
 prop TextLabel TextTransparency number rw
+prop TextLabel TextTruncate Enum.TextTruncate rw
 prop TextLabel TextWrapped bool rw
 prop TextLabel TextXAlignment Enum.TextXAlignment rw
 prop TextLabel TextYAlignment Enum.TextYAlignment rw
-prop Model WorldPivot CFrame rw
+class TextService Instance
+class TextSource Instance
+class Texture Decal
+prop Texture OffsetStudsU number rw
+prop Texture OffsetStudsV number rw
+prop Texture StudsPerTileU number rw
+prop Texture StudsPerTileV number rw
+class TextureGenerationPartGroup Instance
+class TextureGenerationService Instance
+class TextureGenerationUnwrappingRequest Instance
+class ThirdPartyUserService Instance
+class ThreadState Instance
+class TimerService Instance
+class ToastNotificationService Instance
+class Tool BackpackItem
 prop Tool CanBeDropped bool rw
 prop Tool Enabled bool rw
 prop Tool Grip CFrame rw
 prop Tool ManualActivationOnly bool rw
 prop Tool RequiresHandle bool rw
 prop Tool ToolTip string rw
-prop Folder IconTint Color3 rw
-prop AudioPlayer AutoLoad bool rw
-prop AudioPlayer AutoPlay bool rw
-prop AudioPlayer IsPlaying bool ro
-prop AudioPlayer IsReady bool ro
-prop AudioPlayer Looping bool rw
-prop AudioPlayer PlaybackSpeed number rw
-prop AudioPlayer TimeLength number ro
-prop AudioPlayer TimePosition number rw
-prop AudioPlayer Volume number rw
-prop Sound AcousticSimulationEnabled bool rw
-prop Sound IsLoaded bool ro
-prop Sound Looped bool rw
-prop Sound PlayOnRemove bool rw
-prop Sound PlaybackLoudness number ro
-prop Sound PlaybackRegionsEnabled bool rw
-prop Sound PlaybackSpeed number rw
-prop Sound Playing bool rw
-prop Sound RollOffMaxDistance number rw
-prop Sound RollOffMinDistance number rw
-prop Sound TimeLength number ro
-prop Sound TimePosition number rw
-prop Sound Volume number rw
-prop ProximityPrompt ActionText string rw
-prop ProximityPrompt AutoLocalize bool rw
-prop ProximityPrompt ClickablePrompt bool rw
-prop ProximityPrompt CollisionGroup string rw
-prop ProximityPrompt Enabled bool rw
-prop ProximityPrompt GamepadKeyCode Enum.KeyCode rw
-prop ProximityPrompt HoldDuration number rw
-prop ProximityPrompt KeyboardKeyCode Enum.KeyCode rw
-prop ProximityPrompt MaxActivationDistance number rw
-prop ProximityPrompt MaxIndicatorDistance number rw
-prop ProximityPrompt ObjectText string rw
-prop ProximityPrompt RequiresLineOfSight bool rw
-prop ProximityPrompt UIOffset Vector2 rw
-prop Highlight DepthMode Enum.HighlightDepthMode rw
-prop Highlight Enabled bool rw
-prop Highlight FillColor Color3 rw
-prop Highlight FillTransparency number rw
-prop Highlight OutlineColor Color3 rw
-prop Highlight OutlineTransparency number rw
-prop Light Brightness number rw
-prop Light Color Color3 rw
-prop Light Enabled bool rw
-prop Light Shadows bool rw
-prop PointLight Range number rw
-prop SpotLight Angle number rw
-prop SpotLight Range number rw
-prop SurfaceLight Angle number rw
-prop SurfaceLight Range number rw
-prop ParticleEmitter Acceleration Vector3 rw
-prop ParticleEmitter Brightness number rw
-prop ParticleEmitter DetailEnabled bool rw
-prop ParticleEmitter Drag number rw
-prop ParticleEmitter Enabled bool rw
-prop ParticleEmitter FlipbookBlendFrames bool rw
-prop ParticleEmitter FlipbookIncompatible string rw
-prop ParticleEmitter FlipbookSizeX int rw
-prop ParticleEmitter FlipbookSizeY int rw
-prop ParticleEmitter FlipbookStartRandom bool rw
-prop ParticleEmitter LightEmission number rw
-prop ParticleEmitter LightInfluence number rw
-prop ParticleEmitter LockedToPart bool rw
-prop ParticleEmitter Rate number rw
-prop ParticleEmitter ShapePartial number rw
-prop ParticleEmitter SpreadAngle Vector2 rw
-prop ParticleEmitter TimeScale number rw
-prop ParticleEmitter VelocityInheritance number rw
-prop ParticleEmitter WarpEnabled bool rw
-prop ParticleEmitter WindAffectsDrag bool rw
-prop ParticleEmitter ZOffset number rw
-prop Beam Brightness number rw
-prop Beam CurveSize0 number rw
-prop Beam CurveSize1 number rw
-prop Beam Enabled bool rw
-prop Beam FaceCamera bool rw
-prop Beam LightEmission number rw
-prop Beam LightInfluence number rw
-prop Beam Segments int rw
-prop Beam TextureLength number rw
-prop Beam TextureSpeed number rw
-prop Beam Width0 number rw
-prop Beam Width1 number rw
-prop Beam ZOffset number rw
+class Torque Constraint
+prop Torque RelativeTo Enum.ActuatorRelativeTo rw
+prop Torque Torque Vector3 rw
+class TorsionSpringConstraint Constraint
+prop TorsionSpringConstraint Coils number rw
+prop TorsionSpringConstraint CurrentAngle number ro
+prop TorsionSpringConstraint Damping number rw
+prop TorsionSpringConstraint LimitsEnabled bool rw
+prop TorsionSpringConstraint MaxAngle number rw
+prop TorsionSpringConstraint MaxTorque number rw
+prop TorsionSpringConstraint Radius number rw
+prop TorsionSpringConstraint Restitution number rw
+prop TorsionSpringConstraint Stiffness number rw
+class TotalCountTimeIntervalItem StatsItem
+class TouchInputService Instance
+class TouchTransmitter Instance
+class TraceRouteService Instance
+class TracerService Instance
+class TrackerLodController Instance
+prop TrackerLodController AudioMode Enum.TrackerLodFlagMode rw
+prop TrackerLodController VideoExtrapolationMode Enum.TrackerExtrapolationFlagMode rw
+prop TrackerLodController VideoLodMode Enum.TrackerLodValueMode rw
+prop TrackerLodController VideoMode Enum.TrackerLodFlagMode rw
+class TrackerStreamAnimation Instance
+class Trail Instance
 prop Trail Brightness number rw
 prop Trail Enabled bool rw
 prop Trail FaceCamera bool rw
@@ -383,53 +2638,330 @@ prop Trail LightInfluence number rw
 prop Trail MaxLength number rw
 prop Trail MinLength number rw
 prop Trail TextureLength number rw
-prop Attachment Axis Vector3 rw
-prop Attachment CFrame CFrame rw
-prop Attachment SecondaryAxis Vector3 rw
-prop Attachment Visible bool rw
-prop Attachment WorldAxis Vector3 rw
-prop Attachment WorldCFrame CFrame rw
-prop Attachment WorldSecondaryAxis Vector3 rw
-prop Constraint Active bool ro
-prop Constraint Enabled bool rw
-prop Constraint Visible bool rw
-prop LinearVelocity ForceLimitsEnabled bool rw
-prop LinearVelocity LineDirection Vector3 rw
-prop LinearVelocity LineVelocity number rw
-prop LinearVelocity MaxAxesForce Vector3 rw
-prop LinearVelocity MaxForce number rw
-prop LinearVelocity MaxPlanarAxesForce Vector2 rw
-prop LinearVelocity PlaneVelocity Vector2 rw
-prop LinearVelocity PrimaryTangentAxis Vector3 rw
-prop LinearVelocity ReactionForceEnabled bool rw
-prop LinearVelocity SecondaryTangentAxis Vector3 rw
-prop LinearVelocity VectorVelocity Vector3 rw
-prop AlignPosition ApplyAtCenterOfMass bool rw
-prop AlignPosition MaxAxesForce Vector3 rw
-prop AlignPosition MaxForce number rw
-prop AlignPosition MaxVelocity number rw
-prop AlignPosition Position Vector3 rw
-prop AlignPosition ReactionForceEnabled bool rw
-prop AlignPosition Responsiveness number rw
-prop AlignPosition RigidityEnabled bool rw
-prop AlignOrientation CFrame CFrame rw
-prop AlignOrientation LookAtPosition Vector3 rw
-prop AlignOrientation MaxAngularVelocity number rw
-prop AlignOrientation MaxTorque number rw
-prop AlignOrientation PrimaryAxis Vector3 rw
-prop AlignOrientation PrimaryAxisOnly bool rw
-prop AlignOrientation ReactionTorqueEnabled bool rw
-prop AlignOrientation Responsiveness number rw
-prop AlignOrientation RigidityEnabled bool rw
-prop AlignOrientation SecondaryAxis Vector3 rw
-prop Animator EvaluationThrottled bool ro
-prop Animator PreferLodEnabled bool rw
-prop Animator RootMotion CFrame ro
-prop Animator RootMotionWeight number ro
-prop AnimationTrack IsPlaying bool ro
-prop AnimationTrack Length number ro
-prop AnimationTrack Looped bool rw
-prop AnimationTrack Speed number ro
-prop AnimationTrack TimePosition number rw
-prop AnimationTrack WeightCurrent number ro
-prop AnimationTrack WeightTarget number ro
+prop Trail TextureMode Enum.TextureMode rw
+class Translator Instance
+prop Translator LocaleId string ro
+class TremoloSoundEffect SoundEffect
+prop TremoloSoundEffect Depth number rw
+prop TremoloSoundEffect Duty number rw
+prop TremoloSoundEffect Frequency number rw
+class TriangleMeshPart BasePart
+prop TriangleMeshPart CollisionFidelity Enum.CollisionFidelity ro
+prop TriangleMeshPart CollisionPrecision number ro
+prop TriangleMeshPart FluidFidelity Enum.FluidFidelity ro
+prop TriangleMeshPart MeshSize Vector3 ro
+class TrussPart BasePart
+prop TrussPart Style Enum.Style rw
+class TutorialService Instance
+class Tween TweenBase
+class TweenBase Instance
+prop TweenBase PlaybackState Enum.PlaybackState ro
+class TweenService Instance
+class UGCAvatarService Instance
+class UGCValidationService Instance
+class UIAspectRatioConstraint UIConstraint
+prop UIAspectRatioConstraint AspectRatio number rw
+prop UIAspectRatioConstraint AspectType Enum.AspectType rw
+prop UIAspectRatioConstraint DominantAxis Enum.DominantAxis rw
+class UIBase Instance
+class UIBlur UIComponent
+prop UIBlur Color Color3 rw
+prop UIBlur Enabled bool rw
+prop UIBlur Strength Enum.UIBlurStrength rw
+prop UIBlur Transparency number rw
+class UIComponent UIBase
+class UIConstraint UIComponent
+class UICorner UIComponent
+prop UICorner BottomLeftRadius UDim rw
+prop UICorner BottomRightRadius UDim rw
+prop UICorner CornerRadius UDim rw
+prop UICorner TopLeftRadius UDim rw
+prop UICorner TopRightRadius UDim rw
+class UIDragDetector UIComponent
+prop UIDragDetector BoundingBehavior Enum.UIDragDetectorBoundingBehavior rw
+prop UIDragDetector DragAxis Vector2 rw
+prop UIDragDetector DragRelativity Enum.UIDragDetectorDragRelativity rw
+prop UIDragDetector DragRotation number rw
+prop UIDragDetector DragSpace Enum.UIDragDetectorDragSpace rw
+prop UIDragDetector DragStyle Enum.UIDragDetectorDragStyle rw
+prop UIDragDetector DragUDim2 UDim2 rw
+prop UIDragDetector Enabled bool rw
+prop UIDragDetector MaxDragAngle number rw
+prop UIDragDetector MaxDragTranslation UDim2 rw
+prop UIDragDetector MinDragAngle number rw
+prop UIDragDetector MinDragTranslation UDim2 rw
+prop UIDragDetector ResponseStyle Enum.UIDragDetectorResponseStyle rw
+prop UIDragDetector Selectable bool rw
+prop UIDragDetector SelectionModeDragSpeed UDim2 rw
+prop UIDragDetector SelectionModeRotateSpeed number rw
+prop UIDragDetector UIDragSpeedAxisMapping Enum.UIDragSpeedAxisMapping rw
+class UIDragDetectorService Instance
+class UIFlexItem UIComponent
+prop UIFlexItem FlexMode Enum.UIFlexMode rw
+prop UIFlexItem GrowRatio number rw
+prop UIFlexItem ItemLineAlignment Enum.ItemLineAlignment rw
+prop UIFlexItem ShrinkRatio number rw
+class UIGradient UIComponent
+prop UIGradient Enabled bool rw
+prop UIGradient Offset Vector2 rw
+prop UIGradient Rotation number rw
+prop UIGradient Scale number rw
+prop UIGradient TileMode Enum.GradientTileMode rw
+prop UIGradient Type Enum.GradientType rw
+class UIGridLayout UIGridStyleLayout
+prop UIGridLayout AbsoluteCellCount Vector2 ro
+prop UIGridLayout AbsoluteCellSize Vector2 ro
+prop UIGridLayout CellPadding UDim2 rw
+prop UIGridLayout CellSize UDim2 rw
+prop UIGridLayout FillDirectionMaxCells int rw
+prop UIGridLayout StartCorner Enum.StartCorner rw
+class UIGridStyleLayout UILayout
+prop UIGridStyleLayout AbsoluteContentSize Vector2 ro
+prop UIGridStyleLayout FillDirection Enum.FillDirection rw
+prop UIGridStyleLayout HorizontalAlignment Enum.HorizontalAlignment rw
+prop UIGridStyleLayout SortOrder Enum.SortOrder rw
+prop UIGridStyleLayout VerticalAlignment Enum.VerticalAlignment rw
+class UILayout UIComponent
+class UIListLayout UIGridStyleLayout
+prop UIListLayout HorizontalFlex Enum.UIFlexAlignment rw
+prop UIListLayout ItemLineAlignment Enum.ItemLineAlignment rw
+prop UIListLayout Padding UDim rw
+prop UIListLayout VerticalFlex Enum.UIFlexAlignment rw
+prop UIListLayout Wraps bool rw
+class UIPadding UIComponent
+prop UIPadding PaddingBottom UDim rw
+prop UIPadding PaddingLeft UDim rw
+prop UIPadding PaddingRight UDim rw
+prop UIPadding PaddingTop UDim rw
+class UIPageLayout UIGridStyleLayout
+prop UIPageLayout Animated bool rw
+prop UIPageLayout Circular bool rw
+prop UIPageLayout EasingDirection Enum.EasingDirection rw
+prop UIPageLayout EasingStyle Enum.EasingStyle rw
+prop UIPageLayout GamepadInputEnabled bool rw
+prop UIPageLayout Padding UDim rw
+prop UIPageLayout ScrollWheelInputEnabled bool rw
+prop UIPageLayout TouchInputEnabled bool rw
+prop UIPageLayout TweenTime number rw
+class UIScale UIComponent
+prop UIScale Scale number rw
+class UIShadow UIComponent
+prop UIShadow BlurRadius UDim rw
+prop UIShadow Color Color3 rw
+prop UIShadow Enabled bool rw
+prop UIShadow Inset bool rw
+prop UIShadow Mode Enum.ApplyShadowMode rw
+prop UIShadow Offset UDim2 rw
+prop UIShadow ShowBehindParent bool rw
+prop UIShadow Spread UDim2 rw
+prop UIShadow Transparency number rw
+prop UIShadow ZIndex int rw
+class UISizeConstraint UIConstraint
+prop UISizeConstraint MaxSize Vector2 rw
+prop UISizeConstraint MinSize Vector2 rw
+class UIStroke UIComponent
+prop UIStroke ApplyStrokeMode Enum.ApplyStrokeMode rw
+prop UIStroke BorderOffset UDim rw
+prop UIStroke BorderStrokePosition Enum.BorderStrokePosition rw
+prop UIStroke Color Color3 rw
+prop UIStroke Enabled bool rw
+prop UIStroke LineJoinMode Enum.LineJoinMode rw
+prop UIStroke StrokeSizingMode Enum.StrokeSizingMode rw
+prop UIStroke Thickness number rw
+prop UIStroke Transparency number rw
+prop UIStroke ZIndex int rw
+class UITableLayout UIGridStyleLayout
+prop UITableLayout FillEmptySpaceColumns bool rw
+prop UITableLayout FillEmptySpaceRows bool rw
+prop UITableLayout MajorAxis Enum.TableMajorAxis rw
+prop UITableLayout Padding UDim2 rw
+class UITextSizeConstraint UIConstraint
+prop UITextSizeConstraint MaxTextSize int rw
+prop UITextSizeConstraint MinTextSize int rw
+class UnionOperation PartOperation
+class UniqueIdLookupService Instance
+class UniversalConstraint Constraint
+prop UniversalConstraint LimitsEnabled bool rw
+prop UniversalConstraint MaxAngle number rw
+prop UniversalConstraint Radius number rw
+prop UniversalConstraint Restitution number rw
+class UnreliableRemoteEvent BaseRemoteEvent
+class UnvalidatedAssetService Instance
+class UserGameSettings Instance
+prop UserGameSettings ComputerCameraMovementMode Enum.ComputerCameraMovementMode rw
+prop UserGameSettings ComputerMovementMode Enum.ComputerMovementMode rw
+prop UserGameSettings ControlMode Enum.ControlMode rw
+prop UserGameSettings GamepadCameraSensitivity number rw
+prop UserGameSettings MouseSensitivity number rw
+prop UserGameSettings RCCProfilerRecordFrameRate int rw
+prop UserGameSettings RCCProfilerRecordTimeFrame int rw
+prop UserGameSettings RotationType Enum.RotationType rw
+prop UserGameSettings TouchCameraMovementMode Enum.TouchCameraMovementMode rw
+prop UserGameSettings TouchMovementMode Enum.TouchMovementMode rw
+prop UserGameSettings VRSmoothRotationEnabled bool ro
+prop UserGameSettings VignetteEnabled bool ro
+class UserInputService Instance
+prop UserInputService AccelerometerEnabled bool ro
+prop UserInputService GamepadEnabled bool ro
+prop UserInputService GyroscopeEnabled bool ro
+prop UserInputService KeyboardEnabled bool ro
+prop UserInputService MouseBehavior Enum.MouseBehavior rw
+prop UserInputService MouseDeltaSensitivity number rw
+prop UserInputService MouseEnabled bool ro
+prop UserInputService MouseIconEnabled bool rw
+prop UserInputService OnScreenKeyboardPosition Vector2 ro
+prop UserInputService OnScreenKeyboardSize Vector2 ro
+prop UserInputService OnScreenKeyboardVisible bool ro
+prop UserInputService PreferredInput Enum.PreferredInput ro
+prop UserInputService TouchEnabled bool ro
+prop UserInputService VREnabled bool ro
+class UserService Instance
+class UserSettings GenericSettings
+class UserStorageService LocalStorageService
+class VRService Instance
+prop VRService AutomaticScaling Enum.VRScaling rw
+prop VRService AvatarGestures bool rw
+prop VRService ControllerModels Enum.VRControllerModelMode rw
+prop VRService FadeOutViewOnCollision bool rw
+prop VRService GuiInputUserCFrame Enum.UserCFrame rw
+prop VRService LaserPointer Enum.VRLaserPointerMode rw
+prop VRService ThirdPersonFollowCamEnabled bool ro
+prop VRService VREnabled bool ro
+class VRStatusService Instance
+class ValueBase Instance
+class ValueCurve Instance
+prop ValueCurve Length int ro
+prop ValueCurve ValueType string ro
+class Vector3Curve Instance
+class Vector3Value ValueBase
+prop Vector3Value Value Vector3 rw
+class VectorForce Constraint
+prop VectorForce ApplyAtCenterOfMass bool rw
+prop VectorForce Force Vector3 rw
+prop VectorForce RelativeTo Enum.ActuatorRelativeTo rw
+class VehicleController Controller
+class VehicleSeat BasePart
+prop VehicleSeat AreHingesDetected int ro
+prop VehicleSeat Disabled bool rw
+prop VehicleSeat HeadsUpDisplay bool rw
+prop VehicleSeat MaxSpeed number rw
+prop VehicleSeat Steer int rw
+prop VehicleSeat SteerFloat number rw
+prop VehicleSeat Throttle int rw
+prop VehicleSeat ThrottleFloat number rw
+prop VehicleSeat Torque number rw
+prop VehicleSeat TurnSpeed number rw
+class VelocityMotor JointInstance
+prop VelocityMotor CurrentAngle number rw
+prop VelocityMotor DesiredAngle number rw
+prop VelocityMotor MaxVelocity number rw
+class VersionControlService Instance
+class VideoCapture Capture
+class VideoCaptureService Instance
+class VideoDeviceInput Instance
+prop VideoDeviceInput Active bool rw
+prop VideoDeviceInput CameraId string rw
+prop VideoDeviceInput CaptureQuality Enum.VideoDeviceCaptureQuality rw
+prop VideoDeviceInput IsReady bool ro
+class VideoDisplay GuiObject
+prop VideoDisplay ResampleMode Enum.ResamplerMode rw
+prop VideoDisplay ScaleType Enum.ScaleType rw
+prop VideoDisplay TileSize UDim2 rw
+prop VideoDisplay VideoColor3 Color3 rw
+prop VideoDisplay VideoRectOffset Vector2 rw
+prop VideoDisplay VideoRectSize Vector2 rw
+prop VideoDisplay VideoTransparency number rw
+class VideoFrame GuiObject
+prop VideoFrame IsLoaded bool ro
+prop VideoFrame Looped bool rw
+prop VideoFrame Playing bool rw
+prop VideoFrame Resolution Vector2 ro
+prop VideoFrame RollOffMaxDistance number rw
+prop VideoFrame RollOffMinDistance number rw
+prop VideoFrame RollOffMode Enum.RollOffMode rw
+prop VideoFrame TimeLength number ro
+prop VideoFrame TimePosition number rw
+prop VideoFrame Volume number rw
+class VideoPlayer Instance
+prop VideoPlayer IsLoaded bool ro
+prop VideoPlayer IsPlaying bool ro
+prop VideoPlayer Looping bool rw
+prop VideoPlayer PlaybackSpeed number rw
+prop VideoPlayer Resolution Vector2 ro
+prop VideoPlayer TimeLength number ro
+prop VideoPlayer TimePosition number rw
+prop VideoPlayer Volume number rw
+class VideoSampler Object
+prop VideoSampler TimeLength number ro
+class VideoScreenCaptureService Instance
+class VideoService Instance
+class ViewportCamera Camera
+class ViewportFrame GuiObject
+prop ViewportFrame Ambient Color3 rw
+prop ViewportFrame ImageColor3 Color3 rw
+prop ViewportFrame ImageTransparency number rw
+prop ViewportFrame LightColor Color3 rw
+prop ViewportFrame LightDirection Vector3 rw
+class VirtualFileSystem Instance
+class VirtualInput Object
+prop VirtualInput ScreenInsets Enum.ScreenInsets rw
+class VirtualInputManager Instance
+class VirtualUser Instance
+class VisibilityCheckDispatcher Instance
+class Visit Instance
+class VisualizationMode Instance
+class VisualizationModeCategory Instance
+class VisualizationModeService Instance
+class VoiceChatInternal Instance
+class VoiceChatService Instance
+class VoxelBuffer Object
+class WebSocketClient Instance
+prop WebSocketClient ConnectionState Enum.WebSocketState ro
+class WebSocketService Instance
+class WebStreamClient Object
+class WebViewService Instance
+class WedgePart FormFactorPart
+class Weld JointInstance
+class WeldConstraint Instance
+prop WeldConstraint Active bool ro
+prop WeldConstraint Enabled bool rw
+class WindowProtocolService Instance
+class Wire Instance
+prop Wire Connected bool ro
+prop Wire SourceName string rw
+prop Wire TargetName string rw
+class WireframeHandleAdornment HandleAdornment
+prop WireframeHandleAdornment Scale Vector3 rw
+prop WireframeHandleAdornment Thickness number rw
+class Workspace WorldRoot
+prop Workspace AirDensity number rw
+prop Workspace AirTurbulenceIntensity number rw
+prop Workspace AuthorityMode Enum.AuthorityMode ro
+prop Workspace ClientAnimatorThrottling Enum.ClientAnimatorThrottlingMode rw
+prop Workspace DistributedGameTime number rw
+prop Workspace FallHeightEnabled bool ro
+prop Workspace FallenPartsDestroyHeight number ro
+prop Workspace GlobalWind Vector3 rw
+prop Workspace Gravity number rw
+prop Workspace InsertPoint Vector3 rw
+prop Workspace Retargeting Enum.AnimatorRetargetingMode rw
+prop Workspace StreamingEnabled bool ro
+class WorkspaceAnnotation Annotation
+class WorldModel WorldRoot
+prop WorldModel UseWorkspaceCollisionGroups bool rw
+class WorldRoot Model
+class WrapContentProvider CacheableContentProvider
+class WrapDeformer BaseWrap
+class WrapLayer BaseWrap
+prop WrapLayer AutoSkin Enum.WrapLayerAutoSkin rw
+prop WrapLayer BindOffset CFrame ro
+prop WrapLayer Enabled bool rw
+prop WrapLayer Order int rw
+prop WrapLayer ReferenceOrigin CFrame ro
+prop WrapLayer ReferenceOriginWorld CFrame ro
+prop WrapLayer TargetShaping number rw
+class WrapTarget BaseWrap
+class WrapTextureTransfer Instance
+prop WrapTextureTransfer UVMaxBound Vector2 rw
+prop WrapTextureTransfer UVMinBound Vector2 rw
+hide DebuggerVariable Name
