@@ -131,15 +131,24 @@ pub(crate) enum Callback {
 impl Callback {
     pub(crate) fn contract(self) -> Contract {
         match self {
-            Self::Transform => Contract { context: Context::NoYield, ..Contract::default() },
+            Self::Transform => Contract {
+                context: Context::NoYield,
+                ..Contract::default()
+            },
             Self::Step => {
                 let invocation = frame_effects();
-                Contract { context: Context::Frame, authority: invocation.clone(), invocation }
+                Contract {
+                    context: Context::Frame,
+                    authority: invocation.clone(),
+                    invocation,
+                }
             }
             Self::Receipt => Contract {
                 context: Context::Serial,
-                invocation: Effect::ALL.into_iter()
-                    .filter(|e| !matches!(e, Effect::Awaits | Effect::Fails)).collect(),
+                invocation: Effect::ALL
+                    .into_iter()
+                    .filter(|e| !matches!(e, Effect::Awaits | Effect::Fails))
+                    .collect(),
                 authority: Effect::ALL.into_iter().collect(),
             },
         }
@@ -164,7 +173,12 @@ fn callback_type(ty: &str, contract: Contract) -> String {
     if contract.invocation.is_empty() {
         return format!("{ty} in {context}");
     }
-    let effects = contract.invocation.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    let effects = contract
+        .invocation
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
     format!("{ty} uses {effects} in {context}")
 }
 
@@ -203,17 +217,24 @@ impl Api {
                 "Clone" => &["Clone"],
                 _ => &[],
             };
-            if required.iter().any(|name| !self.supports_instance_method(receiver, name)) {
+            if required
+                .iter()
+                .any(|name| !self.supports_instance_method(receiver, name))
+            {
                 return Some("unsupported or inaccessible tracked Instance method");
             }
         }
         if m.render_binding(owner)
-            && !self.lookup(receiver, "UnbindFromRenderStep").is_some_and(|(class, unbind)| {
-                unbind.render_unbinding(&class.name)
-                    && unbind.restriction(Access::Call).is_none()
-                    && unbind.requirements(receiver, &class.name, mode).0
-                        .is_subset(&m.requirements(receiver, owner, mode).0)
-            })
+            && !self
+                .lookup(receiver, "UnbindFromRenderStep")
+                .is_some_and(|(class, unbind)| {
+                    unbind.render_unbinding(&class.name)
+                        && unbind.restriction(Access::Call).is_none()
+                        && unbind
+                            .requirements(receiver, &class.name, mode)
+                            .0
+                            .is_subset(&m.requirements(receiver, owner, mode).0)
+                })
         {
             return Some("requires an accessible synchronous UnbindFromRenderStep");
         }
@@ -224,8 +245,9 @@ impl Api {
 impl Member {
     fn checked_slot(&self, owner: &str) -> Option<(usize, Callback)> {
         match (owner, self.name.as_str()) {
-            ("GlobalDataStore" | "MemoryStoreHashMap" | "MemoryStoreSortedMap", "UpdateAsync") =>
-                Some((1, Callback::Transform)),
+            ("GlobalDataStore" | "MemoryStoreHashMap" | "MemoryStoreSortedMap", "UpdateAsync") => {
+                Some((1, Callback::Transform))
+            }
             ("RunService", "BindToRenderStep") => Some((2, Callback::Step)),
             ("RunService", "BindToSimulation" | "BindToAnimation") => Some((0, Callback::Step)),
             ("MarketplaceService", "BindReceiptHandler") => Some((1, Callback::Receipt)),
@@ -291,15 +313,41 @@ impl Member {
         }
         let local = match mode {
             Access::Read | Access::Write => true,
-            Access::Call => matches!((owner, self.name.as_str()),
-                ("Object", "IsA")
-                | ("Instance", "GetAttribute" | "SetAttribute" | "IsDescendantOf" | "IsAncestorOf"
-                    | "FindFirstChild" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "GetChildren" | "GetDescendants")
-                | ("PVInstance", "GetPivot" | "PivotTo")
-                | ("Camera", "ScreenPointToRay" | "ViewportPointToRay" | "WorldToViewportPoint" | "WorldToScreenPoint")
-                | ("Workspace", "GetServerTimeNow")
-                | ("WorldRoot", "Raycast" | "Blockcast" | "Spherecast" | "GetPartBoundsInBox" | "GetPartBoundsInRadius")
-            ) && !self.returns_connection(),
+            Access::Call => {
+                matches!(
+                    (owner, self.name.as_str()),
+                    ("Object", "IsA")
+                        | (
+                            "Instance",
+                            "GetAttribute"
+                                | "SetAttribute"
+                                | "IsDescendantOf"
+                                | "IsAncestorOf"
+                                | "FindFirstChild"
+                                | "FindFirstChildOfClass"
+                                | "FindFirstChildWhichIsA"
+                                | "GetChildren"
+                                | "GetDescendants"
+                        )
+                        | ("PVInstance", "GetPivot" | "PivotTo")
+                        | (
+                            "Camera",
+                            "ScreenPointToRay"
+                                | "ViewportPointToRay"
+                                | "WorldToViewportPoint"
+                                | "WorldToScreenPoint"
+                        )
+                        | ("Workspace", "GetServerTimeNow")
+                        | (
+                            "WorldRoot",
+                            "Raycast"
+                                | "Blockcast"
+                                | "Spherecast"
+                                | "GetPartBoundsInBox"
+                                | "GetPartBoundsInRadius"
+                        )
+                ) && !self.returns_connection()
+            }
             _ => false,
         };
         if local && effects.is_subset(&frame_effects()) {
@@ -320,7 +368,12 @@ impl Member {
 
     /// Studio scriptability and support for a Pristine execution context are
     /// independent. Keep the declaration visible when a host adapter is needed.
-    pub fn native_restriction(&self, receiver: &str, owner: &str, mode: Access) -> Option<&'static str> {
+    pub fn native_restriction(
+        &self,
+        receiver: &str,
+        owner: &str,
+        mode: Access,
+    ) -> Option<&'static str> {
         if receiver == "SharedTableRegistry" {
             return Some("use Parallel workers for isolated parallel execution");
         }
@@ -328,7 +381,9 @@ impl Member {
         // an opaque Function or drop the cleanup contract of a registration.
         if let Some((index, policy)) = self.checked_slot(owner) {
             if self.callback_slot(owner, index).is_none()
-                || (policy != Callback::Transform && !self.render_binding(owner) && !self.returns_connection())
+                || (policy != Callback::Transform
+                    && !self.render_binding(owner)
+                    && !self.returns_connection())
             {
                 return Some("unsupported checked callback signature");
             }

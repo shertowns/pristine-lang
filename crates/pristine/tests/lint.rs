@@ -794,6 +794,9 @@ fn fresh(part: Part) uses reads, writes, yields {
         assert_eq!(d["facts"]["binding"], binding);
         assert_eq!(d["span"]["line"], 3);
         let guard = d["facts"]["guard"].as_str().unwrap();
-        assert!(guard.contains("fresh") && !guard.contains("inDataModel"), "{guard}");
+        assert!(
+            guard.contains("fresh") && !guard.contains("inDataModel"),
+            "{guard}"
+        );
     }
 }

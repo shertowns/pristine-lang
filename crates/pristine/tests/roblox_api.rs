@@ -113,7 +113,15 @@ fn inspection_checks_the_implicit_calls_of_native_cleanup() {
         fs::write(dir.path().join("adapter.json"), dump.to_string()).unwrap();
         let out = support::assert_ok(support::cli_in(
             dir.path(),
-            &["bindings", "inspect", "Instance", "Destroy", "call", "--dump", "adapter.json"],
+            &[
+                "bindings",
+                "inspect",
+                "Instance",
+                "Destroy",
+                "call",
+                "--dump",
+                "adapter.json",
+            ],
         ));
         let result: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(result["scriptable"], true);
@@ -128,7 +136,10 @@ fn inspection_checks_the_implicit_calls_of_native_cleanup() {
     ] {
         let mut modified = dump.clone();
         modified["Classes"][0]["Members"][1][field] = value;
-        assert_eq!(inspect(&modified), "unsupported or inaccessible tracked Instance method");
+        assert_eq!(
+            inspect(&modified),
+            "unsupported or inaccessible tracked Instance method"
+        );
     }
 }
 

@@ -745,7 +745,9 @@ impl Module {
                     // The output length is known before running any worker.
                     // Match the Luau host's preflight even for a failing worker.
                     if count > ARRAY_LIMIT {
-                        return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
+                        return Err(
+                            error("R0002", e.span, "array size exceeds runtime limit").into()
+                        );
                     }
                     (Vec::new(), count.max(0) as usize)
                 };

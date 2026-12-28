@@ -248,7 +248,9 @@ fn suggested_guard(name: &str, ty: Type) -> Option<String> {
         Type::Engine(HandleClass::Player) => Some(format!("Engine.connected({name})")),
         // Client cameras are excluded from the runtime's generic Instance
         // predicate. A CameraSubject cannot be passed to inDataModel either.
-        Type::Engine(HandleClass::Camera) => Some("a fresh camera from Engine.currentCamera()".into()),
+        Type::Engine(HandleClass::Camera) => {
+            Some("a fresh camera from Engine.currentCamera()".into())
+        }
         Type::Engine(HandleClass::CameraSubject) => {
             Some("a fresh camera subject from the current camera or a live target".into())
         }
@@ -368,15 +370,32 @@ impl<'m> Analysis<'m> {
         (iteration, exits.breaks)
     }
 
-    fn loop_body(&mut self, flow: &mut Flow, entry: Flow, body: &Block, condition: Option<&Expr>, may_repeat: bool) {
+    fn loop_body(
+        &mut self,
+        flow: &mut Flow,
+        entry: Flow,
+        body: &Block,
+        condition: Option<&Expr>,
+        may_repeat: bool,
+    ) {
         let (mut tail, mut breaks) = self.iteration(entry.clone(), body);
         // Only outer bindings survive the back edge. Reapply the while
         // guard and reset loop variables before looking for newly stale uses.
         // Suppress recursive replay to bound the cost of nested loops.
-        if may_repeat && !self.rechecking_loop && !tail.exited && flow.locals.keys().any(|name| {
-            entry.locals.get(name).is_some_and(|b| b.suspension.is_none())
-                && tail.locals.get(name).is_some_and(|b| b.suspension.is_some())
-        }) {
+        if may_repeat
+            && !self.rechecking_loop
+            && !tail.exited
+            && flow.locals.keys().any(|name| {
+                entry
+                    .locals
+                    .get(name)
+                    .is_some_and(|b| b.suspension.is_none())
+                    && tail
+                        .locals
+                        .get(name)
+                        .is_some_and(|b| b.suspension.is_some())
+            })
+        {
             let mut next = entry;
             for name in flow.locals.keys() {
                 if let Some(binding) = tail.locals.get(name) {
@@ -427,17 +446,24 @@ impl<'m> Analysis<'m> {
                 self.write(flow, owner, Type::Realm(RealmType::Lifetime));
             }
             PassOwner(op, _) if op.text != "dispose" => {
-                if self.effects.get(op.text.as_str()).is_some_and(|effects| invocation(effects).0) {
+                if self
+                    .effects
+                    .get(op.text.as_str())
+                    .is_some_and(|effects| invocation(effects).0)
+                {
                     flow.suspend(op.span);
                 }
             }
             Assert(cond) => *flow = self.condition(cond, std::mem::take(flow)).0,
             If(bind, cond, yes, no) => self.branch(flow, bind.as_ref(), cond, yes, no),
             Drain(owner, _) => flow.suspend(owner.span),
-            Spawn(_, body, _) | Branch(_, body, _) => {
-                self.nested_body(body, flow.clone())
-            }
-            Group { arms, bindings, types, .. } => {
+            Spawn(_, body, _) | Branch(_, body, _) => self.nested_body(body, flow.clone()),
+            Group {
+                arms,
+                bindings,
+                types,
+                ..
+            } => {
                 for (body, _) in arms {
                     self.nested_body(body, flow.clone());
                 }
@@ -466,7 +492,9 @@ impl<'m> Analysis<'m> {
                         let mut iteration = flow.clone();
                         match stmt {
                             ForArray(n, source, ..) | ForSet(n, source, ..) => {
-                                if let Some(Applied::Array(item) | Applied::Set(item)) = self.shape(source) {
+                                if let Some(Applied::Array(item) | Applied::Set(item)) =
+                                    self.shape(source)
+                                {
                                     iteration.bind(n, None, Some(*item));
                                 }
                             }
@@ -482,7 +510,9 @@ impl<'m> Analysis<'m> {
                         let may_repeat = match stmt {
                             ForRange(_, start, end, _) => !matches!((&start.kind, &end.kind),
                                 (ExprKind::Int(a), ExprKind::Int(b)) if b.saturating_sub(*a) <= 1),
-                            ForArray(_, source, _) => !matches!(&source.kind, ExprKind::Array(xs) if xs.len() <= 1),
+                            ForArray(_, source, _) => {
+                                !matches!(&source.kind, ExprKind::Array(xs) if xs.len() <= 1)
+                            }
                             _ => true,
                         };
                         self.loop_body(flow, iteration, body, None, may_repeat);
@@ -664,7 +694,11 @@ impl<'m> Analysis<'m> {
                     for exit in &mut self.deferred[exits.defer_depth..] {
                         exit.merge(flow.clone());
                     }
-                    let dest = if *stop { &mut exits.breaks } else { &mut exits.continues };
+                    let dest = if *stop {
+                        &mut exits.breaks
+                    } else {
+                        &mut exits.continues
+                    };
                     dest.merge(std::mem::replace(flow, Flow::ended()));
                 }
                 return;

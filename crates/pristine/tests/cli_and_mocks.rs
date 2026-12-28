@@ -245,7 +245,10 @@ test "independent error" { let x: int = "wrong" assert x == 0 }
         .unwrap();
     assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
     assert_eq!(diagnostics[0]["span"]["line"], 3);
-    assert!(diagnostics[0]["message"].as_str().unwrap().contains("yields"));
+    assert!(diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("yields"));
     assert_eq!(diagnostics[1]["span"]["line"], 7);
     assert_eq!(diagnostics[1]["code"], "E0201");
 }

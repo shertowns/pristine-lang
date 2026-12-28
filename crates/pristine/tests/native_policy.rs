@@ -90,11 +90,15 @@ fn service_acquisition_and_inherited_access_respect_realms() {
 #[test]
 fn restrictions_are_per_operation_and_visible_in_inspection() {
     for name in ["LocalPlayer", "localPlayer"] {
-        let player = format!("fn f(p:Roblox.Players) uses reads, io(roblox) {{ let _ = p.{name} }}");
+        let player =
+            format!("fn f(p:Roblox.Players) uses reads, io(roblox) {{ let _ = p.{name} }}");
         checked("client", &player, &[]).unwrap();
         reject("server", &player, "client crate");
         let (_, m) = embedded().lookup("Players", name).unwrap();
-        assert_eq!(m.signature("Players", "Players", Access::Read).realm, "client");
+        assert_eq!(
+            m.signature("Players", "Players", Access::Read).realm,
+            "client"
+        );
     }
     let http = "fn f(p:Roblox.HttpService) uses reads, writes, yields, io(roblox), io(http) { let _ = p.GetAsync(\"https://example.com\", false, None) }";
     checked("server", http, &["http"]).unwrap();
@@ -174,7 +178,11 @@ fn parallel_callbacks_and_shutdown_use_pristine_adapters() {
         .restriction
         .unwrap()
         .contains("Parallel"));
-    reject("server", "fn f(s: Roblox.SharedTableRegistry) -> string uses reads, io(roblox) { s.Name }", "Parallel");
+    reject(
+        "server",
+        "fn f(s: Roblox.SharedTableRegistry) -> string uses reads, io(roblox) { s.Name }",
+        "Parallel",
+    );
     for body in [
         "p.BindToMessageParallel(\"topic\", f)",
         "Roblox.call(p, \"BindToMessageParallel\", \"topic\", f)",
@@ -280,11 +288,20 @@ fn changed_catalog_slots_do_not_downgrade_to_unchecked_callbacks() {
         let (_, m) = embedded().lookup(class, name).unwrap();
         let mut changed: pristine::bindings::api::Member =
             serde_json::from_value(serde_json::to_value(m).unwrap()).unwrap();
-        assert!(changed.signature(class, class, Access::Call).restriction.is_none());
+        assert!(changed
+            .signature(class, class, Access::Call)
+            .restriction
+            .is_none());
         changed.parameters[index].ty.name.push('?');
-        assert!(changed.signature(class, class, Access::Call).restriction.is_some());
+        assert!(changed
+            .signature(class, class, Access::Call)
+            .restriction
+            .is_some());
         changed.parameters.remove(index);
-        assert!(changed.signature(class, class, Access::Call).restriction.is_some());
+        assert!(changed
+            .signature(class, class, Access::Call)
+            .restriction
+            .is_some());
     }
 }
 
@@ -325,17 +342,28 @@ fn frame_slots_reject_serial_callbacks_and_unowned_render_bindings() {
 
 #[test]
 fn frames_allow_local_property_updates_and_queries_but_not_registration_or_destruction() {
-    let register = |body: &str| format!(r#"
+    let register = |body: &str| {
+        format!(
+            r#"
         fn register(r: Roblox.RunService, p: Roblox.Part, camera: Roblox.Camera) -> Connection
             uses reads, writes, io(roblox) {{
             r.BindToRenderStep("view", 1, |dt| {{ {body} }})
         }}
-    "#);
-    checked("client", &register(r#"
+    "#
+        )
+    };
+    checked(
+        "client",
+        &register(
+            r#"
         camera.setCFrame(p.GetPivot())
         Roblox.write(p, "Name", concat(p.Name, "!"))
         p.SetAttribute("dt", dt)
-    "#), &[]).unwrap();
+    "#,
+        ),
+        &[],
+    )
+    .unwrap();
     for bad in [
         "p.Destroy()",
         "let _ = Roblox.new(\"Part\")",
@@ -345,7 +373,11 @@ fn frames_allow_local_property_updates_and_queries_but_not_registration_or_destr
     ] {
         reject("client", &register(bad), "frame context");
     }
-    reject("client", "fn f(p:Roblox.Part) -> string uses reads in frame { p.Name }", "io(roblox)");
+    reject(
+        "client",
+        "fn f(p:Roblox.Part) -> string uses reads in frame { p.Name }",
+        "io(roblox)",
+    );
     for (receiver, name, mode, context) in [
         ("Camera", "CFrame", Access::Write, "frame"),
         ("Part", "GetPivot", Access::Call, "frame"),
@@ -354,7 +386,10 @@ fn frames_allow_local_property_updates_and_queries_but_not_registration_or_destr
         ("Part", "WaitForChild", Access::Call, "serial"),
     ] {
         let (owner, member) = embedded().lookup(receiver, name).unwrap();
-        assert_eq!(member.signature(receiver, &owner.name, mode).context, context);
+        assert_eq!(
+            member.signature(receiver, &owner.name, mode).context,
+            context
+        );
     }
 }
 

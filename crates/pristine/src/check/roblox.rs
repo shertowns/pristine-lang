@@ -482,7 +482,10 @@ impl Checker {
                 let ty = native(name, span)?;
                 (NativeOp::Pack(ty), Type::Roblox(ty))
             }
-            (kind @ ("asInt" | "asBool" | "asString" | "asNumber" | "asArray" | "asDictionary"), [v]) => {
+            (
+                kind @ ("asInt" | "asBool" | "asString" | "asNumber" | "asArray" | "asDictionary"),
+                [v],
+            ) => {
                 self.arguments(
                     std::slice::from_mut(v),
                     &[Type::Roblox(native("Variant", span)?)],
@@ -642,7 +645,9 @@ impl Checker {
         if let Some(reason) = m.native_restriction(receiver.name(), slot.owner(), mode) {
             return Err(expected(receiver, name, reason));
         }
-        if let Some(reason) = bindings::api::embedded().adapter_restriction(receiver.name(), slot.owner(), m, mode) {
+        if let Some(reason) =
+            bindings::api::embedded().adapter_restriction(receiver.name(), slot.owner(), m, mode)
+        {
             return Err(expected(receiver, name, reason));
         }
         if m.takes_service_literal(slot.owner(), mode) {
