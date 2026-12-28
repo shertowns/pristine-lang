@@ -1,9 +1,6 @@
 -- Only the opt-in Roblox namespace passes native objects across this boundary.
 -- No class, member name or conversion is taken from a user-controlled string.
 local nativeApi: any = (function()
-    -- Keep provenance even when the last wrapper is collected. Native aliases
-    -- are the same instance and must observe the original handle's restrictions.
-    local borrowed: {[any]: boolean} = setmetatable({}, {__mode="k"}) :: any
     local function live(raw: any): any
         assert(not disposed[raw], "native Roblox instance was destroyed")
         return raw
@@ -156,7 +153,7 @@ local nativeApi: any = (function()
     end
     local function copyInstance(raw: any, scoped: boolean): any
         live(raw)
-        if borrowed[raw] then
+        if bridged[raw] then
             local row = grants[raw.ClassName]
             assert(row and row.callClone, "protected Engine handle")
             assert(scoped, "use Roblox.cloneIn or Engine.clone for a borrowed handle")
@@ -179,16 +176,11 @@ local nativeApi: any = (function()
         end,
         clone = function(raw: any): any return copyInstance(raw, false) end,
         borrow = function(raw: any): any
-            borrowed[raw] = true
+            bridged[raw] = true
             return raw
         end,
         destroy = function(raw: any, childrenOnly: boolean?): true
             if childrenOnly then live(raw) end
-            if disposed[raw] or disposing[raw] then return true end
-            if borrowed[raw] and not createdModels[raw] then
-                local row = grants[raw.ClassName]
-                assert(row and row.callDestroy, "protected Engine handle")
-            end
             return destroyTracked(raw, childrenOnly)
         end,
         getService = function(class: string): any

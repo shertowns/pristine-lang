@@ -54,7 +54,11 @@ fn row(api: &Api, receiver: &str, owner: &Class, m: &Member, access: Access) -> 
     result["engine_returns"] = json!(m.returns);
     result["scriptable"] = json!(m.restriction(access).is_none());
     result["plugin_scriptable"] = json!(m.plugin_restriction(access).is_none());
-    result["native"] = json!(m.signature(receiver, &owner.name, access));
+    let mut native = m.signature(receiver, &owner.name, access);
+    native.restriction = native.restriction.or_else(|| {
+        api.adapter_restriction(receiver, &owner.name, m, access)
+    });
+    result["native"] = json!(native);
     result["restriction"] = json!(m.restriction(access));
     result["tags"] = json!(m.tags);
     if !m.tag_metadata.is_empty() {

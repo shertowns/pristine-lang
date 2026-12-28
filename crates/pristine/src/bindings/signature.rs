@@ -1,5 +1,5 @@
 //! Shared type and permission mapping for inspection and source checking.
-use super::api::{Access, Member, Parameter, TypeRef};
+use super::api::{Access, Api, Member, Parameter, TypeRef};
 use crate::effects::{Context, Effect, Effects};
 use crate::packages::Realm;
 use crate::{spatial, Type};
@@ -134,6 +134,61 @@ impl Callback {
             Self::Step => "fn(number) uses reads, writes in frame",
             Self::Receipt => "fn(Roblox.Dictionary) -> Enum.ReceiptDecision uses reads, writes, yields, io(datastore), io(roblox) in serial",
         }
+    }
+}
+
+impl Api {
+    // Implicit calls in native runtime adapters must remain synchronous,
+    // accessible and within the effects of the operation the user wrote.
+    pub(crate) fn supports_instance_method(&self, receiver: &str, name: &str) -> bool {
+        self.lookup(receiver, name).is_some_and(|(owner, m)| {
+            owner.name == "Instance"
+                && m.restriction(Access::Call).is_none()
+                && m.parameters.is_empty()
+                && m.requirements(receiver, &owner.name, Access::Call).0.is_subset(&Effects::from([
+                    Effect::Reads, Effect::Writes, Effect::Io("roblox"),
+                ]))
+                && match name {
+                    "Clone" | "clone" => matches!(m.returns.as_slice(), [t] if t.category == "Class" && t.name == "Instance"),
+                    "GetDescendants" => matches!(m.returns.as_slice(), [t] if t.category == "DataType" && t.name == "Instances"),
+                    _ => m.returns.iter().all(TypeRef::void),
+                }
+        })
+    }
+
+    pub(crate) fn adapter_restriction(
+        &self,
+        receiver: &str,
+        owner: &str,
+        m: &Member,
+        mode: Access,
+    ) -> Option<&'static str> {
+        if mode != Access::Call {
+            return None;
+        }
+        if owner == "Instance" {
+            let required: &[&str] = match m.name.as_str() {
+                "destroy" => &["destroy", "Destroy", "GetDescendants"],
+                "Destroy" | "ClearAllChildren" => &[&m.name, "GetDescendants"],
+                "clone" => &["clone", "Clone"],
+                "Clone" => &["Clone"],
+                _ => &[],
+            };
+            if required.iter().any(|name| !self.supports_instance_method(receiver, name)) {
+                return Some("unsupported or inaccessible tracked Instance method");
+            }
+        }
+        if m.render_binding(owner)
+            && !self.lookup(receiver, "UnbindFromRenderStep").is_some_and(|(class, unbind)| {
+                unbind.render_unbinding(&class.name)
+                    && unbind.restriction(Access::Call).is_none()
+                    && unbind.requirements(receiver, &class.name, mode).0
+                        .is_subset(&m.requirements(receiver, owner, mode).0)
+            })
+        {
+            return Some("requires an accessible synchronous UnbindFromRenderStep");
+        }
+        None
     }
 }
 

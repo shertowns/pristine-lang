@@ -98,6 +98,41 @@ fn callback_registrations_own_their_connections_including_yielding_methods() {
 }
 
 #[test]
+fn inspection_checks_the_implicit_calls_of_native_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dump: Value =
+        serde_json::from_str(include_str!("fixtures/bindings/local_api.json")).unwrap();
+    dump["Classes"][0]["Name"] = json!("Instance");
+    dump["Classes"][0]["Members"] = json!([
+        {"Name":"Destroy", "MemberType":"Function", "Security":"None",
+         "Parameters":[], "ReturnType":{"Category":"Primitive", "Name":"null"}},
+        {"Name":"GetDescendants", "MemberType":"Function", "Security":"None",
+         "Parameters":[], "ReturnType":{"Category":"DataType", "Name":"Instances"}}
+    ]);
+    let inspect = |dump: &Value| {
+        fs::write(dir.path().join("adapter.json"), dump.to_string()).unwrap();
+        let out = support::assert_ok(support::cli_in(
+            dir.path(),
+            &["bindings", "inspect", "Instance", "Destroy", "call", "--dump", "adapter.json"],
+        ));
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["scriptable"], true);
+        result["native"]["restriction"].clone()
+    };
+    assert!(inspect(&dump).is_null());
+    for (field, value) in [
+        ("Capabilities", json!(["DataStore"])),
+        ("Security", json!("RobloxScriptSecurity")),
+        ("Tags", json!(["Yields"])),
+        ("ReturnType", json!({"Category":"DataType", "Name":"Array"})),
+    ] {
+        let mut modified = dump.clone();
+        modified["Classes"][0]["Members"][1][field] = value;
+        assert_eq!(inspect(&modified), "unsupported or inaccessible tracked Instance method");
+    }
+}
+
+#[test]
 fn unsupported_connection_results_are_restricted_even_for_plugins() {
     let dir = tempfile::tempdir().unwrap();
     let mut dump: Value =

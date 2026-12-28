@@ -2,6 +2,9 @@ local rawByHandle: {[any]: any} = setmetatable({}, {__mode = "k"}) :: any
 local handleByRaw: {[any]: any} = setmetatable({}, {__mode = "kv"}) :: any
 local owners: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 local createdModels: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
+-- A native alias can outlive the wrapper that exposed it. Preserve its
+-- destruction policy across both APIs, including an ancestor's cleanup.
+local bridged: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 local disposed: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 local disposing: {[any]: boolean} = setmetatable({}, {__mode = "k"}) :: any
 
@@ -170,19 +173,27 @@ local function dataStore(storeName: string): any
 end
 
 -- @services
+local function checkDestroy(raw: any)
+    if bridged[raw] and not createdModels[raw] then
+        local row = grants[raw.ClassName]
+        assert(row and row.callDestroy, "protected Engine handle")
+    end
+end
 -- Keep weak handle tracking in sync across the native and Engine APIs.
 local function destroyTracked(raw: any, childrenOnly: boolean?): true
     if disposing[raw] or disposed[raw] then return true end
-    -- @before-destroy
+    checkDestroy(raw)
     -- Destroy detaches the entire tree. Capture it before any callbacks
     -- run and leave guards belonging to another, nested destroy intact.
     local pending: {any} = {}
     if not childrenOnly then table.insert(pending, raw) end
     for _, child in raw:GetDescendants() do
+        checkDestroy(child)
         if not disposing[child] and not disposed[child] then
             table.insert(pending, child)
         end
     end
+    -- @before-destroy
     for _, node in pending do disposing[node] = true end
     local ok, err = pcall(function()
         if childrenOnly then raw:ClearAllChildren() else raw:Destroy() end

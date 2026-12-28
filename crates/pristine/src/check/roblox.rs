@@ -58,15 +58,9 @@ fn check_service(ty: NativeType, realm: Realm, span: Span) -> Result<()> {
 // A custom dump may omit, restrict or shadow these methods. Scoped cleanup
 // must never silently call an inaccessible or suspending destructor.
 fn scoped_method(ty: NativeType, method: &str, span: Span) -> Result<()> {
-    let allowed = Slot::lookup(ty, method).is_some_and(|slot| {
-        let m = slot.member();
-        slot.owner() == "Instance" && m.restriction(Mode::Call).is_none()
-            && !m.yields() && m.parameters.is_empty()
-            && match method {
-                "Clone" => matches!(m.returns.as_slice(), [t] if t.category == "Class" && t.name == "Instance"),
-                _ => m.returns.iter().all(TypeRef::void),
-            }
-    });
+    let api = bindings::api::embedded();
+    let allowed = api.supports_instance_method(ty.name(), method)
+        && (method != "Destroy" || api.supports_instance_method(ty.name(), "GetDescendants"));
     if !allowed {
         return Err(error(
             "E0231",
@@ -666,31 +660,8 @@ impl Checker {
         if let Some(reason) = m.native_restriction(receiver.name(), slot.owner(), mode) {
             return Err(expected(receiver, name, reason));
         }
-        // The legacy aliases use the same tracked implementation. Check the
-        // canonical operation too in case a custom dump restricts or hides it.
-        if slot.owner() == "Instance" && mode == Mode::Call {
-            match m.name.as_str() {
-                "destroy" => scoped_method(receiver, "Destroy", span)?,
-                "clone" => scoped_method(receiver, "Clone", span)?,
-                _ => {}
-            }
-        }
-        if m.render_binding(slot.owner())
-            && !Slot::lookup(receiver, "UnbindFromRenderStep").is_some_and(|cleanup| {
-                let unbind = cleanup.member();
-                unbind.render_unbinding(cleanup.owner())
-                    && unbind.restriction(Mode::Call).is_none()
-                    && unbind
-                        .requirements(receiver.name(), cleanup.owner(), Mode::Call)
-                        .0
-                        .is_subset(&effects)
-            })
-        {
-            return Err(expected(
-                receiver,
-                name,
-                "requires an accessible synchronous UnbindFromRenderStep",
-            ));
+        if let Some(reason) = bindings::api::embedded().adapter_restriction(receiver.name(), slot.owner(), m, mode) {
+            return Err(expected(receiver, name, reason));
         }
         if m.takes_service_literal(slot.owner(), mode) {
             if let Some(arg) = args.first() {
