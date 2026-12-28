@@ -257,6 +257,25 @@ fn retryable_transforms_are_pure_known_and_non_acquiring() {
 }
 
 #[test]
+fn changed_catalog_slots_do_not_downgrade_to_unchecked_callbacks() {
+    for (class, name, index) in [
+        ("RunService", "BindToRenderStep", 2),
+        ("RunService", "BindToSimulation", 0),
+        ("GlobalDataStore", "UpdateAsync", 1),
+        ("MarketplaceService", "BindReceiptHandler", 1),
+    ] {
+        let (_, m) = embedded().lookup(class, name).unwrap();
+        let mut changed: pristine::bindings::api::Member =
+            serde_json::from_value(serde_json::to_value(m).unwrap()).unwrap();
+        assert!(changed.signature(class, class, Access::Call).restriction.is_none());
+        changed.parameters[index].ty.name.push('?');
+        assert!(changed.signature(class, class, Access::Call).restriction.is_some());
+        changed.parameters.remove(index);
+        assert!(changed.signature(class, class, Access::Call).restriction.is_some());
+    }
+}
+
+#[test]
 fn frame_slots_reject_serial_callbacks_and_unowned_render_bindings() {
     for expr in [
         "r.BindToRenderStep(\"hud\", 10, tick)",
@@ -292,6 +311,41 @@ fn frame_slots_reject_serial_callbacks_and_unowned_render_bindings() {
 }
 
 #[test]
+fn frames_allow_local_property_updates_and_queries_but_not_registration_or_destruction() {
+    let register = |body: &str| format!(r#"
+        fn register(r: Roblox.RunService, p: Roblox.Part, camera: Roblox.Camera) -> Connection
+            uses reads, writes, io(roblox) {{
+            r.BindToRenderStep("view", 1, |dt| {{ {body} }})
+        }}
+    "#);
+    checked("client", &register(r#"
+        camera.setCFrame(p.GetPivot())
+        Roblox.write(p, "Name", concat(p.Name, "!"))
+        p.SetAttribute("dt", dt)
+    "#), &[]).unwrap();
+    for bad in [
+        "p.Destroy()",
+        "let _ = Roblox.new(\"Part\")",
+        "let c = r.onHeartbeat(|n| {}) dispose(c)",
+        "let _ = p.Clone()",
+        "let _ = Roblox.getService(\"Lighting\")",
+    ] {
+        reject("client", &register(bad), "frame context");
+    }
+    reject("client", "fn f(p:Roblox.Part) -> string uses reads in frame { p.Name }", "io(roblox)");
+    for (receiver, name, mode, context) in [
+        ("Camera", "CFrame", Access::Write, "frame"),
+        ("Part", "GetPivot", Access::Call, "frame"),
+        ("RunService", "PreRender", Access::Connect, "no_yield"),
+        ("Part", "Destroy", Access::Call, "no_yield"),
+        ("Part", "WaitForChild", Access::Call, "serial"),
+    ] {
+        let (owner, member) = embedded().lookup(receiver, name).unwrap();
+        assert_eq!(member.signature(receiver, &owner.name, mode).context, context);
+    }
+}
+
+#[test]
 fn receipt_handlers_may_yield_but_charge_their_authority() {
     for expr in [
         "m.BindReceiptHandler(Enum.ReceiptType.DeveloperProduct, |info| { sleep(1) Enum.ReceiptDecision.NotProcessedYet })",
@@ -301,6 +355,12 @@ fn receipt_handlers_may_yield_but_charge_their_authority() {
         checked("server", &source, &["marketplace"]).unwrap();
         reject("client", &source, "server crate");
         reject("server", &source.replace("io(marketplace) {", "io(marketplace) authority(reads,writes,io(roblox),io(marketplace)) {"), "omits 'yields'");
+        let notify = source
+            .replace("m: Roblox.MarketplaceService", "m: Roblox.MarketplaceService, event: Roblox.RemoteEvent")
+            .replace("sleep(1)", "event.FireAllClients(1)");
+        checked("server", &notify, &["marketplace", "remotes"]).unwrap();
+        let error = checked("server", &notify, &["marketplace"]).err().unwrap();
+        assert!(error.contains("lacks capability") && error.contains("remotes"), "{error}");
     }
 }
 

@@ -202,10 +202,11 @@ impl Checker {
         context: Context,
         locals: &Locals,
     ) -> Result<Effects> {
-        let mut effects = Self::event_callback_contract(context);
-        if context == Context::Serial {
-            effects.invocation.insert(Effect::Yields);
-        }
+        let effects = match context {
+            Context::Frame => Callback::Step.contract(),
+            Context::Serial => Callback::Receipt.contract(),
+            Context::NoYield => Self::event_callback_contract(context),
+        };
         let target = Callable {
             params,
             result,
@@ -237,7 +238,7 @@ impl Checker {
         locals: &Locals,
     ) -> Result<Effects> {
         let span = arg.span;
-        let (param, result, context, invocation, op) = match policy {
+        let (param, result, op) = match policy {
             Callback::Transform => {
                 // A direct packed callback can be checked again against the
                 // transform contract. An erased Roblox.Function cannot.
@@ -250,35 +251,15 @@ impl Checker {
                     }
                 }
                 let tuple = Type::Roblox(native("Tuple", span)?);
-                (
-                    tuple,
-                    tuple,
-                    Context::NoYield,
-                    Effects::new(),
-                    NativeOp::Function,
-                )
+                (tuple, tuple, NativeOp::Function)
             }
-            Callback::Step => (
-                Type::Number,
-                Type::Unit,
-                Context::Frame,
-                Effects::from([Effect::Reads, Effect::Writes]),
-                NativeOp::TypedFunction,
-            ),
+            Callback::Step => (Type::Number, Type::Unit, NativeOp::TypedFunction),
             Callback::Receipt => {
                 let decision = spatial::Kind::enum_family("ReceiptDecision")
                     .ok_or_else(|| error("E0231", span, "missing Enum.ReceiptDecision"))?;
                 (
                     Type::Roblox(native("Dictionary", span)?),
                     Type::Spatial(decision),
-                    Context::Serial,
-                    Effects::from([
-                        Effect::Reads,
-                        Effect::Writes,
-                        Effect::Yields,
-                        Effect::Io("datastore"),
-                        Effect::Io("roblox"),
-                    ]),
                     NativeOp::TypedFunction,
                 )
             }
@@ -286,11 +267,7 @@ impl Checker {
         let target = Callable {
             params: vec![param],
             result,
-            effects: EffectContract {
-                context,
-                authority: invocation.clone(),
-                invocation,
-            },
+            effects: policy.contract(),
         };
         let effects = self.native_callback(arg, &target, locals, policy == Callback::Transform)?;
         let handler = take_expr(arg);
@@ -301,16 +278,12 @@ impl Checker {
 
     fn native_charge(
         &mut self,
+        context: Context,
         effects: Effects,
         mut authority: Effects,
         locals: &Locals,
         span: Span,
     ) -> Result<()> {
-        let context = if effects.contains(&Effect::Yields) {
-            Context::Serial
-        } else {
-            Context::NoYield
-        };
         authority.extend(&effects);
         self.charge(
             &EffectContract {
@@ -543,7 +516,11 @@ impl Checker {
         if !matches!(result.0, NativeOp::Unbox)
             && !matches!(result.0, NativeOp::Pack(t) if matches!(t.name(), "Tuple" | "Variant"))
         {
-            self.native_charge(effects, authority, locals, span)?;
+            let context = match result.0 {
+                NativeOp::Cast(_) | NativeOp::FromHandle => Context::Frame,
+                _ => Context::NoYield,
+            };
+            self.native_charge(context, effects, authority, locals, span)?;
         }
         Ok(result)
     }
@@ -601,7 +578,12 @@ impl Checker {
                     ))
                 }
             };
-            self.native_charge(effects, authority, locals, name.span)?;
+            let context = if effects.contains(&Effect::Yields) {
+                Context::Serial
+            } else {
+                Context::NoYield
+            };
+            self.native_charge(context, effects, authority, locals, name.span)?;
             return Ok(result);
         }
         let (slot, mode) = if let Some(slot) = Slot::lookup(receiver, &name.text) {
@@ -749,7 +731,8 @@ impl Checker {
                 Type::Owner(OwnerKind::Connection)
             }
         };
-        self.native_charge(effects, handler_authority, locals, span)?;
+        let context = m.native_context(slot.owner(), mode, &effects);
+        self.native_charge(context, effects, handler_authority, locals, span)?;
         Ok((NativeOp::Access(slot, mode), ty))
     }
 
@@ -773,7 +756,7 @@ impl Checker {
         };
         if receiver.name() != "Tuple" {
             let effects = Effects::from([Effect::Io("roblox"), Effect::Reads]);
-            self.native_charge(effects, Effects::new(), locals, span)?;
+            self.native_charge(Context::NoYield, effects, Effects::new(), locals, span)?;
         }
         Ok(result)
     }

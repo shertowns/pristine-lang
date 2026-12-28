@@ -227,7 +227,7 @@ fn every_available_signature_and_enum_item_compiles_and_emits() {
     }
     let dir = tempfile::tempdir().unwrap();
     for (realm, probes) in probes {
-        let manifest = format!("[crate]\nname='probe'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields','roblox','remotes','marketplace','http','analytics','messaging','datastore','moderation','capability_control']\n");
+        let manifest = format!("[crate]\nname='probe'\nversion='1.0.0'\nrealm='{realm}'\ncapabilities=['reads','writes','yields','roblox','remotes','marketplace','http','analytics','messaging','datastore','entropy','moderation','capability_control']\n");
         for batch in probes.chunks(160) {
             let src = batch.join("\n");
             support::write_package(dir.path(), &manifest, &src);

@@ -1,6 +1,6 @@
 //! Shared type and permission mapping for inspection and source checking.
 use super::api::{Access, Api, Member, Parameter, TypeRef};
-use crate::effects::{Context, Effect, Effects};
+use crate::effects::{Context, Contract, Effect, Effects};
 use crate::packages::Realm;
 use crate::{spatial, Type};
 use serde::Serialize;
@@ -79,6 +79,7 @@ pub struct Signature {
     pub arguments: Vec<String>,
     pub returns: Vec<String>,
     pub effects: Vec<String>,
+    pub context: &'static str,
     pub realm: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restriction: Option<&'static str>,
@@ -128,13 +129,43 @@ pub(crate) enum Callback {
 }
 
 impl Callback {
-    fn signature(self) -> &'static str {
+    pub(crate) fn contract(self) -> Contract {
         match self {
-            Self::Transform => "fn(Roblox.Tuple) -> Roblox.Tuple in no_yield",
-            Self::Step => "fn(number) uses reads, writes in frame",
-            Self::Receipt => "fn(Roblox.Dictionary) -> Enum.ReceiptDecision uses reads, writes, yields, io(datastore), io(roblox) in serial",
+            Self::Transform => Contract { context: Context::NoYield, ..Contract::default() },
+            Self::Step => {
+                let invocation = frame_effects();
+                Contract { context: Context::Frame, authority: invocation.clone(), invocation }
+            }
+            Self::Receipt => Contract {
+                context: Context::Serial,
+                invocation: Effect::ALL.into_iter()
+                    .filter(|e| !matches!(e, Effect::Awaits | Effect::Fails)).collect(),
+                authority: Effect::ALL.into_iter().collect(),
+            },
         }
     }
+
+    fn signature(self) -> String {
+        let ty = match self {
+            Self::Transform => "fn(Roblox.Tuple) -> Roblox.Tuple",
+            Self::Step => "fn(number)",
+            Self::Receipt => "fn(Roblox.Dictionary) -> Enum.ReceiptDecision",
+        };
+        callback_type(ty, self.contract())
+    }
+}
+
+fn frame_effects() -> Effects {
+    Effects::from([Effect::Reads, Effect::Writes, Effect::Io("roblox")])
+}
+
+fn callback_type(ty: &str, contract: Contract) -> String {
+    let context = contract.context.name();
+    if contract.invocation.is_empty() {
+        return format!("{ty} in {context}");
+    }
+    let effects = contract.invocation.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    format!("{ty} uses {effects} in {context}")
 }
 
 impl Api {
@@ -145,9 +176,7 @@ impl Api {
             owner.name == "Instance"
                 && m.restriction(Access::Call).is_none()
                 && m.parameters.is_empty()
-                && m.requirements(receiver, &owner.name, Access::Call).0.is_subset(&Effects::from([
-                    Effect::Reads, Effect::Writes, Effect::Io("roblox"),
-                ]))
+                && m.requirements(receiver, &owner.name, Access::Call).0.is_subset(&frame_effects())
                 && match name {
                     "Clone" | "clone" => matches!(m.returns.as_slice(), [t] if t.category == "Class" && t.name == "Instance"),
                     "GetDescendants" => matches!(m.returns.as_slice(), [t] if t.category == "DataType" && t.name == "Instances"),
@@ -193,25 +222,29 @@ impl Api {
 }
 
 impl Member {
+    fn checked_slot(&self, owner: &str) -> Option<(usize, Callback)> {
+        match (owner, self.name.as_str()) {
+            ("GlobalDataStore" | "MemoryStoreHashMap" | "MemoryStoreSortedMap", "UpdateAsync") =>
+                Some((1, Callback::Transform)),
+            ("RunService", "BindToRenderStep") => Some((2, Callback::Step)),
+            ("RunService", "BindToSimulation" | "BindToAnimation") => Some((0, Callback::Step)),
+            ("MarketplaceService", "BindReceiptHandler") => Some((1, Callback::Receipt)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn callback_slot(&self, owner: &str, index: usize) -> Option<Callback> {
-        let ty = &self.parameters.get(index)?.ty;
+        let (expected, policy) = self.checked_slot(owner)?;
+        let param = self.parameters.get(index)?;
         if self.kind != super::api::Kind::Function
-            || ty.category != "DataType"
-            || ty.name != "Function"
+            || index != expected
+            || param.default.is_some()
+            || param.ty.category != "DataType"
+            || param.ty.name != "Function"
         {
             return None;
         }
-        match (owner, self.name.as_str(), index) {
-            (
-                "GlobalDataStore" | "MemoryStoreHashMap" | "MemoryStoreSortedMap",
-                "UpdateAsync",
-                1,
-            ) => Some(Callback::Transform),
-            ("RunService", "BindToRenderStep", 2)
-            | ("RunService", "BindToSimulation" | "BindToAnimation", 0) => Some(Callback::Step),
-            ("MarketplaceService", "BindReceiptHandler", 1) => Some(Callback::Receipt),
-            _ => None,
-        }
+        Some(policy)
     }
 
     pub(crate) fn render_binding(&self, owner: &str) -> bool {
@@ -250,6 +283,32 @@ impl Member {
         }
     }
 
+    /// Frame code may update properties and use audited local queries and
+    /// geometry operations. A missing Yields tag alone is insufficient.
+    pub(crate) fn native_context(&self, owner: &str, mode: Access, effects: &Effects) -> Context {
+        if effects.contains(&Effect::Yields) {
+            return Context::Serial;
+        }
+        let local = match mode {
+            Access::Read | Access::Write => true,
+            Access::Call => matches!((owner, self.name.as_str()),
+                ("Object", "IsA")
+                | ("Instance", "GetAttribute" | "SetAttribute" | "IsDescendantOf" | "IsAncestorOf"
+                    | "FindFirstChild" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "GetChildren" | "GetDescendants")
+                | ("PVInstance", "GetPivot" | "PivotTo")
+                | ("Camera", "ScreenPointToRay" | "ViewportPointToRay" | "WorldToViewportPoint" | "WorldToScreenPoint")
+                | ("Workspace", "GetServerTimeNow")
+                | ("WorldRoot", "Raycast" | "Blockcast" | "Spherecast" | "GetPartBoundsInBox" | "GetPartBoundsInRadius")
+            ) && !self.returns_connection(),
+            _ => false,
+        };
+        if local && effects.is_subset(&frame_effects()) {
+            Context::Frame
+        } else {
+            Context::NoYield
+        }
+    }
+
     pub(crate) fn takes_service_literal(&self, owner: &str, mode: Access) -> bool {
         owner == "ServiceProvider"
             && mode == Access::Call
@@ -264,6 +323,15 @@ impl Member {
     pub fn native_restriction(&self, receiver: &str, owner: &str, mode: Access) -> Option<&'static str> {
         if receiver == "SharedTableRegistry" {
             return Some("use Parallel workers for isolated parallel execution");
+        }
+        // A changed dump must not silently downgrade a checked callback to
+        // an opaque Function or drop the cleanup contract of a registration.
+        if let Some((index, policy)) = self.checked_slot(owner) {
+            if self.callback_slot(owner, index).is_none()
+                || (policy != Callback::Transform && !self.render_binding(owner) && !self.returns_connection())
+            {
+                return Some("unsupported checked callback signature");
+            }
         }
         match (owner, self.name.as_str(), mode) {
             ("RunService", "BindToRenderStep", Access::Call) if !self.render_binding(owner) => {
@@ -444,7 +512,7 @@ impl Member {
             .iter()
             .enumerate()
             .map(|(i, p)| match self.callback_slot(owner, i) {
-                Some(cb) => cb.signature().into(),
+                Some(cb) => cb.signature(),
                 None => p.ty.source_type(self.nullable_parameter(owner, p)),
             })
             .collect();
@@ -471,8 +539,12 @@ impl Member {
                     [v] => format!(" -> {v}"),
                     _ => format!(" -> ({})", returns.join(", ")),
                 };
-                let context = self.callback_context(owner).name();
-                arguments = vec![format!("fn({}){ret} in {context}", arguments.join(", "))];
+                let ty = format!("fn({}){ret}", arguments.join(", "));
+                arguments = vec![match self.callback_context(owner) {
+                    Context::Frame => callback_type(&ty, Callback::Step.contract()),
+                    Context::Serial => callback_type(&ty, Callback::Receipt.contract()),
+                    Context::NoYield => format!("{ty} in no_yield"),
+                }];
                 returns = vec!["Connection".into()];
             }
             Access::Call if self.returns_connection() || self.render_binding(owner) => {
@@ -487,6 +559,7 @@ impl Member {
                 .find(|&i| self.callback_slot(owner, i) == Some(Callback::Transform)),
             arguments,
             returns,
+            context: self.native_context(owner, mode, &effects).name(),
             effects: effects.iter().map(ToString::to_string).collect(),
             realm: match realm {
                 Some(Realm::Client) => "client",
