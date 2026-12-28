@@ -42,6 +42,8 @@ fn service_acquisition_and_inherited_access_respect_realms() {
     for (realm, class) in [
         ("server", "ServerStorage"),
         ("server", "ServerScriptService"),
+        ("server", "AnalyticsService"),
+        ("server", "IntegrityService"),
         ("client", "UserInputService"),
     ] {
         let other = if realm == "client" {
@@ -62,6 +64,16 @@ fn service_acquisition_and_inherited_access_respect_realms() {
         let inherited =
             format!("fn f(s: Roblox.{class}) -> string uses reads, io(roblox) {{ s.Name }}");
         reject(other, &inherited, &format!("{realm} crate"));
+        for use_site in [
+            "let _ = Roblox.cast(s, \"Instance\")",
+            "let _ = Roblox.value(s)",
+            "p.setParent(s)",
+            "p.setParent(Some(s))",
+            "let owner = Scope.new() let _ = Roblox.cloneIn(owner, s) dispose(owner)",
+        ] {
+            let source = format!("fn f(p: Roblox.Part, s: Roblox.{class}) uses reads, writes, io(roblox) {{ {use_site} }}");
+            reject(other, &source, &format!("{realm} crate"));
+        }
     }
     reject(
         "server",
@@ -77,9 +89,13 @@ fn service_acquisition_and_inherited_access_respect_realms() {
 
 #[test]
 fn restrictions_are_per_operation_and_visible_in_inspection() {
-    let player = "fn f(p:Roblox.Players) uses reads, io(roblox) { let _ = p.LocalPlayer }";
-    checked("client", player, &[]).unwrap();
-    reject("server", player, "client crate");
+    for name in ["LocalPlayer", "localPlayer"] {
+        let player = format!("fn f(p:Roblox.Players) uses reads, io(roblox) {{ let _ = p.{name} }}");
+        checked("client", &player, &[]).unwrap();
+        reject("server", &player, "client crate");
+        let (_, m) = embedded().lookup("Players", name).unwrap();
+        assert_eq!(m.signature("Players", "Players", Access::Read).realm, "client");
+    }
     let http = "fn f(p:Roblox.HttpService) uses reads, writes, yields, io(roblox), io(http) { let _ = p.GetAsync(\"https://example.com\", false, None) }";
     checked("server", http, &["http"]).unwrap();
     checked("plugin", http, &["http"]).unwrap();
@@ -152,6 +168,13 @@ fn privileged_operations_need_explicit_authority() {
 
 #[test]
 fn parallel_callbacks_and_shutdown_use_pristine_adapters() {
+    let (owner, name) = embedded().lookup("SharedTableRegistry", "Name").unwrap();
+    assert!(name
+        .signature("SharedTableRegistry", &owner.name, Access::Read)
+        .restriction
+        .unwrap()
+        .contains("Parallel"));
+    reject("server", "fn f(s: Roblox.SharedTableRegistry) -> string uses reads, io(roblox) { s.Name }", "Parallel");
     for body in [
         "p.BindToMessageParallel(\"topic\", f)",
         "Roblox.call(p, \"BindToMessageParallel\", \"topic\", f)",

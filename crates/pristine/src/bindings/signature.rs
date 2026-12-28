@@ -96,6 +96,8 @@ pub(crate) fn service_realm(name: &str) -> Option<Realm> {
         "UserInputService" | "ContextActionService" | "CaptureService" => Some(Realm::Client),
         "ServerScriptService"
         | "ServerStorage"
+        | "AnalyticsService"
+        | "IntegrityService"
         | "MessagingService"
         | "DataStoreService"
         | "MemoryStoreService"
@@ -204,7 +206,10 @@ impl Member {
 
     /// Studio scriptability and support for a Pristine execution context are
     /// independent. Keep the declaration visible when a host adapter is needed.
-    pub fn native_restriction(&self, owner: &str, mode: Access) -> Option<&'static str> {
+    pub fn native_restriction(&self, receiver: &str, owner: &str, mode: Access) -> Option<&'static str> {
+        if receiver == "SharedTableRegistry" {
+            return Some("use Parallel workers for isolated parallel execution");
+        }
         match (owner, self.name.as_str(), mode) {
             ("RunService", "BindToRenderStep", Access::Call) if !self.render_binding(owner) => {
                 Some("unsupported render registration signature")
@@ -331,7 +336,7 @@ impl Member {
 
     fn member_realm(&self, owner: &str, group: Option<&str>) -> Option<Realm> {
         match (owner, self.name.as_str()) {
-            ("Players", "LocalPlayer")
+            ("Players", "LocalPlayer" | "localPlayer")
             | (
                 "RunService",
                 "RenderStepped" | "PreRender" | "BindToRenderStep" | "UnbindFromRenderStep",
@@ -421,7 +426,7 @@ impl Member {
             Access::Call => {}
         }
         Signature {
-            restriction: self.native_restriction(owner, mode),
+            restriction: self.native_restriction(receiver, owner, mode),
             service_name_argument: self.takes_service_literal(owner, mode).then_some(0),
             retryable_argument: (0..self.parameters.len())
                 .find(|&i| self.callback_slot(owner, i) == Some(Callback::Transform)),

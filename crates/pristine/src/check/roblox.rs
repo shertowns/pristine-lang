@@ -126,6 +126,19 @@ impl Checker {
         }
     }
 
+    // Check a known service before a subtype conversion or dynamic packing
+    // erases its class. Optional parameters accept Some(subclass) as well.
+    fn native_value_type(&self, ty: Type, span: Span) -> Result<Type> {
+        let value = match Applied::of(ty, &self.applied) {
+            Some(Applied::Option(inner)) => inner,
+            _ => ty,
+        };
+        if let Type::Roblox(class) = value {
+            check_service(class, self.realm, span)?;
+        }
+        Ok(value)
+    }
+
     fn native_arg(
         &mut self,
         arg: &mut Expr,
@@ -156,6 +169,7 @@ impl Checker {
             _ => Some(ty),
         };
         let actual = self.expr(arg, locals, hint)?;
+        self.native_value_type(actual, arg.span)?;
         if Some(actual) == option
             || matches!((actual, ty), (Type::Roblox(a), Type::Roblox(b)) if a.is_a(b))
         {
@@ -179,11 +193,7 @@ impl Checker {
             None
         };
         let ty = self.expr(arg, locals, hint)?;
-        let inner = match Applied::of(ty, &self.applied) {
-            Some(Applied::Option(t)) => t,
-            _ => ty,
-        };
-        match inner {
+        match self.native_value_type(ty, arg.span)? {
             Type::Bool | Type::Int | Type::Number | Type::String | Type::Bytes | Type::Roblox(_) => Ok(()),
             Type::Spatial(kind) if kind != spatial::Kind::Hit => Ok(()),
             _ => Err(error("E0231",arg.span,"expected a native Roblox value, scalar or spatial value. Use Roblox.array or Roblox.dictionary for collections")),
@@ -378,6 +388,7 @@ impl Checker {
             }
             ("newIn", [owner, class]) => {
                 let ty = class_name(class)?;
+                check_service(ty, self.realm, class.span)?;
                 if !ty.class().unwrap().creatable() {
                     return Err(error(
                         "E0231",
@@ -401,6 +412,7 @@ impl Checker {
                         "Roblox.cloneIn expects a native instance",
                     ));
                 };
+                check_service(ty, self.realm, source.span)?;
                 scoped_method(ty, "Clone", source.span)?;
                 scoped_method(ty, "Destroy", source.span)?;
                 self.acquires = true;
@@ -427,6 +439,7 @@ impl Checker {
                     effects.insert(Effect::Reads);
                     (NativeOp::GetService(ty), Type::Roblox(ty))
                 } else {
+                    check_service(ty, self.realm, span)?;
                     if !class.creatable() {
                         return Err(error(
                             "E0231",
@@ -442,6 +455,7 @@ impl Checker {
                 let ty = class_name(name)?;
                 check_service(ty, self.realm, name.span)?;
                 let actual = self.expr(value, locals, None)?;
+                self.native_value_type(actual, value.span)?;
                 if !matches!(actual,Type::Roblox(c) if c.class().is_some() || c.name()=="Variant") {
                     return Err(error(
                         "E0231",
@@ -644,11 +658,12 @@ impl Checker {
         if let Some(reason) = restriction {
             return Err(expected(receiver, name, reason));
         }
+        check_service(receiver, self.realm, span)?;
         let (effects, realm) = m.requirements(receiver.name(), slot.owner(), mode);
         if let Some(why) = wrong_realm(self.realm, realm, receiver.name()) {
             return Err(expected(receiver, name, why));
         }
-        if let Some(reason) = m.native_restriction(slot.owner(), mode) {
+        if let Some(reason) = m.native_restriction(receiver.name(), slot.owner(), mode) {
             return Err(expected(receiver, name, reason));
         }
         // The legacy aliases use the same tracked implementation. Check the
