@@ -315,10 +315,12 @@ fn typed_callbacks_and_lightweight_connection_host_run_in_luau() {
                 Roblox.tuple(current + 1, args.get(1), false, args.get(3))
             })
         }
-        pub fn receive(m: Roblox.MarketplaceService) -> Connection
+        pub fn receive(m: Roblox.MarketplaceService, store: Roblox.GlobalDataStore) -> Connection
             uses reads, writes, io(roblox), io(marketplace) {
             m.BindReceiptHandler(Enum.ReceiptType.DeveloperProduct, |info| {
                 assert match Roblox.asInt(info.get("PlayerId")) { Some(n) => n == 7, None => false }
+                let result = store.UpdateAsync("received", |args| { Roblox.tuple(true) })
+                assert match Roblox.asBool(result.get(0)) { Some(saved) => saved, None => false }
                 Enum.ReceiptDecision.Processed
             })
         }

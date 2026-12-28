@@ -73,14 +73,25 @@ function data:UpdateAsync(key, transform)
 end
 local changed = server.update(data)
 assert(changed.n == 4 and changed[1] == 42 and changed[2] == "newer" and changed[3] == false and changed[4] == nil)
-local market = fake("MarketplaceService")
+local market, receipt = fake("MarketplaceService"), nil
 function market:BindReceiptHandler(transaction, callback)
     assert(transaction == rbx.Enum.ReceiptType.DeveloperProduct)
-    assert(callback({PlayerId = 7}) == rbx.Enum.ReceiptDecision.Processed)
     assert(not pcall(callback, 7))
+    receipt = callback
     return connection()
 end
-server.receive(market).close()
+function data:UpdateAsync(key, transform)
+    assert(key == "received")
+    coroutine.yield("waiting for store")
+    return transform(false)
+end
+local handler = server.receive(market, data)
+local purchase = coroutine.create(receipt)
+local started, waiting = coroutine.resume(purchase, {PlayerId = 7})
+assert(started and waiting == "waiting for store", tostring(waiting))
+local done, decision = coroutine.resume(purchase)
+assert(done and decision == rbx.Enum.ReceiptDecision.Processed, tostring(decision))
+handler.close()
 local messages = fake("MessagingService")
 function messages:SubscribeAsync(topic, callback)
     assert(topic == "news" and callback(false) == false)
