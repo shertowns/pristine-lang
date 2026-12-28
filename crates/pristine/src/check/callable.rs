@@ -271,7 +271,12 @@ impl Checker {
             let outer_acquires = std::mem::take(&mut self.acquires);
             let outer = std::mem::take(&mut self.authority);
             let body_ty = self.block(body, capture, Some(target.result));
+            // Diagnostics may continue in another test after any of the
+            // checks below fail. Restore the caller before propagating errors.
             let acquires = std::mem::replace(&mut self.acquires, outer_acquires);
+            let authority = std::mem::replace(&mut self.authority, outer);
+            self.enclosing_result = result;
+            self.context = saved;
             let body_ty = body_ty?;
             if retryable && acquires {
                 return Err(error(
@@ -281,17 +286,13 @@ impl Checker {
                 ));
             }
             matches_type(body_ty.unwrap_or(Type::Unit), target.result, body.span)?;
-            if !self.authority.is_subset(&target.effects.authority) {
+            if !authority.is_subset(&target.effects.authority) {
                 return Err(error(
                     "E0224",
                     body.span,
                     "event handler exceeds callback authority",
                 ));
             }
-            let authority = std::mem::take(&mut self.authority);
-            self.authority = outer;
-            self.enclosing_result = result;
-            self.context = saved;
             handler.ty = Some(Applied::intern(
                 &mut self.applied,
                 Applied::Callable(target.clone()),

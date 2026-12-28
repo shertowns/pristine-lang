@@ -1256,7 +1256,6 @@ pub(super) fn module(
         }
     }
     // Tests have ordinary serial entry points and no BindToClose handler.
-    c.context.context = Context::Serial;
     let inline_effects: Effects = Effect::ALL
         .into_iter()
         .filter(|e| *e != Effect::Awaits)
@@ -1272,6 +1271,7 @@ pub(super) fn module(
         c.acquires = false;
         c.propagates = false;
         c.enclosing_result = None;
+        c.context.context = Context::Serial;
         c.context.invocation = inline_effects.clone();
         c.test_services = t.providers.as_ref().map(|config| config.services.clone());
         let test_res: Result<()> = (|| {

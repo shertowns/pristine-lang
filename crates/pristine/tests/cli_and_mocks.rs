@@ -217,6 +217,40 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
 }
 
 #[test]
+fn rejected_frame_handler_does_not_change_the_next_tests_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("handlers.pr");
+    std::fs::write(
+        &file,
+        r#"test "invalid frame" {
+    let r = Roblox.getService("RunService")
+    let c = r.onHeartbeat(|dt| { sleep(1) })
+    dispose(c)
+}
+test "serial" { sleep(1) }
+test "independent error" { let x: int = "wrong" assert x == 0 }
+"#,
+    )
+    .unwrap();
+    let out = Command::new(pristine_bin())
+        .arg("check")
+        .arg(file)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let diagnostics = serde_json::Deserializer::from_slice(&out.stderr)
+        .into_iter::<serde_json::Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["span"]["line"], 3);
+    assert!(diagnostics[0]["message"].as_str().unwrap().contains("yields"));
+    assert_eq!(diagnostics[1]["span"]["line"], 7);
+    assert_eq!(diagnostics[1]["code"], "E0201");
+}
+
+#[test]
 fn check_reports_multiple_errors_with_snippets_hints_and_json_load_errors() {
     let dir = tempfile::tempdir().unwrap();
     let multi = dir.path().join("multi.pr");
