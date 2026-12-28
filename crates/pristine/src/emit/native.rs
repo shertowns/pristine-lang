@@ -157,7 +157,7 @@ impl Emitter<'_> {
                     ""
                 };
                 format!(
-                    "engine.native.variant(({})[{}{}])",
+                    "engine.native.variant(rawget({}, {}{}))",
                     values[0], values[1], offset
                 )
             }

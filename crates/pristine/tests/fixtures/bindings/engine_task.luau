@@ -3,7 +3,7 @@ local rbx = require("@lune/roblox")
 local luau = require("@lune/luau")
 local tree = rbx.deserializePlace(fs.readFile("output.rbxlx"))
 local queue, cache, writes = {}, {}, {}
-local shutdown, held
+local shutdown, held, deliver
 local paused, shutdownReturned = false, false
 local drops, calls = 0, 0
 local args = require("@lune/process").args
@@ -31,6 +31,8 @@ rawset(raw, "WaitForChild", rawWait)
 function service:IsA(kind) return kind == self.ClassName end
 function service:SubscribeAsync(topic, callback)
     assert(topic == "news" and type(callback) == "function")
+    deliver = callback
+    assert(deliver("active") == "active")
     rawWait(self, "late", 1)
     if paused and failure == "error" then error("subscription failed", 0) end
     if paused and failure == "invalid" then return nil end
@@ -82,6 +84,7 @@ local handle = assert(api["$engineHandle"](raw))
 api.direct(handle)
 assert(calls == 1 and table.concat(writes, ",") == "continued")
 assert(disconnected == (if registering then 1 else 0))
+if registering then assert(deliver("closed") == nil) end
 table.clear(writes)
 paused = true
 local admitted = api["$realm"].app.spawn({
@@ -109,4 +112,5 @@ else
 end
 assert(table.concat(writes, ",") == "cleanup", table.concat(writes, ","))
 assert(next(connections) == nil)
+if registering then assert(deliver("late") == nil) end
 print("engine task finished")

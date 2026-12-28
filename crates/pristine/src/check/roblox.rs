@@ -482,7 +482,7 @@ impl Checker {
                 let ty = native(name, span)?;
                 (NativeOp::Pack(ty), Type::Roblox(ty))
             }
-            (kind @ ("asInt" | "asBool" | "asString" | "asNumber"), [v]) => {
+            (kind @ ("asInt" | "asBool" | "asString" | "asNumber" | "asArray" | "asDictionary"), [v]) => {
                 self.arguments(
                     std::slice::from_mut(v),
                     &[Type::Roblox(native("Variant", span)?)],
@@ -493,6 +493,8 @@ impl Checker {
                     "asInt" => Type::Int,
                     "asBool" => Type::Bool,
                     "asString" => Type::String,
+                    "asArray" => Type::Roblox(native("Array", span)?),
+                    "asDictionary" => Type::Roblox(native("Dictionary", span)?),
                     _ => Type::Number,
                 };
                 (
@@ -511,11 +513,9 @@ impl Checker {
                 ))
             }
         };
-        // Packed tuples and scalar variants are local data. Retried callbacks
-        // must be able to unpack and return them without touching the engine.
-        if !matches!(result.0, NativeOp::Unbox)
-            && !matches!(result.0, NativeOp::Pack(t) if matches!(t.name(), "Tuple" | "Variant"))
-        {
+        // Packing and unpacking local data is pure. Its arguments have
+        // already been checked, including any calls used to produce them.
+        if !matches!(result.0, NativeOp::Unbox | NativeOp::Pack(_)) {
             let context = match result.0 {
                 NativeOp::Cast(_) | NativeOp::FromHandle => Context::Frame,
                 _ => Context::NoYield,
@@ -754,10 +754,6 @@ impl Checker {
             }
             _ => return Err(expected(receiver, name, "unknown native collection method")),
         };
-        if receiver.name() != "Tuple" {
-            let effects = Effects::from([Effect::Io("roblox"), Effect::Reads]);
-            self.native_charge(Context::NoYield, effects, Effects::new(), locals, span)?;
-        }
         Ok(result)
     }
 }

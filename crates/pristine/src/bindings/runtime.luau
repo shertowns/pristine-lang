@@ -6,12 +6,14 @@ local nativeApi: any = (function()
         return raw
     end
     local function valid(v: any, kind: string): boolean
-        if kind == "Variant" then return type(v) == "table" and table.isfrozen(v) end
+        if kind == "Variant" then return type(v) == "table" and getmetatable(v) == nil and table.isfrozen(v) end
         if kind == "Tuple" then
-            return type(v) == "table" and type(v.n) == "number" and v.n >= 0
+            return type(v) == "table" and getmetatable(v) == nil and type(v.n) == "number" and v.n >= 0
                 and v.n < math.huge and v.n == math.floor(v.n)
         end
-        if kind == "Dictionary" or kind == "Array" or kind == "Map" then return type(v) == "table" end
+        if kind == "Dictionary" or kind == "Array" or kind == "Map" then
+            return type(v) == "table" and getmetatable(v) == nil
+        end
         if kind == "Function" then return type(v) == "function" end
         local objectType: string = "Object"
         if typeof(v) == nativeType then return not disposed[v] and (kind == nativeType or v:IsA(kind)) end
@@ -105,18 +107,42 @@ local nativeApi: any = (function()
     end
     local renderSteps: {[string]: any} = {}
     local function unbindRender(raw: any, name: string): true
-        live(raw):UnbindFromRenderStep(name)
+        -- Revoke queued calls even if the host reports a cleanup error.
         renderSteps[name] = nil
+        live(raw):UnbindFromRenderStep(name)
         return true
     end
     local installed: {[any]: {[string]: any}} = setmetatable({}, {__mode="k"}) :: any
+    local function register(raw: any, name: string, ...: any): () -> ()
+        local active = true
+        local args = table.pack(...)
+        for i = 1, args.n do
+            local callback = args[i]
+            if type(callback) == "function" then
+                args[i] = function(...: any): ...any
+                    if active then return callback(...) end
+                    -- A queued purchase must be retried by a live handler.
+                    if name == "BindReceiptHandler" then
+                        return geometryTypes().Enum.ReceiptDecision.NotProcessedYet
+                    end
+                    return
+                end
+            end
+        end
+        local ok, connection = pcall(raw[name], raw, table.unpack(args, 1, args.n))
+        if not ok or not valid(connection, "RBXScriptConnection") then
+            active = false
+            if not ok then error(connection, 0) end
+            error("expected native Roblox RBXScriptConnection", 0)
+        end
+        return function()
+            active = false
+            connection:Disconnect()
+        end
+    end
     local function call(raw: any, name: string, result: any, ...: any): any
         live(raw)
-        if result == ":connection" then
-            local connection = raw[name](raw, ...)
-            assert(valid(connection, "RBXScriptConnection"), "expected native Roblox RBXScriptConnection")
-            return function() connection:Disconnect() end
-        end
+        if result == ":connection" then return register(raw, name, ...) end
         if result == "@Tuple" then return table.pack(raw[name](raw,...)) end
         if type(result) == "table" then
             local output = table.pack(raw[name](raw,...))
@@ -128,9 +154,10 @@ local nativeApi: any = (function()
     end
     local function subscribe(signal: any, kinds: {string}, handler: any): () -> ()
         local active = true
-        local connection = signal:Connect(function(...: any)
+        local ok, connection = pcall(signal.Connect, signal, function(...: any)
             if active then handler(decoded(kinds,...)) end
         end)
+        if not ok then active = false; error(connection, 0) end
         return function()
             active = false
             connection:Disconnect()
@@ -193,6 +220,24 @@ local nativeApi: any = (function()
             return nil
         end,
         unbox = function(box: any, kind: string): any
+            if kind == "@Dictionary" or kind == "@Array" then
+                local value = box.value
+                if type(value) ~= "table" or getmetatable(value) ~= nil then return nil end
+                -- DataStore values are plain tables. Avoid invoking user code
+                -- and reject sparse or mixed keys without relying on #value.
+                local count, last = 0, 0
+                for key in next, value do
+                    if kind == "@Dictionary" then
+                        if type(key) ~= "string" then return nil end
+                    else
+                        if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then return nil end
+                        count += 1
+                        last = math.max(last, key)
+                    end
+                end
+                if count == last then return value end
+                return nil
+            end
             local ok, value = pcall(fromNative,kind,box.value)
             if ok then return value end
             return nil
@@ -219,13 +264,14 @@ local nativeApi: any = (function()
         unbindRender = unbindRender,
         render = function(raw: any, name: string, priority: number, handler: any): () -> ()
             assert(not renderSteps[name], "render step already registered")
+            local token = {}
             live(raw):BindToRenderStep(name, priority, function(dt: number)
-                if renderSteps[name] == handler then handler(dt) end
+                if renderSteps[name] == token then handler(dt) end
             end)
-            renderSteps[name] = handler
+            renderSteps[name] = token
             return function()
                 -- A manual unbind followed by a rebind creates a new owner.
-                if renderSteps[name] == handler then unbindRender(raw, name) end
+                if renderSteps[name] == token then unbindRender(raw, name) end
             end
         end,
         callback = function(handler: any): any
@@ -243,14 +289,21 @@ local nativeApi: any = (function()
         install = function(raw: any, name: string, kinds: {string}, result: any, handler: any): () -> ()
             live(raw)
             local invoke = typedCallback(kinds, result, handler)
-            raw[name] = invoke
             local slots = installed[raw]
             if not slots then slots = {}; installed[raw] = slots end
-            slots[name] = invoke
+            local token = {}
+            raw[name] = function(...: any): ...any
+                if slots[name] == token then return invoke(...) end
+                if name == "ProcessReceipt" then
+                    return geometryTypes().Enum.ProductPurchaseDecision.NotProcessedYet
+                end
+                return
+            end
+            slots[name] = token
             return function()
-                if slots[name] == invoke then
-                    raw[name] = nil
+                if slots[name] == token then
                     slots[name] = nil
+                    raw[name] = nil
                 end
             end
         end,

@@ -228,6 +228,15 @@ fn retryable_transforms_are_pure_known_and_non_acquiring() {
             "identity",
             "|args| { args }",
             "Roblox.callback(|args| { args })",
+            r#"|args| {
+                let prev = match Roblox.asDictionary(args.get(0)) {
+                    Some(d) => d, None => Roblox.dictionary()
+                }
+                let items = match Roblox.asArray(prev.get("items")) {
+                    Some(xs) => xs, None => Roblox.array()
+                }
+                Roblox.tuple(Roblox.dictionary("count", items.len(), "first", items.get(0)))
+            }"#,
         ] {
             checked("server", &source(body), &["datastore"]).unwrap();
         }
@@ -240,6 +249,10 @@ fn retryable_transforms_are_pure_known_and_non_acquiring() {
                 "acquire resources",
             ),
             ("|args| { sleep(1) args }", "yield"),
+            (
+                r#"|args| { Roblox.tuple(Roblox.dictionary("live", Roblox.game().Name)) }"#,
+                "undeclared effect",
+            ),
             (
                 "Roblox.callback(|args| { let _ = Roblox.getService(\"Lighting\") args })",
                 "undeclared effect",
@@ -371,9 +384,12 @@ fn typed_callbacks_and_lightweight_connection_host_run_in_luau() {
     let client = checked(
         "client",
         r#"
-        fn tick(dt: number) in frame { assert dt > 0.0 }
-        pub fn render(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {
-            r.BindToRenderStep("hud", 10, tick)
+        fn tick(dt: number, part: Roblox.Part) uses reads, writes, io(roblox) in frame {
+            assert dt > 0.0
+            part.setName(concat(part.Name, "!"))
+        }
+        pub fn render(r: Roblox.RunService, part: Roblox.Part) -> Connection uses reads, writes, io(roblox) {
+            r.BindToRenderStep("hud", 10, |dt| { tick(dt, part) })
         }
         pub fn clear(r: Roblox.RunService) uses reads, writes, io(roblox) {
             Roblox.call(r, "UnbindFromRenderStep", "hud")
@@ -381,8 +397,11 @@ fn typed_callbacks_and_lightweight_connection_host_run_in_luau() {
         pub fn simulate(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {
             r.BindToSimulation(|dt| { assert dt == 0.5 })
         }
-        pub fn heartbeat(r: Roblox.RunService) -> Connection uses writes, io(roblox) {
-            r.onHeartbeat(tick)
+        pub fn animate(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {
+            r.BindToAnimation(|dt| { assert dt == 0.1 })
+        }
+        pub fn heartbeat(r: Roblox.RunService, part: Roblox.Part) -> Connection uses writes, io(roblox) {
+            r.onHeartbeat(|dt| { tick(dt, part) })
         }
     "#,
         &[],
@@ -396,6 +415,35 @@ fn typed_callbacks_and_lightweight_connection_host_run_in_luau() {
             store.UpdateAsync("balance", |args| {
                 let current = match Roblox.asInt(args.get(0)) { Some(n) => n, None => 0 }
                 Roblox.tuple(current + 1, args.get(1), false, args.get(3))
+            })
+        }
+        fn merge(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
+            let prev = match Roblox.asDictionary(args.get(0)) {
+                Some(d) => d, None => Roblox.dictionary()
+            }
+            let items = match Roblox.asArray(prev.get("items")) {
+                Some(xs) => xs, None => Roblox.array()
+            }
+            let next = Roblox.dictionary("count", items.len(), "first", items.get(0))
+            Roblox.tuple(next, Roblox.array(7), Roblox.dictionary("schema", 2))
+        }
+        pub fn save(store: Roblox.GlobalDataStore) -> Roblox.Tuple
+            uses reads, writes, io(roblox), io(datastore), yields {
+            store.UpdateAsync("save", merge)
+        }
+        pub fn hash(store: Roblox.MemoryStoreHashMap) -> Roblox.Variant
+            uses reads, writes, io(roblox), io(datastore), yields {
+            store.UpdateAsync("save", |args| { Roblox.tuple(merge(args).get(0)) }, 60)
+        }
+        pub fn sorted(store: Roblox.MemoryStoreSortedMap) -> Roblox.Tuple
+            uses reads, writes, io(roblox), io(datastore), yields {
+            store.UpdateAsync("save", |args| { Roblox.tuple(merge(args).get(0), args.get(1)) }, 60)
+        }
+        pub fn process(m: Roblox.MarketplaceService) -> Connection
+            uses writes, io(roblox), io(marketplace) {
+            m.setProcessReceipt(|info| {
+                assert match Roblox.asInt(info.get("PlayerId")) { Some(n) => n == 7, None => false }
+                Enum.ProductPurchaseDecision.PurchaseGranted
             })
         }
         pub fn receive(m: Roblox.MarketplaceService, store: Roblox.GlobalDataStore) -> Connection
