@@ -778,6 +778,37 @@ fn separate(part: Part) uses reads, writes, yields {
 }
 
 #[test]
+fn each_defer_sees_only_its_own_captures_with_their_exit_liveness() {
+    let source = r#"resource record BoxScope { root: Scope }
+fn run(life: Lifetime) uses reads, writes, yields {
+    let tasks = TaskScope.new()
+    spawn(tasks) {
+        defer {
+            let root = Scope.new()
+            let item = BoxScope { root }
+            let BoxScope { root: s } = item
+            let child = Scope.new()
+            s.own(child)
+            dispose(s)
+            let captured = Scope.new()
+            life.own(captured)
+        }
+        let s = life
+        defer {
+            let last = Scope.new()
+            s.own(last)
+        }
+        sleep(1)
+    }
+    join(tasks)
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [("life".into(), 13, 20), ("s".into(), 18, 20)]
+    );
+}
+
+#[test]
 fn deferred_writes_see_suspensions_after_registration() {
     let source = r#"fn deferred(part: Part) uses reads, writes, yields {
     defer { part.setName("cleanup") }

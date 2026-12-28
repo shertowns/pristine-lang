@@ -3,7 +3,7 @@
 use super::*;
 use bindings::{api::Access, native::Op as Native};
 use engine::Operation as Engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Warning {
     pub binding: Name,
@@ -318,7 +318,7 @@ impl<'m> Analysis<'m> {
         }
         self.block(body, &mut flow);
         // A write may be reached on both the first and a later iteration.
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         self.warnings.retain(|w| seen.insert(w.binding.span.start));
         std::mem::take(&mut self.warnings)
     }
@@ -347,7 +347,10 @@ impl<'m> Analysis<'m> {
                 break;
             }
             if let Statement::Defer(_, cleanup, _) = statement {
-                deferred.push(cleanup);
+                // Capture names at registration, but use their liveness at
+                // exit. A later declaration may reuse a cleanup-local name.
+                let visible = flow.locals.keys().cloned().collect::<HashSet<_>>();
+                deferred.push((cleanup, visible));
                 self.deferred.push(Flow::ended());
             } else {
                 self.statement(statement, flow);
@@ -360,9 +363,10 @@ impl<'m> Analysis<'m> {
         // cleanup in reverse order without exporting its guards to the caller.
         if !deferred.is_empty() {
             let mut exit = flow.clone();
-            for cleanup in deferred.into_iter().rev() {
+            for (cleanup, visible) in deferred.into_iter().rev() {
                 exit.merge(self.deferred.pop().unwrap());
                 if !exit.exited {
+                    exit.locals.retain(|name, _| visible.contains(name));
                     self.block(cleanup, &mut exit);
                 }
             }
@@ -780,7 +784,7 @@ impl<'m> Analysis<'m> {
             _ => return,
         };
         if writes {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for arg in args {
                 if let Some((n, ty)) = direct(arg) {
                     if seen.insert(n.text.as_str()) {
