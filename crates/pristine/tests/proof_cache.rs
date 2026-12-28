@@ -26,6 +26,61 @@ fn traces(output: &Output, message: &str) {
 }
 
 #[test]
+fn selected_solver_is_used_for_proofs_and_warm_cache_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("game");
+    fs::create_dir_all(project.join("src")).unwrap();
+    let manifest = project.join("pristine.toml");
+    let source = project.join("src/lib.pr");
+    fs::write(
+        &manifest,
+        "[crate]\nname='game'\nversion='1.0.0'\nverify=true\n",
+    )
+    .unwrap();
+    fs::write(
+        &source,
+        "pub fn f(x: int) -> int requires x > 0 ensures result == x { x }",
+    )
+    .unwrap();
+    let cache = dir.path().join("cache");
+    let installed = std::env::var_os("PRISTINE_Z3")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let name = std::env::var_os("PRISTINE_Z3")
+                .unwrap_or_else(|| format!("z3{}", std::env::consts::EXE_SUFFIX).into());
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join(&name))
+                .find(|path| path.is_file())
+        })
+        .expect("install Z3 to run the proof tests");
+    let run = |cmd: &str, path: &Path, solver: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg(cmd)
+            .arg(path)
+            .env("PRISTINE_Z3", solver)
+            .env("PATH", "")
+            .env("PRISTINE_PROOF_CACHE", &cache)
+            .env("PRISTINE_PROOF_CACHE_TRACE", "1")
+            .output()
+            .unwrap()
+    };
+    traces(&run("check", &project, &installed), "proof cache miss f");
+    traces(&run("check", &project, &installed), "proof cache hit f");
+    let missing = dir.path().join("missing solver");
+    let out = run("check", &project, &missing);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("PRISTINE_Z3"),
+        "{out:?}"
+    );
+    assert!(run("check", &source, &missing).status.success());
+    let advisory = run("verify", &source, &installed);
+    assert!(advisory.status.success(), "{advisory:?}");
+    assert!(String::from_utf8_lossy(&advisory.stdout).contains("Callers must validate"));
+}
+
+#[test]
 fn warm_cold_corrupt_and_disabled() {
     let dir = tempfile::tempdir().unwrap();
     let cache_dir = dir.path().join("cache");

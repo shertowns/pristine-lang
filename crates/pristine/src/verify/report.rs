@@ -104,6 +104,8 @@ fn report(module: &Module, f: &Function, cache: Option<&cache::Cache>) -> Report
             f.name.span,
             if f.requires.is_empty() {
                 "proved for all typed inputs"
+            } else if !f.checked_entry {
+                "proved under the declared preconditions. Callers must validate them at runtime"
             } else {
                 "proved for typed inputs satisfying the declared preconditions"
             }

@@ -4,14 +4,21 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 pub(super) fn executable() -> PathBuf {
-    let name = format!("z3{}", std::env::consts::EXE_SUFFIX);
+    // Both the proof cache and the solver must use the very same executable.
+    // Accept a path (including spaces) or an executable name, never shell text.
+    let name = std::env::var_os("PRISTINE_Z3")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("z3{}", std::env::consts::EXE_SUFFIX)));
+    if name.components().count() != 1 {
+        return name;
+    }
     std::env::var_os("PATH")
         .and_then(|path| {
             std::env::split_paths(&path)
                 .map(|p| p.join(&name))
                 .find(|p| p.is_file())
         })
-        .unwrap_or_else(|| PathBuf::from(name))
+        .unwrap_or(name)
 }
 
 pub(super) fn timeout_ms() -> Check<u32> {
@@ -39,7 +46,15 @@ fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Outcome::ToolError(format!("starting Z3: {e}")))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Outcome::ToolError(
+                    "Z3 was not found. Install z3 on PATH or set PRISTINE_Z3 to the solver executable".into(),
+                )
+            } else {
+                Outcome::ToolError(format!("starting Z3: {e}"))
+            }
+        })?;
     let written = write!(
         child.stdin.take().unwrap(),
         "(set-option :timeout {timeout})\n{script}(assert {assertion})\n(check-sat)\n{commands}\n"

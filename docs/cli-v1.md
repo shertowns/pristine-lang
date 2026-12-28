@@ -74,6 +74,8 @@ For `explore` and `fuzz PATH --model NAME`, inspect `result.verdict`, `stats`, `
 
 ## Verification
 
+Set `PRISTINE_Z3` to the solver executable or install `z3` on `PATH`. Only explicit verification and packages with `verify = true` need the solver. An unavailable solver fails required verification even with a warm proof cache.
+
 Check every required entry in `result.proofs`. Only `proved` satisfies `verify = true`. A `refuted` entry includes a `model`. For `unknown` and `timeout` inspect `reason.kind`. Use `rerun.argv` for Z3 or `replay.argv` for CLI-representable inputs when supported.
 
 Inspect `normal_return_assumptions` and `runtime_checks`. Advisory `requires` narrow proofs without restricting callers. For generics, `runtime_checks.postconditions_for_verified_callers` is true when any concrete instance enforces postconditions for a verified caller. Reports deduplicate by declaration.
