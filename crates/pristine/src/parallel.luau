@@ -225,6 +225,7 @@ local function new_parallel_ops(
         workerId: string?, worker: (any, any) -> any, count: number, shared: any,
         outSentinel: any, restamp: ((any) -> any)?, packShared: ((any) -> any)?
     ): {any}
+        if count > 16777216 then error("R0002: array size exceeds runtime limit", 0) end
         return runOp("range", workerId, worker, nil, math.max(0, count), shared, nil, outSentinel, restamp, nil, packShared)
     end
     return parallel_ops

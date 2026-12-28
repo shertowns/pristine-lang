@@ -4,6 +4,37 @@ use pristine::{compile, EmitOptions, EmitTarget};
 use support::{fn_body, run_both_backends, run_lune};
 
 #[test]
+fn oversize_parallel_ranges_fail_before_running_a_worker() {
+    let m = compile(r#"
+        pub fn work(n: int) -> Array<int> uses yields {
+            Parallel.range(n, |i| { assert i != 0 i })
+        }
+        pub fn work_shared(n: int) -> Array<int> uses yields {
+            Parallel.range_with(n, 5, |i, x| { assert i != 0 i + x })
+        }
+    "#).unwrap();
+    for name in ["work", "work_shared"] {
+        let err = m.run(name, &[pristine::Value::Int(16_777_217)]).unwrap_err();
+        assert_eq!(err.code, "R0002");
+        assert_eq!(err.message, "array size exceeds runtime limit");
+        assert!(m.run(name, &[pristine::Value::Int(-1)]).is_ok());
+    }
+    for options in [EmitOptions::default(), EmitOptions::release()] {
+        let code = m.emit_with_options(EmitTarget::Module, options).unwrap();
+        run_lune(&format!(r#"
+            local api = (function()
+            {code}
+            end)()
+            for _, worker in {{api.work, api.work_shared}} do
+                assert(#worker(-1) == 0)
+                local ok, err = pcall(worker, 16777217)
+                assert(not ok and string.find(tostring(err), "array size exceeds runtime limit", 1, true), tostring(err))
+            end
+        "#));
+    }
+}
+
+#[test]
 fn phase4_spatial_inline_freeze_and_isolation() {
     let source = r#"
 pub record BoxPose {

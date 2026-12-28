@@ -1,5 +1,7 @@
 use super::*;
 
+const ARRAY_LIMIT: i64 = 16_777_216;
+
 impl Module {
     pub(crate) fn eval_clause(&self, e: &Expr, bindings: HashMap<String, Value>) -> Result<Value> {
         let mut env: Env = bindings.into_iter().collect();
@@ -717,7 +719,7 @@ impl Module {
                     unreachable!()
                 };
                 self.check_model_repeat(&v, n.max(0) as usize, e.span)?;
-                if n > 16_777_216 {
+                if n > ARRAY_LIMIT {
                     return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
                 }
                 Ok(Value::Array(vec![v; n.max(0) as usize]))
@@ -740,25 +742,17 @@ impl Module {
                     let Value::Int(count) = first else {
                         unreachable!()
                     };
+                    // The output length is known before running any worker.
+                    // Match the Luau host's preflight even for a failing worker.
+                    if count > ARRAY_LIMIT {
+                        return Err(error("R0002", e.span, "array size exceeds runtime limit").into());
+                    }
                     (Vec::new(), count.max(0) as usize)
                 };
                 let mut out = Vec::with_capacity(count.min(4096));
                 let mut iter = items.into_iter();
                 for i in 0..count {
-                    let item = match iter.next() {
-                        Some(v) => v,
-                        None => {
-                            if i >= 16_777_216 {
-                                return Err(error(
-                                    "R0002",
-                                    e.span,
-                                    "array size exceeds runtime limit",
-                                )
-                                .into());
-                            }
-                            Value::Int(i as i64)
-                        }
-                    };
+                    let item = iter.next().unwrap_or(Value::Int(i as i64));
                     let call_args: &[Value] = match &shared {
                         Some(s) => &[item, s.clone()],
                         None => &[item],
