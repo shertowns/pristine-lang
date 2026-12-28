@@ -30,7 +30,19 @@ fn resolve_executable(mut name: PathBuf, path: Option<&std::ffi::OsStr>, suffix:
     path.and_then(|path| {
         std::env::split_paths(path)
             .map(|p| p.join(&name))
-            .find(|p| p.is_file())
+            .find(|p| {
+                let Ok(meta) = p.metadata() else { return false };
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    // A non-executable file earlier on PATH must not mask
+                    // the installed solver or become its cache fingerprint.
+                    if suffix.is_empty() && meta.permissions().mode() & 0o111 == 0 {
+                        return false;
+                    }
+                }
+                meta.is_file()
+            })
     })
     .unwrap_or(name)
 }
@@ -64,6 +76,10 @@ fn query(script: &str, assertion: &str, commands: &str) -> Check<String> {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Outcome::ToolError(
                     "Z3 was not found. Install z3 on PATH or set PRISTINE_Z3 to the solver executable".into(),
+                )
+            } else if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Outcome::ToolError(
+                    "Cannot execute Z3. Check executable permissions or set PRISTINE_Z3 to an executable solver".into(),
                 )
             } else {
                 Outcome::ToolError(format!("starting Z3: {e}"))
@@ -200,6 +216,11 @@ mod tests {
         let exe = bin.join("z3.exe");
         std::fs::write(&name, "unrelated file").unwrap();
         std::fs::write(&exe, "solver").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let path = std::env::join_paths([&bin]).unwrap();
         for candidate in [name.clone(), exe.clone(), "z3".into(), "z3.exe".into()] {
             assert_eq!(resolve_executable(candidate, Some(&path), ".exe"), exe);

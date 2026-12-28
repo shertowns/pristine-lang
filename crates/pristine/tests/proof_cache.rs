@@ -86,6 +86,26 @@ fn selected_solver_is_used_for_proofs_and_warm_cache_validation() {
         "proof cache hit f",
     );
     traces(&run("check", &project, &alternate), "proof cache hit f");
+    #[cfg(unix)]
+    {
+        let earlier = dir.path().join("not a binary");
+        fs::create_dir(&earlier).unwrap();
+        fs::write(earlier.join("solver"), "notes").unwrap();
+        let search = std::env::join_paths([&earlier, &bin]).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pristine"))
+            .arg("check")
+            .arg(&project)
+            .env("PRISTINE_Z3", "solver")
+            .env("PATH", search)
+            .env("PRISTINE_PROOF_CACHE", &cache)
+            .env("PRISTINE_PROOF_CACHE_TRACE", "1")
+            .output()
+            .unwrap();
+        traces(&output, "proof cache hit f");
+        let denied = run("check", &project, &earlier.join("solver"));
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("executable permissions"));
+    }
     let missing = dir.path().join("missing solver");
     let out = run("check", &project, &missing);
     assert!(!out.status.success());
