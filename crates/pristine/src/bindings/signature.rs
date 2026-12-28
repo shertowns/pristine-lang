@@ -1,6 +1,6 @@
 //! Shared type and permission mapping for inspection and source checking.
 use super::api::{Access, Member, Parameter, TypeRef};
-use crate::effects::{Effect, Effects};
+use crate::effects::{Context, Effect, Effects};
 use crate::packages::Realm;
 use crate::{spatial, Type};
 use serde::Serialize;
@@ -84,6 +84,9 @@ pub struct Signature {
     pub restriction: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_name_argument: Option<usize>,
+    /// The callback must also have known, non-acquiring provenance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable_argument: Option<usize>,
 }
 
 /// Apply service-wide rules to both acquisition and inherited member access.
@@ -113,7 +116,83 @@ pub(crate) fn studio_access(name: &str) -> bool {
     )
 }
 
+/// Function parameters are untyped in the Studio dump. These slots have
+/// stronger execution guarantees than an arbitrary packed Roblox.Function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Callback {
+    Transform,
+    Step,
+    Receipt,
+}
+
+impl Callback {
+    fn signature(self) -> &'static str {
+        match self {
+            Self::Transform => "fn(Roblox.Tuple) -> Roblox.Tuple in no_yield",
+            Self::Step => "fn(number) uses reads, writes in frame",
+            Self::Receipt => "fn(Roblox.Dictionary) -> Enum.ReceiptDecision uses reads, writes, yields, io(datastore), io(roblox) in serial",
+        }
+    }
+}
+
 impl Member {
+    pub(crate) fn callback_slot(&self, owner: &str, index: usize) -> Option<Callback> {
+        let ty = &self.parameters.get(index)?.ty;
+        if self.kind != super::api::Kind::Function
+            || ty.category != "DataType"
+            || ty.name != "Function"
+        {
+            return None;
+        }
+        match (owner, self.name.as_str(), index) {
+            (
+                "GlobalDataStore" | "MemoryStoreHashMap" | "MemoryStoreSortedMap",
+                "UpdateAsync",
+                1,
+            ) => Some(Callback::Transform),
+            ("RunService", "BindToRenderStep", 2)
+            | ("RunService", "BindToSimulation" | "BindToAnimation", 0) => Some(Callback::Step),
+            ("MarketplaceService", "BindReceiptHandler", 1) => Some(Callback::Receipt),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn render_binding(&self, owner: &str) -> bool {
+        owner == "RunService"
+            && self.name == "BindToRenderStep"
+            && !self.yields()
+            && self.callback_slot(owner, 2) == Some(Callback::Step)
+            && self.parameters.len() == 3
+            && self.required_args(owner) == 3
+            && self.parameters[0].ty.category == "Primitive"
+            && self.parameters[0].ty.name == "string"
+            && self.parameters[1].ty.category == "Primitive"
+            && self.parameters[1].ty.name == "int"
+            && self.returns.iter().all(TypeRef::void)
+    }
+
+    pub(crate) fn render_unbinding(&self, owner: &str) -> bool {
+        owner == "RunService"
+            && self.name == "UnbindFromRenderStep"
+            && !self.yields()
+            && self.kind == super::api::Kind::Function
+            && matches!(self.parameters.as_slice(), [name] if name.ty.category == "Primitive" && name.ty.name == "string")
+            && self.required_args(owner) == 1
+            && self.returns.iter().all(TypeRef::void)
+    }
+
+    pub(crate) fn callback_context(&self, owner: &str) -> Context {
+        match (owner, self.name.as_str()) {
+            (
+                "RunService",
+                "PreRender" | "RenderStepped" | "Heartbeat" | "PreSimulation" | "PostSimulation"
+                | "PreAnimation" | "Stepped",
+            ) => Context::Frame,
+            ("MarketplaceService", "ProcessReceipt") => Context::Serial,
+            _ => Context::NoYield,
+        }
+    }
+
     pub(crate) fn takes_service_literal(&self, owner: &str, mode: Access) -> bool {
         owner == "ServiceProvider"
             && mode == Access::Call
@@ -127,6 +206,14 @@ impl Member {
     /// independent. Keep the declaration visible when a host adapter is needed.
     pub fn native_restriction(&self, owner: &str, mode: Access) -> Option<&'static str> {
         match (owner, self.name.as_str(), mode) {
+            ("RunService", "BindToRenderStep", Access::Call) if !self.render_binding(owner) => {
+                Some("unsupported render registration signature")
+            }
+            ("RunService", "UnbindFromRenderStep", Access::Call)
+                if !self.render_unbinding(owner) =>
+            {
+                Some("unsupported render cleanup signature")
+            }
             ("Actor", "BindToMessageParallel", Access::Call)
             | (
                 "RunService",
@@ -295,7 +382,11 @@ impl Member {
         let mut arguments: Vec<_> = self
             .parameters
             .iter()
-            .map(|p| p.ty.source_type(self.nullable_parameter(owner, p)))
+            .enumerate()
+            .map(|(i, p)| match self.callback_slot(owner, i) {
+                Some(cb) => cb.signature().into(),
+                None => p.ty.source_type(self.nullable_parameter(owner, p)),
+            })
             .collect();
         let mut returns: Vec<_> = self
             .returns
@@ -320,15 +411,20 @@ impl Member {
                     [v] => format!(" -> {v}"),
                     _ => format!(" -> ({})", returns.join(", ")),
                 };
-                arguments = vec![format!("fn({}){ret} in no_yield", arguments.join(", "))];
+                let context = self.callback_context(owner).name();
+                arguments = vec![format!("fn({}){ret} in {context}", arguments.join(", "))];
                 returns = vec!["Connection".into()];
             }
-            Access::Call if self.returns_connection() => returns = vec!["Connection".into()],
+            Access::Call if self.returns_connection() || self.render_binding(owner) => {
+                returns = vec!["Connection".into()]
+            }
             Access::Call => {}
         }
         Signature {
             restriction: self.native_restriction(owner, mode),
             service_name_argument: self.takes_service_literal(owner, mode).then_some(0),
+            retryable_argument: (0..self.parameters.len())
+                .find(|&i| self.callback_slot(owner, i) == Some(Callback::Transform)),
             arguments,
             returns,
             effects: effects.iter().map(ToString::to_string).collect(),

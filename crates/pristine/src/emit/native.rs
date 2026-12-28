@@ -59,8 +59,14 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_native(&mut self, op: NativeOp, args: &[Expr], result: Type) -> String {
-        if op == NativeOp::Function {
+        if matches!(op, NativeOp::Function | NativeOp::TypedFunction) {
             let handler = self.without_vec3_pre(|this| this.emit_handler(&args[0]));
+            if op == NativeOp::TypedFunction {
+                let signature = Callable::of(args[0].ty.unwrap(), self.applied).unwrap();
+                let kinds = self.native_tags(&signature.params);
+                let ret = self.native_return(signature.result).0;
+                return format!("engine.native.typedCallback({kinds}, {ret}, {handler})");
+            }
             return format!("engine.native.callback({handler})");
         }
         if op == NativeOp::SignalConnect {
@@ -101,7 +107,9 @@ impl Emitter<'_> {
                 "engine.native.call({}, \"Disconnect\", \":unit\")",
                 values[0]
             ),
-            NativeOp::Function | NativeOp::SignalConnect => unreachable!(),
+            NativeOp::Function | NativeOp::TypedFunction | NativeOp::SignalConnect => {
+                unreachable!()
+            }
             NativeOp::New(class) => format!("engine.native.new({})", quote(class.name())),
             NativeOp::NewIn(class) => format!(
                 "engine.native.newIn({}, {})",
@@ -177,6 +185,17 @@ impl Emitter<'_> {
                         quote(&self.native_tag(result))
                     ),
                     Access::Call => {
+                        if m.render_binding(slot.owner()) {
+                            return format!(
+                                "task_state.connection(engine.native.render({raw}, {}, {}, {}))",
+                                arg(1),
+                                arg(2),
+                                arg(3)
+                            );
+                        }
+                        if m.render_unbinding(slot.owner()) {
+                            return format!("engine.native.unbindRender({raw}, {})", arg(1));
+                        }
                         if slot.owner() == "Instance" && args.len() == 1 && !m.yields() {
                             if m.name == "Destroy" && result == Type::Unit {
                                 return format!("engine.native.destroy({raw})");

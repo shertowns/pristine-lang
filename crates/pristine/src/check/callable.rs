@@ -235,6 +235,16 @@ impl Checker {
         target: &Callable,
         locals: &Locals,
     ) -> Result<Effects> {
+        self.checked_handler(handler, target, locals, false)
+    }
+
+    pub(super) fn checked_handler(
+        &mut self,
+        handler: &mut Expr,
+        target: &Callable,
+        locals: &Locals,
+        retryable: bool,
+    ) -> Result<Effects> {
         if let ExprKind::EventHandler(params, body) = &mut handler.kind {
             if params.len() != target.params.len() {
                 return Err(error(
@@ -261,8 +271,15 @@ impl Checker {
             let outer_acquires = std::mem::take(&mut self.acquires);
             let outer = std::mem::take(&mut self.authority);
             let body_ty = self.block(body, capture, Some(target.result));
-            self.acquires = outer_acquires;
+            let acquires = std::mem::replace(&mut self.acquires, outer_acquires);
             let body_ty = body_ty?;
+            if retryable && acquires {
+                return Err(error(
+                    "E0222",
+                    handler.span,
+                    "a retryable transform cannot acquire resources",
+                ));
+            }
             matches_type(body_ty.unwrap_or(Type::Unit), target.result, body.span)?;
             if !self.authority.is_subset(&target.effects.authority) {
                 return Err(error(
@@ -282,10 +299,22 @@ impl Checker {
             Ok(authority)
         } else {
             let actual = self.expr(handler, locals, None)?;
-            let (bound, callable) = self
-                .callable_type(actual)
-                .ok_or_else(|| error("E0224", handler.span, "expected signal callback"))?;
+            let (bound, callable) = self.callable_type(actual).ok_or_else(|| {
+                let message = if retryable {
+                    "UpdateAsync requires a pure fn(Roblox.Tuple) -> Roblox.Tuple transform. Pass the original function or closure"
+                } else {
+                    "expected signal callback"
+                };
+                error("E0224", handler.span, message)
+            })?;
             callable.fits(target, handler.span)?;
+            if retryable && self.may_acquire(handler, locals) {
+                return Err(error(
+                    "E0222",
+                    handler.span,
+                    "a retryable transform requires a known non-acquiring function or closure",
+                ));
+            }
             handler.ty = Some(bound);
             Ok(callable.effects.authority)
         }

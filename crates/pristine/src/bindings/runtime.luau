@@ -93,6 +93,25 @@ local nativeApi: any = (function()
         end
         return table.unpack(args,1,#kinds)
     end
+    local function typedCallback(kinds: {string}, result: any, handler: any): any
+        return function(...: any): ...any
+            local v = handler(decoded(kinds,...))
+            if result == "@Tuple" then return table.unpack(v,1,v.n) end
+            if result == ":unit" then return end
+            if type(result) == "table" then
+                local values: {any} = {}
+                for i, t in result do values[i] = toNative(t, v["f_" .. (i-1)]) end
+                return table.unpack(values, 1, #result)
+            end
+            return toNative(result,v)
+        end
+    end
+    local renderSteps: {[string]: any} = {}
+    local function unbindRender(raw: any, name: string): true
+        live(raw):UnbindFromRenderStep(name)
+        renderSteps[name] = nil
+        return true
+    end
     local installed: {[any]: {[string]: any}} = setmetatable({}, {__mode="k"}) :: any
     local function call(raw: any, name: string, result: any, ...: any): any
         live(raw)
@@ -203,6 +222,19 @@ local nativeApi: any = (function()
                 if result == ":connection" then value() end
             end)
         end,
+        typedCallback = typedCallback,
+        unbindRender = unbindRender,
+        render = function(raw: any, name: string, priority: number, handler: any): () -> ()
+            assert(not renderSteps[name], "render step already registered")
+            live(raw):BindToRenderStep(name, priority, function(dt: number)
+                if renderSteps[name] == handler then handler(dt) end
+            end)
+            renderSteps[name] = handler
+            return function()
+                -- A manual unbind followed by a rebind creates a new owner.
+                if renderSteps[name] == handler then unbindRender(raw, name) end
+            end
+        end,
         callback = function(handler: any): any
             return function(...: any): ...any
                 local output = handler(table.pack(...))
@@ -217,17 +249,7 @@ local nativeApi: any = (function()
         end,
         install = function(raw: any, name: string, kinds: {string}, result: any, handler: any): () -> ()
             live(raw)
-            local function invoke(...: any): ...any
-                local v = handler(decoded(kinds,...))
-                if result == "@Tuple" then return table.unpack(v,1,v.n) end
-                if result == ":unit" then return end
-                if type(result) == "table" then
-                    local values: {any} = {}
-                    for i, t in result do values[i] = toNative(t, v["f_" .. (i-1)]) end
-                    return table.unpack(values, 1, #result)
-                end
-                return toNative(result,v)
-            end
+            local invoke = typedCallback(kinds, result, handler)
             raw[name] = invoke
             local slots = installed[raw]
             if not slots then slots = {}; installed[raw] = slots end

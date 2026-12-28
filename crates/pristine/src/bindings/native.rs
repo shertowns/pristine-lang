@@ -94,6 +94,7 @@ pub(crate) enum Op {
     FromHandle,
     Access(Slot, Access),
     Function,
+    TypedFunction,
     SignalConnect,
     SignalWait,
     Connected,

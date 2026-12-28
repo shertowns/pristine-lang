@@ -3,7 +3,7 @@
 use super::*;
 use bindings::api::{Access as Mode, Kind, Member, TypeRef};
 use bindings::native::{NativeType, Op as NativeOp, Slot};
-use bindings::signature::{service_realm, studio_access};
+use bindings::signature::{service_realm, studio_access, Callback};
 use packages::Realm;
 
 fn native(name: &str, span: Span) -> Result<NativeType> {
@@ -195,7 +195,27 @@ impl Checker {
         handler: &mut Expr,
         params: Vec<Type>,
         result: Type,
+        context: Context,
         locals: &Locals,
+    ) -> Result<Effects> {
+        let mut effects = Self::event_callback_contract(context);
+        if context == Context::Serial {
+            effects.invocation.insert(Effect::Yields);
+        }
+        let target = Callable {
+            params,
+            result,
+            effects,
+        };
+        self.native_callback(handler, &target, locals, false)
+    }
+
+    fn native_callback(
+        &mut self,
+        handler: &mut Expr,
+        target: &Callable,
+        locals: &Locals,
+        retryable: bool,
     ) -> Result<Effects> {
         if matches!(handler.kind, ExprKind::Closure(..)) {
             let ExprKind::Closure(params, body) = take_expr(handler).kind else {
@@ -203,12 +223,76 @@ impl Checker {
             };
             handler.kind = ExprKind::EventHandler(params, body);
         }
-        let target = Callable {
-            params,
-            result,
-            effects: Self::event_callback_contract(Context::NoYield),
+        self.checked_handler(handler, target, locals, retryable)
+    }
+
+    fn checked_native_argument(
+        &mut self,
+        arg: &mut Expr,
+        policy: Callback,
+        locals: &Locals,
+    ) -> Result<Effects> {
+        let span = arg.span;
+        let (param, result, context, invocation, op) = match policy {
+            Callback::Transform => {
+                // A direct packed callback can be checked again against the
+                // transform contract. An erased Roblox.Function cannot.
+                if let ExprKind::Method(base, method, args) = &mut arg.kind {
+                    if matches!(&base.kind, ExprKind::Name(n) if n.text == "Roblox" && !locals.types.contains_key("Roblox"))
+                        && method.text == "callback"
+                        && args.len() == 1
+                    {
+                        *arg = args.pop().unwrap();
+                    }
+                }
+                let tuple = Type::Roblox(native("Tuple", span)?);
+                (
+                    tuple,
+                    tuple,
+                    Context::NoYield,
+                    Effects::new(),
+                    NativeOp::Function,
+                )
+            }
+            Callback::Step => (
+                Type::Number,
+                Type::Unit,
+                Context::Frame,
+                Effects::from([Effect::Reads, Effect::Writes]),
+                NativeOp::TypedFunction,
+            ),
+            Callback::Receipt => {
+                let decision = spatial::Kind::enum_family("ReceiptDecision")
+                    .ok_or_else(|| error("E0231", span, "missing Enum.ReceiptDecision"))?;
+                (
+                    Type::Roblox(native("Dictionary", span)?),
+                    Type::Spatial(decision),
+                    Context::Serial,
+                    Effects::from([
+                        Effect::Reads,
+                        Effect::Writes,
+                        Effect::Yields,
+                        Effect::Io("datastore"),
+                        Effect::Io("roblox"),
+                    ]),
+                    NativeOp::TypedFunction,
+                )
+            }
         };
-        self.handler(handler, &target, locals)
+        let target = Callable {
+            params: vec![param],
+            result,
+            effects: EffectContract {
+                context,
+                authority: invocation.clone(),
+                invocation,
+            },
+        };
+        let effects = self.native_callback(arg, &target, locals, policy == Callback::Transform)?;
+        let handler = take_expr(arg);
+        arg.kind = ExprKind::Engine(engine::Operation::Native(op), vec![handler]);
+        arg.ty = Some(Type::Roblox(native("Function", span)?));
+        Ok(effects)
     }
 
     fn native_charge(
@@ -254,7 +338,8 @@ impl Checker {
                 // Function parameters in Studio's dump have no declared
                 // signature. Preserve nils and arity in both directions.
                 let tuple = Type::Roblox(native("Tuple", span)?);
-                authority = self.native_handler(handler, vec![tuple], tuple, locals)?;
+                authority =
+                    self.native_handler(handler, vec![tuple], tuple, Context::NoYield, locals)?;
                 (NativeOp::Function, Type::Roblox(native("Function", span)?))
             }
             (op @ ("read" | "write" | "call" | "connect" | "install"), [base, key, ..]) => {
@@ -445,7 +530,13 @@ impl Checker {
                 ))
             }
         };
-        self.native_charge(effects, authority, locals, span)?;
+        // Packed tuples and scalar variants are local data. Retried callbacks
+        // must be able to unpack and return them without touching the engine.
+        if !matches!(result.0, NativeOp::Unbox)
+            && !matches!(result.0, NativeOp::Pack(t) if matches!(t.name(), "Tuple" | "Variant"))
+        {
+            self.native_charge(effects, authority, locals, span)?;
+        }
         Ok(result)
     }
 
@@ -468,7 +559,13 @@ impl Checker {
             let result = match (receiver.name(), name.text.as_str(), is_call, args) {
                 ("RBXScriptSignal", "Connect", true, [handler]) => {
                     let tuple = Type::Roblox(native("Tuple", name.span)?);
-                    authority = self.native_handler(handler, vec![tuple], Type::Unit, locals)?;
+                    authority = self.native_handler(
+                        handler,
+                        vec![tuple],
+                        Type::Unit,
+                        Context::NoYield,
+                        locals,
+                    )?;
                     effects.insert(Effect::Writes);
                     self.acquires = true;
                     (NativeOp::SignalConnect, Type::Owner(OwnerKind::Connection))
@@ -554,6 +651,23 @@ impl Checker {
         if let Some(reason) = m.native_restriction(slot.owner(), mode) {
             return Err(expected(receiver, name, reason));
         }
+        if m.render_binding(slot.owner())
+            && !Slot::lookup(receiver, "UnbindFromRenderStep").is_some_and(|cleanup| {
+                let unbind = cleanup.member();
+                unbind.render_unbinding(cleanup.owner())
+                    && unbind.restriction(Mode::Call).is_none()
+                    && unbind
+                        .requirements(receiver.name(), cleanup.owner(), Mode::Call)
+                        .0
+                        .is_subset(&effects)
+            })
+        {
+            return Err(expected(
+                receiver,
+                name,
+                "requires an accessible synchronous UnbindFromRenderStep",
+            ));
+        }
         if m.takes_service_literal(slot.owner(), mode) {
             if let Some(arg) = args.first() {
                 let service = class_name(arg)?;
@@ -603,9 +717,14 @@ impl Checker {
                 }
                 for (i, arg) in args.iter_mut().enumerate() {
                     let p = &m.parameters[i.min(m.parameters.len() - 1)];
-                    self.native_arg(arg, &p.ty, m.nullable_parameter(slot.owner(), p), locals)?;
+                    if let Some(policy) = m.callback_slot(slot.owner(), i) {
+                        handler_authority
+                            .extend(self.checked_native_argument(arg, policy, locals)?);
+                    } else {
+                        self.native_arg(arg, &p.ty, m.nullable_parameter(slot.owner(), p), locals)?;
+                    }
                 }
-                if m.returns_connection() {
+                if m.returns_connection() || m.render_binding(slot.owner()) {
                     self.acquires = true;
                     Type::Owner(OwnerKind::Connection)
                 } else {
@@ -624,7 +743,13 @@ impl Checker {
                     .map(|p| self.native_type(&p.ty, m.nullable_parameter(slot.owner(), p), span))
                     .collect::<Result<_>>()?;
                 let result = self.native_returns(m, span)?;
-                handler_authority = self.native_handler(handler, params, result, locals)?;
+                handler_authority = self.native_handler(
+                    handler,
+                    params,
+                    result,
+                    m.callback_context(slot.owner()),
+                    locals,
+                )?;
                 self.acquires = true;
                 Type::Owner(OwnerKind::Connection)
             }
@@ -651,8 +776,10 @@ impl Checker {
             }
             _ => return Err(expected(receiver, name, "unknown native collection method")),
         };
-        let effects = Effects::from([Effect::Io("roblox"), Effect::Reads]);
-        self.native_charge(effects, Effects::new(), locals, span)?;
+        if receiver.name() != "Tuple" {
+            let effects = Effects::from([Effect::Io("roblox"), Effect::Reads]);
+            self.native_charge(effects, Effects::new(), locals, span)?;
+        }
         Ok(result)
     }
 }

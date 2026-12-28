@@ -123,6 +123,10 @@ fn every_available_signature_and_enum_item_compiles_and_emits() {
                         args += ", \"Lighting\"";
                         continue;
                     }
+                    if sig.retryable_argument == Some(i) {
+                        args += ", |args| { args }";
+                        continue;
+                    }
                     params += &format!(", p{i}:{ty}");
                     args += &format!(", p{i}");
                 }

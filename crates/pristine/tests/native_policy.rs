@@ -178,3 +178,177 @@ fn parallel_callbacks_and_shutdown_use_pristine_adapters() {
     reject("client", shutdown, "server crate");
     reject("server", shutdown, "game.bind_to_close");
 }
+
+#[test]
+fn retryable_transforms_are_pure_known_and_non_acquiring() {
+    for (class, tail) in [
+        ("DataStore", ""),
+        ("MemoryStoreHashMap", ", 60"),
+        ("MemoryStoreSortedMap", ", 60"),
+    ] {
+        let source = |transform: &str| {
+            format!(
+                r#"
+            resource Token {{ deinit {{}} }}
+            fn identity(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {{ args }}
+            fn acquire(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {{
+                let t = Token.new() dispose(t) args
+            }}
+            fn f(store: Roblox.{class}, erased: Roblox.Function, unknown: fn(Roblox.Tuple) -> Roblox.Tuple in no_yield)
+                uses reads, writes, io(roblox), io(datastore), yields {{
+                let _ = store.UpdateAsync("balance", {transform}{tail})
+            }}
+        "#
+            )
+        };
+        for body in [
+            "identity",
+            "|args| { args }",
+            "Roblox.callback(|args| { args })",
+        ] {
+            checked("server", &source(body), &["datastore"]).unwrap();
+        }
+        for (transform, reason) in [
+            ("erased", "pure fn(Roblox.Tuple)"),
+            ("unknown", "non-acquiring"),
+            ("acquire", "non-acquiring"),
+            (
+                "|args| { let t = Token.new() dispose(t) args }",
+                "acquire resources",
+            ),
+            ("|args| { sleep(1) args }", "yield"),
+            (
+                "Roblox.callback(|args| { let _ = Roblox.getService(\"Lighting\") args })",
+                "undeclared effect",
+            ),
+        ] {
+            reject("server", &source(transform), reason);
+        }
+        reject(
+            "server",
+            &source("|args| { acquire(args) }")
+                .replace("store.UpdateAsync(", "Roblox.call(store, \"UpdateAsync\", "),
+            "acquire resources",
+        );
+    }
+}
+
+#[test]
+fn frame_slots_reject_serial_callbacks_and_unowned_render_bindings() {
+    for expr in [
+        "r.BindToRenderStep(\"hud\", 10, tick)",
+        "Roblox.call(r, \"BindToRenderStep\", \"hud\", 10, tick)",
+        "r.BindToSimulation(tick)",
+        "r.BindToAnimation(tick)",
+        "r.onHeartbeat(tick)",
+        "r.onPreRender(tick)",
+    ] {
+        let source = format!(
+            r#"
+            fn tick(dt: number) in frame {{ assert dt > 0.0 }}
+            fn register(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {{
+                {expr}
+            }}
+        "#
+        );
+        checked("client", &source, &[]).unwrap();
+        reject(
+            "client",
+            &source.replace("in frame", "in no_yield"),
+            "frame context",
+        );
+        reject(
+            "client",
+            &source.replace("tick)", "|dt| { sleep(1) })"),
+            "yield",
+        );
+    }
+    reject("client",
+        "fn f(r:Roblox.RunService) uses reads,writes,io(roblox) { let c = r.BindToRenderStep(\"lost\", 1, |dt| {}) }",
+        "consume");
+}
+
+#[test]
+fn receipt_handlers_may_yield_but_charge_their_authority() {
+    for expr in [
+        "m.BindReceiptHandler(Enum.ReceiptType.DeveloperProduct, |info| { sleep(1) Enum.ReceiptDecision.NotProcessedYet })",
+        "m.setProcessReceipt(|info| { sleep(1) Enum.ProductPurchaseDecision.NotProcessedYet })",
+    ] {
+        let source = format!("fn register(m: Roblox.MarketplaceService) -> Connection uses reads, writes, io(roblox), io(marketplace) {{ {expr} }}");
+        checked("server", &source, &["marketplace"]).unwrap();
+        reject("client", &source, "server crate");
+        reject("server", &source.replace("io(marketplace) {", "io(marketplace) authority(reads,writes,io(roblox),io(marketplace)) {"), "omits 'yields'");
+    }
+}
+
+#[test]
+fn typed_callbacks_and_lightweight_connection_host_run_in_luau() {
+    use pristine::{EmitOptions, EmitTarget};
+    use std::{fs, path::Path};
+    let client = checked(
+        "client",
+        r#"
+        fn tick(dt: number) in frame { assert dt > 0.0 }
+        pub fn render(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {
+            r.BindToRenderStep("hud", 10, tick)
+        }
+        pub fn clear(r: Roblox.RunService) uses reads, writes, io(roblox) {
+            Roblox.call(r, "UnbindFromRenderStep", "hud")
+        }
+        pub fn simulate(r: Roblox.RunService) -> Connection uses reads, writes, io(roblox) {
+            r.BindToSimulation(|dt| { assert dt == 0.5 })
+        }
+        pub fn heartbeat(r: Roblox.RunService) -> Connection uses writes, io(roblox) {
+            r.onHeartbeat(tick)
+        }
+    "#,
+        &[],
+    )
+    .unwrap();
+    let server = checked(
+        "server",
+        r#"
+        pub fn update(store: Roblox.GlobalDataStore) -> Roblox.Tuple
+            uses reads, writes, io(roblox), io(datastore), yields {
+            store.UpdateAsync("balance", |args| {
+                let current = match Roblox.asInt(args.get(0)) { Some(n) => n, None => 0 }
+                Roblox.tuple(current + 1, args.get(1), false, args.get(3))
+            })
+        }
+        pub fn receive(m: Roblox.MarketplaceService) -> Connection
+            uses reads, writes, io(roblox), io(marketplace) {
+            m.BindReceiptHandler(Enum.ReceiptType.DeveloperProduct, |info| {
+                assert match Roblox.asInt(info.get("PlayerId")) { Some(n) => n == 7, None => false }
+                Enum.ReceiptDecision.Processed
+            })
+        }
+        pub fn subscribe(s: Roblox.MessagingService) -> Connection
+            uses reads, writes, io(roblox), io(messaging), yields {
+            s.SubscribeAsync("news", Roblox.callback(|args| { args }))
+        }
+    "#,
+        &["datastore", "marketplace", "messaging"],
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bindings/native_callbacks.luau");
+    for options in [EmitOptions::default(), EmitOptions::release()] {
+        for (name, module) in [("client", &client), ("server", &server)] {
+            let code = module
+                .emit_with_options(EmitTarget::Module, options)
+                .unwrap();
+            assert!(
+                code.contains(include_str!("../src/connection_host.luau")),
+                "{name} switched hosts"
+            );
+            support::luau_analyze::check_clean(name, &code);
+            fs::write(path.join(format!("{name}.luau")), code).unwrap();
+        }
+        for level in ["0", "1", "2"] {
+            let out = support::run_lune_file(&fixture, &[path.to_str().unwrap(), level]);
+            assert_eq!(out.trim(), "passed");
+        }
+    }
+}
