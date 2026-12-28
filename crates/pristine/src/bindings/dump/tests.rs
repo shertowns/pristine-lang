@@ -34,6 +34,61 @@ fn local_snapshot_preserves_metadata_and_separates_engine_properties() {
 }
 
 #[test]
+fn bom_is_ignored_for_parsing_but_part_of_the_snapshot_identity() {
+    let bytes = [b"\xef\xbb\xbf".as_slice(), STUDIO].concat();
+    let plain = extract(STUDIO).unwrap();
+    let bom = extract(&bytes).unwrap();
+    assert_eq!(bom.properties, plain.properties);
+    assert_eq!(bom.enums, plain.enums);
+    assert_ne!(bom.api.api_sha256, plain.api.api_sha256);
+    assert_eq!(bom.api.api_sha256, format!("{:x}", Sha256::digest(&bytes)));
+}
+
+#[test]
+fn pinned_snapshots_promote_only_the_reviewed_digest_and_validate_full_class_references() {
+    let digest = |raw: &[u8]| format!("{:x}", Sha256::digest(raw));
+    let mut dump: Value = serde_json::from_slice(STUDIO).unwrap();
+    dump["Classes"][0]["Members"][2]["ReturnType"][0] =
+        json!({"Category":"Class", "Name":"Omitted?"});
+    let standard = serde_json::to_vec(&dump).unwrap();
+    let pins = || Pins {
+        build: "version-test".into(),
+        full: digest(STUDIO),
+        reviewed: digest(&standard),
+    };
+    for raw in [STUDIO, standard.as_slice()] {
+        let snapshot = extract_with_pins(raw, pins()).unwrap();
+        assert_eq!(snapshot.api.build, "version-test");
+        assert_eq!(snapshot.api.reviewed_api_sha256, Some(digest(&standard)));
+        assert_eq!(snapshot.api.api_sha256, digest(raw));
+    }
+    let strict = Pins {
+        full: digest(&standard),
+        reviewed: digest(STUDIO),
+        ..pins()
+    };
+    let failure = extract_with_pins(&standard, strict).err().unwrap();
+    assert!(
+        failure.contains("Class reference") && failure.contains("Omitted"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn property_ids_allow_the_last_index_and_reject_the_first_overflow() {
+    // The small dump has two visible properties. Exercise both sides of the
+    // zero-based boundary without building a 65,537-member JSON file.
+    let snapshot = extract(STUDIO).unwrap();
+    assert_eq!(
+        index::properties_with_max_id(&snapshot.api, 1).unwrap(),
+        snapshot.properties
+    );
+    assert!(index::properties_with_max_id(&snapshot.api, 0)
+        .unwrap_err()
+        .contains("exceeds u16"));
+}
+
+#[test]
 fn both_indexes_match_the_checked_in_full_catalog() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings");
     let api: Api = serde_json::from_slice(&fs::read(root.join("catalog.json")).unwrap()).unwrap();
@@ -96,6 +151,12 @@ fn malformed_overrides_never_produce_a_partial_catalog() {
         ),
         ("/Classes/0/Members/2/Tags", json!([false]), "tags"),
         (
+            "/Classes/0/Members/2/Security",
+            json!({"Read":"None","Write":"None"}),
+            "security",
+        ),
+        ("/Classes/0/Members/3/Security", Value::Null, "security"),
+        (
             "/Classes/0/Members/2/Parameters/0/Default",
             Value::Null,
             "default",
@@ -114,5 +175,11 @@ fn malformed_overrides_never_produce_a_partial_catalog() {
             Err(message) => assert!(message.contains(expected), "{field}: {message}"),
             Ok(_) => panic!("accepted invalid {field}"),
         }
+    }
+    for index in [2, 3, 4] {
+        let mut dump = original.clone();
+        dump["Classes"][0]["Members"][index]["Capabilities"] = json!({"Read":["Basic"]});
+        let failure = extract(&serde_json::to_vec(&dump).unwrap()).err().unwrap();
+        assert!(failure.contains("capabilities"), "{failure}");
     }
 }

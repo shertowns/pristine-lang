@@ -271,6 +271,10 @@ fn check_parents(classes: &[Class]) -> Result<()> {
 
 fn extract(raw: &[u8]) -> Result<Snapshot> {
     let pins: Pins = serde_json::from_str(PINS).expect("Studio catalog pins");
+    extract_with_pins(raw, pins)
+}
+
+fn extract_with_pins(raw: &[u8], pins: Pins) -> Result<Snapshot> {
     let digest = format!("{:x}", Sha256::digest(raw));
     let full = digest == pins.full;
     let pinned = full || digest == pins.reviewed;

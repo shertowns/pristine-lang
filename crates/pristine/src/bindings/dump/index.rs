@@ -77,6 +77,10 @@ fn property(m: &Member) -> Option<String> {
 }
 
 pub(super) fn properties(api: &Api) -> Result<String> {
+    properties_with_max_id(api, u16::MAX.into())
+}
+
+pub(super) fn properties_with_max_id(api: &Api, max_id: usize) -> Result<String> {
     let mut text = String::new();
     let mut parents = HashMap::new();
     let mut visible = HashSet::new();
@@ -93,7 +97,7 @@ pub(super) fn properties(api: &Api) -> Result<String> {
             if let Some(spec) = property(member) {
                 // PropertyId is a zero-based u16. Reject a bad override before
                 // any process-wide compiler lookups can observe a partial set.
-                if visible.len() > u16::MAX as usize {
+                if visible.len() > max_id {
                     return Err("property catalog exceeds u16".into());
                 }
                 visible.insert((name, key));
