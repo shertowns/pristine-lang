@@ -26,8 +26,16 @@ Pass `--include-tests` to enforce routine limits on tests and properties. In `--
 
 `L0006` points to a write through a player, instance or lifetime that may have gone stale during a suspension. A player can leave, a part can be destroyed, or a lifetime can end while the routine sleeps, awaits a result or calls a yielding helper or Roblox API. Check the handle **after the last suspension** and before the write.
 
+```toml
+[crate]
+name = "rename"
+version = "1.0.0"
+realm = "server"
+capabilities = ["reads", "writes", "yields"]
+```
+
 ```pristine
-fn rename_later(part: Part) uses reads, writes, yields {
+pub fn rename_later(part: Part) uses reads, writes, yields {
     sleep(1)
     if !Engine.inDataModel(part) { return }
     part.setName("Ready")

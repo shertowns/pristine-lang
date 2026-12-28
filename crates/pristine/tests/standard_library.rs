@@ -250,7 +250,7 @@ fn examples_have_replayable_tests_and_the_documented_output() {
 #[test]
 fn guide_examples_work_with_their_documented_manifests() {
     for (topic, expected) in [
-        ("quality-tools", 2),
+        ("quality-tools", 3),
         ("roblox-input", 1),
         ("roblox-lifecycle", 2),
         ("roblox-prediction", 1),
