@@ -506,7 +506,12 @@ impl Checker {
                     let p = &m.parameters[i.min(m.parameters.len() - 1)];
                     self.native_arg(arg, &p.ty, m.nullable_parameter(slot.owner(), p), locals)?;
                 }
-                self.native_returns(m, span)?
+                if m.returns_connection() {
+                    self.acquires = true;
+                    Type::Owner(OwnerKind::Connection)
+                } else {
+                    self.native_returns(m, span)?
+                }
             }
             Mode::Connect | Mode::Install => {
                 let [handler] = args else {

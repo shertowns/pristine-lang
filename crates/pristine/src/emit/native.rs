@@ -14,6 +14,7 @@ impl Emitter<'_> {
             Type::Bytes => ":bytes".into(),
             Type::Int => ":int".into(),
             Type::Number => ":number".into(),
+            Type::Owner(OwnerKind::Connection) => ":connection".into(),
             Type::Roblox(t) => format!("@{}", t.name()),
             Type::Spatial(k) if k.is_enum() => format!("#{}", k.name()),
             Type::Spatial(k) => format!(":{}", k.name()),
@@ -182,7 +183,9 @@ impl Emitter<'_> {
                             }
                         }
                         call.push(')');
-                        if let Some(i) = tuple.filter(|_| self.needs_seal(result)) {
+                        if m.returns_connection() {
+                            format!("task_state.connection({call})")
+                        } else if let Some(i) = tuple.filter(|_| self.needs_seal(result)) {
                             format!("seal(-{}, {call})", i + 1)
                         } else {
                             call

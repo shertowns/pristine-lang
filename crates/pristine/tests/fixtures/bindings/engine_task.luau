@@ -6,6 +6,10 @@ local queue, cache, writes = {}, {}, {}
 local shutdown, held
 local paused, shutdownReturned = false, false
 local drops, calls = 0, 0
+local registering = require("@lune/process").args[1] == "subscribe"
+local disconnected = 0
+local service = {ClassName = "MessagingService"}
+local connections = {}
 local raw = setmetatable({ClassName = "Folder"}, {
     __newindex = function(_, key, value)
         assert(key == "Name")
@@ -22,10 +26,26 @@ local function rawWait(_, name, timeout)
     return raw
 end
 rawset(raw, "WaitForChild", rawWait)
+function service:IsA(kind) return kind == self.ClassName end
+function service:SubscribeAsync(topic, callback)
+    assert(topic == "news" and type(callback) == "function")
+    rawWait(self, "late", 1)
+    local link = {}
+    connections[link] = true
+    function link:Disconnect()
+        assert(connections[self], "double disconnect")
+        connections[self] = nil
+        disconnected += 1
+    end
+    return link
+end
 local function wrap(inst)
     return {
         instance = inst,
-        GetService = function(_, n) return wrap(inst:GetService(n)) end,
+        GetService = function(_, n)
+            if registering and n == "MessagingService" then return service end
+            return wrap(inst:GetService(n))
+        end,
         WaitForChild = function(_, n) return wrap(assert(inst:FindFirstChild(n))) end,
         BindToClose = function(_, f) shutdown = f end,
     }
@@ -37,7 +57,11 @@ end
 local env = {
     game = wrap(tree),
     task = {defer = defer},
-    typeof = function(v) return if v == raw then "Instance" else typeof(v) end,
+    typeof = function(v)
+        if v == raw or v == service then return "Instance" end
+        if connections[v] then return "RBXScriptConnection" end
+        return typeof(v)
+    end,
 }
 local function load(inst)
     return luau.load(inst.Source, {environment = env, injectGlobals = true, debugName = inst.Name})()
@@ -52,6 +76,7 @@ local api = assert(cache[tree.ServerStorage.App])
 local handle = assert(api["$engineHandle"](raw))
 api.direct(handle)
 assert(calls == 1 and table.concat(writes, ",") == "continued")
+assert(disconnected == (if registering then 1 else 0))
 table.clear(writes)
 paused = true
 local admitted = api["$realm"].app.spawn({
@@ -67,3 +92,5 @@ assert(coroutine.resume(held))
 flush()
 assert(admitted.completion.await().tag == "Cancelled" and shutdownReturned and drops == 1)
 assert(table.concat(writes, ",") == "cleanup", table.concat(writes, ","))
+assert(disconnected == (if registering then 2 else 0) and next(connections) == nil)
+print("engine task finished")

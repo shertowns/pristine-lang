@@ -88,6 +88,25 @@ function rawConnection:Disconnect() assert(self.Connected) self.Connected = fals
 api.releaseNative(rawConnection)
 api.releaseNative(rawConnection)
 assert(not rawConnection.Connected)
+local drag, constraints = fake("DragDetector"), 0
+function drag:AddConstraintFunction(priority, callback)
+    assert(priority == 3 and callback(42) == 42)
+    constraints += 1
+    local link = {Connected = true}
+    mocks[link] = "RBXScriptConnection"
+    function link:Disconnect()
+        assert(self.Connected)
+        self.Connected = false
+        constraints -= 1
+    end
+    return link
+end
+local constraint = api.constrain(drag)
+assert(constraints == 1)
+api.scopedConstraint(drag)
+assert(constraints == 1)
+constraint.close()
+assert(constraints == 0)
 local container = fake("Folder")
 function container:WaitForChild(...)
     assert(select("#", ...) == 1 and (...) == "Name")

@@ -212,6 +212,7 @@ impl Member {
                 arguments = vec![format!("fn({}){ret} in no_yield", arguments.join(", "))];
                 returns = vec!["Connection".into()];
             }
+            Access::Call if self.returns_connection() => returns = vec!["Connection".into()],
             Access::Call => {}
         }
         Signature {

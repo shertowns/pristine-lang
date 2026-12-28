@@ -60,6 +60,41 @@ fn catalog_covers_all_declarations_and_preserves_audited_access() {
     assert!(pristine::bindings::lookup("StringValue", "Value", "write").is_err());
 }
 
+#[test]
+fn callback_registrations_own_their_connections_including_yielding_methods() {
+    let mut found = 0;
+    for cls in &embedded().classes {
+        for m in &cls.members {
+            if m.kind == Kind::Function
+                && m.restriction(Access::Call).is_none()
+                && m.returns.iter().any(|ty| ty.name == "RBXScriptConnection")
+            {
+                let signature = m.signature(&cls.name, &cls.name, Access::Call);
+                assert_eq!(signature.returns, ["Connection"], "{}.{}", cls.name, m.name);
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 0);
+    for body in [
+        "let c = d.AddConstraintFunction(1, f)",
+        "let c = Roblox.call(d, \"AddConstraintFunction\", 1, f)",
+        "let c = d.AddConstraintFunction(1, f) dispose(c) dispose(c)",
+    ] {
+        let src = format!("fn test_link(d: Roblox.DragDetector, f: Roblox.Function) uses io(roblox), reads, writes {{ {body} }}");
+        let d = compile(&src).err().expect(&src);
+        assert!(matches!(d.code, "E0230" | "E0232"), "{d:?}");
+    }
+    let package = support::temp_project(
+        "[crate]\nname='listener'\nversion='1.0.0'\nrealm='server'\ncapabilities=['roblox','messaging','reads','writes','yields']\n",
+        r#"pub fn subscribe(s: Roblox.MessagingService, f: Roblox.Function) -> Connection
+           uses reads, writes, io(roblox), io(messaging), yields { s.SubscribeAsync("news", f) }"#,
+    );
+    let code = support::assert_ok(support::cli("emit", package.path(), &[]));
+    assert!(code.contains("task_state.connection(engine.native.yielding("));
+    luau_analyze::check_clean("subscribe", &code);
+}
+
 // Compile the signatures clients actually see. Batch the probes so failures
 // identify the exact member without generating giant production source files.
 #[test]
@@ -410,11 +445,37 @@ fn an_installed_compiler_selects_one_complete_snapshot_for_every_index() {
 
 #[test]
 fn linked_place_observes_cancellation_after_a_yielding_native_call() {
+    native_cancellation(false);
+    native_cancellation(true);
+}
+
+fn native_cancellation(subscribe: bool) {
+    let (caps, extra, operation, provider_location, args): (_, _, _, _, &[&str]) = if subscribe {
+        (
+            "io(roblox), io(messaging)",
+            ",'messaging'",
+            r#"let s = Roblox.getService("MessagingService")
+               let c = s.SubscribeAsync("news", Roblox.callback(|args| { args }))
+               dispose(c)"#,
+            "ServerStorage",
+            &["subscribe"],
+        )
+    } else {
+        (
+            "io(roblox)",
+            "",
+            r#"let _ = item.WaitForChild("late", 1.0)"#,
+            "ReplicatedStorage",
+            &[],
+        )
+    };
     let owner = include_str!("fixtures/bindings/engine_task.pr").replace(
         "uses reads, writes, yields",
-        "uses reads, writes, yields, io(roblox)",
+        &format!("uses reads, writes, yields, {caps}"),
     );
-    let manifest = "[crate]\nversion='1.0.0'\ncapabilities=['reads','writes','yields','roblox']\n";
+    let manifest = format!(
+        "[crate]\nversion='1.0.0'\ncapabilities=['reads','writes','yields','roblox'{extra}]\n"
+    );
     let dir = support::temp_project(
         &format!(
             "{manifest}name='game'\nrealm='server'\n[dependencies]\nprovider={{path='provider'}}\n"
@@ -424,21 +485,28 @@ fn linked_place_observes_cancellation_after_a_yielding_native_call() {
     let root = dir.path();
     support::write_package(
         &root.join("provider"),
-        &format!("{manifest}name='provider'\n"),
-        r#"
-        pub fn finish(root: Folder) uses reads, writes, yields, io(roblox) {
+        &format!(
+            "{manifest}name='provider'\nrealm='{}'\n",
+            if subscribe { "server" } else { "shared" }
+        ),
+        &format!(
+            r#"
+        pub fn finish(root: Folder) uses reads, writes, yields, {caps} {{
             let item = Roblox.fromHandle(root)
-            let _ = item.WaitForChild("late", 1.0)
+            {operation}
             item.setName("continued")
-        }
-    "#,
+        }}
+    "#
+        ),
     );
-    fs::write(root.join("scene.project.json"), r#"{"name":"Native cancellation","tree":{
+    let mut scene = json!({"name":"Native cancellation","tree":{
         "$className":"DataModel",
         "ServerScriptService":{"Boot":{"$className":"Script","$properties":{"Source":"-- pristine:bootstrap"}}},
-        "ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}},
-        "ReplicatedStorage":{"Provider":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module provider"}}}
-    }}"#).unwrap();
+        "ServerStorage":{"App":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module game"}}}
+    }});
+    scene["tree"][provider_location]["Provider"] =
+        json!({"$className":"ModuleScript","$properties":{"Source":"-- pristine:module provider"}});
+    fs::write(root.join("scene.project.json"), scene.to_string()).unwrap();
     fs::write(
         root.join("run.luau"),
         include_str!("fixtures/bindings/engine_task.luau"),
@@ -456,7 +524,8 @@ fn linked_place_observes_cancellation_after_a_yielding_native_call() {
         ],
     ));
     luau_analyze::check_rbxlx("native_place", &root.join("output.rbxlx"));
-    support::run_lune_in(root, "run.luau", &[]);
+    let stdout = support::run_lune_in(root, "run.luau", args);
+    assert!(stdout.contains("engine task finished"), "{stdout}");
     fs::write(
         root.join("pristine.toml"),
         fs::read_to_string(root.join("pristine.toml"))

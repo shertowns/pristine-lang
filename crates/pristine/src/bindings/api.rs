@@ -47,6 +47,13 @@ impl Access {
 }
 
 impl Member {
+    /// Methods that register a callback own their result just like an event
+    /// subscription. A raw connection supplied by the host is still borrowed.
+    pub(crate) fn returns_connection(&self) -> bool {
+        self.kind == Kind::Function
+            && matches!(self.returns.as_slice(), [t] if t.category == "DataType" && t.name == "RBXScriptConnection")
+    }
+
     pub fn accesses(&self) -> &'static [Access] {
         use Access::*;
         match self.kind {
@@ -98,6 +105,14 @@ impl Member {
         }
         if access == Access::Read && self.tags.iter().any(|t| t == "WriteOnly") {
             return Some("WriteOnly");
+        }
+        if access == Access::Call
+            && !self.returns_connection()
+            && self.returns.iter().any(|t| {
+                t.category == "DataType" && t.name.trim_end_matches('?') == "RBXScriptConnection"
+            })
+        {
+            return Some("unsupported optional or tuple connection ownership");
         }
         self.capabilities_for(access)
             .find(|c| *c == "InternalTest" || !plugin && *c == "PluginOrOpenCloud")

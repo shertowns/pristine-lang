@@ -88,6 +88,11 @@ local nativeApi: any = (function()
     end
     local installed: {[any]: {[string]: any}} = setmetatable({}, {__mode="k"}) :: any
     local function call(raw: any, name: string, result: any, ...: any): any
+        if result == ":connection" then
+            local connection = raw[name](raw, ...)
+            assert(valid(connection, "RBXScriptConnection"), "expected native Roblox RBXScriptConnection")
+            return function() connection:Disconnect() end
+        end
         if result == "@Tuple" then return table.pack(raw[name](raw,...)) end
         if type(result) == "table" then
             local output = table.pack(raw[name](raw,...))
@@ -138,7 +143,10 @@ local nativeApi: any = (function()
             local args = table.pack(...)
             return task_state.engine(function()
                 return call(raw, name, result, table.unpack(args, 1, args.n))
-            end, function() end)
+            end, function(value: any)
+                -- A cancelled task never reaches task_state.connection.
+                if result == ":connection" then value() end
+            end)
         end,
         callback = function(handler: any): any
             return function(...: any): ...any
