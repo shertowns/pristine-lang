@@ -1,5 +1,8 @@
 """Exercise the local release package without requiring a compiled CLI."""
 import io
+import struct
+import subprocess
+import zipfile
 from pathlib import Path
 import tarfile
 import tempfile
@@ -7,6 +10,44 @@ import unittest
 from unittest.mock import patch
 
 import release_archive as release
+import release_build
+
+
+class SourceArchiveTests(unittest.TestCase):
+    def test_tagged_sources_ignore_windows_checkout_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root)
+
+            git("init", "--quiet")
+            source = b"-- ArrayAt\nlocal function array_at() end\n"
+            (root / "array_ops.luau").write_bytes(source)
+            git("-c", "core.autocrlf=false", "add", "array_ops.luau")
+            tree = git("write-tree").decode().strip()
+            git("config", "core.autocrlf", "true")
+            git("config", "core.eol", "crlf")
+            data = release_build.source_archive(tree, root)
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+                self.assertEqual(archive.extractfile("array_ops.luau").read(), source)
+
+
+def executable(target):
+    kind, machine = release.TARGETS[target]
+    data = bytearray(256)
+    if kind == "elf":
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<HH", data, 16, 3, machine)
+    elif kind == "mach":
+        struct.pack_into("<IIII", data, 0, 0xFEEDFACF, machine, 0, 2)
+    else:
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 60, 128)
+        data[128:132] = b"PE\0\0"
+        struct.pack_into("<H", data, 132, machine)
+        struct.pack_into("<H", data, 152, 0x20B)
+    return bytes(data)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -15,13 +56,14 @@ class ArchiveTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.exe = self.root / "pristine"
-        self.exe.write_bytes(b"test executable")
+        self.target = "x86_64-unknown-linux-gnu"
+        self.exe.write_bytes(executable(self.target))
         version = patch.object(release.subprocess, "check_output", return_value=f"pristine {release.version()}\n")
         self.reported = version.start()
         self.addCleanup(version.stop)
 
     def package(self, directory="dist"):
-        return release.package(self.exe, "x86_64-unknown-linux-gnu", self.root / directory)
+        return release.package(self.exe, self.target, self.root / directory)
 
     def test_round_trip_is_reproducible_and_never_replaces_files(self):
         archive = self.package()
@@ -35,7 +77,65 @@ class ArchiveTests(unittest.TestCase):
             self.package()
         with self.assertRaises(FileExistsError):
             release.install(archive, self.exe)
-        self.assertEqual(self.exe.read_bytes(), b"test executable")
+        self.assertEqual(self.exe.read_bytes(), executable(self.target))
+
+    def test_all_targets_round_trip_and_collect_without_host_metadata(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        self.assertEqual(len(release.TARGETS), 6)
+        for target in release.TARGETS:
+            with self.subTest(target=target):
+                data = executable(target)
+                self.exe.write_bytes(data)
+                path = release.package(self.exe, target, staging / target)
+                other = release.package(self.exe, target, self.root / ("repeat-" + target))
+                self.assertEqual(path.read_bytes(), other.read_bytes())
+                if path.suffix == ".zip":
+                    with zipfile.ZipFile(path) as z:
+                        entry, = z.infolist()
+                        self.assertEqual(entry.filename, "pristine.exe")
+                        self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                        self.assertEqual(entry.extra, b"")
+                else:
+                    with tarfile.open(path) as tar:
+                        entry, = tar.getmembers()
+                        self.assertEqual((entry.uid, entry.gid, entry.uname, entry.gname, entry.mtime),
+                                         (0, 0, "", "", 0))
+                self.assertEqual(release.verified_bytes(path)[1], data)
+                for other_target in release.TARGETS.keys() - {target}:
+                    with self.assertRaises(ValueError):
+                        release.check_binary(data, other_target)
+        dist = self.root / "release"
+        release.collect(staging, dist, release.version())
+        self.assertEqual(len((dist / "SHA256SUMS").read_text().splitlines()), 6)
+        for path in dist.iterdir():
+            if path.name != "SHA256SUMS":
+                self.assertEqual(release.verified_bytes(path)[0], release.sha(path))
+        next(staging.rglob("*.zip")).unlink()
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            release.collect(staging, self.root / "incomplete", release.version())
+
+    def test_mismatched_target_and_build_paths_fail_before_execution(self):
+        for data in (b"not an executable", executable("aarch64-unknown-linux-gnu"),
+                     executable(self.target) + b"/home/builder/project",
+                     executable(self.target) + "C:/Users/builder/source".encode("utf-16le")):
+            self.exe.write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.package()
+        self.reported.assert_not_called()
+
+    def test_zip_requires_one_regular_executable(self):
+        path = self.root / "bad.zip"
+        for name, mode in [("other.exe", 0o100755), ("pristine.exe", 0o120777),
+                           ("../pristine.exe", 0o100755)]:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = mode << 16
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(info, b"fixture")
+            release.write_checksums(path.parent, [path])
+            with self.assertRaises(ValueError):
+                release.install(path, self.root / "extracted.exe")
+        self.assertFalse((self.root / "extracted.exe").exists())
 
     def test_wrong_version_or_checksum_fails_before_installation(self):
         self.reported.return_value = "pristine old"

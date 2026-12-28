@@ -1,0 +1,2 @@
+# The compiler embeds Luau sources and uses byte offsets in diagnostics.
+* text=auto eol=lf

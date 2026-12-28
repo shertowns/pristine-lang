@@ -113,16 +113,17 @@ class Qualification:
     def __init__(self, work, args):
         self.args = args
         self.work = work
-        self.cli = work / "bin/pristine"
+        suffix = ".exe" if os.name == "nt" else ""
+        self.cli = work / "bin" / ("pristine" + suffix)
         self.cli.parent.mkdir()
         self.archive = None
-        if args.compiler.name.endswith(".tar.gz"):
+        if args.compiler.name.endswith((".tar.gz", ".zip")):
             self.archive = release_archive.install(args.compiler, self.cli)
         else:
             shutil.copy2(args.compiler, self.cli)
-        self.lune = ROOT / "tools/.bin/lune"
-        self.analyzer = ROOT / "tools/.bin/luau-analyze"
-        self.compiler = ROOT / "tools/.bin/luau-compile"
+        self.lune = ROOT / "tools/.bin" / ("lune" + suffix)
+        self.analyzer = ROOT / "tools/.bin" / ("luau-analyze" + suffix)
+        self.compiler = ROOT / "tools/.bin" / ("luau-compile" + suffix)
         require(self.compiler.is_file() and self.analyzer.is_file(), "run tools/setup-luau-analyze.sh")
         rojo = shutil.which("rojo")
         require(rojo, "Rojo must be on PATH")
@@ -475,7 +476,7 @@ class Qualification:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("compiler", type=Path, help="trusted executable or release .tar.gz beside SHA256SUMS")
+    parser.add_argument("compiler", type=Path, help="trusted executable or release archive beside SHA256SUMS")
     parser.add_argument("--seed", default="20261204")
     parser.add_argument("--compiler-runs", default=1, type=int)
     parser.add_argument("--property-runs", default=1, type=int)

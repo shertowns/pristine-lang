@@ -80,7 +80,8 @@ python3 -m unittest discover -s tools/pilot
 candidate=target/release/pristine
 out=$(mktemp -d)
 host=$(rustc -vV | awk '/^host:/ {print $2}')
-archive=$(python3 tools/release_archive.py "$candidate" "$out/dist" --target "$host")
+python3 tools/release_build.py --target "$host" --output "$out/dist"
+archive=$(find "$out/dist" -name '*.tar.gz' -o -name '*.zip')
 python3 tools/qualify.py "$archive" --seed 20261228 --compiler-runs 1000 --property-runs 50 > "$out/installed.json"
 python3 tools/benchmarks/field.py "$BASELINE" "$out/tag" --baseline
 python3 tools/benchmarks/field.py "$candidate" "$out/field"
@@ -89,7 +90,7 @@ python3 tools/pilot/pilot.py controls --baseline "$BASELINE" --candidate "$candi
 printf 'Evidence directory %s\n' "$out"
 ```
 
-[The packaging tool](../tools/release_archive.py) creates a new directory containing a single-executable archive and `SHA256SUMS`. It uses the target you supply. The example assumes a native host build. Use trusted local builds only. The adjacent checksum detects mismatched bytes and does not authenticate the publisher.
+[The release builder](../tools/release_build.py) requires Python 3.12 or newer. It builds the native target with the pinned catalogs, remaps toolchain and workspace paths, checks the executable header, then installs and runs the packaged CLI. [The packaging tool](../tools/release_archive.py) emits a single-executable archive and `SHA256SUMS`. The adjacent checksum detects mismatched bytes and does not authenticate the publisher.
 
 [The installation check](../tools/qualify.py) verifies the archive checksum, file name, member count and executable mode, then installs into a temporary path with spaces. You can also pass a bare executable for a development run. In that case the report's `archive_sha256` is null.
 
@@ -100,5 +101,16 @@ The check requires zero strict Luau diagnostics, including lint warnings, for ev
 The installed CLI also runs the [diagnostic corpus](../crates/pristine/tests/fixtures/diagnostics) with `--json=v1`. Each passing control must have a clean report. Each defective file must produce the expected set of codes, exact UTF-8 byte spans, line and character positions, and structured facts for type, ownership and effect errors.
 
 The runner exercises Dive Steering and both Reef Relay delivery modes. It compares queued relay traces at levels 0 and 2, runs the chest recovery model, and checks complexity rejection, scheduling, selection, shrinking, replay and stale-source rejection. Each subprocess has a timeout. Omit the run-count options for a one-seed smoke test. Require exit zero as well as a complete report.
+
+### Package a release
+
+Run the manual [Release builds workflow](../.github/workflows/release.yml) on the default branch and supply the version tag. Each of the six native jobs builds the tagged source, checks the CLI version, runs a reference test, emits strict Luau and reads a bundled package. The workflow has read-only repository access. Use the run ID to download its artifacts into a new directory.
+
+```sh
+gh run download RUN_ID --dir artifacts
+python3 tools/release_archive.py artifacts dist --collect 0.6.0
+```
+
+The collector verifies every checksum and executable format. It rejects missing, duplicate and unexpected downloads. Publish the contents of `dist` together. The [install guide](../CHANGELOG.md#install) lists the supported platforms and archive names.
 
 [Publication measurements](../tools/benchmarks/README.md#paired-publication-measurement) require a matched pair of builds. Keep them separate from concurrent tests. The commands above never open Studio or access a DataStore. [Local Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) exercises real RemoteEvents in an unpublished file. [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) requires a separate disposable published experience.

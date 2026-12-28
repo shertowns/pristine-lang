@@ -26,7 +26,7 @@ pristine explore examples/treasure-haul --require-exhaustive
 
 | Example | What to try |
 |---|---|
-| [daily rewards](daily-rewards/README.md) | Grant daily rewards, rate-limit requests and recover a saved balance. Compare the rules with the [Roblox services](daily-rewards/README.md#connecting-these-rules-to-roblox). |
+| [Daily rewards](daily-rewards/README.md) | Grant daily rewards, rate-limit requests and recover a saved balance. Compare the rules with the [Roblox services](daily-rewards/README.md#connecting-these-rules-to-roblox). |
 | [Treasure haul](treasure-haul/README.md) | Retry a chest opening after losing the reply and check that loot and XP are awarded once. |
 | [Reef patrol](reef-patrol/README.md) | Navigate around blocked cells with a shared flow field and a fixed-step clock. |
 | [Harbor ferry](harbor-ferry/README.md) | Pick a weighted route, ignore stale animation callbacks and translate the arrival sign. |
