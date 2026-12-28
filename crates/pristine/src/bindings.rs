@@ -10,6 +10,7 @@ pub mod api;
 mod cli;
 pub mod luau;
 pub mod native;
+mod schema;
 pub mod signature;
 pub(crate) mod source;
 pub use cli::cli;
