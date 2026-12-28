@@ -34,7 +34,8 @@ assert(api.bridge(api["$engineHandle"](folder)) == "Tree")
 assert(api.scopedInstances(folder) == 0)
 local function rejects(reason, fn, ...)
     local ok, err = pcall(fn, ...)
-    assert(not ok and string.find(tostring(err), reason, 1, true), tostring(err))
+    local cause = if type(err) == "table" then err.cause else err
+    assert(not ok and string.find(tostring(cause), reason, 1, true), tostring(cause))
 end
 rejects("native Roblox instance was destroyed", api.staleNative, folder)
 rejects("requires a live owner", api.endedNative)
