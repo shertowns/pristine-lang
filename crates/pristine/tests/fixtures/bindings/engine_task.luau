@@ -6,7 +6,9 @@ local queue, cache, writes = {}, {}, {}
 local shutdown, held
 local paused, shutdownReturned = false, false
 local drops, calls = 0, 0
-local registering = require("@lune/process").args[1] == "subscribe"
+local args = require("@lune/process").args
+local registering, failure = args[1] == "subscribe", args[2]
+local reports = {}
 local disconnected = 0
 local service = {ClassName = "MessagingService"}
 local connections = {}
@@ -30,6 +32,8 @@ function service:IsA(kind) return kind == self.ClassName end
 function service:SubscribeAsync(topic, callback)
     assert(topic == "news" and type(callback) == "function")
     rawWait(self, "late", 1)
+    if paused and failure == "error" then error("subscription failed", 0) end
+    if paused and failure == "invalid" then return nil end
     local link = {}
     connections[link] = true
     function link:Disconnect()
@@ -56,6 +60,7 @@ local function flush()
 end
 local env = {
     game = wrap(tree),
+    warn = function(message) table.insert(reports, message) end,
     task = {defer = defer},
     typeof = function(v)
         if v == raw or v == service then return "Instance" end
@@ -90,7 +95,18 @@ flush()
 assert(coroutine.status(held) == "suspended" and not shutdownReturned and drops == 0 and #writes == 0)
 assert(coroutine.resume(held))
 flush()
-assert(admitted.completion.await().tag == "Cancelled" and shutdownReturned and drops == 1)
+local result = admitted.completion.await()
+assert(shutdownReturned and drops == 1)
+if failure then
+    local reason = if failure == "error" then "subscription failed" else "expected native Roblox RBXScriptConnection"
+    assert(result.tag == "Panicked", result.tag)
+    assert(string.find(tostring(result.panic.cause), reason, 1, true))
+    assert(#reports == 1 and string.find(reports[1], reason, 1, true))
+    assert(disconnected == 1)
+else
+    assert(result.tag == "Cancelled" and #reports == 0)
+    assert(disconnected == (if registering then 2 else 0))
+end
 assert(table.concat(writes, ",") == "cleanup", table.concat(writes, ","))
-assert(disconnected == (if registering then 2 else 0) and next(connections) == nil)
+assert(next(connections) == nil)
 print("engine task finished")

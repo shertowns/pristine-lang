@@ -66,8 +66,10 @@ fn callback_registrations_own_their_connections_including_yielding_methods() {
     for cls in &embedded().classes {
         for m in &cls.members {
             if m.kind == Kind::Function
-                && m.restriction(Access::Call).is_none()
-                && m.returns.iter().any(|ty| ty.name == "RBXScriptConnection")
+                && m.plugin_restriction(Access::Call).is_none()
+                && m.returns
+                    .iter()
+                    .any(|ty| ty.name.trim_end_matches('?') == "RBXScriptConnection")
             {
                 let signature = m.signature(&cls.name, &cls.name, Access::Call);
                 assert_eq!(signature.returns, ["Connection"], "{}.{}", cls.name, m.name);
@@ -93,6 +95,39 @@ fn callback_registrations_own_their_connections_including_yielding_methods() {
     let code = support::assert_ok(support::cli("emit", package.path(), &[]));
     assert!(code.contains("task_state.connection(engine.native.yielding("));
     luau_analyze::check_clean("subscribe", &code);
+}
+
+#[test]
+fn unsupported_connection_results_are_restricted_even_for_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dump: Value =
+        serde_json::from_str(include_str!("fixtures/bindings/local_api.json")).unwrap();
+    for returns in [
+        json!({"Category":"DataType", "Name":"RBXScriptConnection?"}),
+        json!([{"Category":"DataType", "Name":"RBXScriptConnection"}, {"Category":"Primitive", "Name":"string"}]),
+    ] {
+        dump["Classes"][0]["Members"][2]["ReturnType"] = returns;
+        fs::write(dir.path().join("connection.json"), dump.to_string()).unwrap();
+        let out = support::assert_ok(support::cli_in(
+            dir.path(),
+            &[
+                "bindings",
+                "inspect",
+                "NewClass",
+                "Get Pair",
+                "call",
+                "--dump",
+                "connection.json",
+            ],
+        ));
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["scriptable"], false);
+        assert_eq!(result["plugin_scriptable"], false);
+        assert_eq!(
+            result["restriction"],
+            "unsupported optional or tuple connection ownership"
+        );
+    }
 }
 
 // Compile the signatures clients actually see. Batch the probes so failures
@@ -542,6 +577,12 @@ fn native_cancellation(subscribe: bool) {
     luau_analyze::check_rbxlx("native_place", &root.join("output.rbxlx"));
     let stdout = support::run_lune_in(root, "run.luau", args);
     assert!(stdout.contains("engine task finished"), "{stdout}");
+    if subscribe {
+        for failure in ["invalid", "error"] {
+            let stdout = support::run_lune_in(root, "run.luau", &["subscribe", failure]);
+            assert!(stdout.contains("engine task finished"), "{stdout}");
+        }
+    }
     fs::write(
         root.join("pristine.toml"),
         fs::read_to_string(root.join("pristine.toml"))
