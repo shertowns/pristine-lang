@@ -118,6 +118,9 @@ fn parse_status(out: &str) -> Check<bool> {
         .trim()
         .split_once('\n')
         .ok_or_else(|| unknown("incomplete solver status"))?;
+    // Windows solvers can emit CRLF. Accept only the CR immediately
+    // preceding the line feed, keeping the rest of the response exact.
+    let status = status.strip_suffix('\r').unwrap_or(status);
     match (status, info) {
         ("sat", r#"(:reason-unknown "")"#) => Ok(true),
         ("unsat", r#"(:reason-unknown "")"#) => Ok(false),
@@ -237,6 +240,25 @@ mod tests {
         assert_eq!(process_deadline(3000), "-T:5");
         assert_eq!(process_deadline(5001), "-T:8");
         assert_eq!(process_deadline(u32::MAX), "-T:4294970");
+    }
+
+    #[test]
+    fn solver_status_accepts_lf_and_crlf_without_relaxing_the_protocol() {
+        for newline in ["\n", "\r\n"] {
+            for (status, sat) in [("sat", true), ("unsat", false)] {
+                let out = format!("{status}{newline}(:reason-unknown \"\"){newline}");
+                assert_eq!(parse_status(&out), Ok(sat));
+            }
+            let timeout = format!("unknown{newline}(:reason-unknown \"timeout\"){newline}");
+            assert_eq!(parse_status(&timeout), Err(Outcome::Timeout));
+        }
+        for out in [
+            "unsat\r\r\n(:reason-unknown \"\")",
+            "unsat\r\n(:reason-unknown \"\")\r\nsat",
+            "unsat\r\n(error \"failure\")",
+        ] {
+            assert!(matches!(parse_status(out), Err(Outcome::Unknown(_))));
+        }
     }
 
     #[test]
