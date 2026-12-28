@@ -15,7 +15,15 @@ pub(super) struct Analysis<'m> {
     effects: HashMap<&'m str, &'m Effects>,
     applied: &'m [Applied],
     warnings: Vec<Warning>,
-    loop_exits: Vec<Flow>,
+    loop_exits: Vec<LoopExits>,
+    deferred: Vec<Flow>,
+    rechecking_loop: bool,
+}
+
+struct LoopExits {
+    breaks: Flow,
+    continues: Flow,
+    defer_depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +284,8 @@ impl<'m> Analysis<'m> {
             applied: &module.applied,
             warnings: Vec::new(),
             loop_exits: Vec::new(),
+            deferred: Vec::new(),
+            rechecking_loop: false,
         }
     }
 
@@ -285,6 +295,9 @@ impl<'m> Analysis<'m> {
             flow.bind(name, None, Some(*ty));
         }
         self.block(body, &mut flow);
+        // A write may be reached on both the first and a later iteration.
+        let mut seen = std::collections::HashSet::new();
+        self.warnings.retain(|w| seen.insert(w.binding.span.start));
         std::mem::take(&mut self.warnings)
     }
 
@@ -313,6 +326,7 @@ impl<'m> Analysis<'m> {
             }
             if let Statement::Defer(_, cleanup, _) = statement {
                 deferred.push(cleanup);
+                self.deferred.push(Flow::ended());
             } else {
                 self.statement(statement, flow);
             }
@@ -324,18 +338,64 @@ impl<'m> Analysis<'m> {
         // cleanup in reverse order without exporting its guards to the caller.
         if !deferred.is_empty() {
             let mut exit = flow.clone();
-            exit.exited = false;
             for cleanup in deferred.into_iter().rev() {
-                self.block(cleanup, &mut exit);
+                exit.merge(self.deferred.pop().unwrap());
+                if !exit.exited {
+                    self.block(cleanup, &mut exit);
+                }
             }
         }
     }
 
-    fn loop_body(&mut self, flow: &mut Flow, mut iteration: Flow, body: &Block) {
-        self.loop_exits.push(Flow::ended());
+    // A return in an event handler or task cannot trigger outer defers.
+    fn nested_body(&mut self, body: &Block, mut flow: Flow) {
+        let loops = std::mem::take(&mut self.loop_exits);
+        let deferred = std::mem::take(&mut self.deferred);
+        self.block(body, &mut flow);
+        self.deferred = deferred;
+        self.loop_exits = loops;
+    }
+
+    fn iteration(&mut self, mut iteration: Flow, body: &Block) -> (Flow, Flow) {
+        self.loop_exits.push(LoopExits {
+            breaks: Flow::ended(),
+            continues: Flow::ended(),
+            defer_depth: self.deferred.len(),
+        });
         self.block(body, &mut iteration);
-        flow.merge(iteration);
-        flow.merge(self.loop_exits.pop().unwrap());
+        let exits = self.loop_exits.pop().unwrap();
+        iteration.merge(exits.continues);
+        (iteration, exits.breaks)
+    }
+
+    fn loop_body(&mut self, flow: &mut Flow, entry: Flow, body: &Block, condition: Option<&Expr>, may_repeat: bool) {
+        let (mut tail, mut breaks) = self.iteration(entry.clone(), body);
+        // Only outer bindings survive the back edge. Reapply the while
+        // guard and reset loop variables before looking for newly stale uses.
+        // Suppress recursive replay to bound the cost of nested loops.
+        if may_repeat && !self.rechecking_loop && !tail.exited && flow.locals.keys().any(|name| {
+            entry.locals.get(name).is_some_and(|b| b.suspension.is_none())
+                && tail.locals.get(name).is_some_and(|b| b.suspension.is_some())
+        }) {
+            let mut next = entry;
+            for name in flow.locals.keys() {
+                if let Some(binding) = tail.locals.get(name) {
+                    next.locals.insert(name.clone(), *binding);
+                }
+            }
+            self.rechecking_loop = true;
+            if let Some(cond) = condition {
+                let (yes, no) = self.condition(cond, next);
+                next = yes;
+                flow.merge(no);
+            }
+            let (after, stopped) = self.iteration(next, body);
+            self.rechecking_loop = false;
+            tail.merge(after);
+            breaks.merge(stopped);
+        }
+        flow.merge(tail);
+        flow.merge(breaks);
     }
 
     fn statement(&mut self, stmt: &Statement, flow: &mut Flow) {
@@ -375,11 +435,11 @@ impl<'m> Analysis<'m> {
             If(bind, cond, yes, no) => self.branch(flow, bind.as_ref(), cond, yes, no),
             Drain(owner, _) => flow.suspend(owner.span),
             Spawn(_, body, _) | Branch(_, body, _) => {
-                self.block(body, &mut flow.clone())
+                self.nested_body(body, flow.clone())
             }
             Group { arms, bindings, types, .. } => {
                 for (body, _) in arms {
-                    self.block(body, &mut flow.clone());
+                    self.nested_body(body, flow.clone());
                 }
                 if let Some((body, _)) = arms.first() {
                     flow.suspend(body.span);
@@ -392,7 +452,8 @@ impl<'m> Analysis<'m> {
                 self.expr(bound, flow);
                 let (yes, no) = self.condition(cond, flow.clone());
                 flow.merge(no);
-                self.loop_body(flow, yes, body);
+                let may_repeat = !matches!(bound.kind, ExprKind::Int(n) if n <= 1);
+                self.loop_body(flow, yes, body, Some(cond), may_repeat);
             }
             ForArray(..) | ForSet(..) | ForMap(..) | ForRange(..) | ForDrained(..)
             | ForOwnerMap(..) | ForReceiver(..) => {
@@ -418,7 +479,13 @@ impl<'m> Analysis<'m> {
                             }
                             _ => {}
                         }
-                        self.loop_body(flow, iteration, body);
+                        let may_repeat = match stmt {
+                            ForRange(_, start, end, _) => !matches!((&start.kind, &end.kind),
+                                (ExprKind::Int(a), ExprKind::Int(b)) if b.saturating_sub(*a) <= 1),
+                            ForArray(_, source, _) => !matches!(&source.kind, ExprKind::Array(xs) if xs.len() <= 1),
+                            _ => true,
+                        };
+                        self.loop_body(flow, iteration, body, None, may_repeat);
                     }
                 });
             }
@@ -585,16 +652,20 @@ impl<'m> Analysis<'m> {
                     };
                     local.bind(name, None, ty);
                 }
-                return self.block(body, &mut local);
+                return self.nested_body(body, local);
             }
             Realm(RealmExpr::Submit(owner, body, ..)) => {
                 self.expr(owner, flow);
-                return self.block(body, &mut flow.clone());
+                return self.nested_body(body, flow.clone());
             }
-            Realm(RealmExpr::Register(body)) => return self.block(body, &mut flow.clone()),
-            LoopExit(_) => {
+            Realm(RealmExpr::Register(body)) => return self.nested_body(body, flow.clone()),
+            LoopExit(stop) => {
                 if let Some(exits) = self.loop_exits.last_mut() {
-                    exits.merge(std::mem::replace(flow, Flow::ended()));
+                    for exit in &mut self.deferred[exits.defer_depth..] {
+                        exit.merge(flow.clone());
+                    }
+                    let dest = if *stop { &mut exits.breaks } else { &mut exits.continues };
+                    dest.merge(std::mem::replace(flow, Flow::ended()));
                 }
                 return;
             }
@@ -608,6 +679,9 @@ impl<'m> Analysis<'m> {
         }
         let ((suspends, writes), args) = match &e.kind {
             Return(_) => {
+                for exit in &mut self.deferred {
+                    exit.merge(flow.clone());
+                }
                 flow.exited = true;
                 return;
             }

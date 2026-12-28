@@ -680,6 +680,73 @@ fn immediate(part: Part) uses reads, writes {
 }
 
 #[test]
+fn liveness_follows_repeated_iterations_and_rechecks_loop_guards() {
+    let source = r#"fn repeat_write(part: Part) uses reads, writes, yields {
+    for i in range(0, 3) {
+        part.setName("step")
+        sleep(1)
+        continue
+    }
+}
+fn stop_early(part: Part) uses reads, writes, yields {
+    for i in range(0, 3) {
+        part.setName("once")
+        sleep(1)
+        break
+    }
+}
+fn single(part: Part) uses reads, writes, yields {
+    for i in range(0, 1) { part.setName("once") sleep(1) }
+}
+fn guarded(part: Part) uses reads, writes, yields {
+    while Engine.inDataModel(part) max(3) {
+        part.setName("valid")
+        sleep(1)
+    }
+}
+fn unguarded(part: Part, active: bool) uses reads, writes, yields {
+    while active max(3) {
+        part.setName("before")
+        sleep(1)
+        part.setName("after")
+    }
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [
+            ("part".into(), 3, 4),
+            ("part".into(), 26, 27),
+            ("part".into(), 28, 27),
+        ]
+    );
+}
+
+#[test]
+fn deferred_writes_include_early_return_break_and_continue_paths() {
+    let source = r#"fn returning(part: Part, leave: bool) uses reads, writes, yields {
+    defer { part.setName("done") }
+    if leave { sleep(1) return }
+}
+fn iterating(part: Part, stop: bool) uses reads, writes, yields {
+    for i in range(0, 1) {
+        defer { part.setName("finish iteration") }
+        sleep(1)
+        if stop { break }
+        continue
+    }
+}
+fn separate(part: Part) uses reads, writes, yields {
+    defer { part.setName("outer") }
+    let work: fn() uses yields = || { sleep(1) return }
+    let _ = work
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [("part".into(), 2, 3), ("part".into(), 7, 8)]
+    );
+}
+
+#[test]
 fn deferred_writes_see_suspensions_after_registration() {
     let source = r#"fn deferred(part: Part) uses reads, writes, yields {
     defer { part.setName("cleanup") }
