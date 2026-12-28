@@ -87,7 +87,10 @@ impl Flow {
                 Let(n, ..) | Var(n, ..) | PayloadLet(n, _) => {
                     self.locals.remove(&n.text);
                 }
-                LetTuple(names, _) | Group { bindings: names, .. } => {
+                LetTuple(names, _)
+                | Group {
+                    bindings: names, ..
+                } => {
                     for n in names {
                         self.locals.remove(&n.text);
                     }
