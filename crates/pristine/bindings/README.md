@@ -86,7 +86,7 @@ pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(
 |---|---|
 | `Roblox.game()`, `Roblox.getService("Lighting")`, `Roblox.new("Part")` | Use literal class names. Only creatable classes support construction. The caller manages each new instance’s lifetime. |
 | `Roblox.newIn(owner, "Part")`, `Roblox.cloneIn(owner, source)` | A `Scope`, `AppScope` or `Lifetime` destroys the instance at cleanup, even after reparenting. A clone returns `Option<Roblox.Instance>`. Registration on an ended lifetime destroys the instance immediately and reports an error. |
-| `Roblox.cast(x, "Part")`, `Roblox.fromHandle(h)` | A cast returns `Option<Roblox.Part>`. A bridged handle retains Engine destruction restrictions. Clone it with `Roblox.cloneIn` or `Engine.clone`. |
+| `Roblox.cast(x, "Part")`, `Roblox.fromHandle(h)` | A cast returns `Option<Roblox.Part>`. A bridged handle retains Engine destruction restrictions, including when a parent is cleared or destroyed. Clone it with `Roblox.cloneIn` or `Engine.clone`. |
 | `part.Material`, `part.setMaterial(Enum.Material.Neon)` | Declare `reads` or `writes` respectively. Instance reads and returns use `Option`. Setters accept subtypes or `None`. |
 | `m.GetBoundingBox()` | Methods require `reads, writes`. Check `native.effects` for `yields` and service capabilities. |
 | `part.onTouched(handler)`, `f.setOnInvoke(handler)` | These handlers cannot yield. Dispose the returned `Connection` or transfer it to a scope. |
@@ -96,7 +96,7 @@ For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` 
 
 ### Realms and callbacks
 
-Read `native.realm`, `native.effects` and any `native.restriction` in `bindings inspect`. Studio's `scriptable` flag describes host access, which may still require a Pristine adapter. Service lookups take a literal service name, including calls through `DataModel`.
+Read `native.realm`, `native.context`, `native.effects` and any `native.restriction` in `bindings inspect`. Studio's `scriptable` flag describes host access, which may still require a Pristine adapter. Service lookups take a literal service name, including calls through `DataModel`. Checks use the statically known class. Validate raw values supplied by the host at the application boundary.
 
 - HTTP requests run on the server or in Studio plugins. Local helpers such as `UrlEncode` remain available in client code. Rendering and local player access require a client package. See [HttpService](https://create.roblox.com/docs/reference/engine/classes/HttpService) and [RunService](https://create.roblox.com/docs/reference/engine/classes/RunService).
 - Native methods with the Roblox `Consequences` capability require a server package and `io(moderation)`. Reading or changing `Sandboxed` or `Capabilities` requires `io(capability_control)`. Add the corresponding names to the package manifest alongside `roblox`. Roblox still enforces its [own permissions](https://create.roblox.com/docs/reference/engine/enums/SecurityCapability).
@@ -110,7 +110,11 @@ When Studio gives an argument the opaque type `Function`, inspect `native.argume
 | RunService frame events and `BindToRenderStep`, `BindToSimulation`, `BindToAnimation` | Use `in frame`. The three methods take a handler with a `number` time step. Each returns a `Connection`. Disposing a render binding unbinds its name. Use unique names across scripts. |
 | [MarketplaceService](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler) `BindReceiptHandler` and `ProcessReceipt` | Server handlers can yield. They receive `Roblox.Dictionary` and return `Enum.ReceiptDecision` or `Enum.ProductPurchaseDecision` respectively. The registering package needs the callback's capabilities. |
 
-For example, this pure transform reads the current integer from slot zero. Pass it to `store.UpdateAsync("balance", increment)` in a server package. Use a schema-specific policy for malformed or missing data.
+Frame handlers can read and write native properties and call selected local methods such as `GetPivot`, `SetAttribute` and `Raycast`. Check `native.context` for each operation. Acquire services, create or destroy instances and register handlers outside the frame.
+
+Disposal suppresses queued deliveries and leaves an invocation already in progress free to finish. A queued receipt whose handler was removed returns `NotProcessedYet`. Keep grants idempotent.
+
+This pure transform reads the current integer from slot zero. Pass it to `store.UpdateAsync("balance", increment)` in a server package. Use a schema-specific policy for malformed or missing data.
 
 ```pristine
 pub fn increment(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
@@ -123,9 +127,11 @@ pub fn increment(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
 
 ### Native values
 
-- `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber` and `asString` return options.
+- `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber`, `asString`, `asArray` and `asDictionary` return options. The last two accept plain tables with dense positive integer keys or string keys respectively. An empty table fits either shape. Check nested values separately.
 - `Roblox.array(...)` and `Roblox.tuple(...)` use zero-based `.get(i)` and `.len()`. Tuples preserve nil slots and expand in the final variadic position. `Roblox.dictionary("k", v)` uses `.get("k")`. Use `Roblox.callback(|args| { args })` for a packed-tuple callback.
 - `Instances` maps to `Array<Roblox.Instance>`. Scalars, binary strings and supported spatial values convert directly. Host datatypes such as `Roblox.TweenInfo` stay opaque. `Enum.Font` and `Font` are distinct.
+
+Packing, unpacking and reading local collections are pure. In a retryable transform, decode the snapshot on each invocation and construct a fresh value from it. For instance, `Roblox.asDictionary(args.get(0))` checks the saved record. If it returns `Some(record)`, use `Roblox.asArray(record.get("items"))` to check the item list.
 
 ## Choosing a catalog
 
