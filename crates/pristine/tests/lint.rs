@@ -311,3 +311,248 @@ fn braced(r:Result<int,int>, ok:bool) -> int {
     }
     assert_eq!(report["result"]["summary"]["issues"], 4);
 }
+
+#[test]
+fn lint_points_to_the_write_and_suspension_without_changing_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.pr");
+    let source = r#"fn pause() uses yields { sleep(1) }
+fn update(part: Part) uses reads, writes, yields {
+    pause()
+    let label = "雪" part.setName(label)
+}"#;
+    fs::write(&path, source).unwrap();
+    let report = lint(&path, &[], "failed");
+    assert_eq!(report["result"]["summary"]["issues"], 1);
+    let issue = &report["diagnostics"][0];
+    assert_eq!(issue["code"], "L0006");
+    assert_eq!(issue["file"], "late.pr");
+    let start = source.find("part.setName").unwrap();
+    let column = source[..start].lines().last().unwrap().chars().count() + 1;
+    assert_eq!(
+        issue["span"],
+        json!({
+            "start":start, "end":start + 4, "line":4, "column":column
+        })
+    );
+    let pause = source.rfind("pause()").unwrap();
+    assert_eq!(
+        issue["facts"],
+        json!({
+            "kind":"stale_handle", "binding":"part", "guard":"Engine.inDataModel(part)",
+            "suspension":{"start":pause, "end":pause + 7, "line":3, "column":5}
+        })
+    );
+    let plain = Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .arg("lint")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!plain.status.success());
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(
+        stderr.contains(&format!("late.pr:4:{column}: L0006: ")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Engine.inDataModel(part)"));
+    let metrics = lint(&path, &["--metrics-only"], "ok");
+    assert_eq!(metrics["result"]["files"], report["result"]["files"]);
+    assert_eq!(metrics["diagnostics"], json!([]));
+}
+
+fn stale_sites(source: &str, args: &[&str]) -> Vec<(String, u64, u64)> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("example.pr");
+    fs::write(&path, source).unwrap();
+    let report = lint(&path, args, "failed");
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            assert_eq!(d["code"], "L0006", "{d}");
+            (
+                d["facts"]["binding"].as_str().unwrap().to_owned(),
+                d["span"]["line"].as_u64().unwrap(),
+                d["facts"]["suspension"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn liveness_guards_respect_copies_early_returns_and_fresh_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guarded.pr");
+    fs::write(
+        &path,
+        r#"fn safe(a: Part, b: Part, ok: bool) uses reads, writes, yields {
+    let copy = a
+    sleep(1)
+    if !Engine.inDataModel(a) || !ok { return }
+    copy.setName("current")
+    if Engine.inDataModel(b) && ok { b.setName("alive") }
+    if ok { sleep(1) return }
+    a.setName("still current")
+    assert Engine.inDataModel(b)
+    b.setName("also good")
+}
+fn replaced(prior: Roblox.Part) uses reads, writes, yields, io(roblox) {
+    var next = prior
+    sleep(1)
+    next = Roblox.new("Part")
+    next.setName("fresh")
+}
+fn handles(life: Lifetime, native: Roblox.Part) uses reads, writes, yields, io(roblox) {
+    sleep(1)
+    let name = native.Name
+    if native.IsDescendantOf(Roblox.game()) { native.setName("active") }
+    if Engine.alive(life) {
+        let fresh = Roblox.newIn(life, "Folder")
+        fresh.setName(name)
+    }
+}
+fn still_here(p: Roblox.Part) uses reads, writes, yields, io(roblox) {
+    sleep(1)
+    if p.Parent == None { return }
+    p.setName("active")
+}
+fn teardown(life: Lifetime) uses reads, writes, yields {
+    sleep(1)
+    Engine.endLifetime(life)
+}"#,
+    )
+    .unwrap();
+    lint(&path, &[], "ok");
+    let source = r#"fn paths(a: Part, b: Part, ok: bool) uses reads, writes, yields {
+    if ok { sleep(1) }
+    if Engine.inDataModel(a) { b.setName("unchecked") }
+    if Engine.inDataModel(a) || ok { a.setName("unchecked") }
+    if ok { assert Engine.inDataModel(a) }
+    a.setName("unchecked")
+    assert Engine.inDataModel(a)
+    sleep(2)
+    let copy = a
+    copy.setName("stale again")
+}"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [
+            ("b".into(), 3, 2),
+            ("a".into(), 4, 2),
+            ("a".into(), 6, 2),
+            ("copy".into(), 10, 8)
+        ]
+    );
+}
+
+#[test]
+fn suspensions_include_native_and_engine_calls_await_helpers_and_invocations() {
+    let source = r#"fn stale(life: Lifetime, p: Roblox.Part) uses reads, writes, yields, io(roblox) {
+    let _ = p.WaitForChild("folder", 3.0)
+    p.setName("stale")
+    let fresh = Roblox.newIn(life, "Part")
+    let _ = Roblox.cloneIn(life, fresh)
+}
+fn update(root: Folder) uses reads, writes, yields {
+    let _ = Engine.waitForChild(root, "thing", 1.0)
+    Engine.setAttrBool(root,"active",true)
+}
+fn completion(done: Completion<int>, p: Part) uses writes, awaits {
+    let _ = done.await()
+    p.setName("done")
+}
+fn callback(pause: fn() uses yields, p: Part) uses writes, yields {
+    pause()
+    p.setName("done")
+}
+fn wait() -> string uses yields { sleep(1) "ready" }
+fn pending(p: Part) uses writes, yields { p.setName(wait()) }
+fn rename(p: Part) uses writes { p.setName("ready") }
+fn update_later(p: Part) uses writes, yields { sleep(1) rename(p) }"#;
+    assert_eq!(
+        stale_sites(source, &[]),
+        [
+            ("p".into(), 3, 2),
+            ("life".into(), 4, 2),
+            ("life".into(), 5, 2),
+            ("root".into(), 9, 8),
+            ("p".into(), 13, 12),
+            ("p".into(), 17, 16),
+            ("p".into(), 20, 20),
+            ("p".into(), 22, 22)
+        ]
+    );
+}
+
+#[test]
+fn task_and_closure_bodies_have_their_own_flow_and_tests_are_opt_in() {
+    let source = r#"fn child(p: Part) uses reads,writes,yields {
+    let scope = TaskScope.new()
+    spawn(scope) { sleep(1) p.setName("spawn") }
+    p.setName("in caller")
+    join(scope)
+    p.setName("after join")
+}
+fn delayed(p: Part) uses reads, writes, yields {
+    let callback:fn() uses writes,yields = || { sleep(1) p.setName("in callback") }
+    p.setName("in caller")
+}
+test "test lifetime" {
+    let s = Scope.new()
+    let life = Engine.lifetime(s)
+    sleep(1)
+    Engine.onCleanup(life, || {})
+    dispose(s)
+}"#;
+    let mut expected = vec![("p".into(), 3, 3), ("p".into(), 6, 5), ("p".into(), 9, 9)];
+    assert_eq!(stale_sites(source, &[]), expected);
+    expected.push(("life".into(), 16, 15));
+    assert_eq!(stale_sites(source, &["--include-tests"]), expected);
+}
+
+#[test]
+fn service_suspension_and_player_checks_use_submodule_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("pristine.toml"),
+        r#"[crate]
+name = "game"
+version = "1.0.0"
+realm = "server"
+capabilities = ["reads","writes","yields","datastore"]
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.pr"), "mod session;").unwrap();
+    fs::write(
+        root.join("src/session.pr"),
+        r#"fn load(player: Player) uses reads, writes, yields, io(datastore) {
+    let _ = Engine.datastoreGet("profiles", "slot")
+    Engine.kick(player, "late")
+}
+fn guarded(player: Player) uses reads, writes, yields {
+    sleep(1)
+    if Engine.connected(player) { Engine.kick(player, "ok") }
+}
+fn profile(player: Player) uses reads, yields, io(datastore) {
+    let _ = Engine.datastoreGet("profiles", int_text(Engine.userId(player)))
+}
+fn read_only(player: Player) uses reads, yields, io(datastore) {
+    sleep(1)
+    profile(player)
+}"#,
+    )
+    .unwrap();
+    let report = lint(root, &[], "failed");
+    let issues = report["diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{report}");
+    let d = &issues[0];
+    assert_eq!(d["code"], "L0006", "{report}");
+    assert_eq!(d["file"], "src/session.pr");
+    assert_eq!(d["span"]["line"], 3);
+    assert_eq!(d["facts"]["suspension"]["line"], 2);
+    assert_eq!(d["facts"]["guard"], "Engine.connected(player)");
+}

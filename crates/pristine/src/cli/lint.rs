@@ -1,5 +1,5 @@
 use crate::{diagnostic, v1, write_text, InputError};
-use pristine::lint::{measure, Location};
+use pristine::lint::{inspect, Location};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -60,7 +60,7 @@ pub(super) fn run(
     if metrics_only && seen.iter().any(|arg| arg.starts_with("--max-")) {
         return Err("--metrics-only cannot be combined with limits".into());
     }
-    let files = match measure(&path, include_tests) {
+    let (files, stale) = match inspect(&path, include_tests, !metrics_only) {
         Ok(files) => files,
         Err(e) => {
             if let Some(report) = report {
@@ -126,6 +126,23 @@ pub(super) fn run(
                 check(code, name, actual, limit, Some(&f.span));
             }
         }
+    }
+    for warning in stale {
+        let message = format!(
+            "'{}' may be stale after suspension on line {}. Check {} before using it in a write",
+            warning.binding, warning.suspension.line, warning.guard
+        );
+        if report.is_none() {
+            eprintln!(
+                "{}:{}:{}: L0006: {message}",
+                warning.file, warning.span.line, warning.span.column
+            );
+        }
+        diagnostics.push(json!({
+            "code":"L0006", "message":message, "file":warning.file, "span":warning.span,
+            "precision":"exact", "facts":{"kind":"stale_handle", "binding":warning.binding,
+                "suspension":warning.suspension, "guard":warning.guard}
+        }));
     }
     let issues = diagnostics.len();
     if let Some(report) = report {

@@ -22,6 +22,24 @@ The third command fails because complexity 10 exceeds 8. Start with `--metrics-o
 
 Pass `--include-tests` to enforce routine limits on tests and properties. In `--json=v1`, inspect `result.summary`, `result.files[].functions[]` and diagnostic `facts.{metric,actual,limit}`.
 
+## Recheck handles after a yield
+
+`L0006` points to a write through a player, instance or lifetime that may have gone stale during a suspension. A player can leave, a part can be destroyed, or a lifetime can end while the routine sleeps, awaits a result or calls a yielding helper or Roblox API. Check the handle **after the last suspension** and before the write.
+
+```pristine
+fn rename_later(part: Part) uses reads, writes, yields {
+    sleep(1)
+    if !Engine.inDataModel(part) { return }
+    part.setName("Ready")
+}
+```
+
+Use `Engine.connected(player)` for a player and `Engine.alive(life)` for a lifetime. For a native `Roblox.Part`, use `part.IsDescendantOf(Roblox.game())`. A `Parent != None` check only establishes that an instance has a parent. Check the expected player session, character or owner separately when identity matters.
+
+The lint follows named handles, direct copies, fresh assignments, guards and early exits within one routine. It checks writes and calls with write effects, including player-facing actions such as remote sends. It analyzes callback bodies separately. It can miss handles in containers, changes across loop iterations and writes hidden behind other abstractions. A helper may also declare writes without mutating every handle it receives.
+
+`L0006` fails `lint` and leaves `check` and compilation unchanged. Use `--include-tests` to check test bodies or `--metrics-only` to skip this advisory check and all metric limits. In `--json=v1`, the diagnostic span identifies the use. Its `facts` include `binding`, the `suspension` location and a suggested `guard`.
+
 ## Fuzz your properties
 
 ```sh

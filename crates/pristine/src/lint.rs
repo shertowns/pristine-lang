@@ -5,6 +5,8 @@ use project::InputError;
 use serde::Serialize;
 use std::path::Path;
 
+mod liveness;
+
 #[derive(Debug, Serialize)]
 pub struct File {
     pub file: String,
@@ -34,6 +36,15 @@ pub struct Location {
     pub end: usize,
     pub line: usize,
     pub column: usize,
+}
+
+#[derive(Debug)]
+pub struct StaleUse {
+    pub file: String,
+    pub span: Location,
+    pub binding: String,
+    pub suspension: Location,
+    pub guard: String,
 }
 
 struct Lines {
@@ -74,6 +85,16 @@ impl Lines {
 
     fn line(&self, byte: usize) -> usize {
         self.starts.partition_point(|start| *start <= byte)
+    }
+
+    fn location(&self, text: &str, span: Span) -> Location {
+        let line = self.line(span.start);
+        Location {
+            start: span.start,
+            end: span.end,
+            line,
+            column: text[self.starts[line - 1]..span.start].chars().count() + 1,
+        }
     }
 }
 
@@ -150,6 +171,15 @@ impl Complexity<'_> {
 /// Check and measure only the input's own source tree. No filesystem reads
 /// occur after checking, so locations and measurements refer to one snapshot.
 pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File>, InputError> {
+    inspect(path, include_tests, false).map(|(files, _)| files)
+}
+
+/// Run metrics and optional liveness diagnostics on the same typed snapshot.
+pub fn inspect(
+    path: &Path,
+    include_tests: bool,
+    check_liveness: bool,
+) -> std::result::Result<(Vec<File>, Vec<StaleUse>), InputError> {
     let module = project::inspect_input(path)?;
     let root = module
         .root_source()
@@ -173,7 +203,9 @@ pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File
     };
     let tokens =
         parse::lex(&root.text).map_err(|d| InputError::Source(d.at(&Some(root.clone()))))?;
-    let mut record = |name: &Name, params: usize, body: &Block| {
+    let mut analysis = check_liveness.then(|| liveness::Analysis::new(&module));
+    let mut stale = Vec::new();
+    let mut record = |name: &Name, params: &[(Name, Type)], body: &Block| {
         // Find the declaration keyword and optional visibility token. The
         // lexer already skips comments between tokens in multiline signatures.
         let index = tokens.partition_point(|t| t.span.start < name.span.start);
@@ -199,15 +231,25 @@ pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File
         let (file, local) = root
             .resolve(name.span)
             .unwrap_or_else(|| (root.clone(), name.span));
-        let line = lines.line(local.start);
         let start = local.start - (name.span.start - tokens[first].span.start);
         let end = local.start + (body.span.end - name.span.start);
         let start_line = lines.line(start);
         let end_line = lines.line(end - 1);
-        let column = file.text[lines.starts[line - 1]..local.start]
-            .chars()
-            .count()
-            + 1;
+        if let Some(analysis) = &mut analysis {
+            let location = |span| {
+                let local = root.resolve(span).map_or(span, |(_, local)| local);
+                lines.location(&file.text, local)
+            };
+            for warning in analysis.check(params, body) {
+                stale.push(StaleUse {
+                    file: files[id].file.clone(),
+                    span: location(warning.binding.span),
+                    binding: warning.binding.text,
+                    suspension: location(warning.suspension),
+                    guard: warning.guard,
+                });
+            }
+        }
         let mut complexity = Complexity {
             source: &root.text,
             ..Default::default()
@@ -220,33 +262,29 @@ pub fn measure(path: &Path, include_tests: bool) -> std::result::Result<Vec<File
             } else {
                 file.text[local.start..local.end].into()
             },
-            span: Location {
-                start: local.start,
-                end: local.end,
-                line,
-                column,
-            },
+            span: lines.location(&file.text, local),
             start_line,
             end_line,
             loc: lines.prefix[end_line] - lines.prefix[start_line - 1],
             cc: 1 + complexity.decisions,
             nesting: complexity.nesting,
-            params,
+            params: params.len(),
         });
     };
     let own =
         |source: &Option<Arc<SourceFile>>| source.as_ref().is_some_and(|s| Arc::ptr_eq(s, root));
     for f in module.source_functions().filter(|f| own(&f.source)) {
-        record(&f.name, f.params.len(), &f.body);
+        record(&f.name, &f.params, &f.body);
     }
     if include_tests {
         for t in module.tests.iter().filter(|t| own(&t.source)) {
-            record(&t.name, t.params.as_ref().map_or(0, Vec::len), &t.body);
+            record(&t.name, t.params.as_deref().unwrap_or_default(), &t.body);
         }
     }
     for file in &mut files {
         file.functions.sort_by_key(|r| r.span.start);
     }
     files.sort_by(|a, b| a.file.cmp(&b.file));
-    Ok(files)
+    stale.sort_by(|a, b| (&a.file, a.span.start).cmp(&(&b.file, b.span.start)));
+    Ok((files, stale))
 }
