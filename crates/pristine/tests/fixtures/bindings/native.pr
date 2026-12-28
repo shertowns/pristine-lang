@@ -93,6 +93,18 @@ pub fn clearTree(h: Folder) uses reads, writes, io(roblox) {
     Roblox.fromHandle(h).ClearAllChildren()
 }
 
+pub fn destroyEngine(h: Instance) uses reads, writes {
+    Engine.destroy(h)
+}
+
+pub fn disposeTree(h: Model, parent: Roblox.Folder) uses reads, writes, io(roblox) {
+    let s = Scope.new()
+    let subtree = Roblox.newIn(s, "Folder")
+    subtree.setParent(parent)
+    Roblox.fromHandle(h).setParent(subtree)
+    dispose(s)
+}
+
 pub fn borrowedCopy(h: Folder) -> Option<Roblox.Instance> uses reads, writes, io(roblox) {
     Roblox.fromHandle(h).Clone()
 }

@@ -53,6 +53,19 @@ character.Parent = folder
 rejects("protected Engine handle", api.removeModel, api["$engineHandle"](character))
 rejects("protected Engine handle", api.removeLegacy, api["$engineHandle"](character))
 assert(character.Parent == folder)
+local protectedTree = api["$engineHandle"](folder)
+local sibling = rbx.Instance.new("Folder")
+sibling.Parent = folder
+rejects("protected Engine handle", api.disposeTree, api["$engineHandle"](character), folder)
+local subtree = character.Parent
+assert(subtree and subtree.Parent == folder)
+for _, destroy in {api.clearTree, api.destroyBridge, api.destroyEngine} do
+    rejects("protected Engine handle", destroy, protectedTree)
+    assert(character.Parent == subtree and sibling.Parent == folder and api.count(folder) == 2)
+end
+character.Parent = nil
+api.clearTree(protectedTree)
+assert(api.count(folder) == 0)
 character:Destroy()
 local branch = rbx.Instance.new("Folder")
 branch.Parent = folder
