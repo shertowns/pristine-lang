@@ -2,19 +2,17 @@
 
 Pristine compiles statically typed game code to `--!strict` Luau for Roblox. Test game rules locally, call Roblox APIs with checked types and build a place with Rojo.
 
-[0.7.0 release](../../releases/tag/0.7.0) · [Changelog](CHANGELOG.md) · [Examples](examples/README.md) · [Language reference](docs/llm-reference.md) · [llms.txt](llms.txt)
+[0.8.0 release](../../releases/tag/0.8.0) · [Changelog](CHANGELOG.md) · [Examples](examples/README.md) · [Language reference](docs/llm-reference.md) · [llms.txt](llms.txt)
 
 ## Install
 
-The downloads below are for **0.7.0**. Build from source to try the [0.8.0 changes](CHANGELOG.md#080--unreleased).
-
 | System | x86-64 | ARM64 |
 |---|---|---|
-| Linux | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-x86_64-unknown-linux-gnu.tar.gz) | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-aarch64-unknown-linux-gnu.tar.gz) |
-| macOS | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-x86_64-apple-darwin.tar.gz) | [tar.gz](../../releases/download/0.7.0/pristine-0.7.0-aarch64-apple-darwin.tar.gz) |
-| Windows | [ZIP](../../releases/download/0.7.0/pristine-0.7.0-x86_64-pc-windows-msvc.zip) | [ZIP](../../releases/download/0.7.0/pristine-0.7.0-aarch64-pc-windows-msvc.zip) |
+| Linux | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-x86_64-unknown-linux-gnu.tar.gz) | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-aarch64-unknown-linux-gnu.tar.gz) |
+| macOS | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-x86_64-apple-darwin.tar.gz) | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-aarch64-apple-darwin.tar.gz) |
+| Windows | [ZIP](../../releases/download/0.8.0/pristine-0.8.0-x86_64-pc-windows-msvc.zip) | [ZIP](../../releases/download/0.8.0/pristine-0.8.0-aarch64-pc-windows-msvc.zip) |
 
-Compare your archive with [SHA256SUMS](../../releases/download/0.7.0/SHA256SUMS) using `sha256sum FILE`, `shasum -a 256 FILE` or PowerShell’s `Get-FileHash FILE -Algorithm SHA256`. Extract the executable, add its directory to `PATH` and run `pristine --version`. Expect `pristine 0.7.0`. Linux requires glibc 2.34 or newer. The builds have no verified publisher signature.
+Compare your archive with [SHA256SUMS](../../releases/download/0.8.0/SHA256SUMS) using `sha256sum FILE`, `shasum -a 256 FILE` or PowerShell’s `Get-FileHash FILE -Algorithm SHA256`. Extract the executable, add its directory to `PATH` and run `pristine --version`. Expect `pristine 0.8.0`. Linux requires glibc 2.34 or newer. The builds have no verified publisher signature.
 
 To build from source, install Rust and a C toolchain, then run `cargo build --locked --release -p pristine`. The executable lands in `target/release`. Set `PRISTINE_API_DUMP_OFFLINE=1` to build with the checked-in Roblox catalog.
 
@@ -98,9 +96,9 @@ pristine explore examples/treasure-haul --require-exhaustive
 |---|---|
 | Place builds and [Studio checks](tools/studio/README.md) | Rojo 7 |
 | Emitted Luau tests and the [linked runner](docs/linked-runner.md) | Lune 0.11.2 |
-| Contract verification | Z3 on `PATH`. In 0.8.0, `PRISTINE_Z3` can select an executable |
-| Fetch the latest Roblox API dump | Python 3.9+ |
-| Load a local Studio dump | Built into 0.8.0. The 0.7.0 release requires Python 3.9+ |
+| Contract verification | Z3 on `PATH` or a solver executable in `PRISTINE_Z3` |
+| Fetch the latest Roblox API dump (`--latest`, `PRISTINE_API_DUMP=latest`) | Python 3.9+ and network access |
+| Load a local Studio API dump (`--dump FILE`, `PRISTINE_API_DUMP`) | None. Parsed in Rust |
 | [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
 
 The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add it to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.

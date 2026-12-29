@@ -1,14 +1,40 @@
 # Changelog
 
-## 0.8.0 · Unreleased
+## 0.8.0 · 2026-12-29
 
-- Native Roblox registrations now return an owned `Connection`, including `SubscribeAsync` and `BindToRenderStep`. A cancelled task releases a subscription that finishes while the task is stopping.
-- Use `Roblox.newIn(owner, "Part")` and `Roblox.cloneIn(owner, source)` for automatic destruction. Native and Engine handles share destruction tracking. Borrowed Engine handles retain their clone and destruction restrictions.
-- The compiler checks more client, server and plugin boundaries. Native `UpdateAsync` transforms must be pure and safe to retry. Use `Roblox.asDictionary` and `Roblox.asArray` to unpack stored values. Frame callbacks can update properties and run selected queries. Receipt handlers can yield.
-- [Lint rule L0006](docs/quality-tools.md#recheck-handles-after-a-yield) flags writes through handles that may have gone stale during a suspension.
-- Load local Studio dumps directly in Rust with `--dump FILE` or `PRISTINE_API_DUMP`. Online refresh still uses Python. Select a Z3 executable with `PRISTINE_Z3`.
+Native Roblox registrations such as `SubscribeAsync` and `BindToRenderStep` now return an owned `Connection`. Disposing a render binding unbinds its name. A cancelled task releases a subscription that finishes during cancellation.
 
-**Upgrading from 0.7.0** — Replace `c.Disconnect()` on returned registrations with `dispose(c)` or transfer them with `scope.own(c)`. Pass typed callbacks to [checked slots](crates/pristine/bindings/README.md#realms-and-callbacks). Check `native.realm`, `native.context`, `native.restriction` and `native.effects` in `pristine bindings inspect`. Where required, declare `io(moderation)` or `io(capability_control)` and the matching package capability.
+`Roblox.newIn(owner, "Part")` and `Roblox.cloneIn(owner, source)` attach instances to a `Scope`, `AppScope` or `Lifetime` for destruction at cleanup, even after reparenting. Native and `Engine` handles share destruction tracking.
+
+This client example records the frame duration in seconds. In the client package, add `"reads"`, `"writes"` and `"roblox"` to `capabilities` in `pristine.toml`. Use a unique binding name for each active tracker. Ending `life` removes the render binding and destroys the `NumberValue`.
+
+```pristine
+pub fn trackFrameTime(life: Lifetime, parent: Roblox.Folder, run: Roblox.RunService)
+    uses reads, writes, io(roblox) {
+    let seconds = Roblox.newIn(life, "NumberValue")
+    seconds.setName("FrameSeconds")
+    seconds.setParent(parent)
+    let conn = run.BindToRenderStep("RecordFrameTime", 10, |dt| {
+        seconds.setValue(dt)
+    })
+    life.own(conn)
+}
+```
+
+### Upgrading from 0.7.0
+
+1. Replace `c.Disconnect()` on returned registrations with `dispose(c)`, `scope.own(c)` or `life.own(c)`. Borrowed `Roblox.RBXScriptConnection` handles keep `.Connected` and `.Disconnect()`.
+2. Pass a typed closure or named function to [checked callback slots](crates/pristine/bindings/README.md#realms-and-callbacks). Keep `UpdateAsync` transforms pure and free of resource acquisition. Use `Roblox.asDictionary` and `Roblox.asArray` to unpack stored tables. Move instance creation, destruction and service lookups outside `in frame` callbacks. Server receipt handlers can yield.
+3. Run `pristine bindings inspect RunService BindToRenderStep call` to see the required realm, context and effects. Where required, declare `io(moderation)` or `io(capability_control)` and the matching capability in `pristine.toml`. Use `game.bind_to_close` for shutdown and `Parallel` workers for parallel callbacks.
+4. Run `pristine lint .`. [L0006](docs/quality-tools.md#recheck-handles-after-a-yield) flags writes through handles that may have gone stale during a suspension. Recheck the handle after the last yield, for example with `Engine.connected(player)`. This rule affects `lint` and leaves `check` and compilation unchanged.
+
+### Tools and runtime
+
+- Load a local Studio API dump with `pristine bindings stats --dump FILE` or set `PRISTINE_API_DUMP` to its path. The CLI and Cargo parse local dumps in Rust. Online refresh with `--latest` requires Python 3.9+ and network access.
+- Set `PRISTINE_Z3` to a solver path or executable name for contract verification. The default is `z3` on `PATH`.
+- `Parallel.range` and `Parallel.range_with` reject counts above 16,777,216 before dispatch.
+
+[Install](README.md#install) · [Bindings guide](crates/pristine/bindings/README.md) · [Lifetimes](docs/roblox-lifecycle.md) · [Changes since 0.7.0](../../compare/0.7.0...0.8.0)
 
 ## 0.7.0 · 2026-12-28
 
