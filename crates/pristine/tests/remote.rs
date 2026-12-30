@@ -104,6 +104,165 @@ fn project_codecs_and_trusted_host() {
     }
 }
 
+fn probe(ty: &str, bytes: u32) -> String {
+    format!("remote Probe {{ request: {{ value: {ty} }}, limits: {{ depth: 8, elements: 32, bytes: {bytes}, rate: 1 per 1 s }} }}")
+}
+
+#[test]
+fn byte_limit_uses_the_smallest_encoding() {
+    let declarations = "
+        record Empty {}
+        record Pair { a: int, b: bool }
+        enum Choice { Big(p: Pair), Small(a: bool, b: u32) }
+        type Score = number where 0 <= self && self <= 1
+    ";
+    for (ty, minimum) in [
+        ("Empty", 0),
+        ("()", 1),
+        ("(bool, u32, i32, int, number, Score)", 33),
+        ("(Pair, Pair)", 18),
+        ("Choice", 9),
+        ("Option<Pair>", 1),
+        ("Result<Pair, ()>", 2),
+        ("Result<Empty, Pair>", 1),
+        ("Array<Pair>", 4),
+        ("Map<string, Pair>", 4),
+        ("string", 4),
+        ("bytes", 4),
+        ("Vector3", 24),
+        ("CFrame", 96),
+        ("Color3", 3),
+        ("Vector2", 16),
+        ("UDim", 12),
+        ("UDim2", 24),
+        ("Material", 4),
+        ("Enum.PlaybackState", 4),
+    ] {
+        let source = |limit| format!("{declarations}{}", probe(ty, limit));
+        pristine::compile(&source(minimum)).unwrap();
+        if minimum > 0 {
+            let err = pristine::compile(&source(minimum - 1)).err().expect(ty);
+            assert_eq!(err.code, "E0252", "{ty}");
+            assert!(
+                err.message.contains(&format!("requires {minimum} byte")),
+                "{ty}: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn minimum_size_still_validates_every_branch_and_handles_shared_schemas() {
+    for (schema, ty, message) in [
+        ("record Loop { next: Option<Loop> }", "Loop", "recursive"),
+        (
+            "enum Choice { Fine, Bad(p: Player) }",
+            "Choice",
+            "unsupported",
+        ),
+        ("", "Result<bool, Array<Instance>>", "unsupported"),
+        ("enum Never {}", "Never", "no encodable request value"),
+    ] {
+        let err = pristine::compile(&format!("{schema} {}", probe(ty, 4)))
+            .err()
+            .expect(ty);
+        assert_eq!(err.code, "E0252");
+        assert!(err.message.contains(message), "{ty}: {err:?}");
+    }
+    let schema = "enum Never {} enum Choice { Missing(x: Never), Valid }";
+    let source = probe("(Option<Never>, Result<Never, bool>, Choice)", 7);
+    let module = pristine::compile(&format!("{schema} {source}")).unwrap();
+    let data = [0, 1, 0, 1, 0, 0, 0];
+    let request = module.decode_remote("Probe", &data).unwrap();
+    assert_eq!(module.encode_remote("Probe", &request).unwrap(), data);
+
+    let mut shared = String::from("record Row0 { x: bool }\n");
+    for i in 0..64 {
+        shared.push_str(&format!("record Row{} {{ a: Row{i}, b: Row{i} }}\n", i + 1));
+    }
+    let err = pristine::compile(&(shared + &probe("Row64", u32::MAX)))
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "E0252");
+    assert!(err.message.contains("exceeds"), "{err:?}");
+}
+
+#[test]
+fn payload_free_enum_alias_needs_a_four_byte_tag() {
+    use pristine::{compile, EmitOptions, EmitTarget, Value};
+
+    let source = r#"
+        pub enum Mode { Stand, Slide, Crouch }
+        pub type Motion = Mode
+        pub remote Action {
+            request: { mode: Motion },
+            limits: { depth: 2, elements: 2, bytes: 4, rate: 6 per 1 s }
+        }
+        pub fn sample(i: int) -> Action.Request {
+            let mode = if i == 0 { Mode.Stand } else { if i == 1 { Mode.Slide } else { Mode.Crouch } }
+            Action.Request { mode }
+        }
+        pub fn same(a: Action.Request, b: Action.Request) -> bool { a == b }
+    "#;
+    for limit in 0..4 {
+        let bad = source.replace("bytes: 4", &format!("bytes: {limit}"));
+        let err = compile(&bad).err().unwrap();
+        assert_eq!(err.code, "E0252");
+        assert_eq!(&bad[err.span.start..err.span.end], limit.to_string());
+        assert!(
+            err.message.contains("Action")
+                && err.message.contains(&format!("byte limit {limit}"))
+                && err.message.contains("requires 4 bytes"),
+            "{err:?}"
+        );
+    }
+
+    let module = compile(source).unwrap();
+    for tag in 0..3u32 {
+        let value = module.run("sample", &[Value::Int(tag.into())]).unwrap();
+        assert_eq!(
+            module.encode_remote("Action", &value).unwrap(),
+            tag.to_le_bytes()
+        );
+        assert_eq!(
+            module.decode_remote("Action", &tag.to_le_bytes()).unwrap(),
+            value
+        );
+    }
+    for bad in [&[][..], &[0; 3], &[0; 5], &[3, 0, 0, 0]] {
+        assert!(module.decode_remote("Action", bad).is_err());
+    }
+    for mode in [EmitOptions::dev(Some(0)), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Module, mode).unwrap();
+        let host = format!(
+            r#"
+            local api = (function()
+            {code}
+            end)()
+            local codec = api["$remotes"].Action
+            for i = 0, 2 do
+                local wire = buffer.create(4)
+                buffer.writeu32(wire, 0, i)
+                assert(buffer.tostring(codec.encode(api.sample(i))) == buffer.tostring(wire))
+                assert(api.same(codec.decode(wire), api.sample(i)))
+            end
+            for _, bad in {{buffer.create(0), buffer.create(3), buffer.create(5), buffer.fromstring("\3\0\0\0")}} do
+                assert(not pcall(codec.decode, bad))
+            end
+            print("ok")
+        "#
+        );
+        assert_eq!(
+            support::run_lune_opt(&host, mode.optimize.unwrap()).trim(),
+            "ok"
+        );
+    }
+}
+
+fn text_id_schema() -> String {
+    SCHEMA.replace("type RequestId = int", "type RequestId = string")
+}
+
 fn batch() -> Vec<u8> {
     let mut bytes = vec![2, 0, 0, 0, 1, 0, 0, 0, b'A', 1, 2, 0, 0, 0, 0xc3, 0xa9, 0];
     bytes.extend((-2i32).to_le_bytes());
@@ -146,9 +305,16 @@ fn reference_limits_and_emitted_codec_agree() {
         ("bytes: 21", "bytes: 20", "Batch", &batch),
         ("depth: 1", "depth: 0", "BuyItem", &scalar),
         ("elements: 2", "elements: 1", "BuyItem", &scalar),
-        ("bytes: 12", "bytes: 11", "BuyItem", &scalar),
     ] {
         cases.push((SCHEMA.replace(old, new), name, data.clone(), false));
+    }
+    for (limit, ok) in [(12, true), (11, false)] {
+        cases.push((
+            text_id_schema().replace("bytes: 12", &format!("bytes: {limit}")),
+            "BuyItem",
+            b"\x07\0\0\0\x04\0\0\0test".to_vec(),
+            ok,
+        ));
     }
     for (index, byte) in [(0, 255), (4, 255), (16, 2), (14, 0xc0)] {
         let mut bad = batch.clone();
@@ -781,13 +947,14 @@ pub fn answer() -> int { 42 }
 #[test]
 fn headless_event_owners_connect_and_validate_sends_without_loopback() {
     let dir = tempfile::tempdir().unwrap();
-    package(&dir.path().join("schema"), "shared", "", "", SCHEMA);
+    let source = text_id_schema();
+    package(&dir.path().join("schema"), "shared", "", "", &source);
     for (realm, body) in [
         (
             "client",
             r#"test "local client" {
             let handler = BuyItem.onClient(|req| { assert false })
-            BuyItem.send(BuyItem.Request { item:7, request_id:-1 })
+            BuyItem.send(BuyItem.Request { item:7, request_id:"test" })
             dispose(handler)
         }"#,
         ),
@@ -799,7 +966,7 @@ fn headless_event_owners_connect_and_validate_sends_without_loopback() {
                 let p = Players.simulate(42)
                 let handler = BuyItem.onServer(|who,req| { assert false })
                 root.own(handler)
-                BuyItem.sendTo(p,BuyItem.Request {item:7,request_id:-1})
+                BuyItem.sendTo(p,BuyItem.Request {item:7,request_id:"test"})
                 dispose(root)
             }
         }"#,
@@ -823,7 +990,7 @@ fn headless_event_owners_connect_and_validate_sends_without_loopback() {
         assert!(!lib.contains("wire_model_events"));
 
         let schema = dir.path().join("schema/src/lib.pr");
-        fs::write(&schema, SCHEMA.replace("bytes: 12", "bytes: 11")).unwrap();
+        fs::write(&schema, source.replace("bytes: 12", "bytes: 11")).unwrap();
         for flags in [&[][..], &["--backend", "lune"], &["--release"]] {
             let out = support::cli("test", &path, flags);
             let why = String::from_utf8_lossy(&out.stderr);
@@ -832,6 +999,6 @@ fn headless_event_owners_connect_and_validate_sends_without_loopback() {
                 "{realm} {flags:?}: {why}"
             );
         }
-        fs::write(schema, SCHEMA).unwrap();
+        fs::write(schema, &source).unwrap();
     }
 }

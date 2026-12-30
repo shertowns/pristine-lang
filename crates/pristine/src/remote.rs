@@ -17,15 +17,11 @@ pub(super) struct Remote {
     pub name: Name,
     pub request: Type,
     pub bytes: u32,
+    pub bytes_span: Span,
     pub depth: u32,
     pub elements: u32,
     pub rate: u32,
     pub seconds: u32,
-}
-
-pub(crate) fn is_wire_spatial(kind: spatial::Kind) -> bool {
-    use spatial::Kind::*;
-    matches!(kind, Vector | Pose | Color | Vector2 | UDim | UDim2) || kind.is_enum()
 }
 
 impl Remote {
@@ -34,87 +30,154 @@ impl Remote {
         declarations: &HashMap<usize, Declaration>,
         applied: &[Applied],
     ) -> Result<HashSet<usize>> {
-        fn visit(
-            ty: Type,
-            span: Span,
-            decls: &HashMap<usize, Declaration>,
-            applied: &[Applied],
-            active: &mut HashSet<usize>,
-            done: &mut HashSet<usize>,
-        ) -> Result<()> {
-            match ty {
-                Type::Bool
-                | Type::String
-                | Type::Bytes
-                | Type::I32
-                | Type::U32
-                | Type::Int
-                | Type::Refined(_)
-                | Type::Number
-                | Type::Unit => Ok(()),
-                Type::Spatial(kind) if is_wire_spatial(kind) => Ok(()),
-                Type::Applied(id) => match &applied[id] {
-                    Applied::Array(t) | Applied::Option(t) => {
-                        visit(*t, span, decls, applied, active, done)
-                    }
-                    Applied::Result(a, b) => {
-                        visit(*a, span, decls, applied, active, done)?;
-                        visit(*b, span, decls, applied, active, done)
-                    }
-                    Applied::Tuple(ts) => {
-                        for t in ts {
-                            visit(*t, span, decls, applied, active, done)?;
-                        }
-                        Ok(())
-                    }
-                    Applied::Map(
-                        Type::String | Type::Bytes | Type::Int | Type::Bool | Type::I32 | Type::U32,
-                        v,
-                    ) => visit(*v, span, decls, applied, active, done),
-                    _ => Err(error(
-                        "E0252",
-                        span,
-                        "unsupported remote field type or map key",
-                    )),
-                },
-                Type::Nominal(id) if !decls[&id].resource => {
-                    if done.contains(&id) {
-                        return Ok(());
-                    }
-                    if !active.insert(id) {
-                        return Err(error("E0252", span, "recursive wire schema"));
-                    }
-                    let mut fields = |fields: &nominal::Fields| {
-                        for (name, t) in fields {
-                            visit(*t, name.span, decls, applied, active, done)?;
-                        }
-                        Ok(())
-                    };
-                    match &decls[&id].shape {
-                        Shape::Record(fs) => fields(fs)?,
-                        Shape::Enum(variants) => {
-                            for (_, fs) in variants {
-                                fields(fs)?;
-                            }
-                        }
-                    }
-                    active.remove(&id);
-                    done.insert(id);
-                    Ok(())
-                }
-                _ => Err(error("E0252", span, "unsupported remote field type")),
-            }
-        }
-        let mut records = HashSet::new();
-        visit(
-            self.request,
-            self.name.span,
+        let mut schema = WireSchema {
             declarations,
             applied,
-            &mut HashSet::new(),
-            &mut records,
-        )?;
-        Ok(records)
+            active: HashSet::new(),
+            nominal_sizes: HashMap::new(),
+            applied_sizes: HashMap::new(),
+        };
+        let reason = match schema.minimum_bytes(self.request, self.name.span)? {
+            Minimum::Bytes(n) if n <= u64::from(self.bytes) => {
+                return Ok(schema.nominal_sizes.into_keys().collect());
+            }
+            Minimum::Bytes(1) => "its smallest request requires 1 byte".into(),
+            Minimum::Bytes(n) => format!("its smallest request requires {n} bytes"),
+            Minimum::Overflow => "its smallest request exceeds every 32-bit byte limit".into(),
+            Minimum::Uninhabited => {
+                return Err(error(
+                    "E0252",
+                    self.name.span,
+                    format!("remote `{}` has no encodable request value", self.name.text),
+                ));
+            }
+        };
+        Err(error(
+            "E0252",
+            self.bytes_span,
+            format!(
+                "remote `{}` has byte limit {}, but {reason}",
+                self.name.text, self.bytes
+            ),
+        ))
+    }
+}
+
+// Order matters for alternative encodings. An empty enum has no value, even
+// compared to a shared subtree whose expanded size overflows u64.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Minimum {
+    Bytes(u64),
+    Overflow,
+    Uninhabited,
+}
+
+impl Minimum {
+    fn plus(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => {
+                a.checked_add(b).map_or(Self::Overflow, Self::Bytes)
+            }
+            _ => self.max(other),
+        }
+    }
+}
+
+struct WireSchema<'a> {
+    declarations: &'a HashMap<usize, Declaration>,
+    applied: &'a [Applied],
+    active: HashSet<usize>,
+    nominal_sizes: HashMap<usize, Minimum>,
+    applied_sizes: HashMap<usize, Minimum>,
+}
+
+impl WireSchema<'_> {
+    // Visit every branch for validation and wire field marking, even when the
+    // smallest encoding omits it. Shared subtrees can expand past any u32 cap.
+    fn minimum_bytes(&mut self, ty: Type, span: Span) -> Result<Minimum> {
+        use spatial::Kind::*;
+        use Minimum::Bytes;
+        match ty {
+            Type::Bool | Type::Unit => Ok(Bytes(1)),
+            Type::String | Type::Bytes | Type::I32 | Type::U32 => Ok(Bytes(4)),
+            Type::Int | Type::Refined(_) | Type::Number => Ok(Bytes(8)),
+            Type::Spatial(Vector | UDim2) => Ok(Bytes(24)),
+            Type::Spatial(Pose) => Ok(Bytes(96)),
+            Type::Spatial(Color) => Ok(Bytes(3)),
+            Type::Spatial(Vector2) => Ok(Bytes(16)),
+            Type::Spatial(UDim) => Ok(Bytes(12)),
+            Type::Spatial(kind) if kind.is_enum() => Ok(Bytes(4)),
+            Type::Applied(id) => {
+                if let Some(&size) = self.applied_sizes.get(&id) {
+                    return Ok(size);
+                }
+                let size = match &self.applied[id] {
+                    Applied::Array(t)
+                    | Applied::Map(
+                        Type::String | Type::Bytes | Type::Int | Type::Bool | Type::I32 | Type::U32,
+                        t,
+                    ) => {
+                        self.minimum_bytes(*t, span)?;
+                        Bytes(4)
+                    }
+                    Applied::Option(t) => {
+                        self.minimum_bytes(*t, span)?;
+                        Bytes(1)
+                    }
+                    Applied::Result(a, b) => {
+                        let ok = self.minimum_bytes(*a, span)?;
+                        let err = self.minimum_bytes(*b, span)?;
+                        Bytes(1).plus(ok.min(err))
+                    }
+                    Applied::Tuple(ts) => {
+                        let mut size = Minimum::Bytes(0);
+                        for t in ts {
+                            size = size.plus(self.minimum_bytes(*t, span)?);
+                        }
+                        size
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0252",
+                            span,
+                            "unsupported remote field type or map key",
+                        ))
+                    }
+                };
+                self.applied_sizes.insert(id, size);
+                Ok(size)
+            }
+            Type::Nominal(id) if !self.declarations[&id].resource => {
+                if let Some(&size) = self.nominal_sizes.get(&id) {
+                    return Ok(size);
+                }
+                if !self.active.insert(id) {
+                    return Err(error("E0252", span, "recursive wire schema"));
+                }
+                let size = match &self.declarations[&id].shape {
+                    Shape::Record(fields) => self.fields(fields)?,
+                    Shape::Enum(variants) => {
+                        let mut payload = Minimum::Uninhabited;
+                        for (_, fields) in variants {
+                            payload = payload.min(self.fields(fields)?);
+                        }
+                        Bytes(4).plus(payload)
+                    }
+                };
+                self.active.remove(&id);
+                self.nominal_sizes.insert(id, size);
+                Ok(size)
+            }
+            _ => Err(error("E0252", span, "unsupported remote field type")),
+        }
+    }
+
+    fn fields(&mut self, fields: &nominal::Fields) -> Result<Minimum> {
+        let mut size = Minimum::Bytes(0);
+        for (name, ty) in fields {
+            size = size.plus(self.minimum_bytes(*ty, name.span)?);
+        }
+        Ok(size)
     }
 }
 

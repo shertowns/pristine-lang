@@ -160,7 +160,11 @@ The default test world has no colliders, even when you create parts. In referenc
 
 Headless `run` and `test` process ready tasks in FIFO batches. `sleep(0)` moves to the next batch. An idle clock jumps to the earliest deadline and breaks ties in FIFO order. Each test resets the clock. Stalls report `R0007` and overflow reports `R0001`.
 
-`Engine.waitForChild` checks the current tree and resumes once with `None` if absent. `send` and `sendTo` check wire limits (`R0025`). Use the [linked runner](linked-runner.md) for peer delivery. Built places use Roblox scheduling.
+`Engine.waitForChild` checks the current tree and resumes once with `None` if absent. Use the [linked runner](linked-runner.md) for peer delivery. Built places use Roblox scheduling.
+
+The compiler rejects a remote's `bytes` limit if its smallest request cannot fit (`E0252`). Add up the minimum sizes of the fields. A payload-free enum uses a four-byte tag even with only three variants. Strings, byte strings, arrays and maps each need a four-byte length prefix.
+
+For example, an enum tag and a `string` need at least eight bytes. At that limit only the empty string fits. Allow room for the largest payload you expect. `send` and `sendTo` still enforce wire limits at runtime (`R0025`).
 
 ### Find a lost award
 
