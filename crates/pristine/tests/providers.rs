@@ -58,6 +58,9 @@ fn providers_are_lexical_typed_and_respect_realm_and_effects() {
         (MANIFEST.to_string(), "test \"bad\" { provide { Clock.fixed(-1) } {} }", "literal"),
         (MANIFEST.to_string(), "property \"bad\"(x: int) { provide { Clock.fixed(1) } {} }", "ordinary test"),
         (MANIFEST.replace("server", "client"), "test \"bad\" { provide { Players.simulated() } { let p = Players.simulate(5) } }", "server crate"),
+        (MANIFEST.replace("'writes',",""), "test \"bad\" { provide { Players.simulated() } { let p = Players.simulate(5) } }", "capability 'writes'"),
+        (MANIFEST.to_string(), "test \"bad\" { provide { Players.simulated() } { let s = Scope.new() Engine.playerAdded(s, |_| { sleep(1) }) dispose(s) } }", "effect 'yields'"),
+        (MANIFEST.replace("'yields',",""), "test \"bad\" { provide { Marketplace.simulated() } { let _ = Marketplace.deliver(1,1,\"id\",1) } }", "capability 'yields'"),
         (MANIFEST.replace("'datastore',",""), "test \"bad\" { provide { DataStore.simulated() } { DataStore.fail_next_write() } }", "datastore"),
         (MANIFEST.to_string(), "test \"bad\" { provide { DataStore.simulated() } { let r = Engine.datastoreUpdate(\"s\",\"k\",|old| { DataStore.lose_next_reply() old }) } }", ""),
     ] {
@@ -66,6 +69,32 @@ fn providers_are_lexical_typed_and_respect_realm_and_effects() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(why), "{src}: {err}");
     }
+}
+
+#[test]
+fn receipt_delivery_can_suspend_but_player_controls_do_not() {
+    let dir = temp_project(
+        MANIFEST,
+        r#"test "receipt delivery" {
+    provide { Players.simulated(), Marketplace.simulated() } {
+        let p = Players.simulate(1)
+        let owner = Scope.new()
+        let _ = Players.respawn(p)
+        Engine.characterRemoving(owner,p,|_| {})
+        let _ = Marketplace.deliver(1,1,"receipt",1)
+        Engine.kick(p,"done")
+        dispose(owner)
+    }
+}"#,
+    );
+    let out = cli("lint", dir.path(), &["--include-tests", "--json=v1"]);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let issues = report["diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{report}");
+    assert_eq!(issues[0]["code"], "L0006");
+    assert_eq!(issues[0]["span"]["line"], 8);
+    assert_eq!(issues[0]["facts"]["suspension"]["line"], 7);
 }
 
 #[test]

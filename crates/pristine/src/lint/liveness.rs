@@ -218,13 +218,7 @@ fn engine_effects(op: Engine, result: Option<Type>) -> (bool, bool) {
         };
     }
     let suspends = match op {
-        Provider(p) => {
-            use providers::Op::*;
-            matches!(
-                p,
-                Simulate | Loading | Connect | Despawn | Leave | Respawn | Deliver
-            )
-        }
+        Provider(p) => p.yields(),
         WaitForChild | HttpGet | HttpPost | MessagingPublish | MessagingSubscribe
         | DatastoreGet | DatastoreGetFresh | DatastoreSet | DatastoreRemove | DatastoreUpdate
         | DatastoreUpdateUser | OrderedBest | OrderedTop | UserOwnsGamePass => true,
