@@ -154,6 +154,8 @@ Each queued fault fires once. Cancelled transforms skip lost replies. Stale read
 
 Use `pristine build --rojo` to bind DataStore, Marketplace, messaging and HTTP. Standalone `pristine emit` modules fail on those calls.
 
+The default test world has no colliders, even when you create parts. In reference and Lune tests (including `--release`), valid calls to `Engine.raycast`, `Engine.raycastAll` and `Engine.blockcast` return `None`. `Engine.partsInBox` and `Engine.partsInRadius` return empty arrays. Linked places use Roblox collision queries.
+
 ## Reproduce timer interleavings
 
 Headless `run` and `test` process ready tasks in FIFO batches. `sleep(0)` moves to the next batch. An idle clock jumps to the earliest deadline and breaks ties in FIFO order. Each test resets the clock. Stalls report `R0007` and overflow reports `R0001`.
