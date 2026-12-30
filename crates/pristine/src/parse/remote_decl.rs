@@ -38,6 +38,7 @@ impl Parser<'_> {
                 return Err(error("E0252", key.span, "unknown remote limit"));
             }
             self.expect(":")?;
+            let span = self.peek().span;
             let value = self.wire_limit()?;
             if key.text == "rate" {
                 self.expect("per")?;
@@ -47,7 +48,7 @@ impl Parser<'_> {
                     return Err(error("E0252", key.span, "expected positive rate window"));
                 }
             }
-            if limits.insert(key.text, value).is_some() {
+            if limits.insert(key.text, (value, span)).is_some() {
                 return Err(error("E0252", key.span, "duplicate remote limit"));
             }
             if !self.take(",") {
@@ -77,15 +78,17 @@ impl Parser<'_> {
                 params: 0,
             },
         );
+        let (bytes, bytes_span) = limits["bytes"];
         Ok((
             remote::Remote {
                 source: None,
                 name,
                 request: id,
-                bytes: limits["bytes"],
-                depth: limits["depth"],
-                elements: limits["elements"],
-                rate: limits["rate"],
+                bytes,
+                bytes_span,
+                depth: limits["depth"].0,
+                elements: limits["elements"].0,
+                rate: limits["rate"].0,
                 seconds,
             },
             Declaration {
