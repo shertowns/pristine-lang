@@ -104,9 +104,65 @@ fn matching_and_closing_a_displaced_resource_emits_strict_unit() {
 }
 
 #[test]
+fn record_writes_select_only_the_helpers_they_call() {
+    let replace = compile(
+        r#"
+record R { n: int }
+pub fn updated(r: R, change: bool) -> R {
+    var current = r
+    if change { current = R { n: 1 } }
+    current
+}
+"#,
+    )
+    .unwrap();
+    // The factory needs nominal_types solely through owned.
+    let factory =
+        compile("record R { n: int } pub fn make() -> R { var r = R { n: 0 } r }").unwrap();
+    let nested = compile(
+        r#"
+record R { n: int }
+record Pair { left: R, right: R }
+pub fn make() -> Pair { Pair { left: R { n: 1 }, right: R { n: 2 } } }
+pub fn updated(p: Pair) -> Pair {
+    var current = p
+    current.left.n = 3
+    current
+}
+"#,
+    )
+    .unwrap();
+    for mode in modes() {
+        for m in [&replace, &factory] {
+            let module = m.emit_with_options(EmitTarget::Module, mode).unwrap();
+            luau_analyze::check_clean("whole-record", &module);
+            assert!(module.contains("local function owned<"));
+            assert!(!module.contains("writable_record") && !module.contains("write_path"));
+        }
+
+        let module = nested.emit_with_options(EmitTarget::Module, mode).unwrap();
+        luau_analyze::check_clean("nested-record", &module);
+        assert_eq!(module.matches("local function write_path(").count(), 1);
+        let host = format!(
+            r#"
+local api = (function()
+{module}
+end)()
+local old = api.make()
+local new = api.updated(old)
+assert(old.f_left.f_n == 1 and new.f_left.f_n == 3)
+assert(api.updated(new).f_right.f_n == 2)
+"#
+        );
+        run_lune_opt(&host, mode.optimize.unwrap());
+    }
+}
+
+#[test]
 fn string_literals_do_not_select_runtime_helpers() {
     for (prefix, literal) in [
         ("", "callable_body("),
+        ("", "owned( writable_record( write_path("),
         ("", "signal_emit( signal_connect( readRobloxProp( writeRobloxProp("),
         (
             "type Numbers = Map<int, int>",

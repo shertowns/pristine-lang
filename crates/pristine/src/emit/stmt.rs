@@ -2221,7 +2221,6 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if self.needs_seal(Type::Nominal(*id)) {
-                    self.mutation_runtime = true;
                     format!("owned({id}, {{{fields}}})")
                 } else {
                     format!("{{{fields}}}")
