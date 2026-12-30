@@ -130,6 +130,9 @@ impl Checker {
                 .or_else(|| failure::Primitive::named(&n.text).map(|op| op.result())),
             ExprKind::Block(b) => b.value.as_ref().and_then(|v| self.anchor(v, locals)),
             ExprKind::OptionBlock(_) => None,
+            ExprKind::Default(a, b) if matches!(b.kind, ExprKind::LoopExit(_)) => {
+                self.anchor(a, locals)
+            }
             ExprKind::Default(a, b) => self.anchor(a, locals).or_else(|| self.anchor(b, locals)),
             ExprKind::Call(n, args) => self
                 .signature(&n.text)
@@ -1464,6 +1467,12 @@ impl Checker {
                 Applied::intern(&mut self.applied, Applied::Option(inner))
             }
             ExprKind::Block(b) => self.value_block(b, locals.clone(), hint)?,
+            ExprKind::Default(a, b) if matches!(b.kind, ExprKind::LoopExit(_)) => {
+                // Check the exit's loop and ownership obligations. Only success produces a value.
+                let ty = self.expr(a, &locals.speculative(), hint)?;
+                self.expr(b, locals, None)?;
+                ty
+            }
             ExprKind::Default(a, b) => {
                 let ty = self.expr(
                     a,
