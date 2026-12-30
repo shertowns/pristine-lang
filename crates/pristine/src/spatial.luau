@@ -228,10 +228,13 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local toVector3 = exportNative("Vector3", nativeVector)
     local toCFrame = exportNative("CFrame", nativeFrame)
     local function makeExcludeParams(exclude: EngineHandle): any
+        local model = rawHandle(exclude, "Model")
+        -- The simulated workspace needs no filter and Lune has no RaycastParams.
+        if not linkedRuntime then return nil end
         local types = geometryTypes()
         local params = types.RaycastParams.new()
         params.FilterType = types.Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {rawHandle(exclude, "Model")}
+        params.FilterDescendantsInstances = {model}
         return params
     end
     local function wrapHit(hit: any, label: string): Components?

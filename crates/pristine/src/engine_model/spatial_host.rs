@@ -1,6 +1,13 @@
 use super::*;
 use spatial::{Kind, Op, SpatialValue};
 
+fn validate_exclusion(model: &ModelInstance, span: Span) -> Result<()> {
+    if !model.valid(HandleClass::Model) {
+        return Err(error("E0301", span, "invalid Model handle"));
+    }
+    Ok(())
+}
+
 impl Module {
     /// Set the deterministic world's nonyielding collision query. An unconfigured world has no colliders.
     pub fn set_model_blockcast(
@@ -49,6 +56,12 @@ impl Module {
                 let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
                 if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
                     return Err(error("E0301", span, "invalid raycast origin or direction"));
+                }
+                // Like Luau, skip the filter if the native direction rounds to zero.
+                if let [_, _, Engine(exclude)] = args {
+                    if direction.map(spatial::engine_number) != [0.; 3] {
+                        validate_exclusion(exclude, span)?;
+                    }
                 }
                 Ok(self.option_value(ty, None))
             }
@@ -102,6 +115,7 @@ impl Module {
                     let p = p
                         .engine_pose()
                         .ok_or_else(|| error("R0001", span, "pose exceeds engine precision"))?;
+                    validate_exclusion(exclude, span)?;
                     if let Some(host) = self.model_blockcast.borrow().as_ref() {
                         host(p, size, direction, exclude)
                             .map_err(|why| error("E0301", span, why))?

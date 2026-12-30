@@ -240,6 +240,88 @@ fn authored_rgb_checks_channels_and_exports_native_color() {
 }
 
 #[test]
+fn simulated_workspace_queries_miss_but_still_validate_arguments() {
+    let queries = project(
+        "client",
+        r#"
+test "no colliders" {
+    provide { Clock.fixed(1) } {
+        let origin = Engine.vector(0,5,0)
+        let down = Engine.vector(0,-10,0)
+        let pose = Engine.pose(origin,0,0,0)
+        let size = Engine.vector(2,2,2)
+        match Engine.create("Model", Engine.workspace()) {
+            Some(instance) => match Engine.asModel(instance) {
+                Some(model) => {
+                    assert Engine.raycast(origin,down,model) == None
+                    assert Engine.blockcast(pose,size,down,model) == None
+                    Engine.destroy(instance)
+                    let zero = Engine.vector(0,0,0)
+                    assert Engine.raycast(origin,zero,model) == None
+                    assert Engine.blockcast(pose,size,zero,model) == None
+                },
+                None => { assert false },
+            },
+            None => { assert false },
+        }
+        assert Engine.partsInBox(pose,size).len() == 0
+        assert Engine.partsInRadius(origin,2.0).len() == 0
+    }
+}
+test "implicit world" {
+    assert Engine.raycastAll(Engine.vector(0,5,0),Engine.vector(0,-10,0)) == None
+}
+"#,
+    );
+    let invalid = project(
+        "client",
+        r#"
+test "ray too long" {
+    assert Engine.raycastAll(Engine.vector(0,0,0),Engine.vector(0,0,15001)) == None
+}
+test "empty radius" {
+    assert Engine.partsInRadius(Engine.vector(0,0,0),0.0).len() == 0
+}
+fn stale_cast(block: bool) uses reads,writes {
+    match Engine.create("Model", Engine.workspace()) {
+        Some(instance) => match Engine.asModel(instance) {
+            Some(model) => {
+                Engine.destroy(instance)
+                let v = Engine.vector(1,1,1)
+                if block {
+                    assert Engine.blockcast(Engine.pose(v,0,0,0),v,v,model) == None
+                } else {
+                    assert Engine.raycast(v,v,model) == None
+                }
+            },
+            None => { assert false },
+        },
+        None => { assert false },
+    }
+}
+test "stale ray exclusion" { stale_cast(false) }
+test "stale block exclusion" { stale_cast(true) }
+"#,
+    );
+    for flags in [
+        &[][..],
+        &["--backend", "lune", "--optimize", "0"],
+        &["--release"],
+    ] {
+        let passed = support::assert_ok(support::cli("test", queries.path(), flags));
+        assert!(passed.contains("2 tests passed"));
+        let out = support::cli("test", invalid.path(), flags);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{err}");
+        assert!(
+            err.contains("invalid raycast") && err.contains("invalid overlap radius"),
+            "{err}"
+        );
+        assert_eq!(err.matches("invalid Model handle").count(), 2, "{err}");
+    }
+}
+
+#[test]
 fn vector_pose_math_and_raycast_queries() {
     let source = r#"
 pub fn probe_ray(origin: Vector3, dir: Vector3) -> Option<SpatialHit> uses reads in frame {
