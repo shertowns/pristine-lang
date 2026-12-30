@@ -82,6 +82,13 @@ methods! {
     Marketplace."deliver" => Deliver(Type::Int, Type::Int, Type::String, Type::Int) -> Type::Bool,
 }
 
+impl Op {
+    pub fn yields(self) -> bool {
+        // Player and input signals run synchronously. Only receipt handlers can suspend.
+        matches!(self, Self::Deliver)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Faults {
     pub fail_read: u64,

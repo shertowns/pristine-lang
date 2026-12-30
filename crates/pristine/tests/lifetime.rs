@@ -54,7 +54,10 @@ fn cleanup_authority_does_not_replace_immediate_read_effects() {
 
 #[test]
 fn readiness_respawns_and_tag_lifecycle_agree_across_hosts() {
-    let dir = temp_project(MANIFEST, include_str!("fixtures/world_events.pr"));
+    let dir = temp_project(
+        "[crate]\nname='lifetime'\nversion='1.0.0'\nrealm='server'\ncapabilities=['reads','writes']\n",
+        include_str!("fixtures/world_events.pr"),
+    );
     for flags in [
         &[][..],
         &["--backend", "lune", "--optimize", "0"],

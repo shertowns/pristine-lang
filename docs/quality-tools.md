@@ -147,8 +147,8 @@ test "a committed write can lose its reply" {
 | `Clock.fixed(seconds)` | `reads` | Start at a nonnegative literal. `advance(delta)` moves the monotonic and server clocks independently of task timers. |
 | `DataStore.simulated()` | Server, `datastore` | Queue `fail_next_read()`, `fail_next_write()`, `lose_next_reply()`, `conflict_next_update(raw)` or `stale_next_read(raw)`. Inspect `writes()` and `associated(store, key, user_id)`. |
 | `Input.simulated()` | Client, `reads` and `writes` for dispatch | [Send input](roblox-input.md) with `press(name)`, `release(name)`, `move(name, x, y)`, `blur()`, `focus()` and `detach(name)`. |
-| `Players.simulated()` | Server, `reads` | `simulate(user_id)`, `loading(user_id)`, `connect(p)`, `respawn(p)`, `despawn(p)`, `leave(p)`. Rejoining creates a fresh `Player`. |
-| `Marketplace.simulated()` | Server, `marketplace` | `set_pass(user_id, pass_id, owned)`, `prompts()`, `deliver(user_id, product_id, purchase_id, spent)`. Invalid fields, a missing handler or failure return `false`. |
+| `Players.simulated()` | Server, `reads`, plus `writes` for controls | `simulate(user_id)`, `loading(user_id)`, `connect(p)`, `respawn(p)`, `despawn(p)`, `leave(p)`. They dispatch handlers synchronously and do not require `yields` on their own. Rejoining creates a fresh `Player`. |
+| `Marketplace.simulated()` | Server, `marketplace`. Add `reads` for `prompts`, `writes` for `set_pass`, and `writes` and `yields` for `deliver`. | `set_pass(user_id, pass_id, owned)`, `prompts()`, `deliver(user_id, product_id, purchase_id, spent)`. Delivery returns `false` on invalid fields, a missing handler or failure. |
 
 Each queued fault fires once. Cancelled transforms skip lost replies. Stale reads affect only cacheable reads. Properties stay pure. See [provider tests](../crates/pristine/tests/fixtures/providers.pr).
 
