@@ -282,6 +282,10 @@ test "ray too long" {
 test "empty radius" {
     assert Engine.partsInRadius(Engine.vector(0,0,0),0.0).len() == 0
 }
+test "box position exceeds native precision" {
+    let pose = Engine.pose(Engine.vector(1e300,0,0),0,0,0)
+    assert Engine.partsInBox(pose,Engine.vector(1,1,1)).len() == 0
+}
 fn stale_cast(block: bool) uses reads,writes {
     match Engine.create("Model", Engine.workspace()) {
         Some(instance) => match Engine.asModel(instance) {
@@ -318,6 +322,7 @@ test "stale block exclusion" { stale_cast(true) }
             "{err}"
         );
         assert_eq!(err.matches("invalid Model handle").count(), 2, "{err}");
+        assert!(err.contains("nonfinite spatial component"), "{err}");
     }
 }
 

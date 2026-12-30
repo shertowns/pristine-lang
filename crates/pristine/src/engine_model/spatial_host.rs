@@ -69,6 +69,13 @@ impl Module {
                 if size.iter().any(|v| !v.is_finite() || *v <= 0. || *v > 512.) || !p.finite() {
                     return Err(error("E0301", span, "invalid overlap box dimensions"));
                 }
+                if p.position
+                    .map(spatial::engine_number)
+                    .iter()
+                    .any(|v| !v.is_finite())
+                {
+                    return Err(error("R0001", span, "nonfinite spatial component"));
+                }
                 Ok(Value::Array(Vec::new()))
             }
             (Op::PartsInRadius, [Spatial(Vector(center)), Value::Number(radius)]) => {
