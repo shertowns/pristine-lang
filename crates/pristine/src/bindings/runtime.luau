@@ -215,6 +215,11 @@ local nativeApi: any = (function()
         end,
         unpack = function(t: any): ...any return table.unpack(t, 1, t.n) end,
         valid = valid, toNative = toNative, variant = variant,
+        castModel = function(raw: any): any
+            -- Workspace also passes IsA("Model"). Only an exact Model can be a cast filter.
+            assert(typeof(raw) == nativeType and not disposed[raw] and raw.ClassName == "Model", "invalid Roblox.Model exclusion")
+            return raw
+        end,
         cast = function(v: any, class: string): any
             if valid(v,class) then return v end
             return nil

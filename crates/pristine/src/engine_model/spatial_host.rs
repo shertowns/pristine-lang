@@ -1,6 +1,13 @@
 use super::*;
 use spatial::{Kind, Op, SpatialValue};
 
+fn validate_exclusion(model: &ModelInstance, span: Span) -> Result<()> {
+    if !model.valid(HandleClass::Model) {
+        return Err(error("E0301", span, "invalid Model handle"));
+    }
+    Ok(())
+}
+
 impl Module {
     /// Set the deterministic world's nonyielding collision query. An unconfigured world has no colliders.
     pub fn set_model_blockcast(
@@ -50,11 +57,24 @@ impl Module {
                 if !origin.iter().all(|v| v.is_finite()) || !length.is_finite() || length > 15000. {
                     return Err(error("E0301", span, "invalid raycast origin or direction"));
                 }
+                // Like Luau, skip the filter if the native direction rounds to zero.
+                if let [_, _, Engine(exclude)] = args {
+                    if direction.map(spatial::engine_number) != [0.; 3] {
+                        validate_exclusion(exclude, span)?;
+                    }
+                }
                 Ok(self.option_value(ty, None))
             }
             (Op::PartsInBox, [Spatial(Pose(p)), Spatial(Vector(size))]) => {
                 if size.iter().any(|v| !v.is_finite() || *v <= 0. || *v > 512.) || !p.finite() {
                     return Err(error("E0301", span, "invalid overlap box dimensions"));
+                }
+                if p.position
+                    .map(spatial::engine_number)
+                    .iter()
+                    .any(|v| !v.is_finite())
+                {
+                    return Err(error("R0001", span, "nonfinite spatial component"));
                 }
                 Ok(Value::Array(Vec::new()))
             }
@@ -102,6 +122,7 @@ impl Module {
                     let p = p
                         .engine_pose()
                         .ok_or_else(|| error("R0001", span, "pose exceeds engine precision"))?;
+                    validate_exclusion(exclude, span)?;
                     if let Some(host) = self.model_blockcast.borrow().as_ref() {
                         host(p, size, direction, exclude)
                             .map_err(|why| error("E0301", span, why))?

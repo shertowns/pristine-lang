@@ -230,6 +230,8 @@ if payee and payee.Parent == players then award(payee) end
 
 Pristine computes in finite binary64. Native precision applies at the engine boundary. Box dimensions must be positive and at most 512 studs per axis. Blockcasts allow 1,024 studs and raycasts 15,000. Zero displacement yields `None`. Use `Module::set_model_blockcast` and `Module::queue_model_frame` for scripted reference tests.
 
+The last argument of `Engine.raycast` and `Engine.blockcast` accepts an Engine `Model` or a native `Roblox.Model`. With `reads` and `io(roblox)`, you can pass an unwrapped `player.Character` directly to exclude that character even when another model has the same name. This works only for exclusions. Native calls still require a Luau host.
+
 ## Converting geometry in a Luau host
 
 Standalone modules and linked roots using spatial types expose these helpers. Wrong types and values outside finite binary32 return `nil`.

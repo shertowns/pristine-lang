@@ -517,7 +517,13 @@ pub(crate) fn emit_runtime(
         } else {
             "local function geometryTypes(): any return (require :: any)('@lune/roblox') end\n"
         });
-        code.push_str(if linked { "local function spatialService(name: string): any return game:GetService(name) end\n" } else { "local function spatialService(_name: string): any error(\"requires linked Roblox service\") end\n" });
+        code.push_str(if linked {
+            "local function spatialService(name: string): any return game:GetService(name) end\n"
+        } else if standalone {
+            "local function spatialService(_name: string): any error(\"requires linked Roblox service\") end\n"
+        } else {
+            include_str!("spatial_test_services.luau")
+        });
         code.push_str(include_str!("camera.luau"));
         code.push_str(include_str!("spatial.luau"));
     }

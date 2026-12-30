@@ -162,7 +162,32 @@ impl Checker {
             ),
             Heartbeat | RenderStep | CameraOverride => unreachable!(),
         };
-        self.arguments(args, &params, locals, span)?;
+        if matches!(op, Raycast | Blockcast) && args.len() == params.len() {
+            let last = params.len() - 1;
+            self.arguments(&mut args[..last], &params[..last], locals, span)?;
+            let exclude = &mut args[last];
+            match self.expr(exclude, locals, Some(model))? {
+                Type::Engine(HandleClass::Model) => {}
+                Type::Roblox(class) if class.name() == "Model" => {
+                    self.uses_native = true;
+                    self.charge_effects(
+                        &[Effect::Io("roblox")],
+                        Context::Frame,
+                        locals,
+                        exclude.span,
+                    )?;
+                }
+                _ => {
+                    return Err(error(
+                        "E0201",
+                        exclude.span,
+                        "expected Model or Roblox.Model as the cast exclusion",
+                    ))
+                }
+            }
+        } else {
+            self.arguments(args, &params, locals, span)?;
+        }
         if let Some(row) = row {
             self.charge(
                 &row.contract().map_err(|why| error("E0231", span, why))?,

@@ -114,3 +114,21 @@ local precise = 1 + 2^-40
 assert(api.originX(api.makeFrame(precise)) == precise)
 assert(toP(api.makeFrame(precise)).X == 1 and toV(api.makeVector(precise)).X == 1)
 assert(toP(api.makeFrame(1e100)) == nil and toV(api.makeVector(-1e100)) == nil)
+
+local excluded = rbx.Instance.new("Model")
+local queries = 0
+local function checkFilter(params)
+    queries += 1
+    assert(params.FilterType == "Exclude" and #params.FilterDescendantsInstances == 1)
+    assert(params.FilterDescendantsInstances[1] == excluded)
+end
+function workspace:Raycast(_origin, _dir, params) checkFilter(params) end
+function workspace:Blockcast(_frame, _size, _dir, params) checkFilter(params) end
+assert(api.nativeRay(excluded) and api.nativeBlock(excluded))
+assert(not pcall(api.drive, excluded))
+local ok, err = pcall(api.nativeRay, rbx.Instance.new("Workspace"))
+assert(not ok and string.find(tostring(err), "invalid Roblox.Model exclusion", 1, true))
+-- A cast must not prevent native destruction or admit the stale instance afterwards.
+ok, err = pcall(api.destroyedRay, excluded)
+assert(not ok and string.find(tostring(err), "invalid Roblox.Model exclusion", 1, true))
+assert(queries == 2)

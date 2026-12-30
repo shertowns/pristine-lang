@@ -227,11 +227,15 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     end
     local toVector3 = exportNative("Vector3", nativeVector)
     local toCFrame = exportNative("CFrame", nativeFrame)
-    local function makeExcludeParams(exclude: EngineHandle): any
+    type NativeModel = (any) -> any
+    local function makeExcludeParams(exclude: any, nativeModel: NativeModel?): any
+        local model = if nativeModel then nativeModel(exclude) else rawHandle(exclude, "Model")
+        -- The simulated workspace needs no filter and Lune has no RaycastParams.
+        if not linkedRuntime then return nil end
         local types = geometryTypes()
         local params = types.RaycastParams.new()
         params.FilterType = types.Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {rawHandle(exclude, "Model")}
+        params.FilterDescendantsInstances = {model}
         return params
     end
     local function wrapHit(hit: any, label: string): Components?
@@ -244,23 +248,23 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end
         return out
     end
-    local function blockcast(p: Components, size: Components, d: Components, exclude: EngineHandle): Components?
+    local function blockcast(p: Components, size: Components, d: Components, exclude: any, nativeModel: NativeModel?): Components?
         for _, s in size do assert(s > 0 and s <= 512, "invalid blockcast dimensions or direction") end
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
         assert(length <= 1024, "invalid blockcast dimensions or direction")
         local nativeSize, nativeDirection = nativeVector(size), nativeVector(d)
         assert(nativeSize.X > 0 and nativeSize.Y > 0 and nativeSize.Z > 0,"blockcast size below engine precision")
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
-        local hit = service("Workspace"):Blockcast(nativeFrame(p), nativeSize, nativeDirection, makeExcludeParams(exclude))
+        local hit = service("Workspace"):Blockcast(nativeFrame(p), nativeSize, nativeDirection, makeExcludeParams(exclude, nativeModel))
         return wrapHit(hit, "blockcast")
     end
-    local function raycast(origin: Components, d: Components, exclude: EngineHandle?): Components?
+    local function raycast(origin: Components, d: Components, exclude: any, nativeModel: NativeModel?): Components?
         local length = math.sqrt(d[1]^2+d[2]^2+d[3]^2)
         assert(length <= 15000, "invalid raycast direction")
         local nativeOrigin, nativeDirection = nativeVector(origin), nativeVector(d)
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
-        local hit = if exclude ~= nil
-            then service("Workspace"):Raycast(nativeOrigin, nativeDirection, makeExcludeParams(exclude))
+        local hit = if exclude ~= nil or nativeModel ~= nil
+            then service("Workspace"):Raycast(nativeOrigin, nativeDirection, makeExcludeParams(exclude, nativeModel))
             else service("Workspace"):Raycast(nativeOrigin, nativeDirection)
         return wrapHit(hit, "raycast")
     end
