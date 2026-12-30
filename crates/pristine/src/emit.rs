@@ -230,7 +230,6 @@ struct Emitter<'a> {
     checked_returns: HashSet<String>,
     inout: HashSet<String>,
     mutable: HashSet<String>,
-    mutation_runtime: bool,
     copies: Vec<String>,
     proofs: release_checks::Proofs,
     float_proofs: release_checks::FloatProofs,
@@ -901,7 +900,6 @@ impl Emitter<'_> {
         let n = &place.root;
         let mut rhs = value.to_owned();
         if !place.fields.is_empty() {
-            self.mutation_runtime = true;
             let path_name = place.fields.iter().fold(n.text.clone(), |mut name, f| {
                 name.push('.');
                 name.push_str(&f.text);
@@ -990,7 +988,12 @@ impl Emitter<'_> {
             let token = &body[span.start..span.end];
             if matches!(
                 token,
-                "readRobloxProp" | "writeRobloxProp" | "signal_connect" | "signal_emit"
+                "readRobloxProp"
+                    | "writeRobloxProp"
+                    | "signal_connect"
+                    | "signal_emit"
+                    | "owned"
+                    | "write_path"
             ) {
                 helpers.insert(token.to_owned());
             } else if matches!(
@@ -1063,15 +1066,8 @@ impl Emitter<'_> {
                 }
             }
         }
-        if !helpers.is_empty() {
-            for source in [
-                include_str!("signals.luau"),
-                include_str!("roblox_props.luau"),
-            ] {
-                for section in runtime_helpers(source, &mut helpers) {
-                    out.push_str(section);
-                }
-            }
+        if used.contains("seal") || helpers.contains("owned") || helpers.contains("write_path") {
+            used.insert("nominal_types");
         }
         // The linked root already defined its copy of each state table
         // before passing them to the shared realm.
@@ -1084,12 +1080,23 @@ impl Emitter<'_> {
                 ("present_none", sentinel),
                 ("map_sizes", sizes),
             ] {
-                if used.contains(name) || (name == "nominal_types" && used.contains("seal")) {
+                if used.contains(name) {
                     if part.is_some() {
                         emitln!(out, "local {name} = state.{name}");
                     } else {
                         out.push_str(standalone);
                     }
+                }
+            }
+        }
+        if !helpers.is_empty() {
+            for source in [
+                include_str!("signals.luau"),
+                include_str!("roblox_props.luau"),
+                include_str!("mutation.luau"),
+            ] {
+                for section in runtime_helpers(source, &mut helpers) {
+                    out.push_str(section);
                 }
             }
         }

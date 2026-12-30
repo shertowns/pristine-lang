@@ -1825,9 +1825,6 @@ impl Module {
                 out.insert_str(at, chunk);
             }
         };
-        if emitter.mutation_runtime {
-            insert_rt(&mut out, mutation_offset, include_str!("../mutation.luau"));
-        }
         let (valid_array_luau, array_snapshot_luau) = include_str!("../array.luau")
             .split_once("-- Snapshot")
             .unwrap();
