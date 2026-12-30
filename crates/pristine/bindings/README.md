@@ -94,6 +94,8 @@ pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(
 
 For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` with a literal member name, as in `Roblox.write(part, "Name", "Spawn")`. The same static checks apply.
 
+If a call requires `io(roblox)` and returns an option, bind the result before unwrapping it. Write `let part = Roblox.cast(i, "Part")` followed by `if let p = part[] { ... }`. The speculative expression inside `if let` or to the left of `??` cannot perform that effect.
+
 ### Realms and callbacks
 
 Read `native.realm`, `native.context`, `native.effects` and any `native.restriction` in `bindings inspect`. Studio's `scriptable` flag describes host access, which may still require a Pristine adapter. Service lookups take a literal service name, including calls through `DataModel`. Checks use the statically known class. Validate raw values supplied by the host at the application boundary.
@@ -104,13 +106,17 @@ Read `native.realm`, `native.context`, `native.effects` and any `native.restrict
 
 When Studio gives an argument the opaque type `Function`, inspect `native.arguments` for a checked Pristine signature. Pass the original closure or named function to a checked slot.
 
+When Luau calls a Pristine export with a `fn(...)` parameter, pass a compatible callable returned by the same emitted module. A raw Luau function or a hand-built table fails the runtime signature check with `E0301`. You can also export a function that takes data and calls the handler inside Pristine.
+
 | Callback | Contract |
 |---|---|
 | [DataStore](https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#UpdateAsync) and MemoryStore map `UpdateAsync` | Pure `fn(Roblox.Tuple) -> Roblox.Tuple in no_yield`. The transform can run repeatedly. It cannot acquire resources. A direct `Roblox.callback(...)` is rechecked. An opaque `Roblox.Function` or an unknown function parameter loses the information needed for this check. |
 | RunService frame events and `BindToRenderStep`, `BindToSimulation`, `BindToAnimation` | Use `in frame`. The three methods take a handler with a `number` time step. Each returns a `Connection`. Disposing a render binding unbinds its name. Use unique names across scripts. |
 | [MarketplaceService](https://create.roblox.com/docs/reference/engine/classes/MarketplaceService#BindReceiptHandler) `BindReceiptHandler` and `ProcessReceipt` | Server handlers can yield. They receive `Roblox.Dictionary` and return `Enum.ReceiptDecision` or `Enum.ProductPurchaseDecision` respectively. The registering package needs the callback's capabilities. |
 
-Frame handlers can read and write native properties and call selected local methods such as `GetPivot`, `SetAttribute` and `Raycast`. Check `native.context` for each operation. Acquire services, create or destroy instances and register handlers outside the frame.
+Frame handlers can read and write native properties and call selected local methods such as `GetPivot`, `SetAttribute` and `Raycast`. Check `native.context` for each operation. Acquire services, create or destroy instances and register handlers outside the frame. Transfer each returned `Connection` to its owner with `life.own(c)`.
+
+For an atom named `state`, read the latest snapshot with `state.get()` in the frame handler. Atom writes require `in no_yield` or `in serial`. For example, update cursor state when focus changes and apply it on each render step.
 
 Disposal suppresses queued deliveries and leaves an invocation already in progress free to finish. A queued receipt whose handler was removed returns `NotProcessedYet`. Keep grants idempotent.
 
@@ -130,6 +136,7 @@ pub fn increment(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
 - `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber`, `asString`, `asArray` and `asDictionary` return options. The last two accept plain tables with dense positive integer keys or string keys respectively. An empty table fits either shape. Check nested values separately.
 - `Roblox.array(...)` and `Roblox.tuple(...)` use zero-based `.get(i)` and `.len()`. Tuples preserve nil slots and expand in the final variadic position. `Roblox.dictionary("k", v)` uses `.get("k")`. Use `Roblox.callback(|args| { args })` for a packed-tuple callback.
 - `Instances` maps to `Array<Roblox.Instance>`. Scalars, binary strings and supported spatial values convert directly. Host datatypes such as `Roblox.TweenInfo` stay opaque. `Enum.Font` and `Font` are distinct.
+- Native `Roblox.*` values such as `Roblox.Dictionary` and `Roblox.Motor6D` cannot live inside `atom<T>`, even wrapped in `Option` (`E0232`). Capture native `Roblox.Motor6D` handles in closures and store copyable transform data such as `CFrame`, `Vector3` or plain records in atoms.
 
 Packing, unpacking and reading local collections are pure. In a retryable transform, decode the snapshot on each invocation and construct a fresh value from it. For instance, `Roblox.asDictionary(args.get(0))` checks the saved record. If it returns `Some(record)`, use `Roblox.asArray(record.get("items"))` to check the item list.
 

@@ -62,4 +62,6 @@ End the binding with `Engine.endLifetime(binding)` before rebinding. Setup failu
 
 Direct `Engine.bindAction` and `bindDirection` callers can supply a final `fn() uses reads,writes in no_yield` for detachment. It owns the final neutral transition.
 
+An early `return` in an inline event block passed directly to `Engine.bindAction` fails with `E0201`. Guard the work with `if down { ... }`. If you need an early return, pass a typed local closure. For `flag: atom<bool>`, define `let press: fn(bool) uses writes in no_yield = |down| { if !down { return } flag.set(true) }` and pass `press` as the handler.
+
 Test with `Input.simulated()` using `press`, `release`, `detach`, `move(name, x, y)` (Roblox axes), `blur` and `focus`. Check [native wiring](../crates/pristine/tests/fixtures/roblox_client/actions.luau) and try the controls on real devices.
