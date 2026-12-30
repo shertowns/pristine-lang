@@ -1,5 +1,28 @@
 use super::*;
 
+// Only for nonzero proofs, after operand types and constants are resolved.
+// Every checked int is exactly representable in binary64.
+pub(super) fn constant_number(e: &Expr) -> Option<f64> {
+    match &e.kind {
+        ExprKind::Neg(inner) => constant_number(inner).map(|n| -n),
+        ExprKind::Bin(op, a, b) if matches!(e.ty, Some(Type::Int | Type::Number)) => {
+            let a = constant_number(a)?;
+            let b = constant_number(b)?;
+            match (e.ty?, op) {
+                (Type::Int, Op::Add) => numeric::int_add(a as i64, b as i64).map(|n| n as f64),
+                (Type::Int, Op::Sub) => numeric::int_sub(a as i64, b as i64).map(|n| n as f64),
+                (Type::Int, Op::Mul) => numeric::int_mul(a as i64, b as i64).map(|n| n as f64),
+                (Type::Number, Op::Add) => numeric::number_add(a, b),
+                (Type::Number, Op::Sub) => numeric::number_sub(a, b),
+                (Type::Number, Op::Mul) => numeric::number_mul(a, b),
+                (Type::Number, Op::Div) => numeric::number_div(a, b),
+                _ => None,
+            }
+        }
+        _ => literal_number(e),
+    }
+}
+
 impl Checker {
     pub(super) fn operand_anchor(&self, a: &Expr, b: &Expr, locals: &Locals) -> Option<Type> {
         if literal_number(a).is_some() && literal_number(b).is_none() {
@@ -92,7 +115,7 @@ impl Checker {
             return Err(error(
                 "E0207",
                 b.span,
-                "divisor requires a nonzero literal or a dominating comparison with zero",
+                "cannot prove divisor is nonzero. Use a nonzero constant expression or guard an immutable divisor against zero",
             ));
         }
         Ok(result)

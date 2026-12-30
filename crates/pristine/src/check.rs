@@ -353,7 +353,7 @@ impl Locals {
     }
 
     fn known_nonzero(&self, e: &Expr) -> bool {
-        if literal_number(e).is_some_and(|x| x != 0.0)
+        if arithmetic::constant_number(e).is_some_and(|x| x != 0.0)
             || matches!(e.ty, Some(Type::Refined(bounds)) if !bounds.contains(0.0))
             || matches!(&e.kind, ExprKind::Name(n) if self.nonzero.contains(&n.text))
         {

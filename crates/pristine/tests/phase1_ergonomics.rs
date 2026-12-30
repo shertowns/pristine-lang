@@ -321,6 +321,37 @@ test "smarter E0207 nonzero divisor proofs" {
 }
 
 #[test]
+fn constant_divisors_use_checked_arithmetic() {
+    run_both_backends(
+        "constant_divisors",
+        r#"
+const WALK: number = 6.4
+pub fn stride(x: number) -> number { x / (9.5 - WALK) }
+
+test "nonzero constant trees and immutable aliases" {
+    assert stride(9.5 - WALK) == 1.0
+    let d = -(2 * (3 + 1))
+    assert 12 / d == -1.5
+    assert 1.5 / (3 / (2 + 2)) == 2.0
+}
+"#,
+    );
+
+    for bad in [
+        "fn f() -> number { 1 / (3 - 3) }",
+        "fn f() -> number { let d = 1e-200 * 1e-200; 1.0 / d }",
+        "fn f() -> number { 1.0 / ((1e20 + 1.0) - 1e20) }",
+        "fn f() -> number { 1 / ((9007199254740991 + 1) - 1) }",
+        "fn f() -> number { 1.0 / (1e308 * 2.0) }",
+        "fn f(x: number) -> number { 1.0 / (x + 1.0) }",
+        "fn f() -> number { var d = 3 + 1; 1 / d }",
+    ] {
+        let err = compile(bad).err().expect(bad);
+        assert_eq!(err.code, "E0207", "{bad}: {}", err.message);
+    }
+}
+
+#[test]
 fn uniform_inline_closures_work_in_sort_by_generics_and_bindings() {
     let source = r#"
 record Item { key: int, weight: int }
