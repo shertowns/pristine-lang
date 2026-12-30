@@ -31,6 +31,7 @@ test "lifetime" {
 - `Engine.lifetime(parent)` accepts a `Scope`, `AppScope` or `Lifetime`. Depth is capped at 64. Cycles are invalid. An ended parent returns an ended child.
 - `Engine.endLifetime(life)` marks the lifetime inactive, then runs all cleanups in reverse order. Errors preserve secondary faults. Repeated calls are safe.
 - `Engine.onCleanup(life, || { ... })` and `life.own(handle)` run immediately on an ended lifetime. Remove `Map<Instance, T>` entries during cleanup to release handle references.
+- The `Engine.onCleanup` handler allows synchronous `reads` and `writes`. Declaring `io(roblox)` on the registering function does not grant it to the handler. Keep the built-in `Humanoid` handle for cleanup, as in `if Engine.inDataModel(body) { body.setAutoRotate(previous) }`. Use `Roblox.fromHandle(body)` separately for native calls.
 - Use the app scheduler for yielding work. A lifetime cannot own a `TaskScope`, accept `spawn` or cancel external I/O. Recheck `Engine.alive` and session identity after each yield. Release late loads.
 - Use [native scoped creation](../crates/pristine/bindings/README.md) to tie `Roblox.newIn(life, "Part")` or `Roblox.cloneIn(life, source)` to the same lifetime. Transfer a returned registration with `life.own(c)`. Keep protected, bridged characters outside a disposable subtree.
 - Run `pristine lint .` to find [writes through possibly stale handles](quality-tools.md#recheck-handles-after-a-yield). The check is advisory.

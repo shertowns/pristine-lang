@@ -64,11 +64,11 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 - Loop with `for x in arr` or a set, `for i in range(start, end)`, `while cond max(bound)`, `for (k, v) in map`, `for item in rx` (`yields`) or `for (k, item) in owner_map.drain()`. Use `break`, `continue`, `return`.
 Operators, low to high, group left to right.
 
-1. `??` recovers from `fails` at lowest precedence.
+1. `??` recovers from `fails`. In loops, `let v = opt[] ?? continue` skips a missing value. Use `?? break` to stop.
 2. `||` then `&&`
 3. `==`, `!=` then `<`, `<=`, `>`, `>=`
 4. Word `|` then `^` then `&` then `<<`, `>>`. Shift by `int` 0..31. Right shift is arithmetic on `i32`, logical on `u32`.
-5. `+`, `-` then `*`, `/`. Word arithmetic wraps. `int / int` yields `number`. Prove a nonzero divisor by literal, dominating guard (`x != 0` or `abs(x) >= 1e-8`), a bound (`max(1.0,x)`, `clamp(x,1.0,10.0)`) or an immutable binding to one.
+5. `+`, `-` then `*`, `/`. Word arithmetic wraps. `int / int` yields `number`. Prove a nonzero divisor with checked constant arithmetic (`+ - * /`, unary `-`), a guard (`x != 0`, `abs(x) >= 1e-8`), a bound (`max(1.0,x)`, `clamp(x,1.0,10.0)`) or a `let` bound to one of these. Otherwise expect `E0207`.
 6. Prefix `!`, `-`, `~` (word complement), `try` (propagate `Err`).
 7. Postfix `.field`, `.method(args)`, `(args)`, `[args]`, `opt[]`.
 
