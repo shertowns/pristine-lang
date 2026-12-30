@@ -132,33 +132,97 @@ fn compiler_rejects_wrong_authority_realm_and_yielding_frames() {
     }
 }
 
+const NATIVE_CASTS: &str = r#"
+pub fn nativeRay(m: Roblox.Model) -> bool uses reads,io(roblox) in frame {
+    let v = Engine.vector(1,0,0)
+    Engine.raycast(v,v,m) == None
+}
+pub fn nativeBlock(m: Roblox.Model) -> bool uses reads,io(roblox) in no_yield {
+    let v = Engine.vector(1,1,1)
+    Engine.blockcast(Engine.pose(v,0,0,0),v,v,m) == None
+}
+pub fn destroyedRay(m: Roblox.Model) uses reads,writes,io(roblox) {
+    m.Destroy()
+    let v = Engine.vector(1,0,0)
+    let _ = Engine.raycast(v,v,m)
+}
+"#;
+
+#[test]
+fn native_cast_exclusions_require_specific_types_and_capabilities() {
+    let missing = project("client", NATIVE_CASTS);
+    let out = support::cli("check", missing.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("capability 'roblox'"),
+        "{err}"
+    );
+    for (class, effects, why) in [
+        ("Roblox.Model", "reads", "io(roblox)"),
+        ("Roblox.Model", "io(roblox)", "reads"),
+        (
+            "Roblox.Instance",
+            "reads,io(roblox)",
+            "Model or Roblox.Model",
+        ),
+        (
+            "Roblox.Variant",
+            "reads,io(roblox)",
+            "Model or Roblox.Model",
+        ),
+        (
+            "Roblox.Workspace",
+            "reads,io(roblox)",
+            "Model or Roblox.Model",
+        ),
+    ] {
+        for call in [
+            "Engine.raycast(v,v,m)",
+            "Engine.blockcast(Engine.pose(v,0,0,0),v,v,m)",
+        ] {
+            let source =
+                format!("fn probe(m: {class}, v: Vector3) uses {effects} {{ let _ = {call} }}");
+            let diag = pristine::compile(&source).err().expect(&source);
+            assert!(diag.message.contains(why), "{source}: {diag:?}");
+        }
+    }
+    assert!(pristine::compile(
+        "fn bad(m: Roblox.Model) uses reads,io(roblox) { let _ = Engine.pivot(m) }"
+    )
+    .is_err());
+}
+
 #[test]
 fn linked_client_calls_roblox_spatial_and_frame_apis() {
-    let dir = project("client", SOURCE);
+    let dir = support::temp_project(
+        "[crate]\nname='steering'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes','yields','roblox']\n",
+        &format!("{SOURCE}\n{NATIVE_CASTS}"),
+    );
     let root = dir.path();
     fs::write(root.join("scene.project.json"),r#"{"name":"Steering","tree":{"$className":"DataModel","ReplicatedFirst":{"Boot":{"$className":"LocalScript","$properties":{"Source":"-- pristine:bootstrap"}},"Steering":{"$className":"ModuleScript","$properties":{"Source":"-- pristine:module steering"}}}}}"#).unwrap();
-    support::assert_ok(support::cli_in(
-        root,
-        &[
+    fs::write(
+        root.join("run.luau"),
+        include_str!("fixtures/spatial/host.luau"),
+    )
+    .unwrap();
+    for flags in [&[][..], &["--release"]] {
+        let mut args = vec![
             "build",
             ".",
             "--rojo",
             "scene.project.json",
             "-o",
             "output.rbxlx",
-        ],
-    ));
-    assert_eq!(
-        luau_analyze::check_rbxlx("steering", &root.join("output.rbxlx")),
-        2
-    );
-    fs::write(
-        root.join("run.luau"),
-        include_str!("fixtures/spatial/host.luau"),
-    )
-    .unwrap();
-    for level in ["0", "1", "2"] {
-        support::run_lune_in(root, "run.luau", &[level]);
+        ];
+        args.extend_from_slice(flags);
+        support::assert_ok(support::cli_in(root, &args));
+        assert_eq!(
+            luau_analyze::check_rbxlx("steering", &root.join("output.rbxlx")),
+            2
+        );
+        for level in ["0", "1", "2"] {
+            support::run_lune_in(root, "run.luau", &[level]);
+        }
     }
 }
 

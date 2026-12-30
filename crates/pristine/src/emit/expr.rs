@@ -2382,6 +2382,15 @@ impl Emitter<'_> {
         }
         use spatial::Op as S;
         match (op, args) {
+            (S::Raycast | S::Blockcast, [.., exclude])
+                if matches!(exclude.ty, Some(Type::Roblox(_))) =>
+            {
+                let values = self.emit_exprs_ordered(args).join(", ");
+                format!(
+                    "engine.spatial.{}({values}, engine.native.castModel)",
+                    op.name()
+                )
+            }
             (S::X | S::Y | S::Z, [v]) => {
                 let comp = match op {
                     S::X => 0,
