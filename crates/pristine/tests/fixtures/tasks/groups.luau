@@ -1,6 +1,6 @@
 --!strict
 local tasks = require("./tasks")
-local compiled: any = require("./compiled")
+local compiled = require("./compiled")
 local turns: {() -> ()} = {}
 local function enqueue(f: () -> ()) table.insert(turns, f) end
 local function step() assert(table.remove(turns, 1))() end
@@ -28,15 +28,15 @@ local main = coroutine.create(function()
     assert(acquired == 6 and released == 6)
     compiled.records()
     assert(acquired == 8 and released == 8)
-    local ok, report = pcall(compiled.aborted_winner)
-    assert(not ok and #(report :: any).attached == 1)
+    local delivered, report: unknown = pcall(compiled.aborted_winner)
+    assert(not delivered and #(report :: tasks.Panic).attached == 1)
     assert(acquired == 10 and released == 10)
     compiled.optional(true)
     compiled.optional(false)
     assert(acquired == 12 and released == 12)
     for _, normal in {true, false} do
-        local ok, reason = pcall(compiled.try_with_broken_cleanup, normal)
-        local cause = if type(reason) == "table" then reason.cause else reason
+        local ok, reason: unknown = pcall(compiled.try_with_broken_cleanup, normal)
+        local cause = if type(reason) == "table" then (reason :: tasks.Panic).cause else reason
         assert(not ok and string.find(tostring(cause), "R0002"))
     end
     assert(acquired == 14 and released == 14)
@@ -94,8 +94,8 @@ local function work(i: number): tasks.Work<any>
     end, drop = function() end}
 end
 local observer = coroutine.create(function()
-    local ok, fault = pcall(host.group, true, {work(1), work(2)})
-    assert(not ok and (fault :: any).cause == "cleanup failed")
+    local ok, fault: unknown = pcall(host.group, true, {work(1), work(2)})
+    assert(not ok and (fault :: tasks.Panic).cause == "cleanup failed")
 end)
 assert(coroutine.resume(observer))
 while #turns > 0 do step() end
@@ -137,7 +137,7 @@ local function yieldingWork(i: number): tasks.Work<any>
         end}}, {"x"}, function() end)
     end, drop = function() end}
 end
-local completion = parent.spawn({run = function()
+local completion = parent.spawn({run = function(): never
     host.group(true, {yieldingWork(1), yieldingWork(2)})
     error("cancelled winner delivered")
 end, drop = function() end})

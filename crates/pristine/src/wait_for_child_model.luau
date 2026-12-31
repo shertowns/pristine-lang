@@ -5,6 +5,7 @@ return function(receiver: any, childName: string, timeout: number, allowed: (any
     assert(allowed(receiver), "E0301: protected receiver")
     local child = receiver:FindFirstChild(childName)
     if child ~= nil and allowed(child) then return child end
-    if task_state.engineTimeout then task_state.engineTimeout() end
+    local engineTimeout: (() -> ())? = task_state.engineTimeout
+    if engineTimeout then engineTimeout() end
     return nil
 end

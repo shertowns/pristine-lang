@@ -1,7 +1,7 @@
 -- Test-only controls operate after the engine aggregates physical sources.
-local function installInput(slot: any, _keys: {any}, _extra: any): () -> ()
-    if not testWorld or not testWorld.input then error("input simulation not provided",0) end
-    local inputs = testWorld.input
+local function installInput(slot: unknown, _keys: {any}, _extra: any): () -> ()
+    local inputs: {unknown}? = if testWorld then testWorld.input else nil
+    if not inputs then error("input simulation not provided",0) end
     table.insert(inputs,slot)
     return function()
         local index = table.find(inputs,slot)

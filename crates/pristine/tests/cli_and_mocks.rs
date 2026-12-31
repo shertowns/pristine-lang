@@ -188,6 +188,12 @@ fn init_cli_scaffolds_compiling_single_and_dual_realm_projects() {
         "init dual: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let project: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dual.join("default.project.json")).unwrap()).unwrap();
+    assert_eq!(
+        project["tree"]["Workspace"]["$properties"]["UseNewLuauTypeSolver"],
+        "Enabled"
+    );
     for realm in ["shared", "server", "client"] {
         let package = dual.join(realm);
         support::assert_ok(support::cli("verify", &package, &["--json"]));

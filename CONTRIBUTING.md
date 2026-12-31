@@ -37,3 +37,13 @@ pristine explore examples/treasure-haul --require-exhaustive
 | [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
 
 The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add that directory to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.
+
+### Luau analyzer
+
+Pristine targets only Luau Solver V2. The `--!strict` directive sets the checking mode. Select the solver separately when running the pinned analyzer.
+
+```sh
+luau-analyze -j1 --mode=strict --fflags=LuauSolverV2=true FILE.luau
+```
+
+The pinned CLI does not supply Studio's Roblox types. New dual-realm projects (`pristine init --realm dual`) and the bundled example places set `Workspace.UseNewLuauTypeSolver` to `Enabled`. Existing projects keep their settings and should enable Solver V2 for generated Luau.

@@ -2,6 +2,7 @@
   "name": "NativeHud",
   "tree": {
     "$className": "DataModel",
+    "Workspace": {"$properties": {"UseNewLuauTypeSolver": "Enabled"}},
     "ReplicatedFirst": {
       "NativeHud": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module native_hud"}},
       "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap"}}

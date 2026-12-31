@@ -501,7 +501,7 @@ impl Emitter<'_> {
                     out.push_str(&emitted);
                     emitln!(
                         out,
-                        "{indent}end\n{indent}iteration()\n{indent}end\n{indent}end)"
+                        "{indent}end\n{indent}iteration()\n{indent}end\n{indent}return true\n{indent}end)"
                     );
                 }
                 Statement::DrainOwnerMap(n, src) => {

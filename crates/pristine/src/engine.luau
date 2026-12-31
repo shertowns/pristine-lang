@@ -33,12 +33,14 @@ local function wrap(raw: any): EngineHandle?
     return handle
 end
 
-local function isClass(raw: any, class: string): boolean
+type InstanceLookup = {
+    read ClassName: string,
+    read IsA: ((InstanceLookup, string) -> boolean)?,
+    read FindFirstChild: ((InstanceLookup, string) -> InstanceLookup?)?,
+}
+local function isClass(raw: InstanceLookup, class: string): boolean
     if raw.ClassName == class then return true end
-    if type(raw.IsA) == "function" then
-        local instance: {IsA: (any, string) -> boolean} = raw
-        return instance:IsA(class) == true
-    end
+    if type(raw.IsA) == "function" then return raw:IsA(class) == true end
     if class == "BasePart" then return raw.ClassName == "Part" or raw.ClassName == "MeshPart" end
     return false
 end
@@ -124,15 +126,11 @@ local function playTween(h: EngineHandle, prop: string, nativeVal: any, duration
 end
 
 local function findChildOne(h: EngineHandle, name: string): EngineHandle?
-    local raw = anyInstanceRaw(h)
+    local raw: InstanceLookup = anyInstanceRaw(h)
     local want = text(name)
-    local child
-    if clientApi ~= nil then
-        child = clientApi.child(raw, want)
-    elseif type(raw.FindFirstChild) == "function" then
-        local instance: {FindFirstChild: (any, string) -> any} = raw
-        child = instance:FindFirstChild(want)
-    end
+    local child = if clientApi ~= nil then clientApi.child(raw, want)
+        elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
+        else nil
     return if child ~= nil then wrap(child) else nil
 end
 

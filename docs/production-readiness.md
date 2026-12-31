@@ -66,7 +66,7 @@ printf 'Evidence directory %s\n' "$out"
 Check the exit status and the complete JSON reports.
 
 - [Release packaging](../tools/release_build.py) remaps build paths and [checks archive contents](../tools/release_archive.py). With an empty `PATH`, the installed CLI must load the pinned catalog, resolve inherited members, emit Luau wrappers and native calls, and parse a local `--dump`.
-- [Qualification](../tools/qualify.py) verifies the archive checksum and installs into a path with spaces. It exercises every bundled package, template and example, [diagnostics](../crates/pristine/tests/fixtures/diagnostics), linked places, scheduling, models, `--affected` and both fuzzers. Generated Luau sources in its corpus must pass strict analysis under both the pinned analyzer's default solver and Solver V2 (`--fflags=LuauSolverV2=true`) and compile at `-O0`, `-O1` and `-O2`.
+- [Qualification](../tools/qualify.py) verifies the archive checksum and installs into a path with spaces. It exercises every bundled package, template and example, [diagnostics](../crates/pristine/tests/fixtures/diagnostics), linked places, scheduling, models, `--affected` and both fuzzers. Generated Luau sources in its corpus must pass strict analysis with the pinned analyzer under Luau Solver V2 (`--fflags=LuauSolverV2=true`) and compile at `-O0`, `-O1` and `-O2`.
 - These tests use simulated services. CLI globals alone do not supply Studio's Roblox types, so targeted Rust integration fixtures also check `task.defer` and `BindToClose` callback signatures. Run [Studio Play](../tools/studio/README.md#local-play-with-real-remoteevents) and [DataStore recovery](../tools/studio/README.md#optional-datastore-integration) separately.
 
 ### Package a release

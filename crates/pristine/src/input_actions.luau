@@ -66,7 +66,7 @@ local function bindInput(direction: boolean): any
         local ok, result = pcall(installInput,slot,keys,extra)
         if not ok then close(); return failure(tostring(result)) end
         remove = result
-        if not slot.active then result(); return failure("action lifetime ended") end
+        if not slot.active then remove(); return failure("action lifetime ended") end
         cleanup = addCleanup(lifetimeState[owner],close)
         if not slot.active then return failure("action lifetime ended") end
         return wrapResult(true,true,id,sealValue)

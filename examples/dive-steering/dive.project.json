@@ -2,6 +2,7 @@
   "name": "DiveSteering",
   "tree": {
     "$className": "DataModel",
+    "Workspace": {"$properties": {"UseNewLuauTypeSolver": "Enabled"}},
     "ReplicatedStorage": {
       "Remotes": {"$className": "Folder", "Trail": {"$className": "RemoteEvent"}, "Correction": {"$className": "RemoteEvent"}}
     },

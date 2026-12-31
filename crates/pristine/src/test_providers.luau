@@ -56,8 +56,10 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
         return true
     end
     function control.deliver(user: number, product: number, purchase: string, spent: number)
-        if not world.deliverReceipt then return false end
-        return world.deliverReceipt({PlayerId=user, ProductId=product, PurchaseId=purchase, CurrencySpent=spent})
+        type Receipt = {PlayerId: number, ProductId: number, PurchaseId: string, CurrencySpent: number}
+        local deliver: ((Receipt) -> boolean)? = world.deliverReceipt
+        if not deliver then return false end
+        return deliver({PlayerId=user, ProductId=product, PurchaseId=purchase, CurrencySpent=spent})
     end
     function control.prompts() return world.prompts end
     do
@@ -67,8 +69,9 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
         local ready, changed, despawning = {}, {}, {}
         local current: {[any]: any} = {}
         local models: {[any]: any} = {}
-        local function on(list: {any}, owner: any, handler: any)
-            local disconnect = task_state.subscribe(function(invoke: any)
+        type Listener = (unknown) -> ()
+        local function on(list: {Listener}, owner: any, handler: any)
+            local disconnect = task_state.subscribe(function(invoke: Listener)
                 table.insert(list, invoke)
                 return function()
                     local i = table.find(list, invoke)
@@ -78,7 +81,7 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
             owner.own(disconnect)
             return true
         end
-        local function fire(list: {any}, value: any)
+        local function fire(list: {Listener}, value: unknown)
             for _, callback in table.clone(list) do callback(value) end
         end
         function api.playerAdded(owner: any, handler: any) return on(added, owner, handler) end
@@ -134,7 +137,8 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
                 if current[player] == nil then raw[player].Character = nil end
                 local previous = models[model]
                 models[model] = nil
-                if world.destroyCharacter then world.destroyCharacter(previous) else previous:Destroy() end
+                local destroy: ((unknown) -> ())? = world.destroyCharacter
+                if destroy then destroy(previous) else previous:Destroy() end
             end
             return true
         end

@@ -4,11 +4,18 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-pub fn analyze(name: &str, source: &str) -> (bool, String) {
-    analyze_source(name, source, false, &[])
+pub(super) fn command() -> Command {
+    let mut command = Command::new(super::repo().join("tools/.bin/luau-analyze"));
+    // Parallel workers can abort when checking the scheduler's require graph.
+    command.args(["-j1", "--mode=strict", "--fflags=LuauSolverV2=true"]);
+    command
 }
 
-fn analyze_source(name: &str, source: &str, roblox: bool, flags: &[&str]) -> (bool, String) {
+pub fn analyze(name: &str, source: &str) -> (bool, String) {
+    analyze_source(name, source, false)
+}
+
+fn analyze_source(name: &str, source: &str, roblox: bool) -> (bool, String) {
     assert!(
         source
             .lines()
@@ -28,10 +35,7 @@ fn analyze_source(name: &str, source: &str, roblox: bool, flags: &[&str]) -> (bo
     }
     let path = dir.path().join(format!("{name}.luau"));
     fs::write(&path, source).unwrap();
-    let analyzer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/.bin/luau-analyze");
-    let output = Command::new(analyzer)
-        .args(["-j1", "--mode=strict"])
-        .args(flags)
+    let output = command()
         .arg(&path)
         .output()
         .expect("install the pinned analyzer with tools/setup-luau-analyze.sh");
@@ -57,12 +61,7 @@ pub fn check_clean(name: &str, source: &str) {
 }
 
 pub fn analyze_roblox(name: &str, source: &str) -> (bool, String) {
-    analyze_source(name, source, true, &[])
-}
-
-pub fn check_v2(name: &str, source: &str, roblox: bool) {
-    let (ok, diagnostics) = analyze_source(name, source, roblox, &["--fflags=LuauSolverV2=true"]);
-    assert!(ok && diagnostics.is_empty(), "{name} (V2)\n{diagnostics}");
+    analyze_source(name, source, true)
 }
 
 pub fn check_with_roblox_globals(name: &str, source: &str) {

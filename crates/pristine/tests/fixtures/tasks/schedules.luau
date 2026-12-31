@@ -42,7 +42,7 @@ for _, siblingPanic in {false, true} do
 	local scope = Tasks.newScope(enqueue)
 	local call, release = heldEngine()
 	local disposed = 0
-	local child = scope.spawn({ run = function(ctx: Tasks.Context)
+	local child = scope.spawn({ run = function(ctx: Tasks.Context): never
 		ctx.defer(function() mark("outer") end)
 		ctx.defer(function() mark("inner") end)
 		ctx.engine(call, function(lease: string)
@@ -55,7 +55,7 @@ for _, siblingPanic in {false, true} do
 	run()
 	local fault: Tasks.Panic? = nil
 	if siblingPanic then
-		local sibling = scope.spawn({ run = function(ctx: Tasks.Context)
+		local sibling = scope.spawn({ run = function(ctx: Tasks.Context): never
 			ctx.defer(function() mark("cleanup panic"); error("secondary", 0) end)
 			error("original", 0)
 		end, drop = function() mark("sibling drop") end })
@@ -96,7 +96,7 @@ for _, signalFirst in {true, false} do
 	table.clear(trace)
 	local scope = Tasks.newScope(enqueue)
 	local notify: Step = noop
-	local child = scope.spawn({ run = function(ctx: Tasks.Context)
+	local child = scope.spawn({ run = function(ctx: Tasks.Context): never
 		ctx.defer(function() mark("cleanup") end)
 		ctx.wait(function(wake)
 			notify = wake
@@ -119,11 +119,11 @@ end
 -- Cancellation before first entry disposes moved captures.
 table.clear(trace)
 local fresh = Tasks.newScope(enqueue)
-local never = fresh.spawn({ run = function(_: Tasks.Context) error("unexpected entry") end,
+local unstarted = fresh.spawn({ run = function(_: Tasks.Context): never error("unexpected entry") end,
 	drop = function() mark("drop") end })
 start(fresh.close)
 run()
-assert(never.await().tag == "Cancelled")
+assert(unstarted.await().tag == "Cancelled")
 expect("drop")
 
 -- A cancelled owner in join remains suspended until its child's successful
@@ -220,10 +220,10 @@ end
 -- Exercise compiler-produced functions through the same FIFO as the ABI cases.
 local compiled = require("./compiled")
 compiled["$setTaskHost"](Tasks.host(enqueue))
-local function invoke(body: () -> (), check: (boolean, any) -> ())
+local function invoke(body: () -> true, check: (boolean, any) -> ())
     local settled = false
     local thread = start(function()
-        local ok, why = pcall(function() body(); return true end)
+        local ok, why = pcall(body)
         check(ok, why)
         settled = true
     end)
@@ -231,9 +231,9 @@ local function invoke(body: () -> (), check: (boolean, any) -> ())
     run()
     assert(settled and coroutine.status(thread) == "dead")
 end
-invoke(function() compiled.joined(7) end, function(ok, why) assert(ok, why) end)
+invoke(function() return compiled.joined(7) end, function(ok, why) assert(ok, why) end)
 invoke(compiled.cancelled, function(ok, why) assert(ok, why) end)
-invoke(function() compiled.joined(8) end, function(ok, why)
+invoke(function() return compiled.joined(8) end, function(ok, why)
     assert(not ok and #why.attached == 1) -- body panic followed by defer panic
 end)
 invoke(compiled.cleanup_order, function(ok, why)

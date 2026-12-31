@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
-fn needs_layout(ty: Type, types: &[Applied]) -> bool {
+pub(super) fn needs_layout(ty: Type, types: &[Applied]) -> bool {
     match Applied::of(ty, types) {
         Some(Applied::Array(t)) => needs_layout(t, types),
         Some(Applied::Callable(c)) => c

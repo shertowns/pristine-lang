@@ -333,7 +333,7 @@ fn shutdown_fixture() -> Fixture {
 }
 
 #[test]
-fn linked_host_adapts_roblox_callbacks_under_both_solvers() {
+fn linked_host_adapts_typed_roblox_callbacks() {
     let f = shutdown_fixture();
     support::assert_ok(f.cli("build"));
     let source = luau_analyze::rbxlx_sources(&f.path("output.rbxlx"))
@@ -358,7 +358,6 @@ return function(task: Task, game: Game, warn: (string) -> (), require: (string) 
     let body = source.strip_prefix("--!strict\n").unwrap();
     let typed = format!("{stubs}{body}\nend\n");
     luau_analyze::check_clean("linked_host", &typed);
-    luau_analyze::check_v2("linked_host", &typed, false);
 }
 
 #[test]

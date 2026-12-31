@@ -5,7 +5,7 @@ fn display_expr(ty: Type, value: &str) -> String {
         Type::Nominal(_) | Type::Applied(_) => format!("show.{}({value})", ty.luau()),
         Type::Number | Type::Refined(_) => format!("string.format('%.17g', {value})"),
         Type::Int | Type::I32 | Type::U32 => {
-            format!("(if {value} == 0 then '0' else string.format('%.0f', {value}))")
+            format!("(if {value} == 0 then '0' else string.format('%.0f', {value} :: number))")
         }
         Type::Bytes => strings::luau_hex_display(value),
         Type::String | Type::Asset(_) => value.to_owned(),
@@ -849,11 +849,29 @@ impl Module {
                 false,
                 None,
             );
+            // In F: fn(A) -> B, the callable may be the only input that
+            // determines B. Keep F's identity and expose its signature to
+            // Luau, except for layouts without an open Luau representation.
+            let parameter_type = |ty: Type| {
+                let annotation = ty.annotation(&self.applied);
+                let Type::Param(index) = ty else {
+                    return annotation;
+                };
+                match f.bounds.get(index as usize).copied().flatten() {
+                    Some(bound)
+                        if generic::open(bound, &self.applied)
+                            && !specialize::needs_layout(bound, &self.applied) =>
+                    {
+                        format!("{annotation} & {}", bound.annotation(&self.applied))
+                    }
+                    _ => annotation,
+                }
+            };
             let params = f
                 .params
                 .iter()
                 .map(|(n, t)| {
-                    let t = t.annotation(&self.applied);
+                    let t = parameter_type(*t);
                     if inout_set.contains(&n.text) {
                         format!("v_{}: {{get: () -> {t}, set: ({t}) -> ()}}", n.text)
                     } else {
@@ -886,7 +904,7 @@ impl Module {
             } else if direct_inout {
                 f.params
                     .iter()
-                    .map(|(n, t)| format!("v_{}: {}", n.text, t.annotation(&self.applied)))
+                    .map(|(n, t)| format!("v_{}: {}", n.text, parameter_type(*t)))
                     .collect::<Vec<_>>()
                     .join(", ")
             } else {
@@ -1647,6 +1665,10 @@ impl Module {
                         }
                         Some(start)
                     };
+                    if collect_outcomes {
+                        // Keep xpcall's second result present even on success.
+                        out.push_str("    return nil\n");
+                    }
                     let describe = if task_entry {
                         "task_runtime.describe"
                     } else {

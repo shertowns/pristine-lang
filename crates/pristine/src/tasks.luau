@@ -15,8 +15,7 @@ export type Context = {
 -- drop releases the captures the closure still owns, including before first entry.
 export type Work<T> = { run: (Context) -> T, drop: Step }
 export type Admission<T> = { tag: "Ok", completion: Completion<T> } | { tag: "Err", work: Work<T> }
--- Derive the frozen shape without the V2-only read modifier.
-export type Spawner = typeof(table.freeze({} :: { submit: <T>(Work<T>) -> Admission<T> }))
+export type Spawner = { read submit: <T>(Work<T>) -> Admission<T> }
 export type TaskScope = {
 	own: (Step) -> (),
     link: (Step) -> Step,

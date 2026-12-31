@@ -37,7 +37,8 @@ actor:BindToMessageParallel("pristine_parallel_chunk", function(
         local par = mod["$parallel"]
         local effectiveShared = shared
         if hasShared then
-            if par.decodeShared ~= nil then effectiveShared = par.decodeShared(workerId, shared) end
+            local decodeShared: ((string, any) -> any)? = par.decodeShared
+            if decodeShared ~= nil then effectiveShared = decodeShared(workerId, shared) end
             local byMod = jobShared[moduleScript]
             if byMod == nil then
                 byMod = {}
