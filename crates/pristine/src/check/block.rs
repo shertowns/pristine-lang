@@ -488,8 +488,12 @@ impl Checker {
                     if !mutable && !self.may_acquire(e, &locals) {
                         locals.nonacquiring_bindings.insert(name.text.clone());
                     }
-                    if !mutable && locals.known_nonzero(e) {
-                        locals.nonzero.insert(name.text.clone());
+                    if !mutable && (ty == Type::Int || ty.is_number()) {
+                        if let Some(value) = arithmetic::constant_number(e, &locals) {
+                            locals.constant_numbers.insert(name.text.clone(), value);
+                        } else if locals.nonzero_by_bounds(e) {
+                            locals.nonzero.insert(name.text.clone());
+                        }
                     }
                     if !mutable && matches!(ty, Type::Realm(RealmType::Spawner(_))) {
                         if let Some(origin) = locals.spawner_origin(e) {

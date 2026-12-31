@@ -68,7 +68,7 @@ Operators, low to high, group left to right.
 2. `||` then `&&`
 3. `==`, `!=` then `<`, `<=`, `>`, `>=`
 4. Word `|` then `^` then `&` then `<<`, `>>`. Shift by `int` 0..31. Right shift is arithmetic on `i32`, logical on `u32`.
-5. `+`, `-` then `*`, `/`. Word arithmetic wraps. `int / int` yields `number`. Prove a nonzero divisor with checked constant arithmetic (`+ - * /`, unary `-`), a guard (`x != 0`, `abs(x) >= 1e-8`), a bound (`max(1.0,x)`, `clamp(x,1.0,10.0)`) or a `let` bound to one of these. Otherwise expect `E0207`.
+5. `+`, `-` then `*`, `/`. Word arithmetic wraps. `int / int` yields `number`. Prove divisors nonzero (`E0207`) with checked arithmetic (`+ - * /`, unary `-`) on constants and local `let` aliases, guards (`x != 0`, `abs(x) >= 1e-8`) or bounds (`max(1.0,x)`, `clamp(x,1.0,10.0)`). `let` preserves each proof.
 6. Prefix `!`, `-`, `~` (word complement), `try` (propagate `Err`).
 7. Postfix `.field`, `.method(args)`, `(args)`, `[args]`, `opt[]`.
 

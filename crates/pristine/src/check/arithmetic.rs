@@ -2,12 +2,14 @@ use super::*;
 
 // Only for nonzero proofs, after operand types and constants are resolved.
 // Every checked int is exactly representable in binary64.
-pub(super) fn constant_number(e: &Expr) -> Option<f64> {
+pub(super) fn constant_number(e: &Expr, locals: &Locals) -> Option<f64> {
     match &e.kind {
-        ExprKind::Neg(inner) => constant_number(inner).map(|n| -n),
+        ExprKind::Name(n) => locals.constant_numbers.get(&n.text).copied(),
+        ExprKind::Neg(inner) => constant_number(inner, locals).map(|n| -n),
+        ExprKind::NumericUnary(numeric::Unary::ToNumber, inner) => constant_number(inner, locals),
         ExprKind::Bin(op, a, b) if matches!(e.ty, Some(Type::Int | Type::Number)) => {
-            let a = constant_number(a)?;
-            let b = constant_number(b)?;
+            let a = constant_number(a, locals)?;
+            let b = constant_number(b, locals)?;
             match (e.ty?, op) {
                 (Type::Int, Op::Add) => numeric::int_add(a as i64, b as i64).map(|n| n as f64),
                 (Type::Int, Op::Sub) => numeric::int_sub(a as i64, b as i64).map(|n| n as f64),
