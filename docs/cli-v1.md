@@ -1,6 +1,6 @@
 # Machine-readable CLI reports (`--json=v1`)
 
-Use `--json=v1` with `check`, `verify`, `test`, linked `build`, [`explore`](models.md), [`lint` and `fuzz`](quality-tools.md). Supply one format switch. Only `lint` and `fuzz` treat plain `--json` as v1. Run these commands from the repository root with [the required tools](../README.md#tool-setup).
+Use `--json=v1` with `check`, `verify`, `test`, linked `build`, [`explore`](models.md), [`lint` and `fuzz`](quality-tools.md). Supply one format switch. Only `lint` and `fuzz` treat plain `--json` as v1. Run these commands from the repository root with [the required tools](../CONTRIBUTING.md#tool-setup).
 
 ```sh
 pristine check examples/easing.pr --json=v1

@@ -9,6 +9,16 @@ import qualify
 
 
 class QualificationTests(unittest.TestCase):
+    def test_readme_requires_one_complete_nonempty_example_per_language(self):
+        source = "fn init(app: AppScope) {}\n"
+        block = f"```pristine\n{source}```\n"
+        commands = "```sh\npristine init harbor --realm dual\n```\n"
+        self.assertEqual(qualify.readme_block(commands + block, "pristine"), source)
+        for invalid in ("", block + block, "```pristine\n  \n```", "```pristine\n" + source,
+                        "```pristine\n" + source + commands):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "README.md"):
+                qualify.readme_block(commands + invalid, "pristine")
+
     def test_diagnostics_require_exact_utf8_spans_multiplicity_and_facts(self):
         with tempfile.TemporaryDirectory() as work:
             case = Path(work)

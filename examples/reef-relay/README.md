@@ -2,7 +2,7 @@
 
 Two swimmers have eight turns to reach cell 12. A strong stroke normally moves two cells. From cell 2 the server advances just one, so clients have to correct their predictions.
 
-Run both scenarios from the repository root with [Rojo 7 and Lune](../../README.md#tool-setup).
+Run both scenarios from the repository root with [Rojo 7 and Lune](../../CONTRIBUTING.md#tool-setup).
 
 ```sh
 mkdir -p target

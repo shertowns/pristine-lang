@@ -1,6 +1,6 @@
 # Studio integration checks
 
-Start at the repository root with [the required tools](../../README.md#tool-setup) and [checked-in catalogs](../../crates/pristine/bindings/README.md#choosing-a-catalog).
+Start at the repository root with [the required tools](../../CONTRIBUTING.md#tool-setup) and [checked-in catalogs](../../crates/pristine/bindings/README.md#choosing-a-catalog).
 
 ```sh
 unset PRISTINE_API_DUMP

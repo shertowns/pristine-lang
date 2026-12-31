@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -50,6 +51,18 @@ REPAIR_FIELDS = {
 def require(ok, detail):
     if not ok:
         raise RuntimeError(detail)
+
+
+def readme_block(markdown, language):
+    lines = markdown.splitlines()
+    fence = f"```{language}"
+    require(lines.count(fence) == 1, f"expected one {language} block in README.md")
+    start = lines.index(fence) + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("```")), None)
+    require(end is not None and lines[end] == "```", f"unterminated {language} block in README.md")
+    code = "\n".join(lines[start:end]) + "\n"
+    require(code.strip(), f"empty {language} block in README.md")
+    return code
 
 
 def completed_tests(data, backend, profile, optimize):
@@ -270,10 +283,9 @@ class Qualification:
 
     def templates(self):
         debit = Path("debit.pr")
-        (self.work / debit).write_text((ROOT / "README.md").read_text().split("```pristine\n", 1)[1]
-                                      .split("```", 1)[0])
+        shutil.copyfile(FIXTURES / debit, self.work / debit)
         self.package(debit)
-        require(self.command("run", debit, "debit", "10", "10").strip() == "0", "readme")
+        require(self.command("run", debit, "debit", "10", "10").strip() == "0", "debit")
         self.command("emit", debit, "-o", "debit.luau")
         for realm in ("shared", "client", "server", "dual"):
             root = Path("templates", realm)
@@ -286,6 +298,29 @@ class Qualification:
                     self.build(root, "default.project.json", place, flags, True)
             else:
                 self.package(root)
+
+    def quick_start(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        capabilities = readme_block(readme, "toml").strip()
+        source = readme_block(readme, "pristine")
+        root = Path("harbor")
+        self.command("init", root, "--realm", "dual")
+        server = self.work / root / "server"
+        manifest = server / "pristine.toml"
+        updated, count = re.subn(r"^capabilities\s*=.*$", lambda _: capabilities,
+                                 manifest.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        require(count == 1, "expected one capabilities line in the server template")
+        manifest.write_text(updated, encoding="utf-8")
+        (server / "src/lib.pr").write_text(source, encoding="utf-8")
+        event = json.loads(self.command("bindings", "inspect", "SpawnLocation", "Touched", "connect"))
+        require(event["native"]["returns"] == ["Connection"], event)
+        self.report("check", root / "server", "--client", root / "client", "--rojo", root / "default.project.json")
+        module = root / "server.luau"
+        self.command("emit", root / "server", "-o", module)
+        self.analyze(str(module), (self.work / module).read_text(encoding="utf-8"))
+        for flags in PROFILES:
+            place = "harbor-release.rbxlx" if flags else "harbor-dev.rbxlx"
+            self.build(root, "default.project.json", place, flags, True)
 
     def packages(self):
         names = self.command("std").splitlines()
@@ -439,6 +474,7 @@ class Qualification:
     def run(self):
         hashes = {name: sha(path) for name, path in self.tools.items()}
         self.templates()
+        self.quick_start()
         names = self.packages()
         require(self.linked_traces and all(t["levels"] == [0, 2] for t in self.linked_traces.values()),
                 ("missing linked profile", self.linked_traces))

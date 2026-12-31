@@ -1,6 +1,6 @@
 # Daily reward policies
 
-Run from the repository root with [Pristine and Lune](../../README.md#tool-setup) on `PATH`. The demo uses UTC seconds and monotonic milliseconds. Expect `Day 2 balance 1,150 coins, next claim in 00:01:30`.
+Run from the repository root with [Pristine and Lune](../../CONTRIBUTING.md#tool-setup) on `PATH`. The demo uses UTC seconds and monotonic milliseconds. Expect `Day 2 balance 1,150 coins, next claim in 00:01:30`.
 
 ```sh
 pristine run examples/daily-rewards demo

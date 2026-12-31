@@ -1,6 +1,6 @@
 # Lint, fuzz and replay tests
 
-Use `pristine` alone for lint, reference properties, simulated services, schedules and `--affected`. Install [Lune](../README.md#tool-setup) to compare emitted Luau. Run `pristine resolve PROJECT` to record dependency changes. The checks below leave `pristine.lock` untouched. See [model exploration](models.md) for stateful protocols.
+Use `pristine` alone for lint, reference properties, simulated services, schedules and `--affected`. Install [Lune](../CONTRIBUTING.md#tool-setup) to compare emitted Luau. Run `pristine resolve PROJECT` to record dependency changes. The checks below leave `pristine.lock` untouched. See [model exploration](models.md) for stateful protocols.
 
 ## Inspect code size and complexity
 

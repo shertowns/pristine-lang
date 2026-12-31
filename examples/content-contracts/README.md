@@ -1,6 +1,6 @@
 # Map content contracts
 
-Use [Rojo 7](../../README.md#tool-setup) to check scene paths, asset types and module placement offline from the repository root.
+Use [Rojo 7](../../CONTRIBUTING.md#tool-setup) to check scene paths, asset types and module placement offline from the repository root.
 
 ```sh
 pristine check examples/content-contracts --rojo examples/content-contracts/content.project.json
