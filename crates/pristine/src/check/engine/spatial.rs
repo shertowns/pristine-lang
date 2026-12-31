@@ -107,8 +107,6 @@ impl Checker {
             Position => (vec![pose], vector),
             Delta | Add | Cross => (vec![vector, vector], vector),
             Scale => (vec![vector, number], vector),
-            Dot | Distance => (vec![vector, vector], number),
-            Magnitude | X | Y | Z => (vec![vector], number),
             Unit => (
                 vec![vector],
                 Applied::intern(&mut self.applied, Applied::Option(vector)),
@@ -151,7 +149,6 @@ impl Checker {
                     Applied::Array(Type::Engine(HandleClass::Instance)),
                 ),
             ),
-            HitDistance => (vec![hit], number),
             HitPosition | HitNormal => (vec![hit], vector),
             HitInstance => (
                 vec![hit],
@@ -160,6 +157,9 @@ impl Checker {
                     Applied::Option(Type::Engine(HandleClass::Instance)),
                 ),
             ),
+            X | Y | Z | Magnitude | Dot | Distance | HitDistance => {
+                unreachable!("number_signature")
+            }
             Heartbeat | RenderStep | CameraOverride => unreachable!(),
         };
         if matches!(op, Raycast | Blockcast) && args.len() == params.len() {

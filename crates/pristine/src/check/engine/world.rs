@@ -22,13 +22,11 @@ impl Checker {
         };
 
         let result = match op {
-            Clock | ServerTime | Workspace | PlayerFromCharacter | EmitParticles | TakeDamage
-            | MoveTo => {
+            Workspace | PlayerFromCharacter | EmitParticles | TakeDamage | MoveTo => {
                 if op == PlayerFromCharacter {
                     self.require_server(span, "playerFromCharacter requires a server crate")?;
                 }
                 let (params, effects, ctx, ret): (&[Type], &[Effect], Context, Type) = match op {
-                    Clock | ServerTime => (&[], &[Effect::Reads], Context::Frame, Type::Number),
                     Workspace => (&[], &[Effect::Reads], Context::NoYield, inst),
                     PlayerFromCharacter => (
                         &[model],

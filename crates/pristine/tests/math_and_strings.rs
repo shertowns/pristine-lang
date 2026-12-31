@@ -127,3 +127,58 @@ test "types from inner calls" {
     let issue = compile("fn f(n:number, i:int) -> number { max(abs(n), abs(i)) }");
     assert_eq!(issue.err().unwrap().code, "E0201");
 }
+
+#[test]
+fn numeric_builtins_infer_from_checked_calls_without_an_annotation() {
+    support::run_both_backends(
+        "numeric_calls",
+        r#"
+pub fn higher(a: Vector3, b: Vector3) -> number {
+    let depth = max(Engine.z(a), Engine.z(b))
+    depth
+}
+fn identity<T>(value: T) -> T { value }
+fn take<T>(value: Option<T>) -> T uses fails { value[] }
+test "infer the overload from a call in any position" {
+    let a = Engine.vector(-1.5, 0, -0.75)
+    let b = Engine.vector(0, 0, 2.5)
+    assert higher(a, b) == 2.5
+    let x = abs(Engine.x(a))
+    let y = min(0, Engine.z(a))
+    let z = max(min(0, 1), abs(Engine.z(a)))
+    let limit = clamp(-1, -2, Engine.z(a))
+    let side = sign(Engine.z(a))
+    assert x == 1.5 && y == -0.75 && z == 0.75 && limit == -1.0 && side == -1.0
+    let offset = max(1 + Engine.z(a), 0)
+    let branch = max(0, if true { Engine.z(b) } else { Engine.z(a) })
+    assert offset == 0.25 && branch == 2.5
+    let cell = atom(0.25)
+    let times: fn(number) -> number = |n| n * 1.5
+    let via_atom = max(min(0, 1), abs(cell.get()))
+    let via_fn = max(-1, times(3))
+    let explicit = max(0, identity<number>(2))
+    let inferred = max(identity(2.5), 1)
+    let whole = max(take[None] ?? 2, 0)
+    let before = max(take[None] ?? 2, Engine.z(a))
+    let after = max(Engine.z(b), take[None] ?? 2)
+    assert via_atom == 0.25 && via_fn == 4.5 && explicit == 2.0
+    assert inferred == 2.5 && to_number(whole) == 2.0
+    assert before == 2.0 && after == 2.5
+}
+"#,
+    );
+    for (source, code) in [
+        (
+            "fn f(a: Vector3, i: int) { let d = max(Engine.z(a), i) }",
+            "E0201",
+        ),
+        (
+            "fn f(a: Vector3) { let d: int = max(0, Engine.z(a)) }",
+            "E0201",
+        ),
+        ("fn f() { let d = abs(Engine.clock()) }", "E0222"),
+        ("fn f() { let d = sign(Engine.x()) }", "E0205"),
+    ] {
+        assert_eq!(compile(source).err().expect(source).code, code, "{source}");
+    }
+}
