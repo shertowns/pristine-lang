@@ -26,7 +26,7 @@ local function signal_emit(name: string, ...: any): true
             for id in signal.handlers do table.insert(order, id) end
             table.sort(order)
             for _, id in order do
-                local handler = signal.handlers[id]
+                local handler: SignalHandler? = signal.handlers[id]
                 if handler then handler(...) end
             end
         end, ...)

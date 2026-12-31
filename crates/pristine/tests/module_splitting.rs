@@ -216,10 +216,8 @@ fn large_linked_module_passes_strict_v2_and_shares_state_across_children() {
 
 #[test]
 fn dense_dependency_shares_signals_singletons_and_workers_across_installers() {
-    let (tick, init) = include_str!("fixtures/realm/dependency.pr")
-        .split_once("fn init")
-        .unwrap();
-    let mut math = format!("enum Choice {{ Left, Right }}\npub type Side = Choice\n{tick}\n");
+    let mut math = String::from("enum Choice { Left, Right }\npub type Side = Choice\n");
+    math.push_str(include_str!("fixtures/realm/dependency.pr"));
     math.push_str("pub fn first() -> Side { Choice.Left }\n");
     math.push_str(
         "pub fn left() -> Array<int> uses yields in serial { Parallel.range(2, |i| i + 2) }\n",
@@ -236,10 +234,14 @@ fn dense_dependency_shares_signals_singletons_and_workers_across_installers() {
     math.push_str(
         "pub fn right() -> Array<int> uses yields in serial { Parallel.range(2, |i| i + 4) }\n",
     );
-    writeln!(math, "fn init{init}").unwrap();
-    let app = r#"use math::{Side,first,last,left,right,tick};
+    math.push_str("pub fn fire(out: atom<int>) uses reads,writes { observed.emit(out) }\n");
+    let app = r#"use math::{Side,first,last,left,right,tick,fire};
 fn init(app: AppScope) uses reads,writes { assert tick() == 2 }
-pub fn start() uses reads,writes { assert tick() == 3 }
+pub fn start() uses reads,writes {
+    let out = atom(0)
+    fire(out)
+    assert out.get() == 3
+}
 pub fn a() -> Side { first() }
 pub fn b() -> Side { last() }
 pub fn x() -> Array<int> uses yields in serial { left() }
@@ -250,6 +252,10 @@ pub fn y() -> Array<int> uses yields in serial { right() }
         let sources = build(dir.path(), release);
         for (i, code) in sources.iter().enumerate() {
             luau_analyze::check_roblox(&format!("dependency_{i}"), code);
+            // Studio can infer an error union here even when the pinned CLI passes.
+            if code.contains("local function signal_emit") {
+                assert!(code.contains("local handler: SignalHandler?"));
+            }
         }
         assert!(
             sources == build(project(app, &math).path(), release),
@@ -260,6 +266,9 @@ pub fn y() -> Array<int> uses yields in serial { right() }
             r#"
 local children = folder.Math:GetChildren()
 assert(#app:GetChildren() == 0 and #children >= 2)
+local emitOnly = folder.Math.__Pristine_002.Source
+assert(emitOnly:find("local function signal_emit", 1, true))
+assert(not emitOnly:find("local function signal_connect", 1, true))
 local bytes = 0
 for _, child in children do bytes += #child.Source end
 assert(bytes < 128 * 1024, bytes)
