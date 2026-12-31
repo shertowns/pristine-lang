@@ -87,9 +87,23 @@ assert(api.mood()[1] == rbx.Enum.PlaybackState.Completed.Value)
 assert(api.axis()[1] == rbx.Enum.Axis.X.Value)
 
 local model = fake("Model")
-function model:GetBoundingBox() return rbx.CFrame.new(2, 3, 5), rbx.Vector3.new(10, 4, 8) end
+local boundsFrame = rbx.CFrame.new(2, 3, 5)
+function model:GetBoundingBox() return boundsFrame, rbx.Vector3.new(10, 4, 8) end
 local bounds = api.modelBounds(model)
 assert(table.isfrozen(bounds) and bounds.f_0[2] == 3 and bounds.f_1[3] == 8)
+
+-- A real CFrame with a rotation row outside the rigidity tolerance.
+boundsFrame = rbx.CFrame.new(0,0,0, 0.9999,0,0, 0,1,0, 0,0,1)
+local drifted = rbx.Instance.new("Part")
+drifted.CFrame = boundsFrame
+local imported = table.pack(api["$fromCFrame"](drifted.CFrame))
+assert(imported.n == 1 and imported[1] == nil)
+rejects("R0001: invalid CFrame rotation", api.partFrame, drifted)
+rejects("R0001: invalid CFrame rotation", api.modelBounds, model)
+boundsFrame = rbx.CFrame.new(0, math.huge, 0)
+rejects("R0001: nonfinite spatial component", api.modelBounds, model)
+boundsFrame = rbx.Vector3.zero
+rejects("expected CFrame, got Vector3", api.modelBounds, model)
 
 local signal = fake("BindableEvent")
 local invoke, removed = nil, 0

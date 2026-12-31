@@ -126,6 +126,10 @@ pub fn modelBounds(m: Roblox.Model) -> (CFrame, Vector3) uses io(roblox), reads,
     m.GetBoundingBox()
 }
 
+pub fn partFrame(p: Roblox.Part) -> CFrame uses io(roblox), reads {
+    p.CFrame
+}
+
 pub fn triggered(signal: Roblox.BindableEvent) -> Connection uses io(roblox), writes {
     signal.onEvent(|args| { assert args.len() == 1 })
 }

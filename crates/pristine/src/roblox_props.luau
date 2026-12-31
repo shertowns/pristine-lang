@@ -36,7 +36,12 @@ local function importRobloxValue(value: any, name: string, kind: string, isEnum:
     elseif kind == "Vector3" then
         return assert(spatial.fromVector3(value), "expected Vector3 " .. name)
     elseif kind == "CFrame" then
-        return assert(spatial.fromCFrame(value), "expected CFrame " .. name)
+        local frame = spatial.readCFrame(value)
+        if frame == nil then
+            local field = if name == kind then "" else " for " .. name
+            error("expected CFrame" .. field .. ", got " .. typeof(value), 0)
+        end
+        return frame
     elseif kind == "UDim" then
         assertType(value, "UDim", name)
         return spatial.udim(value.Scale, math.round(value.Offset))
