@@ -55,7 +55,15 @@ pub(super) fn emit_engine(
             include_str!("roblox_props.luau"),
             &mut conversions,
         ));
-        native.push_str(include_str!("bindings/runtime.luau"));
+        let connect = if linked || standalone {
+            "return subscribe(live(raw)[name], kinds, handler)"
+        } else {
+            native.push_str(include_str!("bindings/test_signal.luau"));
+            "return subscribe(luneSignal(live(raw), name), kinds, handler)"
+        };
+        native.push_str(
+            &include_str!("bindings/runtime.luau").replace("-- @native-connect", connect),
+        );
         methods.push_str("    native = nativeApi,\n");
     }
     if features.world_events {

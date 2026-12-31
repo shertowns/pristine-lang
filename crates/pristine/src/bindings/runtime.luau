@@ -292,7 +292,7 @@ local nativeApi: any = (function()
             return subscribe(signal, {"@Tuple"}, handler)
         end,
         connect = function(raw: any, name: string, kinds: {string}, handler: any): () -> ()
-            return subscribe(live(raw)[name], kinds, handler)
+            -- @native-connect
         end,
         install = function(raw: any, name: string, kinds: {string}, result: any, handler: any): () -> ()
             live(raw)

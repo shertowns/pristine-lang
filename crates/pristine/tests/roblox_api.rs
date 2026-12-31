@@ -282,6 +282,71 @@ fn typed_native_calls_and_connections_run_in_strict_luau() {
 }
 
 #[test]
+fn lune_reports_missing_native_events_at_the_subscription() {
+    let source = r#"test "borrowed humanoid" {
+    let model = Engine.create("Model", Engine.workspace())
+    if let parent = model[] {
+        let instance = Engine.create("Humanoid", parent)
+        if let entity = instance[] {
+            if let body = Engine.asHumanoid(entity)[] {
+                let human = Roblox.fromHandle(body)
+                let scope = Scope.new()
+                let changed = human.onStateChanged(|_, _| {})
+                scope.own(changed)
+                dispose(scope)
+            }
+        }
+    }
+}
+test "native part" {
+    let part = Roblox.new("Part")
+    let touched = part.onTouched(|_| {})
+    dispose(touched)
+}
+test "destroyed part" {
+    let part = Roblox.new("Part")
+    part.Destroy()
+    let touched = part.onTouched(|_| {})
+    dispose(touched)
+}"#;
+    let dir = support::temp_project(
+        "[crate]\nname='events'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes','roblox']\n",
+        source,
+    );
+    let module = compile_input(dir.path()).ok().unwrap();
+    for opts in [EmitOptions::default(), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        luau_analyze::check_clean("native_events", &code);
+        let mut args = vec!["--backend", "lune", "--root-only", "--json=v1"];
+        if opts.release {
+            args.push("--release");
+        }
+        let out = support::cli("test", dir.path(), &args);
+        assert!(!out.status.success());
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["result"]["failed"], 3, "{report}");
+        let errors = &report["diagnostics"];
+        for (index, event, line) in [(0, "Humanoid.StateChanged", 9), (1, "Part.Touched", 18)] {
+            let error = &errors[index];
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(event)
+                    && message.contains("Lune")
+                    && message.contains("Studio Play"),
+                "{message}"
+            );
+            assert_eq!(error["file"], "src/lib.pr");
+            assert_eq!(error["span"]["line"], line);
+        }
+        let disposed = errors[2]["message"].as_str().unwrap();
+        assert!(
+            disposed.contains("native Roblox instance was destroyed"),
+            "{disposed}"
+        );
+    }
+}
+
+#[test]
 fn rejects_missing_authority_wrong_types_and_inaccessible_operations() {
     for (src, reason) in [
         ("fn f(p:Roblox.Part) -> string uses reads { p.Name }", "roblox"),
