@@ -1,10 +1,10 @@
 # Pristine examples
 
-Run these examples from the repository root with [Pristine on your path](../README.md#install). To scaffold a project, see [Start a Roblox project](../README.md#start-a-roblox-project).
+Run these examples from the repository root with [Pristine on your path](../README.md#install). To scaffold a project, see [Quick start](../README.md#quick-start).
 
 ## Roblox places
 
-Build `.rbxlx` files in `target/` with [Rojo 7](../README.md#tool-setup). Open them locally in Studio or run offline scenarios with Lune. No cloud saves or purchases are required.
+Build `.rbxlx` files in `target/` with [Rojo 7](../CONTRIBUTING.md#tool-setup). Open them locally in Studio or run offline scenarios with Lune. No cloud saves or purchases are required.
 
 | Example | What to try |
 |---|---|

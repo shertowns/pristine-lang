@@ -2,7 +2,7 @@
 
 [Group signed cents by category](src/lib.pr) with `report` for TSV or `csv_report` for CSV. Refunds reduce the total. Malformed rows, invalid quotes and overflow return an error without a partial report. Record numbers start at one.
 
-Run from the repository root with [Lune](../../README.md#tool-setup) for release tests.
+Run from the repository root with [Lune](../../CONTRIBUTING.md#tool-setup) for release tests.
 
 ```sh
 pristine run examples/expense-report demo

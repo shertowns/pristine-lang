@@ -2,7 +2,7 @@
 
 The client sends a bounded trail of local poses. The server sweeps the player's hull in world space up to the first obstruction or invalid sample, then corrects only that player.
 
-Run the two-client scenario from the repository root with [Rojo 7 and Lune](../../README.md#tool-setup).
+Run the two-client scenario from the repository root with [Rojo 7 and Lune](../../CONTRIBUTING.md#tool-setup).
 
 ```sh
 mkdir -p target

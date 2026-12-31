@@ -1,6 +1,6 @@
 # Keyed client scoreboard
 
-Build with [Rojo 7](../../README.md#tool-setup) from the repository root. Open `target/keyed-ui.rbxlx` in Studio and press Play. Expect Lin (7) above Ada (5). Run `scoped` to check updates offline with Lune.
+Build with [Rojo 7](../../CONTRIBUTING.md#tool-setup) from the repository root. Open `target/keyed-ui.rbxlx` in Studio and press Play. Expect Lin (7) above Ada (5). Run `scoped` to check updates offline with Lune.
 
 ```sh
 mkdir -p target

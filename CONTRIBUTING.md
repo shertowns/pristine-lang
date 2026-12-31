@@ -1,0 +1,39 @@
+# Contributing
+
+## Verify and install
+
+Download a [release archive](README.md#install) and compare its digest against [SHA256SUMS](../../releases/download/0.8.0/SHA256SUMS) using `sha256sum FILE`, `shasum -a 256 FILE` or PowerShell's `Get-FileHash FILE -Algorithm SHA256`. Extract the executable, add its directory to `PATH` and run `pristine --version`. Expect `pristine 0.8.0`. Linux requires glibc 2.34 or newer. The release archives carry no verified publisher signature.
+
+## Build from source
+
+Install Rust and a C toolchain, then run the release build from the repository root.
+
+```sh
+cargo build --locked --release -p pristine
+```
+
+The executable lands in `target/release`. Set `PRISTINE_API_DUMP_OFFLINE=1` to build against the [checked-in Roblox catalog](crates/pristine/bindings/README.md#choosing-a-catalog).
+
+## Test, lint and fuzz
+
+From the repository root, try [property tests](docs/quality-tools.md) or [model exploration](docs/models.md).
+
+```sh
+pristine test examples/daily-rewards --root-only --fail-empty
+pristine lint examples/daily-rewards
+pristine fuzz examples/expense-report --seed 42 --runs 10
+pristine explore examples/treasure-haul --require-exhaustive
+```
+
+## Tool setup
+
+| Task | Additional tools |
+|---|---|
+| Place builds and [Studio checks](tools/studio/README.md) | Rojo 7 |
+| Emitted Luau tests and the [linked runner](docs/linked-runner.md) | Lune 0.11.2 |
+| Contract verification | Z3 on `PATH` or a solver executable in `PRISTINE_Z3` |
+| Fetch the latest Roblox API dump (`--latest`, `PRISTINE_API_DUMP=latest`) | Python 3.9+ and network access |
+| Load a local Studio API dump (`--dump FILE`, `PRISTINE_API_DUMP`) | None. Parsed in Rust |
+| [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
+
+The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add that directory to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.

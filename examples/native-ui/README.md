@@ -1,6 +1,6 @@
 # Interactive native UI HUD
 
-Build with [Rojo 7](../../README.md#tool-setup), then open `target/native-ui.rbxlx` in Studio. Press Play, select a quest and close the panel. The last command checks cleanup in Lune.
+Build with [Rojo 7](../../CONTRIBUTING.md#tool-setup), then open `target/native-ui.rbxlx` in Studio. Press Play, select a quest and close the panel. The last command checks cleanup in Lune.
 
 ```sh
 mkdir -p target

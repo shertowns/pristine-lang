@@ -1,76 +1,68 @@
 # Pristine
 
-Pristine compiles statically typed game code to `--!strict` Luau for Roblox. Test game rules locally, call Roblox APIs with checked types and build a place with Rojo.
+Pristine compiles statically typed game code to `--!strict` Luau for Roblox. The compiler checks Roblox API calls, event handlers and resource cleanup before you open Studio.
 
-[0.8.0 release](../../releases/tag/0.8.0) · [Changelog](CHANGELOG.md) · [Examples](examples/README.md) · [Language reference](docs/llm-reference.md) · [llms.txt](llms.txt)
+[0.8.0 release](../../releases/tag/0.8.0) · [Changelog](CHANGELOG.md) · [Examples](examples/README.md) · [Language reference](docs/llm-reference.md) · [llms.txt](llms.txt) · [Contributing](CONTRIBUTING.md)
 
 ## Install
 
-| System | x86-64 | ARM64 |
-|---|---|---|
-| Linux | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-x86_64-unknown-linux-gnu.tar.gz) | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-aarch64-unknown-linux-gnu.tar.gz) |
-| macOS | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-x86_64-apple-darwin.tar.gz) | [tar.gz](../../releases/download/0.8.0/pristine-0.8.0-aarch64-apple-darwin.tar.gz) |
-| Windows | [ZIP](../../releases/download/0.8.0/pristine-0.8.0-x86_64-pc-windows-msvc.zip) | [ZIP](../../releases/download/0.8.0/pristine-0.8.0-aarch64-pc-windows-msvc.zip) |
+- [Linux x86-64 (tar.gz)](../../releases/download/0.8.0/pristine-0.8.0-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64 (tar.gz)](../../releases/download/0.8.0/pristine-0.8.0-aarch64-unknown-linux-gnu.tar.gz)
+- [macOS x86-64 (tar.gz)](../../releases/download/0.8.0/pristine-0.8.0-x86_64-apple-darwin.tar.gz) · [macOS ARM64 (tar.gz)](../../releases/download/0.8.0/pristine-0.8.0-aarch64-apple-darwin.tar.gz)
+- [Windows x86-64 (ZIP)](../../releases/download/0.8.0/pristine-0.8.0-x86_64-pc-windows-msvc.zip) · [Windows ARM64 (ZIP)](../../releases/download/0.8.0/pristine-0.8.0-aarch64-pc-windows-msvc.zip)
 
-Compare your archive with [SHA256SUMS](../../releases/download/0.8.0/SHA256SUMS) using `sha256sum FILE`, `shasum -a 256 FILE` or PowerShell’s `Get-FileHash FILE -Algorithm SHA256`. Extract the executable, add its directory to `PATH` and run `pristine --version`. Expect `pristine 0.8.0`. Linux requires glibc 2.34 or newer. The builds have no verified publisher signature.
+[SHA256SUMS](../../releases/download/0.8.0/SHA256SUMS) · [Verify and add to PATH](CONTRIBUTING.md#verify-and-install) · [Build from source](CONTRIBUTING.md#build-from-source)
 
-To build from source, install Rust and a C toolchain, then run `cargo build --locked --release -p pristine`. The executable lands in `target/release`. Set `PRISTINE_API_DUMP_OFFLINE=1` to build with the checked-in Roblox catalog.
+## Quick start
 
-## Write a function
+Build a spawn pad that turns neon green when your character lands on it.
 
-Save this function and its test as `debit.pr`.
-
-```pristine
-pub fn debit(balance: int, price: int) -> int {
-    if balance >= price { balance - price } else { -1 }
-}
-
-test "affordability" {
-    assert debit(10, 10) == 0
-    assert debit(9, 10) == -1
-}
-```
-
-```sh
-pristine check debit.pr
-pristine test debit.pr
-pristine run debit.pr debit 10 10
-pristine emit debit.pr -o debit.luau
-```
-
-`run` prints `0`. The compiler runs these tests locally. With Lune installed, `pristine test debit.pr --release` runs them on optimized Luau.
-
-## Roblox API bindings
-
-The CLI includes an offline snapshot of Studio’s Full API dump. Inspect a method or generate a Luau module without opening Studio.
-
-```sh
-pristine bindings stats
-pristine bindings inspect Model GetBoundingBox call
-pristine bindings luau > RobloxAPI.luau
-```
-
-`GetBoundingBox` returns `(CFrame, Vector3)`. To call it from Pristine, declare `io(roblox)` and the required effects. Add `"roblox"` to your package’s capabilities. See [native calls](crates/pristine/bindings/README.md#native-calls-from-pristine) and [catalog selection](crates/pristine/bindings/README.md#choosing-a-catalog).
-
-## Start a Roblox project
-
-With Rojo 7 on `PATH`, create a project with a server, a client and a shared `Ping` remote. These commands use Bash or Zsh.
+Create a project with server, client and shared packages. Then look up the pad's `Touched` event.
 
 ```sh
 pristine init harbor --realm dual
-pristine check harbor/server --client harbor/client --rojo harbor/default.project.json
-for realm in shared server client; do
-  pristine test "harbor/$realm" --root-only --fail-empty
-done
-pristine build harbor/server --client harbor/client \
-  --rojo harbor/default.project.json --release -o harbor/game.rbxlx
+pristine bindings inspect SpawnLocation Touched connect
 ```
 
-Expect one passing test per package. Open `harbor/game.rbxlx` in Studio and commit each package's `pristine.lock` with its source. See [input actions](docs/roblox-input.md) and [reactive UI](docs/roblox-ui.md) to add controls and a HUD.
+The [bindings inspector](crates/pristine/bindings/README.md) reads the bundled Roblox API catalog offline. It shows that `onTouched` returns a `Connection`. The handler receives a `Roblox.BasePart` and cannot yield.
+
+In `harbor/server/pristine.toml`, add `"roblox"` to the server's capabilities. Functions that call the native API declare `io(roblox)`.
+
+```toml
+capabilities = ["fails", "reads", "writes", "remotes", "roblox"]
+```
+
+Replace all of `harbor/server/src/lib.pr` with this server script.
+
+```pristine
+fn init(app: AppScope) uses reads, writes, io(roblox) {
+    let pad = Roblox.newIn(app, "SpawnLocation")
+    pad.setAnchored(true)
+    pad.setSize(Engine.vector(32.0, 1.0, 32.0))
+    pad.setParent(Roblox.getService("Workspace"))
+
+    let touch = pad.onTouched(|_other| {
+        pad.setMaterial(Enum.Material.Neon)
+        pad.setColor(Engine.rgb(40, 220, 130))
+    })
+    app.own(touch)
+}
+```
+
+`Roblox.newIn` gives the app ownership of the pad. `app.own(touch)` does the same for the event listener. When the app shuts down, it disconnects the listener and destroys the pad.
+
+With Rojo 7 on `PATH`, compile the project into a Roblox place.
+
+```sh
+pristine build harbor/server --client harbor/client --rojo harbor/default.project.json --release -o harbor/game.rbxlx
+```
+
+Open `harbor/game.rbxlx` in Studio and press **Play**. The pad lights up when you land. To inspect the generated Luau, run `pristine emit harbor/server -o harbor/server.luau`.
+
+Try removing `app.own(touch)` and rebuilding. The compiler points to `touch` with `E0232` because `init` would leave the connection open with no owner.
 
 ## Standard library
 
-Run `pristine std` to list all [53 bundled packages](std/README.md) or `pristine std roblox/profile` to read one package’s source and tests.
+Run `pristine std` to list the [53 bundled packages](std/README.md).
 
 | Roblox system | Guide |
 |---|---|
@@ -78,27 +70,3 @@ Run `pristine std` to list all [53 bundled packages](std/README.md) or `pristine
 | Player, character and tagged instance cleanup | [Lifetimes & entities](docs/roblox-lifecycle.md) |
 | Multiplayer state sync & prediction | [Replication](docs/roblox-replication.md), [prediction](docs/roblox-prediction.md) |
 | Controls & HUDs | [Input](docs/roblox-input.md), [reactive UI](docs/roblox-ui.md) |
-
-## Test, lint and fuzz
-
-From the repository root, try [property tests](docs/quality-tools.md) or [model exploration](docs/models.md).
-
-```sh
-pristine test examples/daily-rewards --root-only --fail-empty
-pristine lint examples/daily-rewards
-pristine fuzz examples/expense-report --seed 42 --runs 10
-pristine explore examples/treasure-haul --require-exhaustive
-```
-
-## Tool setup
-
-| Task | Additional tools |
-|---|---|
-| Place builds and [Studio checks](tools/studio/README.md) | Rojo 7 |
-| Emitted Luau tests and the [linked runner](docs/linked-runner.md) | Lune 0.11.2 |
-| Contract verification | Z3 on `PATH` or a solver executable in `PRISTINE_Z3` |
-| Fetch the latest Roblox API dump (`--latest`, `PRISTINE_API_DUMP=latest`) | Python 3.9+ and network access |
-| Load a local Studio API dump (`--dump FILE`, `PRISTINE_API_DUMP`) | None. Parsed in Rust |
-| [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
-
-The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add it to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.
