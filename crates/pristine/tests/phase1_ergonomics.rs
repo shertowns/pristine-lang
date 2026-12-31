@@ -321,6 +321,56 @@ test "smarter E0207 nonzero divisor proofs" {
 }
 
 #[test]
+fn divisor_proofs_keep_immutable_local_values() {
+    run_both_backends(
+        "local_divisors",
+        r#"
+const END: number = 0.94
+pub fn fraction(t: number) -> number {
+    let start = 0.7
+    let span = END - start
+    (t - start) / span
+}
+
+pub fn bounded(x: number) -> number {
+    let zero = -0.0
+    let floor = zero + 0.5
+    if x > zero { return 1.0 / x }
+    let d = max(floor, x)
+    1.0 / d + 1.0 / min(x, -floor) + 1.0 / clamp(x, floor, END)
+}
+
+test "local constants compose without replacing runtime values" {
+    assert fraction(END) == 1.0
+    assert bounded(0.0) == 2.0
+    let count = 2
+    let twice = count + count
+    let alias = twice
+    assert 8 / (alias - count) == 4.0
+    let divide: fn(number) -> number = |x| x / (to_number(alias) * -0.5)
+    assert divide(6.0) == -3.0
+}
+"#,
+    );
+
+    for bad in [
+        "fn f() -> number { let x = 0.7; 1.0 / (0.7 - x) }",
+        "fn f() -> number { let x = -0.0; 1.0 / (x + x) }",
+        "fn f() -> number { let x = 1e-200; 1.0 / (x * x) }",
+        "fn f() -> number { let x = 1e20; let y = x + 1.0; 1.0 / (y - x) }",
+        "fn f() -> number { let x = 1e308; 1.0 / (x * 2.0) }",
+        "fn f() -> number { let x = 9007199254740991; 1 / ((x + 1) - 1) }",
+        "fn f() -> number { var x = 2; let y = x; 1 / (y - 1) }",
+        "fn f(x: int) -> number { if x != 0 { let y = x; 1 / (y - 1) } else { 0.0 } }",
+        "fn f(x: number) -> number { let lo = 1.0; let hi = 0.0; 1.0 / clamp(x, lo, hi) }",
+        "fn f(b: bool) -> number { if b { let x = 2; 1 / (x - 1) } else { let x = 1; 1 / (x - 1) } }",
+    ] {
+        let err = compile(bad).err().expect(bad);
+        assert_eq!(err.code, "E0207", "{bad}: {}", err.message);
+    }
+}
+
+#[test]
 fn constant_divisors_use_checked_arithmetic() {
     run_both_backends(
         "constant_divisors",

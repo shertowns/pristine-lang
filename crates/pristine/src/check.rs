@@ -67,6 +67,8 @@ struct Locals {
     captured_places: HashSet<String>,
     loans: Vec<Place>,
     types: HashMap<String, Type>,
+    // Exact immutable values survive capture independently of flow-sensitive guards.
+    constant_numbers: HashMap<String, f64>,
     nonzero: HashSet<String>,
     nonacquiring_bindings: HashSet<String>,
     external_places: HashSet<String>,
@@ -324,7 +326,7 @@ impl Locals {
                 let eff = if truth { *op } else { negate(*op) };
                 let flipped = eff.flip_comparison().unwrap_or(eff);
                 for (value, lit, cmp) in [(a, b, eff), (b, a, flipped)] {
-                    let Some(c) = literal_number(lit) else {
+                    let Some(c) = arithmetic::constant_number(lit, self) else {
                         continue;
                     };
                     if !proves_nonzero(cmp, c) {
@@ -353,26 +355,30 @@ impl Locals {
     }
 
     fn known_nonzero(&self, e: &Expr) -> bool {
-        if arithmetic::constant_number(e).is_some_and(|x| x != 0.0)
-            || matches!(e.ty, Some(Type::Refined(bounds)) if !bounds.contains(0.0))
+        arithmetic::constant_number(e, self).is_some_and(|x| x != 0.0) || self.nonzero_by_bounds(e)
+    }
+
+    fn nonzero_by_bounds(&self, e: &Expr) -> bool {
+        if matches!(e.ty, Some(Type::Refined(bounds)) if !bounds.contains(0.0))
             || matches!(&e.kind, ExprKind::Name(n) if self.nonzero.contains(&n.text))
         {
             return true;
         }
         match &e.kind {
-            ExprKind::NumericUnary(numeric::Unary::ToNumber, inner) => self.known_nonzero(inner),
-            ExprKind::MathOp(numeric::MathOp::Max, args) if args.len() == 2 => {
-                literal_number(&args[0]).is_some_and(|c| c > 0.0)
-                    || literal_number(&args[1]).is_some_and(|c| c > 0.0)
+            ExprKind::NumericUnary(numeric::Unary::ToNumber, inner) => {
+                self.nonzero_by_bounds(inner)
             }
-            ExprKind::MathOp(numeric::MathOp::Min, args) if args.len() == 2 => {
-                literal_number(&args[0]).is_some_and(|c| c < 0.0)
-                    || literal_number(&args[1]).is_some_and(|c| c < 0.0)
-            }
+            ExprKind::MathOp(numeric::MathOp::Max, args) if args.len() == 2 => args
+                .iter()
+                .any(|arg| arithmetic::constant_number(arg, self).is_some_and(|c| c > 0.0)),
+            ExprKind::MathOp(numeric::MathOp::Min, args) if args.len() == 2 => args
+                .iter()
+                .any(|arg| arithmetic::constant_number(arg, self).is_some_and(|c| c < 0.0)),
             ExprKind::MathOp(numeric::MathOp::Clamp, args) if args.len() == 3 => {
-                (literal_number(&args[1]).is_some_and(|c| c > 0.0)
-                    && literal_number(&args[2]).is_some_and(|c| c > 0.0))
-                    || literal_number(&args[2]).is_some_and(|c| c < 0.0)
+                let hi = arithmetic::constant_number(&args[2], self);
+                (arithmetic::constant_number(&args[1], self).is_some_and(|c| c > 0.0)
+                    && hi.is_some_and(|c| c > 0.0))
+                    || hi.is_some_and(|c| c < 0.0)
             }
             _ => false,
         }
