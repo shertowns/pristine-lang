@@ -23,6 +23,39 @@ fn strict_luau_scalar_numeric_and_nominal() {
 }
 
 #[test]
+fn parallel_actor_worker_is_strict_with_roblox_bindings() {
+    let worker = pristine::parallel::ACTOR_WORKER_LUAU
+        .strip_prefix("--!strict\n")
+        .unwrap();
+    let prelude = r#"--!strict
+type ModuleScript = {read Name: string}
+type BindableEvent = {read Fire: (BindableEvent, ...any) -> ()}
+type Bind = (Actor, string, (...any) -> ()) -> ()
+type Actor = {read BindToMessage: Bind, read BindToMessageParallel: Bind}
+type Script = {read GetActor: (Script) -> Actor?}
+return function(script: Script, task: {synchronize: () -> (), desynchronize: () -> ()}, require: (ModuleScript) -> any)
+"#;
+    luau_analyze::check_clean("actor_worker", &format!("{prelude}{worker}\nend\n"));
+}
+
+#[test]
+fn strict_analyzer_uses_solver_v2() {
+    // The pinned analyzer's default solver accepts this. V2 tracks the
+    // possible nil returned by the first operand across both short circuits.
+    let source = r#"--!strict
+local function read(): any return false end
+return function(n: number): boolean
+    return read() and n > 0 and n < 10
+end
+"#;
+    let (ok, diagnostics) = luau_analyze::analyze("solver_v2", source);
+    assert!(
+        !ok && diagnostics.contains("TypeError:") && diagnostics.contains("boolean?"),
+        "expected Solver V2 to reject a nullable return, got {diagnostics:?}"
+    );
+}
+
+#[test]
 fn strict_luau_rejects_mistyped_return() {
     let module = compile("pub fn sample()->int { 42 }").unwrap();
     let emitted = module.emit(EmitTarget::Module, None).unwrap();

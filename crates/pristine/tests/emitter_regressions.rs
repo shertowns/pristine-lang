@@ -142,7 +142,7 @@ pub fn updated(p: Pair) -> Pair {
 
         let module = nested.emit_with_options(EmitTarget::Module, mode).unwrap();
         luau_analyze::check_clean("nested-record", &module);
-        assert_eq!(module.matches("local function write_path(").count(), 1);
+        assert_eq!(module.matches("local function write_path<").count(), 1);
         let host = format!(
             r#"
 local api = (function()

@@ -46,9 +46,10 @@ local testServiceHost = (function()
                     end,
                     GetSortedAsync = function(_s: any, low: boolean, limit: number): any
                         beforeRead()
-                        local page: {{key: string, value: number}} = {}
+                        type Entry = {key: string, value: number}
+                        local page: {Entry} = {}
                         for k, v in bucket do table.insert(page, {key = k, value = v}) end
-                        table.sort(page, function(a, b)
+                        table.sort(page, function(a: Entry, b: Entry)
                             if a.value == b.value then return a.key < b.key end
                             return if low then a.value < b.value else b.value < a.value
                         end)
@@ -68,10 +69,12 @@ local testServiceHost = (function()
                     GetAsync = function(_s: any, key: string, options: any?): string?
                         assert(options == nil or options.UseCache == false)
                         beforeRead()
-                        if options == nil and testWorld and testWorld.stale then
-                            local stale = testWorld.stale
-                            testWorld.stale = nil
-                            return stale
+                        if options == nil and testWorld then
+                            local stale: string? = testWorld.stale
+                            if stale then
+                                testWorld.stale = nil
+                                return stale
+                            end
                         end
                         return bucket[key]
                     end,

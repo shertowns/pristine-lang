@@ -101,21 +101,20 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(run.linked_traces["reef_relay"]["levels"], [0, 2])
         self.assertEqual(len(run.scenarios), 2)
 
-    def test_each_solver_must_succeed_without_diagnostics(self):
+    def test_solver_v2_must_succeed_without_diagnostics(self):
         run = object.__new__(qualify.Qualification)
         run.analyzer = "luau-analyze"
         run.analysis = {}
-        clean = Mock(stdout="", stderr="")
         with tempfile.TemporaryDirectory() as work:
             run.work = run.linked_dir = Path(work)
             for linked in (True, False):
-                for solver, previous in (("default", []), ("SolverV2", [clean])):
-                    for bad in (Mock(stdout="", stderr="LocalUnused: unused"),
-                                Mock(stdout="diagnostic", stderr=""), RuntimeError("TypeError")):
-                        run.external = Mock(side_effect=[*previous, bad])
-                        with self.subTest(linked=linked, solver=solver, bad=bad):
-                            with self.assertRaisesRegex(RuntimeError, solver):
-                                run.analyze("fixture", "--!strict\nlocal x = 1", linked=linked)
+                for bad in (Mock(stdout="", stderr="LocalUnused: unused"),
+                            Mock(stdout="diagnostic", stderr=""), RuntimeError("TypeError")):
+                    run.external = Mock(side_effect=[bad])
+                    with self.subTest(linked=linked, bad=bad), self.assertRaisesRegex(RuntimeError, "SolverV2"):
+                        run.analyze("fixture", "--!strict\nlocal x = 1", linked=linked)
+                    run.external.assert_called_once_with("luau-analyze", "-j1", "--mode=strict",
+                                                         "--fflags=LuauSolverV2=true", run.work / "module.luau")
         self.assertFalse(run.analysis)
 
     def test_strict_source_must_compile_at_every_optimization_level(self):
@@ -131,18 +130,16 @@ class QualificationTests(unittest.TestCase):
             run.linked_dir.mkdir()
             for bad in (Mock(stdout=b"", stderr=b""), Mock(stdout=b"\x00error", stderr=b""),
                         Mock(stdout=b"\x09", stderr=b"diagnostic"), RuntimeError("CompileError")):
-                run.external = Mock(side_effect=[clean, clean, bytecode, bytecode, bad])
+                run.external = Mock(side_effect=[clean, bytecode, bytecode, bad])
                 with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                     run.analyze("fixture", src)
                 self.assertFalse(run.analysis)
-            run.external = Mock(side_effect=[clean, clean, bytecode, bytecode, bytecode])
+            run.external = Mock(side_effect=[clean, bytecode, bytecode, bytecode])
             run.analyze("fixture", src, linked=True)
             module = run.linked_dir / "module.luau"
-            self.assertEqual([c.args for c in run.external.call_args_list[:2]], [
-                ("luau-analyze", "-j1", "--mode=strict", module),
-                ("luau-analyze", "-j1", "--mode=strict", "--fflags=LuauSolverV2=true", module),
-            ])
-            calls = run.external.call_args_list[2:]
+            self.assertEqual(run.external.call_args_list[0].args, (
+                "luau-analyze", "-j1", "--mode=strict", "--fflags=LuauSolverV2=true", module))
+            calls = run.external.call_args_list[1:]
             self.assertEqual([c.args[2] for c in calls], ["-O0", "-O1", "-O2"])
             for call in calls:
                 self.assertEqual(call.args[:2], ("luau-compile", "--binary"))

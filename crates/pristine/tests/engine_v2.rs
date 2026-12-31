@@ -36,7 +36,7 @@ pub fn save() uses reads,writes,yields,io(datastore) {
 "#;
 
 #[test]
-fn linked_engine_and_ui_are_strict_under_both_solvers() {
+fn linked_engine_and_ui_are_strict() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for (realm, capability, source) in [
@@ -79,16 +79,13 @@ fn linked_engine_and_ui_are_strict_under_both_solvers() {
     ] {
         let code = sources.iter().find(|code| code.contains(marker)).unwrap();
         luau_analyze::check_roblox(name, code);
-        luau_analyze::check_v2(name, code, true);
     }
     let standalone = assert_ok(cli_in(root, &["emit", "client"]));
     luau_analyze::check_clean("standalone_ui", &standalone);
-    luau_analyze::check_v2("standalone_ui", &standalone, false);
 }
 
 #[test]
 fn standalone_lifetime_handles_optional_cleanup_capture() {
     let source = assert_ok(cli_in(&support::repo(), &["emit", "std/roblox/lifecycle"]));
     luau_analyze::check_clean("lifecycle", &source);
-    luau_analyze::check_v2("lifecycle", &source, false);
 }

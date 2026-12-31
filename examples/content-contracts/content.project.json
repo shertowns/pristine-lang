@@ -2,7 +2,10 @@
   "name": "Map",
   "tree": {
     "$className": "DataModel",
-    "Workspace": {"Maps": {"$className": "Folder", "Lobby": {"$className": "Folder"}}},
+    "Workspace": {
+      "$properties": {"UseNewLuauTypeSolver": "Enabled"},
+      "Maps": {"$className": "Folder", "Lobby": {"$className": "Folder"}}
+    },
     "ReplicatedFirst": {
       "MapClient": {"$className": "ModuleScript", "$properties": {"Source": "-- pristine:module content-contracts"}},
       "Boot": {"$className": "LocalScript", "$properties": {"Source": "-- pristine:bootstrap"}}

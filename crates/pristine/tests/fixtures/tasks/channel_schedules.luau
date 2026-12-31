@@ -8,7 +8,7 @@ local host = tasks.host(enqueue)
 local function cancelRace(notify: boolean)
 	local sender, receiver = host.channel(false)
 	local scope = tasks.newScope(enqueue)
-	local completion = scope.spawn({run = function(_ctx)
+	local completion = scope.spawn({run = function(_ctx): never
 		receiver.receive()
 		error("cancelled receive returned")
 	end, drop = function() end})
@@ -111,7 +111,7 @@ local function rejectedCapture(failCreator: boolean)
 				return function() disposed += 1 end
 			end})
 			assert(tx.send(token))
-			local work = host.captureWork({rx}, function(_, _handles)
+			local work = host.captureWork({rx}, function(_, _handles): never
 				error("rejected work ran")
 			end)
 			local admission = sealedScope.spawner().submit(work)
@@ -158,16 +158,16 @@ assert(not accepted and payload == original)
 -- Pre-entry cancellation and normal accepted completion share Work.drop.
 for _, cancel in {true,false} do
 	local owner = tasks.newScope(enqueue)
-	local released, started = 0, false
+	local tokenDrops, started = 0, false
 	host.withChannel(false, function(tx, rx)
-		local token = tx.transfer({take = function() return function() released += 1 end end})
+		local token = tx.transfer({take = function() return function() tokenDrops += 1 end end})
 		assert(tx.send(token))
 		local work = host.captureWork({rx}, function(_, moved)
 			started = true
 			local present, item = moved[1].receive()
 			assert(present)
 			moved[1].drop()
-			assert(released == 0)
+			assert(tokenDrops == 0)
 			item.close()
 			return true
 		end)
@@ -177,5 +177,5 @@ for _, cancel in {true,false} do
 	local drain = coroutine.create(if cancel then owner.close else owner.join)
 	assert(coroutine.resume(drain))
 	while #ready > 0 do step() end
-	assert(started ~= cancel and released == 1)
+	assert(started ~= cancel and tokenDrops == 1)
 end

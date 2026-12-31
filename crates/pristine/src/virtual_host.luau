@@ -6,7 +6,6 @@ local task_state, task_entry = (function()
     type Timer = {remaining: number, wake: Step?}
     local ready: {Step} = {}
     local timers: {Timer} = {}
-    local state: any = nil
     local function enqueue(action: Step)
         table.insert(ready,action)
     end
@@ -15,6 +14,15 @@ local task_state, task_entry = (function()
         table.insert(timers,timer)
         return function() timer.wake=nil end
     end
+    local model: {timeout: Step?} = {timeout=nil}
+    local host = task_runtime.host(enqueue,nil,schedule,model)
+    local state = host :: typeof(host) & {
+        engineTimeout: Step?,
+        virtualTime: number,
+        orderBatch: (({Step}) -> ())?,
+    }
+    state.engineTimeout = model.timeout
+    state.virtualTime = 0
     local function advance()
         if #timers == 0 then return end
         local elapsed = 0
@@ -53,13 +61,10 @@ local task_state, task_entry = (function()
             if #ready == 0 then coroutine.yield() end
             local batch = ready
             ready = {}
-            if state.orderBatch then state.orderBatch(batch) end
+            local orderBatch = state.orderBatch
+            if orderBatch then orderBatch(batch) end
             for _, step in batch do step() end
         end
     end
-    local model: {timeout: Step?} = {timeout=nil}
-    state = task_runtime.host(enqueue,nil,schedule,model)
-    state.engineTimeout = model.timeout
-    state.virtualTime = 0
     return state, run
 end)()

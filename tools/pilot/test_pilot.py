@@ -7,6 +7,22 @@ import pilot
 
 
 class ReleaseControls(unittest.TestCase):
+    def test_hosts_and_solution_use_only_solver_v2(self):
+        plan = {"tools": {"analyze": "luau-analyze", "lune": "lune", "z3": "z3"}}
+        with patch.object(pilot.subprocess, "run") as run:
+            pilot.analyze_hosts(plan)
+            self.assertEqual(run.call_count, 4)
+            run.return_value.returncode = 1
+            run.return_value.stdout, run.return_value.stderr = "", "TypeError"
+            body = pilot.POLICIES["inventory"].correct[True]
+            result = pilot.evaluate(plan, "luau", "inventory", body, 0, ".")
+            self.assertEqual(result["failure"], "strict")
+            self.assertEqual(result["compiler_calls"], 1)
+            self.assertEqual(run.call_count, 5)
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0][:-1], [
+                    "luau-analyze", "-j1", "--mode=strict", "--fflags=LuauSolverV2=true"])
+
     def test_require_complete_version_matched_reports(self):
         test = dict(completed=1, selected=1, tests=[dict(status="passed")])
         report = dict(compiler_version="new", schema_version=1, command="test", outcome="ok", result=test)

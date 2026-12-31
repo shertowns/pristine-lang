@@ -7,16 +7,18 @@ local function receiptEnums(): any
 end
 do
     local market = engineService("MarketplaceService")
-    local bound: any = nil
-    function market:BindReceiptHandler(kind: string, handler: any)
+    type Handler = (unknown) -> string
+    local bound: Handler? = nil
+    function market:BindReceiptHandler(kind: string, handler: Handler)
         assert(kind == "developer" and bound == nil)
         bound = handler
         return {Disconnect = function() bound = nil end}
     end
     if testWorld ~= nil then
-        function testWorld.deliverReceipt(info: any)
+        function testWorld.deliverReceipt(info: unknown)
             if bound ~= nil then return bound(info) == "processed" end
-            return market.ProcessReceipt ~= nil and market.ProcessReceipt(info) == "granted"
+            local legacy: Handler? = market.ProcessReceipt
+            return legacy ~= nil and legacy(info) == "granted"
         end
     end
 end

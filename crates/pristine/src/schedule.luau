@@ -8,6 +8,7 @@ local function __pr_schedule(initial: number, prefix: {number}?, limit: number)
     end
     local function batch(ready: {() -> ()})
         if limited then return end
+        local replay = prefix
         local n = #ready
         for first = 1, n - 1 do
             local width = n - first + 1
@@ -16,8 +17,8 @@ local function __pr_schedule(initial: number, prefix: {number}?, limit: number)
                 return
             end
             local choice = 0
-            if prefix then
-                choice = prefix[#choices+1] or 0
+            if replay then
+                choice = replay[#choices+1] or 0
                 if choice >= width then choice = 0 end
             else
                 word = bit32.bxor(word, bit32.lshift(word, 13))

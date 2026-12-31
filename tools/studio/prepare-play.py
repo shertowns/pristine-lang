@@ -24,6 +24,8 @@ def build(compiler, root, release):
 
     project = json.loads((SUITE / "linked/shop.project.json").read_text(encoding="utf-8"))
     project["name"] = "PristineTransport"
+    workspace = project["tree"].setdefault("Workspace", {})
+    workspace.setdefault("$properties", {})["UseNewLuauTypeSolver"] = "Enabled"
     for realm, parent, kind in [("server", "ServerScriptService", "Script"),
                                 ("client", "ReplicatedFirst", "LocalScript")]:
         source = (PLAY / f"Host.{realm}.luau").read_text(encoding="utf-8")

@@ -225,6 +225,10 @@ test "client uses shared helper" {
   "name": "{base_name}",
   "tree": {{
     "$className": "DataModel",
+    "Workspace": {{
+      "$className": "Workspace",
+      "$properties": {{ "UseNewLuauTypeSolver": "Enabled" }}
+    }},
     "ReplicatedStorage": {{
       "$className": "ReplicatedStorage",
       "Shared": {{

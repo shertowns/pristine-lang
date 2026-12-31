@@ -95,18 +95,10 @@ pub fn run_lune_in(dir: &Path, script: &str, args: &[&str]) -> String {
 /// Typecheck the same local require graph as the scheduler harness, then
 /// require a completion marker. Lune may exit successfully on suspension.
 pub fn run_schedule(dir: &Path, fixture: &str, runner: &str) {
-    // The pinned analyzer intermittently aborted with parallel workers
-    // checking independent tasks and compiled modules in the same graph.
     assert_ok(
-        Command::new(repo().join("tools/.bin/luau-analyze"))
+        luau_analyze::command()
             .current_dir(dir)
-            .args([
-                "-j1",
-                "--mode=strict",
-                "tasks.luau",
-                "compiled.luau",
-                fixture,
-            ])
+            .args(["tasks.luau", "compiled.luau", fixture])
             .output()
             .expect("install the pinned analyzer with tools/setup-luau-analyze.sh"),
     );

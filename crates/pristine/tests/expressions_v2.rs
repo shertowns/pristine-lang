@@ -8,7 +8,6 @@ fn check_profiles(name: &str, source: &str) -> Module {
     for opts in [EmitOptions::dev(None), EmitOptions::release()] {
         let code = module.emit_with_options(EmitTarget::Module, opts).unwrap();
         luau_analyze::check_clean(name, &code);
-        luau_analyze::check_v2(name, &code, false);
     }
     module
 }
@@ -150,6 +149,5 @@ pub fn ready(part:Roblox.Part, root:Roblox.Instance, flag:bool) -> bool uses rea
             .find(|s| s.contains("[\"ready\"]"))
             .unwrap();
         luau_analyze::check_roblox("linked", &code);
-        luau_analyze::check_v2("linked", &code, true);
     }
 }

@@ -14,7 +14,7 @@ local function writable_record(value: any): any
 end
 
 --@helper write_path writable_record
-local function write_path(root: any, path: {string}, value: any): any
+local function write_path<T>(root: T, path: {string}, value: any): T
     local result = writable_record(root)
     local current = result
     for i = 1, #path - 1 do

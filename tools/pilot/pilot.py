@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RUNNER = HERE.parent / "linked-runner.luau"
 CONFIGS = ("baseline", "luau", "candidate")
+ANALYZE_FLAGS = ("-j1", "--mode=strict", "--fflags=LuauSolverV2=true")
 
 
 def digest(path):
@@ -220,7 +221,7 @@ def evaluate(plan, config, name, body, salt, cache):
             source = module.read_text()
             if "--!strict" not in source.splitlines()[:3]:
                 raise Reject("strict")
-            call("analyze", "strict", module)
+            call("analyze", "strict", *ANALYZE_FLAGS, module)
             write(folder / "pilot.project.json", project(source))
             call("rojo", "infra", "build", "pilot.project.json", "-o", "pilot.rbxlx")
             raw = call("lune", "scenario", "run", RUNNER, "pilot.rbxlx", "2",
@@ -238,9 +239,8 @@ def evaluate(plan, config, name, body, salt, cache):
     return result
 
 
-def validate(plan):
-    # Model Roblox globals only for static analysis, with the same shim used in
-    # the Rust integration suite. Execute the exact original scripts in Lune.
+def analyze_hosts(plan):
+    # Model Roblox globals only for static analysis. Lune runs the original scripts.
     with tempfile.TemporaryDirectory() as d:
         for node in project("")["tree"].values():
             if not isinstance(node, dict):
@@ -255,7 +255,11 @@ def validate(plan):
                     if "require(" in src:
                         shim += "local require: any = nil\n"
                     file.write_text(src.replace("--!strict\n", "--!strict\n" + shim, 1))
-                    subprocess.run([plan["tools"]["analyze"], file], check=True, timeout=15)
+                    subprocess.run([plan["tools"]["analyze"], *ANALYZE_FLAGS, file], check=True, timeout=15)
+
+
+def validate(plan):
+    analyze_hosts(plan)
     count = 0
     for config in CONFIGS:
         for name, policy in POLICIES.items():
