@@ -312,7 +312,7 @@ lib = { git = "https://...", tag = "v1.0.0" } # supports tag | branch | rev
 ```
 
 ### Rojo Place Markers
-In Rojo scripts or mapped Luau files use one `-- pristine:module <crate_name>` per package and a `-- pristine:bootstrap` per realm. Dual builds prefix modules with `server/` or `client/` and append the realm to bootstrap. Bundled helpers embed in the root or use `std/name` slots. Startup runs optional `fn init(app: AppScope)` in dependency order, then root `pub fn start()`. Keep server packages outside `ReplicatedStorage` and `ReplicatedFirst`.
+Use one `-- pristine:module <crate_name>` per package and `-- pristine:bootstrap` per realm. Dual builds prefix modules with `server/` or `client/` and append the realm to bootstrap. Bundled helpers embed in root or use `std/name`. Optional `fn init(app: AppScope)` runs in dependency order before root `pub fn start()`. Keep server code out of `ReplicatedStorage` and `ReplicatedFirst`. Large packages [split automatically](../CONTRIBUTING.md#split-packages).
 
 ### CLI Commands
 ```sh

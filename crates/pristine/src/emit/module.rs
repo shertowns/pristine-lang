@@ -1,4 +1,5 @@
 use super::*;
+use chunks::Chunk;
 
 fn display_expr(ty: Type, value: &str) -> String {
     match ty {
@@ -188,7 +189,8 @@ impl Module {
         target: Target<'_>,
         options: EmitOptions,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_linked_options(target, options, None)
+        self.emit_reported(target, options, None, false, false, Chunk::Whole)
+            .map(|(code, copies, _, _)| (code, copies))
     }
 
     /// Emit Luau along with a Luau-line -> Pristine file:line:col source map.
@@ -205,18 +207,8 @@ impl Module {
         target: Target<'_>,
         options: EmitOptions,
     ) -> Result<(String, sourcemap::SourceMap)> {
-        self.emit_reported(target, options, None, false, true)
+        self.emit_reported(target, options, None, false, true, Chunk::Whole)
             .map(|(code, _, _, map)| (code, map))
-    }
-
-    pub(crate) fn emit_linked_options(
-        &self,
-        target: Target<'_>,
-        options: EmitOptions,
-        part: Option<&placement::Part<'_>>,
-    ) -> Result<(String, Vec<String>)> {
-        self.emit_reported(target, options, part, false, false)
-            .map(|(code, copies, _, _)| (code, copies))
     }
 
     /// Arithmetic check decisions from the same pass that emits each operation.
@@ -225,17 +217,25 @@ impl Module {
         target: Target<'_>,
         optimize: Option<u8>,
     ) -> Result<(String, Vec<release_checks::CheckSite>)> {
-        self.emit_reported(target, EmitOptions::dev(optimize), None, true, false)
-            .map(|(code, _, checks, _)| (code, checks))
+        self.emit_reported(
+            target,
+            EmitOptions::dev(optimize),
+            None,
+            true,
+            false,
+            Chunk::Whole,
+        )
+        .map(|(code, _, checks, _)| (code, checks))
     }
 
-    pub(crate) fn emit_reported(
+    pub(super) fn emit_reported(
         &self,
         target: Target<'_>,
         options: EmitOptions,
         part: Option<&placement::Part<'_>>,
         report: bool,
         collect_map: bool,
+        mut chunk: Chunk<'_>,
     ) -> Result<(
         String,
         Vec<String>,
@@ -370,7 +370,19 @@ impl Module {
         if target.is_tests() {
             features.merge(self.test_features);
         }
-        if let Some(part) = part {
+        let installer = matches!(chunk, Chunk::Installer(_));
+        let order: &[usize] = match &chunk {
+            Chunk::Coordinator(..) => &[],
+            Chunk::Installer(group) => &self.order[group.functions.clone()],
+            _ => &self.order,
+        };
+        // An installer keeps the slot's source and declaration ownership
+        // but consumes state like a linked dependency, even for the root.
+        let slot = part.filter(|_| !installer);
+        let imports = installer || part.is_some_and(|p| !p.root);
+        if installer {
+            out.push_str("return function(state: any)\n");
+        } else if let Some(part) = slot {
             part.write_prelude(&mut out, features.has_analytics);
             if features.has_ui && part.root {
                 out.push_str(include_str!("../ui_roblox.luau"));
@@ -411,7 +423,7 @@ impl Module {
             }
         }
         if has_engine && !model_trace {
-            if part.is_some_and(|p| !p.root) {
+            if imports {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
                 engine::emit_runtime(&mut out, part.is_some(), features, &target);
@@ -420,7 +432,10 @@ impl Module {
         if provided {
             out.push_str(include_str!("../test_providers.luau"));
         }
-        if !model_trace && self.functions.iter().any(|f| f.scene().is_some()) {
+        if !model_trace
+            && matches!(chunk, Chunk::Whole | Chunk::Measure(_))
+            && self.functions.iter().any(|f| f.scene().is_some())
+        {
             out.push_str(if part.is_some() {
                 "local sceneRoot: any = game\n"
             } else {
@@ -459,7 +474,7 @@ impl Module {
         let mut callable_bounds = String::new();
         if has_seal {
             if has_callables {
-                if part.is_some_and(|p| p.root) {
+                if slot.is_some_and(|p| p.root) {
                     out.push_str(
                         "state.callable_impl = setmetatable({} :: {[any]: any}, {__mode = 'k'})\n",
                     );
@@ -587,7 +602,7 @@ impl Module {
         });
         let has_present_none = has_maps || has_opt_array;
         let maps_offset = has_maps.then_some(out.len());
-        let emit_remotes = !model_trace && !self.remotes.is_empty() && part.is_none_or(|p| p.root);
+        let emit_remotes = !model_trace && !imports && !self.remotes.is_empty();
         if emit_remotes {
             remote::emit(
                 self,
@@ -602,7 +617,7 @@ impl Module {
             .iter()
             .any(|t| matches!(t, Applied::Atom(_) | Applied::Set(_)))
         {
-            if part.is_some_and(|p| !p.root) {
+            if imports {
                 out.push_str("local atom_values = state.atom_values\nlocal atom_watchers = state.atom_watchers\n");
             }
             out.push_str("local frozen_snapshot_types: {[number]: boolean} = {");
@@ -656,6 +671,11 @@ impl Module {
         let mut int_proofs = release_checks::Proofs::for_module(self, &entries, include_tests);
         let parallel_worker_prefix = part
             .map(|p| {
+                // Each installer starts at a distinct position in the
+                // module-wide order, independent of the checkout path.
+                if let Chunk::Installer(group) = &chunk {
+                    return format!("group{}_", group.functions.start);
+                }
                 let mut h: u32 = 2166136261;
                 for b in p.source.to_string_lossy().as_bytes() {
                     h ^= *b as u32;
@@ -717,7 +737,8 @@ impl Module {
             .filter(|f| f.checked_return)
             .map(|f| f.name.text.clone())
             .collect();
-        for &idx in &self.order {
+        let mut installer_scene = false;
+        for (position, &idx) in order.iter().enumerate() {
             let f = &self.functions[idx];
             if !include_tests && !is_root(f) && !required.contains(f.name.text.as_str()) {
                 continue;
@@ -729,6 +750,9 @@ impl Module {
             }) {
                 continue;
             }
+            installer_scene |= installer && f.scene().is_some();
+            let start = out.len();
+            let worker_start = emitter.parallel_worker_defs.len();
             // Luau limits a chunk to 200 locals. Leave room for the runtime,
             // codecs and the test harness. Additional functions use the same
             // table dispatch as linked modules, including for inout calls.
@@ -1417,6 +1441,25 @@ impl Module {
                 let post_fn = format!("{header}{wrapper}    return v_result\nend\n");
                 write_variant(&mut out, post_fn, header.len(), post_marks);
             }
+            if let Chunk::Measure(plan) = &mut chunk {
+                plan.record(
+                    position,
+                    &out[start..],
+                    &emitter.parallel_worker_defs[worker_start..],
+                );
+            }
+        }
+        match &mut chunk {
+            Chunk::Measure(plan) => {
+                plan.hosts
+                    .extend(host_entries.iter().copied().map(str::to_owned));
+                plan.units.clone_from(&emitter.unit_enum_singletons);
+            }
+            Chunk::Coordinator(plan, _) => {
+                host_entries.extend(plan.hosts.iter().map(String::as_str));
+                emitter.unit_enum_singletons.clone_from(&plan.units);
+            }
+            _ => {}
         }
         emitter.proofs = Default::default();
         emitter.checked_caller = false;
@@ -1444,10 +1487,13 @@ impl Module {
         let workers_offset = out.len();
         // Dependency initializers can call into the engine, send messages,
         // or use bundled helpers. Install all three before loading packages.
-        if let Some(root) = part.filter(|p| p.root) {
+        if let Chunk::Coordinator(plan, path) = &chunk {
+            plan.install(&mut out, path);
+        }
+        if let Some(root) = slot.filter(|p| p.root) {
             root.write_requires(&mut out);
         }
-        if let Some(init) = part.and_then(|part| self.initializers.get(&part.source)) {
+        if let Some(init) = slot.and_then(|part| self.initializers.get(&part.source)) {
             emitln!(
                 out,
                 "if not (state :: any).in_actor then functions.f_{init}(state.realm.app) end"
@@ -1458,7 +1504,7 @@ impl Module {
             out.push_str("task_entry(function()\n");
         }
         match target {
-            Target::Module if part.is_some_and(|p| !p.root) => out.push_str("end\n"),
+            Target::Module if imports => out.push_str("end\n"),
             Target::Module => {
                 if part.is_some()
                     && self
@@ -1868,7 +1914,9 @@ impl Module {
             let mut singletons = String::from("local UE_values = table.freeze({\n");
             for &(id, ref variant) in &emitter.unit_enum_singletons {
                 let tbl = format!("{{tag = '{variant}' :: '{variant}'}}");
-                let rhs = if emitter.needs_seal(Type::Nominal(id)) {
+                let rhs = if installer {
+                    format!("state.package.units.v_{id}_{variant}")
+                } else if emitter.needs_seal(Type::Nominal(id)) {
                     format!("seal({id}, {tbl})")
                 } else {
                     format!("table.freeze({tbl})")
@@ -1881,7 +1929,11 @@ impl Module {
         if emitter.need_empty_array {
             out.insert_str(
                 mutation_offset,
-                "local empty_array: any = table.freeze({})\n",
+                if installer {
+                    "local empty_array: any = state.package.empty_array\n"
+                } else {
+                    "local empty_array: any = table.freeze({})\n"
+                },
             );
         }
         if emitter.need_int_text {
@@ -2075,6 +2127,16 @@ impl Module {
                 include_str!("../finite_iteration.luau"),
             );
         }
+        if installer_scene {
+            insert_rt(
+                &mut out,
+                header_len,
+                concat!(
+                    "local sceneRoot: any = game\n",
+                    include_str!("../scene.luau")
+                ),
+            );
+        }
         let need_failure = emitter.need_failure_token
             || emitter.need_succeed
             || emitter.need_propagate
@@ -2086,12 +2148,13 @@ impl Module {
         let (bindings, uses_engine, uses_tasks) = emitter.runtime_bindings(
             &out[header_len..],
             part,
+            installer,
             &callable_bounds,
             self.has_asset_types.then_some(&self.assets),
         );
         let task_host = features.has_scopes || has_engine && (!model_trace || uses_engine);
         insert_rt(&mut out, header_len, &bindings);
-        out.insert_str(header_len, &emitter.runtime());
+        out.insert_str(header_len, &emitter.runtime(installer));
         insert_rt(
             &mut out,
             header_len,

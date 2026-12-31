@@ -5,6 +5,7 @@ macro_rules! emitln {
     }};
 }
 
+mod chunks;
 mod expr;
 mod json_aot;
 mod module;
@@ -976,6 +977,7 @@ impl Emitter<'_> {
         &mut self,
         body: &str,
         part: Option<&placement::Part<'_>>,
+        installer: bool,
         callable_bounds: &str,
         assets: Option<&contracts::Assets>,
     ) -> (String, bool, bool) {
@@ -1047,7 +1049,7 @@ impl Emitter<'_> {
         if let Some(assets) = assets {
             out.push_str(&assets.luau(|guard| used.contains(guard)));
         }
-        if part.is_some_and(|p| !p.root) {
+        if installer || part.is_some_and(|p| !p.root) {
             for (name, binding) in [
                 ("ui_runtime", "local ui_runtime = state.ui\n"),
                 ("task_state", "local task_state = state.task_state\n"),
@@ -1071,7 +1073,7 @@ impl Emitter<'_> {
         }
         // The linked root already defined its copy of each state table
         // before passing them to the shared realm.
-        if part.is_none_or(|p| !p.root) {
+        if installer || part.is_none_or(|p| !p.root) {
             let (sentinel, sizes) = include_str!("maps_state.luau")
                 .split_once("-- MapSizes\n")
                 .unwrap();
@@ -1099,6 +1101,9 @@ impl Emitter<'_> {
                     out.push_str(section);
                 }
             }
+        }
+        if installer && helpers.contains("signals") {
+            out.push_str("signals = state.package.signals\n");
         }
         if used.contains("seal") {
             let (seal, _) = include_str!("nominal.luau")
@@ -1128,11 +1133,15 @@ impl Emitter<'_> {
         (out, used.contains("engine"), used.contains("task_state"))
     }
 
-    fn runtime(&mut self) -> String {
+    fn runtime(&mut self, installer: bool) -> String {
         let mut failure = String::new();
         if self.need_failure_token || self.need_succeed || self.need_propagate || self.need_attempt
         {
-            failure.push_str("local failure = table.freeze({})\n");
+            failure.push_str(if installer {
+                "local failure = state.package.failure\n"
+            } else {
+                "local failure = table.freeze({})\n"
+            });
             if self.need_succeed {
                 failure.push_str(
                     "local function succeed<T>(value: T?): T\n    if value == nil then error(profile_guards().controlExit(failure), 0) end\n    return value\nend\n",
