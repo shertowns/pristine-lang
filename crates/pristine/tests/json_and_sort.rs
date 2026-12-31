@@ -124,6 +124,7 @@ test "ignored fields must still be valid JSON" {
     for mode in [EmitOptions::dev(Some(0)), EmitOptions::release()] {
         let code = module.emit_with_options(EmitTarget::Module, mode).unwrap();
         luau_analyze::check_clean("empty-record", &code);
+        luau_analyze::check_v2("empty-record", &code, false);
         let host = format!(
             r#"local api = (function()
 {code}
@@ -284,5 +285,6 @@ fn specialized_encoders_only_include_the_decimal_formatter_when_reachable() {
             "{field}"
         );
         luau_analyze::check_clean("encoder_helpers", &code);
+        luau_analyze::check_v2("encoder_helpers", &code, false);
     }
 }

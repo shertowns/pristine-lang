@@ -53,7 +53,8 @@ pub(super) fn embedded_host(platform: Platform) -> String {
             let clock = if matches!(platform, Platform::Standalone) {
                 "local task_clock = {delay = function(t: number, f: () -> ()) return getfenv().task.delay(t,f) end, cancel = function(thread: any) getfenv().task.cancel(thread) end}\nlocal task_state = task_runtime.host(function(work) getfenv().task.defer(work) end"
             } else {
-                "local task_clock = task\nlocal task_state = task_runtime.host(task_clock.defer"
+                // Both the scheduler and the realm expect a void enqueue callback.
+                "local task_clock = task\nlocal function task_enqueue(work: () -> ()) task_clock.defer(work) end\nlocal task_state = task_runtime.host(task_enqueue"
             };
             (
                 clock,

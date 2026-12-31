@@ -17,7 +17,8 @@ local function installInput(slot: any, keys: {any}, extra: any): () -> ()
         return object
     end
     local function listen(signal: any, callback: any)
-        table.insert(listeners,signal:Connect(callback))
+        local connection = signal:Connect(callback)
+        table.insert(listeners,connection)
     end
     local function dispose()
         if disposed then return end

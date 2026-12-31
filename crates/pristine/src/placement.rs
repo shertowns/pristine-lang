@@ -51,7 +51,7 @@ impl<'a> Part<'a> {
             code.push_str("\nend)()\n");
             code.push_str("local _in_actor: boolean = (_G :: any).__pristine_actor_vm == true\n");
             let bind = if self.realm == Realm::Server {
-                "function(handler) if not _in_actor then game:BindToClose(handler) end end"
+                "function(handler) if not _in_actor then game:BindToClose(function(_reason) handler() end) end end"
             } else {
                 "nil"
             };
@@ -61,7 +61,7 @@ impl<'a> Part<'a> {
                 writeln!(code, "local instrument = blockedWaitDiagnostic({ms} / 1000, task.delay, task.cancel, warn)").unwrap();
                 instrument = "instrument";
             }
-            writeln!(code, "local realm = realm_runtime.new(task_runtime, task.defer, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, nil)").unwrap();
+            writeln!(code, "local realm = realm_runtime.new(task_runtime, task_enqueue, {bind}, function(fault) warn(realm_runtime.formatPanic(fault)) end, {instrument}, nil)").unwrap();
             code.push_str("local state = {functions = {} :: any, loaded = {} :: {[string]: boolean}, nominal_types = nominal_types, map_sizes = map_sizes, present_none = present_none, atom_values = atom_values, atom_watchers = atom_watchers, in_actor = _in_actor}\n");
             if self.realm == Realm::Server {
                 if analytics {

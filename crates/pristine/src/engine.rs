@@ -479,7 +479,7 @@ pub(crate) fn emit_runtime(
     }
     code.push_str("}\n");
     code.push_str(if linked {
-        "local playersService: (() -> any)? = rawget(state, 'playersService')\n"
+        "local playersService = rawget(state, 'playersService') :: (() -> any)?\n"
     } else {
         "local playersService: (() -> any)? = nil\n"
     });

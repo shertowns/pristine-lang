@@ -298,7 +298,7 @@ impl<'a> JsonAotGen<'a> {
                         let sub_hoist = self.sub_hoist(val_ty);
                         emitln!(
                             out,
-                            "  local keys: {{string}} = table.create(map_sizes[val] or 8)\n\
+                            "  local keys = table.create<<string>>(map_sizes[val] or 8)\n\
                            local kc = 0\n\
                            for _k in val do kc += 1; keys[kc] = _k end\n\
                            if kc == 0 then n += 1; out[n] = \"{{}}\"; return n end\n\
@@ -1130,7 +1130,7 @@ pub(super) fn emit_aot_codecs(emitter: &mut Emitter<'_>, has_present_none: bool)
             gen.emit_enc_fn(&mut out, ty, fid);
         }
         for (rid, &ty) in enc_roots.iter().enumerate() {
-            emitln!(out, "function _je.r{rid}(val: any): string\n  local out: {{string}} = table.create(256)\n  local n = 0");
+            emitln!(out, "function _je.r{rid}(val: any): string\n  local out = table.create<<string>>(256)\n  local n = 0");
             gen.emit_enc_value(&mut out, "  ", ty, "val", None);
             emitln!(out, "  return table.concat(out)\nend");
         }

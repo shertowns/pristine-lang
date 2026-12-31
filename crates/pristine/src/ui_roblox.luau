@@ -108,7 +108,7 @@ local ui_host = (function()
     end
 
     local function attached(screen: any): boolean
-        local owner = meta[screen]
+        local owner: {gui: {Parent: unknown}, parent: unknown, player: unknown}? = meta[screen]
         return owner ~= nil and screen.Parent == owner.gui and owner.gui.Parent == owner.parent
             and game:GetService("Players").LocalPlayer == owner.player
     end
@@ -142,7 +142,8 @@ local ui_host = (function()
             clear()
             player = players.LocalPlayer
             local function on(signal: any, handler: any)
-                table.insert(connections,signal:Connect(handler))
+                local connection = signal:Connect(handler)
+                table.insert(connections,connection)
             end
             on(players:GetPropertyChangedSignal("LocalPlayer"),changed)
             if player then

@@ -2,13 +2,15 @@
 -- callback slot cannot be read. An expired closure drops all captured policy
 -- and safely defers any delivery still in flight.
 local ownsReceipts = false
-local legacyInstalled, legacyTarget = false, nil :: any
+local legacyInstalled = false
+local legacyTarget: ((unknown) -> unknown)? = nil
+type ReceiptHandler = (number, number, string, number) -> boolean
 local function receiptNumber(n: any, minimum: number): boolean
     return type(n) == "number" and n >= minimum and n <= 9007199254740991 and n % 1 == 0
 end
 
 local function bindProducts(legacy: boolean): any
-    return function(owner: any, handler: any, id: number, sealValue: any): any
+    return function(owner: any, handler: ReceiptHandler?, id: number, sealValue: any): any
         if ownsReceipts then return wrapResult(false, "receipt handler already installed", id, sealValue) end
         ownsReceipts = true
         local connection: any = nil
@@ -36,8 +38,9 @@ local function bindProducts(legacy: boolean): any
             end
             local function receive(info: any): any
                 local valid, confirmed = pcall(decide, info)
-                if not valid and task_state.isCancelled and task_state.isCancelled(confirmed) then
-                    error(confirmed, 0)
+                if not valid then
+                    local isCancelled: ((unknown) -> boolean)? = task_state.isCancelled
+                    if isCancelled and isCancelled(confirmed) then error(confirmed, 0) end
                 end
                 if valid and confirmed and handler ~= nil then return success end
                 return pending

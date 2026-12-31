@@ -3,6 +3,12 @@ mod support;
 use std::{fs, path::Path, process::Command};
 
 #[test]
+fn task_runtime_is_strict_under_both_solvers() {
+    support::luau_analyze::check_clean("tasks", pristine::tasks::LUAU);
+    support::luau_analyze::check_v2("tasks", pristine::tasks::LUAU, false);
+}
+
+#[test]
 fn structured_concurrency_schedules() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = include_str!("fixtures/tasks/schedules.luau");

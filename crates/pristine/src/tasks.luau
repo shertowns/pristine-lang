@@ -15,7 +15,8 @@ export type Context = {
 -- drop releases the captures the closure still owns, including before first entry.
 export type Work<T> = { run: (Context) -> T, drop: Step }
 export type Admission<T> = { tag: "Ok", completion: Completion<T> } | { tag: "Err", work: Work<T> }
-export type Spawner = { submit: <T>(Work<T>) -> Admission<T> }
+-- Derive the frozen shape without the V2-only read modifier.
+export type Spawner = typeof(table.freeze({} :: { submit: <T>(Work<T>) -> Admission<T> }))
 export type TaskScope = {
 	own: (Step) -> (),
     link: (Step) -> Step,
@@ -281,7 +282,10 @@ local function captureWork<T>(handles: {any}, body: (Context, {any}) -> T): Work
 		if primary then error(primary, 0) end
 	end
 	local ok, fault = pcall(function()
-		for _, handle in handles do table.insert(captured, handle.move()) end
+		for _, handle in handles do
+			local moved = handle.move()
+			table.insert(captured, moved)
+		end
 		return true
 	end)
 	if not ok then
@@ -380,7 +384,8 @@ local function newChannel(enqueue: Enqueue, one: boolean)
 	local function transfer(owner: any): any
 		-- An ordinary handle also has a lexical guard. Taking it disarms
 		-- that guard before ownership passes to the queued token.
-		local cleanup: Step = if owner.take then owner.take() else assert(payloadDrops[owner])
+		local take: (() -> Step)? = owner.take
+		local cleanup: Step = if take then take() else assert(payloadDrops[owner])
 		payloadDrops[owner] = nil
 		local token: any = {}
 		local function drop()
@@ -476,7 +481,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 	local sealed = false
 	local first: Panic? = nil
 	local children: {Step} = {}
-	local drained: () -> boolean, finish: (boolean) -> () = cell(enqueue)
+	local drained, finish = cell<<boolean>>(enqueue)
 
 	local function cancelAll()
 		for _, cancel in children do cancel() end
@@ -485,7 +490,7 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 
 	local function submit<T>(work: Work<T>): Admission<T>
 		if sealed then return { tag = "Err", work = work } end
-		local observe: () -> Outcome<T>, settle: (Outcome<T>) -> () = cell(enqueue)
+		local observe, settle = cell<<Outcome<T>>>(enqueue)
 		local stopping = false
 		local cleaning = false
 		local interrupt: Step? = nil
@@ -549,12 +554,12 @@ local function newScope(enqueue: Enqueue, controls: {cancel: Step}?, kinds: {[an
 		table.insert(children, cancel)
 		local thread = coroutine.create(function()
 			local owner = coroutine.running()
-			active[owner] = {checkpoint = checkpoint, ctx = ctx, onCancel = function(action)
+			active[owner] = {checkpoint = checkpoint, ctx = ctx, onCancel = function(action: Step?)
 				if not cleaning then
 					interrupt = action
 					if stopping and action then action() end
 				end
-			end, mask = function(value)
+			end, mask = function(value: boolean)
 				local previous = cleaning
 				cleaning = value
 				return previous
@@ -772,7 +777,7 @@ local function host(defer: Enqueue, observe: ((string, string) -> ())?, timer: T
 	end
 	local function owned(body: (any) -> any, ctx: Context?, kind: (number | string)?): any
 		local scope = newScope(enqueue, nil, kinds, modeled)
-        local lifetimeAnchor: any = {}
+        local lifetimeAnchor: {adopt: ((unknown) -> ())?} = {}
 		local function issue(): any
 			local handle: any = {}
 			local function consume()

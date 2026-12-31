@@ -53,7 +53,8 @@ local nativeApi: any = (function()
         elseif kind == "NumberSequence" then
             local points = {}
             for _, p in v.Keypoints do
-                table.insert(points, spatialApi.numberKeypoint(p.Time, p.Value, p.Envelope))
+                local point = spatialApi.numberKeypoint(p.Time, p.Value, p.Envelope)
+                table.insert(points, point)
             end
             return spatialApi.numberSequence(points)
         elseif kind == "NumberSequenceKeypoint" then
@@ -74,7 +75,8 @@ local nativeApi: any = (function()
             local types = geometryTypes()
             local points = {}
             for i = 1, #v, 3 do
-                table.insert(points,types.NumberSequenceKeypoint.new(v[i],v[i+1],v[i+2]))
+                local point = types.NumberSequenceKeypoint.new(v[i],v[i+1],v[i+2])
+                table.insert(points, point)
             end
             return types.NumberSequence.new(points)
         end
@@ -117,8 +119,9 @@ local nativeApi: any = (function()
         local active = true
         local args = table.pack(...)
         for i = 1, args.n do
-            local callback = args[i]
-            if type(callback) == "function" then
+            local arg = args[i]
+            if type(arg) == "function" then
+                local callback = arg :: (...any) -> ...any
                 args[i] = function(...: any): ...any
                     if active then return callback(...) end
                     -- A queued purchase must be retried by a live handler.
