@@ -1,5 +1,6 @@
 -- Lifetime references do not confer permission to close a caller's scope.
 -- Scope transfers carry the tree with them, including through handle moves.
+type LifetimeStep = () -> ()
 local lifetimeState: {[any]: any} = setmetatable({}, {__mode="k"}) :: any
 
 local function unlinkCleanup(list: any, node: any)
@@ -8,7 +9,7 @@ local function unlinkCleanup(list: any, node: any)
     node.after, node.before, node.action = nil, nil, nil
 end
 
-local function addCleanup(list: any, action: () -> ()): any
+local function addCleanup(list: any, action: LifetimeStep): any
     if list.closed then action(); return nil end
     local entry: any = {before = list.last, action = action}
     if list.last then list.last.after = entry end
@@ -16,19 +17,23 @@ local function addCleanup(list: any, action: () -> ()): any
     return entry
 end
 
-local function captureCleanup(reason: any): any
-    if task_state.capture then return task_state.capture(reason) end
+type CleanupFailure = {cause: unknown, traceback: string, attached: {CleanupFailure}}
+local function captureCleanup(reason: unknown): CleanupFailure
+    local capture: ((unknown) -> CleanupFailure)? = task_state.capture
+    if capture then return capture(reason) end
     return {cause=reason, traceback=debug.traceback(nil,2), attached={}}
 end
 
 local function closeLifetime(list: any)
     if list.closed then return end
     list.closed = true
-    if list.parent then
-        list.parent.children[list] = nil
+    local parent: {children: {[any]: boolean}}? = list.parent
+    if parent then
+        parent.children[list] = nil
         list.parent = nil
     end
-    if list.unlink then list.unlink(); list.unlink = nil end
+    local unlink: LifetimeStep? = list.unlink
+    if unlink then unlink(); list.unlink = nil end
     local failure: any = nil
     while list.last do
         local entry = list.last
@@ -72,10 +77,10 @@ local function container(owner: any): any
     return anchor.tree
 end
 
-local function newLifetime(owner: any): any
+local function newLifetime(owner: {own: (LifetimeStep) -> (), link: ((LifetimeStep) -> LifetimeStep?)?}): any
     local list: any = {depth=1, children={}}
     adopt(container(owner),list)
-    local view = table.freeze({own = function(action: () -> ()) addCleanup(list, action) end})
+    local view = table.freeze({own = function(action: LifetimeStep) addCleanup(list, action) end})
     lifetimeState[view] = list
     local function finish()
         list.unlink = nil

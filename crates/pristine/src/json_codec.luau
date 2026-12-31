@@ -645,7 +645,8 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                 local objStart = pos
                 pos += 1
                 skipWs()
-                local fields = schema.fields
+                type RecordField = {name: string, key: string, opt: boolean, schema: unknown}
+                local fields: {RecordField} = schema.fields
                 local byName = schema._byName
                 if byName == nil then
                     byName = {}
@@ -662,7 +663,7 @@ local function newJsonCodec(sealFn: any, mapSizes: any, presentNone: any)
                     while true do
                         local okK, key = parseKeyColon()
                         if not okK then return false, key end
-                        local field = byName[key]
+                        local field: RecordField? = byName[key]
                         if field == nil then
                             local okS, errS = parseRaw(depth + 1, false)
                             if not okS then return false, errS end

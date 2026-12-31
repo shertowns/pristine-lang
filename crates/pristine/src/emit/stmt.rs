@@ -1670,7 +1670,7 @@ impl Emitter<'_> {
                     let ty = self.singleton_hint(arg.ty.unwrap());
                     emitln!(out, "{inner}local _e{i}{ty} = {arg_s}");
                 }
-                let base_s = self.expr(base);
+                let base_s = expr::wrap_base(&self.expr(base));
                 emitln!(out, "{inner}local _v = table.clone({base_s})");
                 for (i, (field, _)) in args.iter().enumerate() {
                     emitln!(out, "{inner}_v.f_{} = _e{i}", field.as_ref().unwrap().text);
@@ -2221,7 +2221,7 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if self.needs_seal(Type::Nominal(*id)) {
-                    format!("owned({id}, {{{fields}}})")
+                    format!("owned({id}, {{{fields}}} :: T_{id})")
                 } else {
                     format!("{{{fields}}}")
                 }

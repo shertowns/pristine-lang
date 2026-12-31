@@ -26,12 +26,13 @@ local function orderedBest(name: string, key: string, score: number, low: boolea
     return wrapResult(ok, best, id, sealValue)
 end
 
-local function orderedTop(name: string, low: boolean, limit: number, row: number, id: number, sealValue: any): any
-    local ok, rows = pcall(function(): {any}
+local function orderedTop(name: string, low: boolean, limit: number, row: number, id: number, sealValue: <T>(number, T) -> T): any
+    type OrderedRow = {f_0: string, f_1: number}
+    local ok, rows = pcall(function(): {OrderedRow}
         if #name == 0 or #name > 50 or limit < 1 or limit > 100 then error("invalid ordered store or page size", 0) end
         local store = engineService("DataStoreService"):GetOrderedDataStore(text(name))
         local page = store:GetSortedAsync(low, limit):GetCurrentPage()
-        local result = {}
+        local result: {OrderedRow} = {}
         local seen: {[string]: boolean} = {}
         for _, entry in page do
             local key = text(entry.key)

@@ -189,12 +189,13 @@ class Qualification:
         ), ("missing strict mode or suppressed diagnostics", label))
         module = (self.linked_dir if linked else self.work) / "module.luau"
         module.write_text(code, encoding="utf-8")
-        try:
-            proc = self.external(self.analyzer, "-j1", "--mode=strict", module)
-        except RuntimeError as err:
-            raise RuntimeError(f"strict analysis failed for {label}") from err
-        diagnostics = (proc.stdout + proc.stderr).replace(str(module), label).splitlines()
-        require(not diagnostics, (label, diagnostics))
+        for solver, flags in (("default", ()), ("SolverV2", ("--fflags=LuauSolverV2=true",))):
+            try:
+                proc = self.external(self.analyzer, "-j1", "--mode=strict", *flags, module)
+            except RuntimeError as err:
+                raise RuntimeError(f"strict analysis failed for {label} ({solver})") from err
+            diagnostics = (proc.stdout + proc.stderr).replace(str(module), label).splitlines()
+            require(not diagnostics, (label, solver, diagnostics))
         # Analysis alone cannot detect register and upvalue exhaustion. Compile
         # the exact script, including entry points not reached by a scenario.
         for level in OPTIMIZATIONS:

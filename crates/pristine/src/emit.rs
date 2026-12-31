@@ -928,7 +928,7 @@ impl Emitter<'_> {
             unreachable!()
         };
         if self.applied[id].boxed(self.applied) {
-            format!("seal(-{}, {{p_0 = {payload}}})", id + 1)
+            format!("seal(-{}, {{p_0 = {payload}}} :: G_{id})", id + 1)
         } else {
             payload
         }
@@ -1751,7 +1751,9 @@ impl Emitter<'_> {
                 }
                 // The exclusive loan keeps the validated entry value current until a source write.
                 emitln!(out, "    local set_{n} = v_{n}.set");
-                emitln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}}");
+                // Keep one setter signature when a catch wrapper captures
+                // the reassigned parameter. V2 otherwise unions both cells.
+                emitln!(out, "    v_{n} = {{get = function(): {annotation} return {v} end, set = function(value: {annotation}) {freeze_stmt}{v} = value; set_{n}(value) end}} :: typeof(v_{n})");
                 self.copies.push(format!(
                     "{} {n}: validated public inout cell, immediate write-back",
                     self.location(p.span.start)

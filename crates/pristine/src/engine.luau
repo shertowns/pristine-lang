@@ -35,7 +35,10 @@ end
 
 local function isClass(raw: any, class: string): boolean
     if raw.ClassName == class then return true end
-    if type(raw.IsA) == "function" then return raw:IsA(class) == true end
+    if type(raw.IsA) == "function" then
+        local instance: {IsA: (any, string) -> boolean} = raw
+        return instance:IsA(class) == true
+    end
     if class == "BasePart" then return raw.ClassName == "Part" or raw.ClassName == "MeshPart" end
     return false
 end
@@ -123,9 +126,13 @@ end
 local function findChildOne(h: EngineHandle, name: string): EngineHandle?
     local raw = anyInstanceRaw(h)
     local want = text(name)
-    local child = if clientApi ~= nil then clientApi.child(raw, want)
-        elseif type(raw.FindFirstChild) == "function" then raw:FindFirstChild(want)
-        else nil
+    local child
+    if clientApi ~= nil then
+        child = clientApi.child(raw, want)
+    elseif type(raw.FindFirstChild) == "function" then
+        local instance: {FindFirstChild: (any, string) -> any} = raw
+        child = instance:FindFirstChild(want)
+    end
     return if child ~= nil then wrap(child) else nil
 end
 
@@ -168,6 +175,10 @@ local function callNative(action: () -> (), fallback: (() -> ())?): true
     return true
 end
 
+type StoreKeyInfo = {
+    GetUserIds: (StoreKeyInfo) -> {number},
+    GetMetadata: (StoreKeyInfo) -> {[string]: any},
+}
 local function dataStore(storeName: string): any
     return engineService("DataStoreService"):GetDataStore(text(storeName))
 end
@@ -418,7 +429,7 @@ return table.freeze({
         local transformFailed = false
         local transformError: any = nil
         local ok, value = pcall(function(): string?
-            local got = dataStore(storeName):UpdateAsync(text(key), function(old: any, info: any): (string?, ...any)
+            local got = dataStore(storeName):UpdateAsync(text(key), function(old: any, info: StoreKeyInfo?): (string?, ...any)
                 if transformFailed then return nil end
                 -- A bad host value is a service error. A failing user transform
                 -- must cancel the write and propagate its original panic.
@@ -431,7 +442,7 @@ return table.freeze({
                 -- Roblox can retry with a different value and key info. Preserve
                 -- the associations from this exact attempt, including tombstones.
                 if userId ~= nil then
-                    local ids = if info == nil then {} else table.clone(info:GetUserIds())
+                    local ids: {number} = if info == nil then {} else table.clone(info:GetUserIds())
                     if not table.find(ids, userId) then table.insert(ids, userId) end
                     if info == nil then return text(nextVal), ids end
                     return text(nextVal), ids, info:GetMetadata()

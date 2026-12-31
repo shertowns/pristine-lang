@@ -158,7 +158,7 @@ assert(string.find(app.Source, "assertion failed at client/game/src/lib.pr:", 1,
 assert(string.find(math.Source, "assertion failed at client/game/math/src/lib.pr:", 1, true))
 assert(not string.find(app.Source, "return 41", 1, true))
 assert(not string.find(math.Source, "functions.f_start", 1, true))
-assert(string.find(app.Source, "task_runtime.host(task_clock.defer", 1, true))
+assert(string.find(app.Source, "task_runtime.host(task_enqueue", 1, true))
 assert(string.find(math.Source, "state.task_state", 1, true))
 luau.load(tree.ReplicatedFirst["Loading UI"].Boot.Source, {environment = env, injectGlobals = true})()
 assert(cache[app].start() == 42 and cache[math])
@@ -330,6 +330,35 @@ fn shutdown_fixture() -> Fixture {
         tree.as_object_mut().unwrap().remove("ReplicatedFirst");
     });
     f
+}
+
+#[test]
+fn linked_host_adapts_roblox_callbacks_under_both_solvers() {
+    let f = shutdown_fixture();
+    support::assert_ok(f.cli("build"));
+    let source = luau_analyze::rbxlx_sources(&f.path("output.rbxlx"))
+        .into_iter()
+        .find(|s| s.contains("local realm_runtime"))
+        .unwrap();
+    // Ambient Roblox globals are untyped in the CLI. Check the linked module
+    // with the callback signatures that Studio supplies at the host boundary.
+    let stubs = r#"--!strict
+type CloseReason = { Name: string }
+type Task = {
+    defer: (() -> ()) -> thread,
+    delay: (number, () -> ()) -> thread,
+    cancel: (thread) -> (),
+}
+type Game = {
+    BindToClose: (Game, (CloseReason) -> ()) -> (),
+    GetService: (Game, string) -> { WaitForChild: (unknown, string) -> string },
+}
+return function(task: Task, game: Game, warn: (string) -> (), require: (string) -> (unknown) -> ())
+"#;
+    let body = source.strip_prefix("--!strict\n").unwrap();
+    let typed = format!("{stubs}{body}\nend\n");
+    luau_analyze::check_clean("linked_host", &typed);
+    luau_analyze::check_v2("linked_host", &typed, false);
 }
 
 #[test]

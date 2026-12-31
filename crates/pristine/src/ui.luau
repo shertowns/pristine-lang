@@ -134,9 +134,14 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     local function supportsText(kind: string): boolean
         return kind == "text" or kind == "button" or kind == "text_input"
     end
-    local function validTree(root: any): boolean
+    type ViewSpec = {
+        kind: string, fade: number?, aspect: number?, maxSize: {number}?,
+        textLimits: {number}?, textScaled: boolean?,
+        children: {{key: (number | string)?, view: ViewSpec}},
+    }
+    local function validTree(root: ViewSpec): boolean
         local remaining = 8192
-        local function visit(spec: any, depth: number): boolean
+        local function visit(spec: ViewSpec, depth: number): boolean
             remaining -= 1
             if remaining < 0 or depth > 96 then return false end
             if spec.fade and spec.kind ~= "canvas" then return false end
@@ -147,7 +152,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                 local lo, hi = spec.textLimits[1], spec.textLimits[2]
                 if not spec.textScaled or lo < 1 or hi < lo or hi > 100 then return false end
             end
-            local seen: {[any]: boolean} = {}
+            local seen: {[number | string]: boolean} = {}
             for _, entry in ipairs(spec.children) do
                 if entry.key ~= nil then
                     if seen[entry.key] then return false end
@@ -161,7 +166,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     end
 
     local function stopMotion(node: any)
-        local motion = node.motion
+        local motion: {cancel: (() -> ())?}? = node.motion
         node.motion = nil
         if motion and motion.cancel then motion.cancel() end
     end
@@ -205,7 +210,8 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         host.destroy(node.raw)
     end
     local function clear(mount: any)
-        if mount.stopSize then mount.stopSize(); mount.stopSize = nil end
+        local stopSize: (() -> ())? = mount.stopSize
+        if stopSize then stopSize(); mount.stopSize = nil end
         mount.current = false
         if mount.root then release(mount,mount.root); mount.root = nil end
         -- A throwing host method may have created a partial subtree which
@@ -266,7 +272,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
                     -- invoke the handler of a later connection on this node.
                     if node.listeners[event] ~= listener or not mount.active or not mount.current
                         or mount.drawing or not host.attached(mount.screen) then return end
-                    local current = node.handlers[event]
+                    local current: ((...any) -> ())? = node.handlers[event]
                     if current then current(...) end
                 end)
                 node.listeners[event] = listener
@@ -321,7 +327,10 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
         local cfg: any = surfaceMeta[surface]
         cfg[key] = value
         local mount = surfaces[surface]
-        if mount and mount.screen and host.updateScreen then host.updateScreen(mount.screen, cfg) end
+        if mount and mount.screen then
+            local updateScreen: ((any, any) -> ())? = host.updateScreen
+            if updateScreen then updateScreen(mount.screen, cfg) end
+        end
         return surface
     end
     api.display_order = function(surface: any, order: number): any
@@ -386,7 +395,7 @@ local ui_runtime = (function(host: any, atom_values: any, atom_watchers: any)
     local function reactive(surface: any, state: any, render: any, sized: boolean): () -> ()
         local unmount = api.mount(surface)
         local mount = surfaces[surface]
-        local stopWatching: any = nil
+        local stopWatching: (() -> ())? = nil
         local token = newproxy(false)
         local active = true
         local rendering = false

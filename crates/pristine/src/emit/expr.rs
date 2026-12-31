@@ -11,6 +11,22 @@ pub(super) fn wrap_base(s: &str) -> String {
     }
 }
 
+// Runtime and linked calls can be typed as any. Luau's and/or return
+// operands, so a chain can retain nil even when Pristine requires bool.
+fn logical_operand(mut e: &Expr, value: String) -> String {
+    while let ExprKind::Field(base, _) = &e.kind {
+        e = base;
+    }
+    match e.kind {
+        ExprKind::Engine(..)
+        | ExprKind::RobloxPropertyRead(..)
+        | ExprKind::Method(..)
+        | ExprKind::Call(..)
+        | ExprKind::Try(..) => format!("({value} :: boolean)"),
+        _ => value,
+    }
+}
+
 pub(super) fn is_single_call_or_grouped(s: &str, prefix: &str) -> bool {
     let Some(rest) = s.strip_prefix(prefix) else {
         return false;
@@ -1295,7 +1311,9 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if self.needs_seal(e.ty.unwrap()) {
-                    format!("seal(-{}, {{{body}}})", id + 1)
+                    // Give the literal its declared field types before generic
+                    // inference fixes invariant fields to nil or a refinement.
+                    format!("seal(-{}, {{{body}}} :: G_{id})", id + 1)
                 } else {
                     format!("{{{body}}}")
                 }
@@ -1404,7 +1422,9 @@ impl Emitter<'_> {
                     } else {
                         "value".into()
                     };
-                    let prior = self.emit_expr_after(&mut prefix_pure, base);
+                    // A dynamically dispatched call can return a pack. Clone
+                    // exactly one value, as for a local record binding.
+                    let prior = wrap_base(&self.emit_expr_after(&mut prefix_pure, base));
                     let body = wrapper_body(
                         "",
                         &[
@@ -1415,8 +1435,13 @@ impl Emitter<'_> {
                         ],
                     );
                     format!("(function(){body}end)()")
+                } else if need_seal && tag.is_some() {
+                    // Widen the arm after sealing. Contextual typing against
+                    // the union can infer singleton bool/string payloads when
+                    // another arm has a unit field in the same position.
+                    format!("(seal({id}, {{{}}}) :: T_{id})", fields.join(", "))
                 } else if need_seal {
-                    format!("seal({id}, {{{}}})", fields.join(", "))
+                    format!("seal({id}, {{{}}} :: T_{id})", fields.join(", "))
                 } else {
                     format!("{{{}}}", fields.join(", "))
                 }
@@ -1845,18 +1870,22 @@ impl Emitter<'_> {
                     self.helpers.insert("chk_f".into());
                     return format!("chk_f({inner})");
                 }
+                if matches!(op, Op::And | Op::Or) {
+                    let a_s = logical_operand(a, self.expr(a));
+                    let b_s =
+                        logical_operand(b, self.with_retain_freeze(|this| this.expr_no_pre(b)));
+                    return self.binary_op(e, *op, &a_s, &b_s);
+                }
                 // Luau can keep a local operand in its original register until the
                 // arithmetic/comparison instruction. A write-back in the right
                 // operand would then replace the left value before it is read.
                 // Keep both bindings inside this expression, including in lazy arms.
-                if !matches!(op, Op::And | Op::Or) && expr_has_inout(b) {
+                if expr_has_inout(b) {
                     let body = self.binary_op(e, *op, "_lhs", "_rhs");
                     return self.emit_bound_args(&[("_lhs", a), ("_rhs", b)], &body);
                 }
                 let a_s = self.expr(a);
-                let b_s = if matches!(op, Op::And | Op::Or) {
-                    self.with_retain_freeze(|this| this.expr_no_pre(b))
-                } else if self.can_delay(a) {
+                let b_s = if self.can_delay(a) {
                     self.expr(b)
                 } else {
                     self.expr_no_pre(b)

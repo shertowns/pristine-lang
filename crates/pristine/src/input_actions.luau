@@ -19,7 +19,7 @@ end
 
 local function bindInput(direction: boolean): any
     return function(owner: any, name: string, priority: number, sink: boolean, keys: {any}, extra: any,
-        handler: any, lost: any, id: number, sealValue: any): any
+        handler: any, lost: (() -> ())?, id: number, sealValue: any): any
         local function failure(message: string): any return wrapResult(false,message,id,sealValue) end
         if not lifetimeAlive(owner) then return failure("action lifetime ended") end
         if not validAction(direction,name,priority,keys,extra) then return failure("invalid action binding") end
@@ -28,7 +28,7 @@ local function bindInput(direction: boolean): any
         activeActions[name] = slot
         local x: any = if direction then 0 else false
         local y = 0
-        local remove: any = nil
+        local remove: (() -> ())? = nil
         local cleanup: any = nil
         local function close()
             if not slot.active then return end
@@ -63,10 +63,10 @@ local function bindInput(direction: boolean): any
         slot.reset = function()
             if direction then slot.change(0,0) else slot.change(false,nil) end
         end
-        local ok, err = pcall(installInput,slot,keys,extra)
-        if not ok then close(); return failure(tostring(err)) end
-        remove = err
-        if not slot.active then remove(); return failure("action lifetime ended") end
+        local ok, result = pcall(installInput,slot,keys,extra)
+        if not ok then close(); return failure(tostring(result)) end
+        remove = result
+        if not slot.active then result(); return failure("action lifetime ended") end
         cleanup = addCleanup(lifetimeState[owner],close)
         if not slot.active then return failure("action lifetime ended") end
         return wrapResult(true,true,id,sealValue)
