@@ -1,5 +1,11 @@
 use super::*;
 
+enum MathInput {
+    Literal,
+    Infer,
+    DefaultInt,
+}
+
 impl Checker {
     pub(super) fn roblox_enum_path<'a>(
         &self,
@@ -30,9 +36,81 @@ impl Checker {
             }
             _ => args
                 .iter()
-                .find_map(|a| self.anchor(a, locals).map(Type::unrefined))
-                .filter(|t| matches!(t, Type::Int | Type::Number)),
+                .filter_map(|a| self.anchor(a, locals).map(Type::unrefined))
+                .find(|t| matches!(t, Type::Int | Type::Number)),
         }
+    }
+
+    // With no static anchor, only literal arithmetic can wait for a later
+    // operand. An unresolved generic call may still need the default int hint.
+    fn math_input(&self, e: &Expr, locals: &Locals) -> MathInput {
+        use MathInput::*;
+        match &e.kind {
+            ExprKind::Int(_) => Literal,
+            ExprKind::Neg(a) => self.math_input(a, locals),
+            ExprKind::Bin(Op::Add | Op::Sub | Op::Mul, a, b) => match self.math_input(a, locals) {
+                Literal => self.math_input(b, locals),
+                input => input,
+            },
+            ExprKind::Call(n, _) if locals.types.contains_key(&n.text) => Infer,
+            ExprKind::Call(n, _) if self.has_function(&n.text) => DefaultInt,
+            ExprKind::Call(n, args)
+                if numeric::MathOp::named(&n.text).is_some_and(|op| op.arity() == args.len()) =>
+            {
+                if args
+                    .iter()
+                    .all(|arg| matches!(self.math_input(arg, locals), Literal))
+                {
+                    Literal
+                } else {
+                    Infer
+                }
+            }
+            ExprKind::Engine(..)
+            | ExprKind::Method(..)
+            | ExprKind::Field(..)
+            | ExprKind::Invoke(..)
+            | ExprKind::Instantiate(..) => Infer,
+            _ => DefaultInt,
+        }
+    }
+
+    fn math_arguments(
+        &mut self,
+        op: numeric::MathOp,
+        args: &mut [Expr],
+        locals: &Locals,
+        hint: Option<Type>,
+    ) -> Result<Type> {
+        let mut target = hint
+            .map(Type::unrefined)
+            .filter(|t| matches!(t, Type::Int | Type::Number))
+            .or_else(|| self.math_anchor(op, args, locals));
+        let mut deferred = 0;
+        let mut fallback = None;
+        if target.is_none() {
+            for arg in args.iter() {
+                match self.math_input(arg, locals) {
+                    MathInput::Literal => deferred += 1,
+                    MathInput::Infer => break,
+                    MathInput::DefaultInt => {
+                        fallback = Some(Type::Int);
+                        break;
+                    }
+                }
+            }
+        }
+        let (literals, rest) = args.split_at_mut(deferred);
+        for arg in rest.iter_mut().chain(literals) {
+            let actual = self.expr(arg, locals, target.or(fallback))?.unrefined();
+            let expected = *target.get_or_insert(if actual == Type::Number {
+                Type::Number
+            } else {
+                Type::Int
+            });
+            matches_type(actual, expected, arg.span)?;
+        }
+        Ok(target.unwrap_or(Type::Int))
     }
 
     pub(super) fn anchor(&self, e: &Expr, locals: &Locals) -> Option<Type> {
@@ -59,11 +137,11 @@ impl Checker {
             | ExprKind::LoopExit(_)
             | ExprKind::Unit => Some(Type::Unit),
             ExprKind::ProfileScope(_, body) => self.anchor(body, locals),
+            ExprKind::Engine(op, _) => handles::number_signature(*op).map(|_| Type::Number),
             ExprKind::UiBuilder
             | ExprKind::Realm(..)
             | ExprKind::EventHandler(..)
             | ExprKind::Closure(..)
-            | ExprKind::Engine(..)
             | ExprKind::Parallel(..)
             | ExprKind::Invoke(..)
             | ExprKind::Signal(..)
@@ -1750,18 +1828,7 @@ impl Checker {
                     | numeric::MathOp::Sign
                     | numeric::MathOp::Min
                     | numeric::MathOp::Max
-                    | numeric::MathOp::Clamp => {
-                        let target = hint
-                            .map(Type::unrefined)
-                            .filter(|t| matches!(t, Type::Int | Type::Number))
-                            .or_else(|| self.math_anchor(*op, args, locals))
-                            .unwrap_or(Type::Int);
-                        for arg in args.iter_mut() {
-                            let actual = self.expr(arg, locals, Some(target))?;
-                            matches_type(actual, target, arg.span)?;
-                        }
-                        target
-                    }
+                    | numeric::MathOp::Clamp => self.math_arguments(*op, args, locals, hint)?,
                 }
             }
             ExprKind::JsonEncode(arg) => {

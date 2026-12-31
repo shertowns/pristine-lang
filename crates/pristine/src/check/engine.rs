@@ -11,6 +11,21 @@ mod world;
 
 use std::ops::ControlFlow;
 
+// Engine operations with a fixed number result. Inference and argument
+// checking use the same signatures without evaluating arguments twice.
+pub(super) fn number_signature(op: Operation) -> Option<(&'static [Type], &'static [Effect])> {
+    use crate::spatial::{Kind, Op::*};
+    use Operation::*;
+    const VECTOR: Type = Type::Spatial(Kind::Vector);
+    match op {
+        Spatial(X | Y | Z | Magnitude) => Some((&[VECTOR], &[])),
+        Spatial(Dot | Distance) => Some((&[VECTOR, VECTOR], &[])),
+        Spatial(HitDistance) => Some((&[Type::Spatial(Kind::Hit)], &[])),
+        Clock | ServerTime => Some((&[], &[Effect::Reads])),
+        _ => None,
+    }
+}
+
 fn child_mentions(child: AstChild<'_>, name: &str) -> ControlFlow<()> {
     let hit = match child {
         AstChild::Expr(e) => expr_mentions(e, name),
@@ -499,6 +514,13 @@ impl Checker {
         consuming: bool,
     ) -> Result<Type> {
         use Operation::*;
+        if let Some((params, effects)) = number_signature(op) {
+            self.arguments(args, params, locals, span)?;
+            if !effects.is_empty() {
+                self.charge_effects(effects, Context::Frame, locals, span)?;
+            }
+            return Ok(Type::Number);
+        }
         if let Spatial(op) = op {
             return self.spatial(op, args, locals, span);
         }
