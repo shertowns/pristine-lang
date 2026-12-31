@@ -2,9 +2,9 @@
 //! never their realm, location, ClassName, or execution context.
 use crate::packages::{self, Realm};
 use crate::project::{compile_graph, InputError};
-use crate::{strings::luau_literal, EmitOptions, EmitTarget, Module, Type};
+use crate::{strings::luau_literal, EmitOptions, Module, Type};
 use roxmltree::{Document, Node};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
@@ -12,11 +12,24 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod chunks;
 mod live;
 mod sourcemap;
 
 type Result<T> = std::result::Result<T, String>;
 type Element<'a> = Node<'a, 'a>;
+
+const CHUNK_PREFIX: &str = "__Pristine_";
+
+pub(crate) fn chunk_name(index: usize) -> String {
+    format!("{CHUNK_PREFIX}{index:03}")
+}
+
+fn is_chunk_name(name: &str) -> bool {
+    name.strip_prefix(CHUNK_PREFIX)
+        .and_then(|suffix| suffix.parse::<usize>().ok())
+        .is_some_and(|index| index > 0 && name == chunk_name(index))
+}
 
 pub(crate) struct Part<'a> {
     pub source: PathBuf,
@@ -113,12 +126,18 @@ struct Slot<'a> {
     enabled: bool,
     source: Element<'a>,
     marker: &'a str,
+    children: BTreeMap<&'a str, Element<'a>>,
     ancestry: Vec<String>,
     starter: bool,
 }
 
 impl<'a> Slot<'a> {
-    fn resolve(item: Element<'a>, source: Element<'a>, marker: &'a str) -> Result<Self> {
+    fn resolve(
+        item: Element<'a>,
+        source: Element<'a>,
+        marker: &'a str,
+        children: BTreeMap<&'a str, Element<'a>>,
+    ) -> Result<Self> {
         let chain: Vec<_> = item
             .ancestors()
             .filter(|n| n.has_tag_name("Item"))
@@ -211,19 +230,31 @@ impl<'a> Slot<'a> {
             path,
             source,
             marker,
+            children,
             ancestry,
             service: service.into(),
             starter,
         })
     }
 
-    fn linked(&self, code: String) -> LinkedScript {
+    fn linked(&self, code: String, children: Vec<(String, String)>) -> LinkedScript {
         LinkedScript {
             range: self.source.range(),
             ancestry: self.ancestry.clone(),
             marker: self.marker.to_owned(),
             original: self.source.text().unwrap_or_default().to_owned(),
             code,
+            children,
+            previous_children: self
+                .children
+                .iter()
+                .map(|(&name, &node)| {
+                    (
+                        name.to_owned(),
+                        prop_text(node, "Source").unwrap().to_owned(),
+                    )
+                })
+                .collect(),
         }
     }
 
@@ -346,7 +377,11 @@ fn slots<'a>(
 ) -> Result<(BTreeMap<String, Slot<'a>>, Slot<'a>)> {
     let mut modules = BTreeMap::new();
     let mut bootstrap = None;
+    let mut managed = HashSet::new();
     for node in document.descendants().filter(|n| n.has_tag_name("Item")) {
+        if managed.remove(&node.id()) {
+            continue;
+        }
         let Some(source) = property(node, "Source") else {
             continue;
         };
@@ -356,6 +391,20 @@ fn slots<'a>(
             continue;
         };
         let (kind, argument) = marker.split_once(' ').unwrap_or((marker, ""));
+        // Descendants follow their parent in document order. Only chunks
+        // validated as direct children of their owning module can be skipped.
+        if kind == "chunk" {
+            return Err(format!(
+                "unrecognized Pristine chunk outside its module: {marker}"
+            ));
+        }
+        let children = if kind == "module" && !argument.is_empty() {
+            let children = chunks::managed_children(node, marker)?;
+            managed.extend(children.values().map(|child| child.id()));
+            children
+        } else {
+            BTreeMap::new()
+        };
         let name = match (kind, namespace) {
             ("bootstrap", Some(realm)) => {
                 if !matches!(argument, "client" | "server") {
@@ -386,15 +435,12 @@ fn slots<'a>(
             (_, None) => continue,
             _ => return Err(format!("unrecognized Pristine slot: {marker}")),
         };
+        let slot = Slot::resolve(node, source, marker, children)?;
         if kind == "bootstrap" {
-            if bootstrap
-                .replace(Slot::resolve(node, source, marker)?)
-                .is_some()
-            {
+            if bootstrap.replace(slot).is_some() {
                 return Err("multiple bootstrap slots".into());
             }
         } else {
-            let slot = Slot::resolve(node, source, marker)?;
             if slot.class != "ModuleScript" {
                 return Err(format!("{name}: expected ModuleScript at {}", slot.path));
             }
@@ -436,19 +482,6 @@ fn required_modules<'a>(
         }
     }
     required
-}
-
-fn replace_source(xml: &mut String, range: Range<usize>, code: &str) {
-    // All emitted literal contents are Luau-escaped. XML character data must
-    // also escape '>' (including the CDATA terminator in authored strings).
-    let escaped = code
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    xml.replace_range(
-        range,
-        &format!("<string name=\"Source\">{escaped}</string>"),
-    );
 }
 
 struct CompiledRealm {
@@ -519,6 +552,8 @@ struct LinkedScript {
     marker: String,
     original: String,
     code: String,
+    children: Vec<(String, String)>,
+    previous_children: BTreeMap<String, String>,
 }
 
 fn link_realm(
@@ -622,13 +657,13 @@ fn link_realm(
             requires,
             declarations: deps.into_iter().map(|d| ranges[d].clone()).collect(),
         };
-        let (source, _) = module
-            .emit_linked_options(EmitTarget::Module, options, Some(&part))
+        let (source, children) = module
+            .emit_linked_chunks(options, &part, &slot.path)
             .map_err(InputError::Source)?;
-        replacements.push(slot.linked(source));
+        replacements.push(slot.linked(source, children));
     }
     let target = slots[&root.name].require_from(root.realm).map_err(err)?;
-    replacements.push(bootstrap.linked(format!("--!strict\nrequire({target})\n")));
+    replacements.push(bootstrap.linked(format!("--!strict\nrequire({target})\n"), Vec::new()));
     Ok(replacements)
 }
 
@@ -678,6 +713,9 @@ fn verify_live_sources(project: &Path, scripts: &[LinkedScript]) -> Result<()> {
                 "Rojo did not use the generated file at {:?}. Check for a Source override in the project or .meta.json",
                 script.ancestry
             ));
+        }
+        if script.marker.starts_with("module ") {
+            chunks::verify_live_children(item, script)?;
         }
     }
     Ok(())
@@ -800,7 +838,7 @@ pub fn link_realms_report(
             }
         }
     }
-    let mut xml = resolve_place(rojo_project).map_err(LinkError::Rojo)?;
+    let xml = resolve_place(rojo_project).map_err(LinkError::Rojo)?;
     let document =
         Document::parse(&xml).map_err(|e| err(format!("invalid Rojo place XML: {e}")))?;
     profiles.push(profile(&primary));
@@ -819,10 +857,10 @@ pub fn link_realms_report(
                 .map_err(link_error)?,
         );
     }
-    drop(document);
     let path = match output {
         LinkOutput::Check => return Ok(profiles),
         LinkOutput::SourceTree => {
+            drop(document);
             drop(xml);
             return live::publish(rojo_project, &replacements, || {
                 verify_live_sources(rojo_project, &replacements)
@@ -835,10 +873,7 @@ pub fn link_realms_report(
     if path.extension().is_none_or(|x| x != "rbxlx") {
         return Err(err("place output must end in .rbxlx".into()));
     }
-    replacements.sort_by_key(|s| std::cmp::Reverse(s.range.start));
-    for script in replacements {
-        replace_source(&mut xml, script.range, &script.code);
-    }
+    let xml = chunks::render_place(&document, &replacements);
     let mut tmp = tempfile::NamedTempFile::new_in(
         path.parent()
             .filter(|p| !p.as_os_str().is_empty())

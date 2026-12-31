@@ -47,3 +47,11 @@ luau-analyze -j1 --mode=strict --fflags=LuauSolverV2=true FILE.luau
 ```
 
 The pinned CLI does not supply Studio's Roblox types. New dual-realm projects (`pristine init --realm dual`) and the bundled example places set `Workspace.UseNewLuauTypeSolver` to `Enabled`. Existing projects keep their settings and should enable Solver V2 for generated Luau.
+
+### Split packages
+
+Keep one Rojo slot per package. In `build` and `emit-tree`, Pristine uses the size and line count of generated Luau to estimate how much work Solver V2 will do. For large packages, it groups whole functions into child ModuleScripts named `__Pristine_001`, `__Pristine_002` and so on. The package keeps its entry point, runtime state and initialization order.
+
+Small modules and single-file `emit`, including its sourcemap, are unchanged. A single large function can still exceed the analyzer’s limits.
+
+For `emit-tree`, use an explicit file `$path` or a directory with `init.luau` or `init.lua`. For an explicit file, Pristine adds optional child mappings to the Rojo project. In both layouts it checks the generated files’ checksums before updating or removing them as the package changes. Leave generated files and mappings untouched.
