@@ -206,11 +206,14 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local function fromVector(v: any): Components
         return seal("Vector3", {v.X, v.Y, v.Z})
     end
-    local function importNative(kind: string, read: (any) -> Components)
+    local function importNative(kind: string, read: (any) -> Components, propagateErrors: boolean?)
         return function(value: any): Components?
             if type(value) == "table" or typeof(value) ~= kind then return nil end
             local ok, components = pcall(read, value)
-            if not ok then return nil end
+            if not ok then
+                if propagateErrors then error(components, 0) end
+                return nil
+            end
             nativeValues[components] = value
             return components
         end
@@ -399,6 +402,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         end,
         fromVector3 = importNative("Vector3", fromVector),
         fromCFrame = importNative("CFrame", fromFrame),
+        readCFrame = importNative("CFrame", fromFrame, true),
         vector2 = function(x: number, y: number) return seal("Vector2", {x,y}) end,
         center = function() return seal("Vector2", {0.5,0.5}) end,
         udim = function(s: number, o: number) return seal("UDim", {s,o}) end,

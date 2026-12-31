@@ -260,3 +260,5 @@ local api = luau.load(fs.readFile("api.luau"), {
     injectGlobals = true,
 })()
 ```
+
+For long movement tests in Lune, keep the running transform in a Pristine `CFrame` and check native `Part.CFrame` at selected points. In Lune 0.11.2, repeatedly rotating a `Part` by reading `Part.CFrame` and writing the result back each step can accumulate enough drift to fail the 1e-4 rigid rotation check. Reading such an invalid rotation from a typed property reports `R0001: invalid CFrame rotation`, while `$fromCFrame` returns `nil` on invalid inputs.
