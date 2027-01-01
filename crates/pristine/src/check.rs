@@ -423,6 +423,7 @@ struct Checker {
     propagates: bool,
     early_returns: bool,
     first_local_declaration: usize,
+    imported_enums: HashSet<usize>,
     declarations: HashMap<usize, Declaration>,
     functions: HashMap<String, Signature>,
     scoped_functions: HashMap<String, HashMap<usize, Signature>>,
@@ -777,12 +778,6 @@ impl Checker {
         Ok(spec)
     }
 
-    fn local_declaration(&self, id: usize) -> Option<&Declaration> {
-        self.declarations
-            .get(&id)
-            .filter(|_| id >= self.first_local_declaration)
-    }
-
     pub(super) fn contains_close_only(&self, ty: Type) -> bool {
         fn walk(
             ty: Type,
@@ -880,6 +875,18 @@ impl Checker {
         }
         Ok(ty)
     }
+    fn visible_enum(&self, id: usize) -> Option<&Vec<(Name, Fields)>> {
+        // An alias or a function signature can name a linked type opaquely.
+        // Only a direct enum import grants access to its variants.
+        if id < self.first_local_declaration && !self.imported_enums.contains(&id) {
+            return None;
+        }
+        match &self.declarations.get(&id)?.shape {
+            Shape::Enum(v) => Some(v),
+            Shape::Record(_) => None,
+        }
+    }
+
     fn variants(&self, ty: Type, span: Span) -> Option<Vec<(Name, Fields)>> {
         let variant = |tag: &str, payload: Option<Type>| {
             let name = Name {
@@ -890,10 +897,7 @@ impl Checker {
             (name, fields)
         };
         match ty {
-            Type::Nominal(id) => match &self.local_declaration(id)?.shape {
-                Shape::Enum(v) => Some(v.clone()),
-                _ => None,
-            },
+            Type::Nominal(id) => self.visible_enum(id).cloned(),
             Type::Applied(id) => Some(match self.applied[id] {
                 Applied::Admission(t) => vec![
                     variant("Ok", Some(t)),
@@ -1002,18 +1006,8 @@ pub(super) fn module(
     let mut c = Checker {
         leading_minus_refs: std::mem::take(&mut m.leading_minus_refs),
         test_services: None,
-        enum_aliases: m
-            .aliases
-            .iter()
-            .filter_map(|(name, alias)| {
-                let Type::Nominal(id) = alias.body else {
-                    return None;
-                };
-                let decl = m.declarations.get(id.checked_sub(linked.len())?)?;
-                (alias.params == 0 && matches!(decl.shape, Shape::Enum(_)))
-                    .then(|| (name.clone(), alias.body))
-            })
-            .collect(),
+        enum_aliases: HashMap::new(),
+        imported_enums: m.imported_enums.values().copied().collect(),
         uses_roblox_enum: false,
         uses_native: false,
         constants,
@@ -1071,7 +1065,26 @@ pub(super) fn module(
         };
         c.declarations.insert(id, d.clone());
     }
+    for (name, binding) in &m.declared_types {
+        if let project::TypeBinding::Alias(generic::Alias {
+            params: 0,
+            body: Type::Nominal(id),
+            ..
+        }) = *binding
+        {
+            if c.visible_enum(id).is_some() {
+                c.enum_aliases.insert(name.clone(), Type::Nominal(id));
+            }
+        }
+    }
     for remote in &m.remotes {
+        if m.has_enum_binding(&remote.name.text) {
+            return Err(error(
+                "E0202",
+                remote.name.span,
+                "remote conflicts with enum name",
+            ));
+        }
         if realm != packages::Realm::Shared {
             return Err(error(
                 "E0252",
@@ -1095,7 +1108,8 @@ pub(super) fn module(
         let name = &constant.name.text;
         if c.functions.contains_key(name)
             || c.constants.contains_key(name)
-            || m.aliases.contains_key(name)
+            || m.declared_types.contains_key(name)
+            || m.imported_enums.contains_key(name)
             || m.declarations.iter().any(|d| d.name.text == *name)
         {
             return Err(error("E0202", span, "duplicate constant name"));
@@ -1113,6 +1127,13 @@ pub(super) fn module(
     let mut seen = HashMap::new();
     for f in &m.functions {
         let name = &f.name.text;
+        if m.has_enum_binding(name) {
+            return Err(error(
+                "E0202",
+                f.name.span,
+                "function conflicts with enum name",
+            ));
+        }
         if let Some(public) = seen.insert(name, f.public) {
             // The bootstrap has exactly one initializer slot per package.
             if public || f.public || name == "init" {

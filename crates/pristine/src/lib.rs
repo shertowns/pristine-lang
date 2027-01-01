@@ -971,7 +971,8 @@ pub struct Module {
         std::cell::RefCell<std::collections::HashMap<String, eval::callables::SignalState>>,
     map_keys: Vec<(Type, Span)>,
     shared_types: Vec<(Type, Span, generic::DataBounds)>,
-    aliases: std::collections::HashMap<String, generic::Alias>,
+    declared_types: std::collections::HashMap<String, project::TypeBinding>,
+    imported_enums: std::collections::HashMap<String, usize>,
     identity: Arc<()>,
     applied: Vec<Applied>,
     declarations: Vec<Declaration>,
@@ -989,6 +990,14 @@ pub struct Module {
 }
 
 impl Module {
+    fn has_enum_binding(&self, name: &str) -> bool {
+        self.imported_enums.contains_key(name)
+            || matches!(
+                self.declared_types.get(name),
+                Some(project::TypeBinding::Enum(_))
+            )
+    }
+
     // A package export becomes a host entry only in the root. Resolve this
     // after collecting function-value uses in all importing packages.
     fn set_argument_guards(&mut self, address_taken: &std::collections::HashSet<String>) {

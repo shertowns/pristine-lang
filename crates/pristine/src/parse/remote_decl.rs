@@ -70,14 +70,8 @@ impl Parser<'_> {
             span: name.span,
         };
         let id = self.types[&request.text];
-        self.declared_aliases.insert(
-            request.text.clone(),
-            generic::Alias {
-                body: id,
-                public: true,
-                params: 0,
-            },
-        );
+        self.declared_types
+            .insert(request.text.clone(), project::TypeBinding::Request(id));
         let (bytes, bytes_span) = limits["bytes"];
         Ok((
             remote::Remote {

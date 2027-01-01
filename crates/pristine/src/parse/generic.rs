@@ -119,7 +119,8 @@ impl Parser<'_> {
         {
             return Err(error("E0202", name.span, "duplicate type name"));
         }
-        self.declared_aliases.insert(name.text, alias);
+        self.declared_types
+            .insert(name.text, project::TypeBinding::Alias(alias));
         Ok(())
     }
     pub(super) fn inline_refinement(&mut self, ty: Type) -> Result<Type> {

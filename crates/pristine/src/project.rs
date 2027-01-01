@@ -435,8 +435,15 @@ enum Export {
 }
 type Exports = HashMap<String, Option<Export>>;
 
+#[derive(Clone, Copy)]
+pub(super) enum TypeBinding {
+    Alias(generic::Alias),
+    Enum(usize),
+    Request(Type),
+}
+
 struct Build<'a> {
-    aliases: BTreeMap<PathBuf, HashMap<String, generic::Alias>>,
+    declared_types: BTreeMap<PathBuf, HashMap<String, TypeBinding>>,
     graph: &'a packages::Resolution,
     exports: BTreeMap<PathBuf, Exports>,
     function_symbols: std::collections::HashSet<String>,
@@ -479,13 +486,13 @@ impl Build<'_> {
             GeneratedSource::new(format!("{root_id}/{route}"), source.clone()),
         );
         let located = |d: Diagnostic| InputError::Source(d.at(&Some(source.clone())));
-        let aliases = package
+        let available = package
             .dependencies
             .iter()
             .flat_map(|(dep, path)| {
-                self.aliases[path]
+                self.declared_types[path]
                     .iter()
-                    .map(move |(name, alias)| ((dep.clone(), name.clone()), *alias))
+                    .map(move |(name, binding)| ((dep.clone(), name.clone()), *binding))
             })
             .collect();
         let (mut module, declarations) = parse::module_at(
@@ -493,7 +500,7 @@ impl Build<'_> {
             self.output.declarations.len(),
             self.exports.len(),
             std::mem::take(&mut self.output.applied),
-            &aliases,
+            &available,
             Some(&source),
         )
         .map_err(located)?;
@@ -526,9 +533,14 @@ impl Build<'_> {
                     ))
                 })?;
             let file_id = source.file_id_at(name.span.start);
-            let conflicts_with_type = matches!(export, Export::Constant(_))
-                && (module.aliases.contains_key(&name.text)
-                    || module.declarations.iter().any(|d| d.name.text == name.text));
+            let conflicts_with_type = match export {
+                Export::Constant(_) => {
+                    module.declared_types.contains_key(&name.text)
+                        || module.imported_enums.contains_key(&name.text)
+                        || module.declarations.iter().any(|d| d.name.text == name.text)
+                }
+                Export::Function(_) => module.has_enum_binding(&name.text),
+            };
             if imports.contains_key(&name.text)
                 || constants.contains_key(&name.text)
                 || conflicts_with_type
@@ -674,7 +686,8 @@ impl Build<'_> {
             .proof_inputs
             .add(format!("{package:?}").as_bytes());
         self.output.proof_inputs.add(source.text.as_bytes());
-        self.aliases.insert(directory.to_owned(), module.aliases);
+        self.declared_types
+            .insert(directory.to_owned(), module.declared_types);
         self.exports.insert(directory.to_owned(), exports);
         Ok(())
     }
@@ -739,7 +752,7 @@ pub(crate) fn compile_graph(
     let mut build = Build {
         graph,
         declaration_ranges: Default::default(),
-        aliases: Default::default(),
+        declared_types: Default::default(),
         exports: BTreeMap::new(),
         function_symbols: Default::default(),
         address_taken: Default::default(),
