@@ -145,6 +145,7 @@ local nativeApi: any = (function()
     end
     local function call(raw: any, name: string, result: any, ...: any): any
         live(raw)
+        -- @native-movement
         if result == ":connection" then return register(raw, name, ...) end
         if result == "@Tuple" then return table.pack(raw[name](raw,...)) end
         if type(result) == "table" then
@@ -251,6 +252,7 @@ local nativeApi: any = (function()
             return nil
         end,
         read = function(raw: any, name: string, tag: string): any
+            -- @native-direction
             return fromNative(tag,live(raw)[name])
         end,
         write = function(raw: any, name: string, value: any): true
