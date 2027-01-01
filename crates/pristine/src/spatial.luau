@@ -267,8 +267,8 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
         local nativeOrigin, nativeDirection = nativeVector(origin), nativeVector(d)
         if nativeDirection.X == 0 and nativeDirection.Y == 0 and nativeDirection.Z == 0 then return nil end
         local hit = if exclude ~= nil or nativeModel ~= nil
-            then service("Workspace"):Raycast(nativeOrigin, nativeDirection, makeExcludeParams(exclude, nativeModel))
-            else service("Workspace"):Raycast(nativeOrigin, nativeDirection)
+            then workspaceRaycast(nativeOrigin, nativeDirection, makeExcludeParams(exclude, nativeModel))
+            else workspaceRaycast(nativeOrigin, nativeDirection)
         return wrapHit(hit, "raycast")
     end
     local function wrapList(rawList: {any}): {EngineHandle}
