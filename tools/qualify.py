@@ -303,7 +303,7 @@ class Qualification:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         capabilities = readme_block(readme, "toml").strip()
         source = readme_block(readme, "pristine")
-        root = Path("harbor")
+        root = Path(".")
         self.command("init", root, "--realm", "dual")
         server = self.work / root / "server"
         manifest = server / "pristine.toml"
@@ -319,7 +319,7 @@ class Qualification:
         self.command("emit", root / "server", "-o", module)
         self.analyze(str(module), (self.work / module).read_text(encoding="utf-8"))
         for flags in PROFILES:
-            place = "harbor-release.rbxlx" if flags else "harbor-dev.rbxlx"
+            place = "game.rbxlx" if flags else "game-dev.rbxlx"
             self.build(root, "default.project.json", place, flags, True)
 
     def packages(self):

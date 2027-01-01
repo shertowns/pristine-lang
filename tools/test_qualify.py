@@ -12,7 +12,7 @@ class QualificationTests(unittest.TestCase):
     def test_readme_requires_one_complete_nonempty_example_per_language(self):
         source = "fn init(app: AppScope) {}\n"
         block = f"```pristine\n{source}```\n"
-        commands = "```sh\npristine init harbor --realm dual\n```\n"
+        commands = "```sh\npristine init . --realm dual\n```\n"
         self.assertEqual(qualify.readme_block(commands + block, "pristine"), source)
         for invalid in ("", block + block, "```pristine\n  \n```", "```pristine\n" + source,
                         "```pristine\n" + source + commands):

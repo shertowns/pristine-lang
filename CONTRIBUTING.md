@@ -1,9 +1,5 @@
 # Contributing
 
-## Verify and install
-
-Download a [release archive](README.md#install) and compare its digest against [SHA256SUMS](../../releases/download/0.8.0/SHA256SUMS) using `sha256sum FILE`, `shasum -a 256 FILE` or PowerShell's `Get-FileHash FILE -Algorithm SHA256`. Extract the executable, add its directory to `PATH` and run `pristine --version`. Expect `pristine 0.8.0`. Linux requires glibc 2.34 or newer. The release archives carry no verified publisher signature.
-
 ## Build from source
 
 Install Rust and a C toolchain, then run the release build from the repository root.
