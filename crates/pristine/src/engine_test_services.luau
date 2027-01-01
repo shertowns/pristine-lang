@@ -196,11 +196,20 @@ local testServiceHost = (function()
 end)()
 local function engineService(name: string): any return testServiceHost(name) end
 if testWorld then testWorld.service = engineService end
+local function luneInstanceNew(className: string): any
+    local rbx = luneRobloxHost()
+    if rbx == nil then error('requires linked Roblox runtime', 0) end
+    local instance = rbx.Instance.new(className)
+    if instance:IsA("BasePart") then
+        -- Lune 0.11.2 has no defaults for these assembly properties.
+        instance.AssemblyLinearVelocity = rbx.Vector3.zero
+        instance.AssemblyAngularVelocity = rbx.Vector3.zero
+    end
+    return instance
+end
 local function engineInstanceNew(className: string): any
     if className == "DataStoreGetOptions" then return {UseCache = true} end
-    local rbx = luneRobloxHost()
-    if rbx ~= nil then return rbx.Instance.new(className) end
-    error('requires linked Roblox runtime', 0)
+    return luneInstanceNew(className)
 end
 local function engineTweenInfo(_d: number, _s: any, _dir: any): any return {} end
 local function httpContentType(mime: string): any return mime end
