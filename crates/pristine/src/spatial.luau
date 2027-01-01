@@ -234,7 +234,7 @@ local function spatialBindings(service: (string) -> any, rawHandle: (EngineHandl
     local function makeExcludeParams(exclude: any, nativeModel: NativeModel?): any
         local model = if nativeModel then nativeModel(exclude) else rawHandle(exclude, "Model")
         -- The simulated workspace needs no filter and Lune has no RaycastParams.
-        if not linkedRuntime then return nil end
+        -- @exclude-guard
         local types = geometryTypes()
         local params = types.RaycastParams.new()
         params.FilterType = types.Enum.RaycastFilterType.Exclude

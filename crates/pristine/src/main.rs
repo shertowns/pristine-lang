@@ -1,5 +1,7 @@
 #[path = "cli/affected.rs"]
 mod affected;
+#[path = "cli/backend.rs"]
+mod backend;
 #[path = "cli/explore.rs"]
 mod explore;
 #[path = "cli/fuzz/mod.rs"]
@@ -8,6 +10,8 @@ mod fuzz;
 mod identity;
 #[path = "cli/lint.rs"]
 mod lint;
+#[path = "cli/r_engine.rs"]
+mod r_engine;
 #[path = "cli/test_campaign.rs"]
 mod test_campaign;
 #[path = "cli/test_v1.rs"]
@@ -15,6 +19,7 @@ mod test_v1;
 #[path = "cli/v1.rs"]
 mod v1;
 
+use backend::Backend;
 use pristine::project::{compile_input, InputError};
 use pristine::{Diagnostic, EmitTarget};
 use std::env;
@@ -41,14 +46,14 @@ pristine emit-tree PROJECT [--client CLIENT_PROJECT] --rojo FILE.project.json [-
 pristine verify FILE_OR_PROJECT [--json|--json=v1]
 pristine check-report FILE_OR_PROJECT [--json]
 pristine lint FILE_OR_PROJECT [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
-pristine explore FILE_OR_PROJECT [MODEL] [--max-depth N] [--max-states N] [--max-transitions N] [--require-exhaustive] [--runs N --seed U64] [--trace INDICES --replay-fingerprint SHA256] [--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
+pristine explore FILE_OR_PROJECT [MODEL] [--max-depth N] [--max-states N] [--max-transitions N] [--require-exhaustive] [--runs N --seed U64] [--trace INDICES --replay-fingerprint SHA256] [--confirm-r-engine|--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
 pristine explore FILE_OR_PROJECT --list [--json=v1]
-pristine fuzz FILE_OR_PROJECT --model NAME [--runs N] [--seed U64] [--max-depth N] [--max-states N] [--max-transitions N] [--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
+pristine fuzz FILE_OR_PROJECT --model NAME [--runs N] [--seed U64] [--max-depth N] [--max-states N] [--max-transitions N] [--confirm-r-engine|--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
-pristine fuzz FILE_OR_PROJECT [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--replay-fingerprint SHA256] [--json=v1]
+pristine fuzz FILE_OR_PROJECT [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|r-engine|lune|both] [--release] [--optimize 0|1|2] [--replay-fingerprint SHA256] [--json=v1]
 pristine emit FILE_OR_PROJECT [--copy-report] [--sourcemap MAP.json] [-o OUTPUT] [--release] [--no-native] [--no-mangle] [--optimize 0|1|2]
-pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|lune] [--release] [--optimize 0|1|2]
-pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|lune] [--release] [--optimize 0|1|2]
+pristine run FILE_OR_PROJECT FUNCTION [ARG ...] [--backend reference|r-engine|lune] [--release] [--optimize 0|1|2]
+pristine test FILE_OR_PROJECT [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--backend reference|r-engine|lune] [--release] [--optimize 0|1|2]
 
 pristine test FILE_OR_PROJECT [--root-only] [--filter SUBSTR] [--fail-empty] [--affected | --test-indices I,J] [--schedule-seed U64 [--schedule-runs N] | --schedule INDICES] [--json=v1]
 
@@ -56,9 +61,10 @@ Use pristine COMMAND --help or pristine COMMAND -h for one command.
 PRISTINE_API_DUMP=latest or a dump file selects a Roblox API for this invocation.
 test --json=v1 also accepts --replay-fingerprint SHA256.
 fuzz checks generated programs across backends or runs a project's root properties.
-run and test default to the reference interpreter. --release selects Lune.
-Emitted code honors the root manifest's release flag. Lune uses PRISTINE_LUNE,
-tools/.bin/lune in this checkout, or lune on PATH.";
+run and test use r-engine for native Roblox code or --release and reference otherwise.
+Emitted code honors the root manifest's release flag. Select a runner with
+PRISTINE_R_ENGINE or PRISTINE_LUNE. Otherwise Pristine checks tools/.bin
+in this checkout, then PATH.";
 
 fn command_help(command: &str) -> Option<String> {
     let mut lines: Vec<_> = HELP
@@ -72,16 +78,19 @@ fn command_help(command: &str) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
+    if matches!(command, "run" | "test") {
+        lines.push("Native Roblox code and --release use r-engine by default. Other calls use reference. Set PRISTINE_R_ENGINE to choose the executable.");
+    }
     match command {
         "init" => lines.push("Create a shared package by default. Use --realm dual for a server, client, shared package and Rojo project."),
         "resolve" => lines.push("Resolve dependencies and write pristine.lock. Use --offline to check an existing lock without fetching packages."),
         "std" => lines.push("List bundled packages or print a package's source and tests."),
         "bindings" => lines.push("Use the compiler snapshot by default. --latest fetches the Studio Full API dump with Python 3.9+. --dump loads a local dump directly in Rust. --plugin includes Studio plugin access."),
         "verify" => lines.push("Use PRISTINE_Z3 to select the solver executable or install z3 on PATH. Set verify = true in the package manifest to require proofs and enforce entry preconditions."),
-        "test" => lines.push("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on either backend."),
+        "test" => lines.push("FIFO is the default. --schedule takes zero-based ready task choices for one test. --schedule-seed samples reproducible orders on every backend."),
         "lint" => lines.push("Defaults per routine are 10 CC, 60 LOC, nesting 4 and 6 parameters. The file limit is 500 LOC. L0006 flags writes through possibly stale Roblox handles after suspension. --metrics-only skips all lint diagnostics."),
-        "explore" => lines.push("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-lune checks the resulting witness in Luau."),
-        "fuzz" => lines.push("With no path, compare generated programs at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model."),
+        "explore" => lines.push("Breadth-first by default. --runs samples seeded traces. --trace takes comma-separated zero-based choices or []. --confirm-r-engine or --confirm-lune checks the resulting witness in Luau."),
+        "fuzz" => lines.push("With no path, compare generated programs against r-engine at six Luau settings. With a path, run root properties on consecutive seeds or sample traces with --model. --backend both runs each seed on reference and r-engine."),
         _ => {}
     }
     Some(lines.join("\n"))
@@ -221,8 +230,12 @@ fn verification_json(path: &Path, report: pristine::verify::Report) -> serde_jso
 }
 
 fn lune_runner() -> PathBuf {
-    let name = format!("lune{}", env::consts::EXE_SUFFIX);
-    env::var_os("PRISTINE_LUNE")
+    tool_runner("lune", "PRISTINE_LUNE")
+}
+
+fn tool_runner(base: &str, variable: &str) -> PathBuf {
+    let name = format!("{base}{}", env::consts::EXE_SUFFIX);
+    env::var_os(variable)
         .map(PathBuf::from)
         .or_else(|| {
             // A binary moved out of target/<profile> must use its installation's tools.
@@ -287,7 +300,7 @@ fn run_lune_output(
     Ok((output, complete))
 }
 
-fn unescape_lune_field(s: &str) -> String {
+fn unescape_luau_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -310,31 +323,33 @@ fn unescape_lune_field(s: &str) -> String {
     out
 }
 
-fn lune(
+fn run_emitted(
+    backend: Backend,
+    module: &pristine::Module,
     script: &str,
     optimize: Option<u8>,
-    sourcemap: Option<&pristine::SourceMap>,
+    sourcemap: &pristine::SourceMap,
 ) -> std::result::Result<(), String> {
-    let (output, complete) = run_lune_output(script, optimize)?;
+    let (output, complete) = backend.run(module, script, optimize)?;
     if !output.stdout.is_empty() {
         let _ = std::io::stdout().write_all(&output.stdout);
     }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let mapped = match sourcemap {
-            Some(map) => map.annotate_stack(&stderr),
-            None => stderr.into_owned(),
-        };
+        let mapped = sourcemap.annotate_stack(&stderr);
         if !mapped.is_empty() {
             let _ = std::io::stderr().write_all(mapped.as_bytes());
         }
-        return Err(format!("Lune exited with {}", output.status));
+        return Err(format!("{} exited with {}", backend.label(), output.status));
     }
     if !output.stderr.is_empty() {
         let _ = std::io::stderr().write_all(&output.stderr);
     }
     if !complete {
-        return Err("R0007: Lune exited before the function completed".into());
+        return Err(format!(
+            "R0007: {} exited before the function completed",
+            backend.label()
+        ));
     }
     Ok(())
 }
@@ -494,10 +509,7 @@ fn execute(
             }
             "--backend" if matches!(command.as_str(), "run" | "test") && backend.is_none() => {
                 let b = args.next().ok_or("missing backend")?;
-                if !matches!(b.as_str(), "lune" | "reference") {
-                    return Err(format!("unknown backend {b:?}"));
-                }
-                backend = Some(b);
+                backend = Some(Backend::parse(&b)?);
             }
             "--optimize" if command != "check" && optimize.is_none() => {
                 optimize = Some(match args.next().as_deref() {
@@ -571,16 +583,8 @@ fn execute(
             "advanced test selection and scheduling require --json=v1 for JSON output".into(),
         );
     }
-    if release && backend.as_deref() == Some("reference") {
-        return Err("--release requires the Lune backend".into());
-    }
-    let use_lune = backend.as_deref() == Some("lune")
-        || (release && matches!(command.as_str(), "run" | "test"));
-    if optimize.is_some()
-        && !matches!(command.as_str(), "emit" | "build" | "emit-tree")
-        && !use_lune
-    {
-        return Err("--optimize requires emitted Luau (use --backend lune)".into());
+    if release && backend == Some(Backend::Reference) {
+        return Err("--release requires an emitted backend (r-engine or lune)".into());
     }
     let options = |module: &pristine::Module| {
         let mut options = if release {
@@ -645,6 +649,18 @@ fn execute(
         .map_err(input_error);
     }
     let compiled = compile_input(&path);
+    let backend = backend.unwrap_or_else(|| {
+        if matches!(command.as_str(), "run" | "test")
+            && (release || compiled.as_ref().is_ok_and(|m| m.uses_native_roblox()))
+        {
+            Backend::REngine
+        } else {
+            Backend::Reference
+        }
+    });
+    if optimize.is_some() && command != "emit" && !backend.emitted() {
+        return Err("--optimize requires emitted Luau (use --backend r-engine or lune)".into());
+    }
     let tests = |m: &pristine::Module| {
         campaign.run(
             m,
@@ -657,7 +673,7 @@ fn execute(
                 replay_fingerprint: replay_fingerprint.as_deref(),
                 indices: None,
                 schedule: None,
-                use_lune,
+                backend,
                 emit: options(m),
             },
         )
@@ -797,7 +813,6 @@ fn execute(
         }
         "test" => {
             let seed = seed.unwrap_or(pristine::DEFAULT_PROPERTY_SEED);
-            let backend = if use_lune { "lune" } else { "reference" };
             let replay_cmd = || {
                 let input = path.to_string_lossy().replace('\'', "'\\''");
                 let level = optimize
@@ -807,32 +822,33 @@ fn execute(
                     .as_deref()
                     .map(|f| format!(" --filter '{}'", f.replace('\'', "'\\''")))
                     .unwrap_or_default();
-                let profile = if use_lune && emit_options.release {
+                let profile = if backend.emitted() && emit_options.release {
                     " --release"
                 } else {
                     ""
                 };
-                format!("Replay: pristine test '{input}' --backend {backend} --seed {seed}{profile}{level}{flt}")
+                format!("Replay: pristine test '{input}' --backend {} --seed {seed}{profile}{level}{flt}", backend.name())
             };
             let mut rows: Vec<(String, bool, Option<String>, Option<serde_json::Value>)> =
                 Vec::new();
             let mut runner_error = None;
-            if use_lune {
-                let (script, map) = m
-                    .emit_with_sourcemap_options(
+            if backend.emitted() {
+                let (script, map) = backend
+                    .emit(
+                        &m,
                         EmitTarget::FilteredTests(seed, filter.as_deref()),
                         emit_options,
                     )
                     .map_err(diag)?;
-                let (output, complete) = run_lune_output(&script, emit_options.optimize)?;
+                let (output, complete) = backend.run(&m, &script, emit_options.optimize)?;
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 for line in stdout.lines() {
                     if let Some(rest) = line.strip_prefix("__PRISTINE_TEST_PASS__\t") {
-                        rows.push((unescape_lune_field(rest), true, None, None));
+                        rows.push((unescape_luau_field(rest), true, None, None));
                     } else if let Some(rest) = line.strip_prefix("__PRISTINE_TEST_FAIL__\t") {
                         let (name_raw, err_raw) = rest.split_once('\t').unwrap_or((rest, ""));
-                        let name = unescape_lune_field(name_raw);
-                        let err = map.annotate_stack(&unescape_lune_field(err_raw));
+                        let name = unescape_luau_field(name_raw);
+                        let err = map.annotate_stack(&unescape_luau_field(err_raw));
                         let err_json = serde_json::json!({ "message": err });
                         rows.push((name, false, Some(err), Some(err_json)));
                     } else if !json {
@@ -857,10 +873,10 @@ fn execute(
                             .get(rows.len())
                             .map(|name| format!(", next expected test {name:?}"))
                             .unwrap_or_default();
-                        format!("R0007: incomplete Lune test run (received {} of {} expected results{missing})",
-                            rows.len(), expected.len())
+                        format!("R0007: incomplete {} test run (received {} of {} expected results{missing})",
+                            backend.label(), rows.len(), expected.len())
                     } else if stderr.is_empty() {
-                        format!("Lune exited with {}", output.status)
+                        format!("{} exited with {}", backend.label(), output.status)
                     } else {
                         stderr
                     };
@@ -885,7 +901,7 @@ fn execute(
                     "passed": passed,
                     "failed": failed,
                     "seed": seed,
-                    "backend": backend,
+                    "backend": backend.name(),
                     "tests": rows.iter().map(|(name, ok, _, err_json)| {
                         let mut obj = serde_json::json!({
                             "name": name,
@@ -933,11 +949,11 @@ fn execute(
                 .split_first()
                 .ok_or("run requires a function name")?;
             let values = m.parse_args(name, rest).map_err(diag)?;
-            if use_lune {
-                let (script, map) = m
-                    .emit_with_sourcemap_options(EmitTarget::Call(name, &values), emit_options)
+            if backend.emitted() {
+                let (script, map) = backend
+                    .emit(&m, EmitTarget::Call(name, &values), emit_options)
                     .map_err(diag)?;
-                lune(&script, emit_options.optimize, Some(&map))?;
+                run_emitted(backend, &m, &script, emit_options.optimize, &map)?;
             } else {
                 println!("{}", m.run(name, &values).map_err(diag)?);
             }

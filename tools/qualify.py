@@ -33,8 +33,10 @@ PROFILES = ((), ("--release",))
 OPTIMIZATIONS = (0, 1, 2)
 TEST_PROFILES = (
     ("reference", "reference", None, ("--backend", "reference")),
+    ("r-engine", "dev", 0, ("--backend", "r-engine", "--optimize", "0")),
+    ("r-engine", "release", 2, ("--release",)),
     ("lune", "dev", 0, ("--backend", "lune", "--optimize", "0")),
-    ("lune", "release", 2, ("--release",)),
+    ("lune", "release", 2, ("--backend", "lune", "--release")),
 )
 ROBLOX_GLOBALS = [
     "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo", "PhysicalProperties",
@@ -135,18 +137,23 @@ class Qualification:
         else:
             shutil.copy2(args.compiler, self.cli)
         self.lune = ROOT / "tools/.bin" / ("lune" + suffix)
+        self.r_engine = ROOT / "tools/.bin" / ("r-engine" + suffix)
         self.analyzer = ROOT / "tools/.bin" / ("luau-analyze" + suffix)
         self.compiler = ROOT / "tools/.bin" / ("luau-compile" + suffix)
         require(self.compiler.is_file() and self.analyzer.is_file(), "run tools/setup-luau-analyze.sh")
+        require(self.r_engine.is_file(), "run tools/setup-r-engine.sh")
         rojo = shutil.which("rojo")
         require(rojo, "Rojo must be on PATH")
-        self.tools = {"pristine": self.cli, "lune": self.lune, "luau-analyze": self.analyzer,
+        self.tools = {"pristine": self.cli, "r-engine": self.r_engine, "lune": self.lune, "luau-analyze": self.analyzer,
                       "luau-compile": self.compiler, "rojo": Path(rojo)}
         self.environment = {k: v for k, v in os.environ.items() if not k.startswith("PRISTINE_")}
         self.environment.update(PRISTINE_API_DUMP_OFFLINE="1", PRISTINE_LUNE=str(self.lune),
+                                PRISTINE_R_ENGINE=str(self.r_engine),
                                 PRISTINE_ROJO=rojo, PRISTINE_PROOF_CACHE="off",
                                 PRISTINE_TEST_CACHE=str(work / "test-cache"), HOME=str(work))
         self.commands = Counter()
+        require(self.external(self.r_engine, "--version").stdout.strip() == "r-engine 0.41.0",
+                "run tools/setup-r-engine.sh to install the pinned r-engine release")
         self.version = release_archive.version()
         reported = self.command("--version").strip()
         require(reported == "pristine " + self.version, ("wrong compiler", reported, self.version))
@@ -344,7 +351,7 @@ class Qualification:
         for name, output in DEMONSTRATIONS.items():
             root = Path("examples", name)
             self.locked_package(root)
-            for flags in PROFILES:
+            for _, _, _, flags in TEST_PROFILES:
                 require(self.command("run", root, "demo", *flags).strip() == output, (root, flags))
         for name, (layout, demo) in PLACES.items():
             root = Path("examples", name)
@@ -355,7 +362,7 @@ class Qualification:
                 place = name + ("-release" if flags else "-dev") + ".rbxlx"
                 level = self.build(root, layout + ".project.json", place, flags, dual)
                 if demo:
-                    self.command("run", root, demo, "--backend", "lune", *flags)
+                    self.command("run", root, demo, "--backend", "r-engine", *flags)
                 if name == "dive-steering":
                     self.linked(place, level, FIXTURES / "steering/place.luau", "steering", {"casts": 4})
                 if name == "reef-relay":
@@ -398,12 +405,12 @@ class Qualification:
         require(bounded["verdict"] == "bounded_pass" and bounded["reason"] == "max_depth", bounded)
         for flags in PROFILES:
             trace = self.report("explore", game, "--trace", "1,0,2,0,1,5,1,2,5",
-                                "--confirm-lune", *flags)["result"]
+                                "--confirm-r-engine", *flags)["result"]
             require(trace["verdict"] == "trace_pass" and trace["confirmation"]["status"] == "confirmed", trace)
         fault = self.work / "duplicate.pr"
         shutil.copyfile(FIXTURES / "explore/duplicate.pr", fault)
         sample = self.report("fuzz", fault.name, "--model", "lost confirmation", "--seed", "13",
-                             "--runs", "10", "--confirm-lune", "--release", outcome="failed")["result"]
+                             "--runs", "10", "--confirm-r-engine", "--release", outcome="failed")["result"]
         require(sample["verdict"] == "counterexample" and sample["reduction"]["original"] == [1, 1, 0, 1, 1]
                 and sample["trace"]["choices"] == [0, 1, 1] and sample["confirmation"]["status"] == "confirmed", sample)
         replay = sample["replay"]["argv"]
@@ -500,10 +507,10 @@ class Qualification:
                 "totals": totals, "commands": dict(self.commands),
                 "libraries": names, "linked": self.scenarios, "tests_per_backend": self.tests,
                 "linked_traces": self.linked_traces,
-                "test_profiles": [p for _, p, _, _ in TEST_PROFILES],
+                "test_profiles": [p if b == "reference" else f"{b} {p}" for b, p, _, _ in TEST_PROFILES],
                 "luau_lints": {k: v for k, v in self.analysis.items() if v},
                 "property_runs": self.args.property_runs, "trials_per_backend": self.properties,
-                "property_profiles": ["reference vs dev", "reference vs release"],
+                "property_profiles": ["reference vs r-engine dev", "reference vs r-engine release"],
                 "bytecode_optimizations": list(OPTIMIZATIONS),
                 "negative_controls": ["luau_local_limit", "lint_cc", "shrunk_failure", "replay", "stale_replay"],
                 "models": models, "schedules": schedules, "affected": affected,

@@ -31,14 +31,16 @@ def main():
     out = args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=True)
     check(not any(out.iterdir()), f"use an empty evidence directory: {out}")
-    env = dict(os.environ, PRISTINE_PROOF_CACHE="off", PRISTINE_API_DUMP_OFFLINE="1",
-               PRISTINE_LUNE=str(ROOT / "tools/.bin/lune"))
+    emitted = "lune" if args.baseline else "r-engine"
+    runner = ROOT / "tools/.bin" / (emitted + (".exe" if os.name == "nt" else ""))
+    env = dict(os.environ, PRISTINE_PROOF_CACHE="off", PRISTINE_API_DUMP_OFFLINE="1")
+    env["PRISTINE_LUNE" if args.baseline else "PRISTINE_R_ENGINE"] = str(runner)
     os.chdir(ROOT)
-    tools = {"pristine": cli, "lune": Path(env["PRISTINE_LUNE"])}
+    tools = {"pristine": cli, emitted: runner}
     for name in ("z3", "rojo", "luau-analyze"):
         tools[name] = Path(shutil.which(name) or ROOT / "tools/.bin" / name)
     manifest = {k: {"sha256": sha(p)} for k, p in tools.items()}
-    for name in ("pristine", "lune", "z3", "rojo"):
+    for name in ("pristine", emitted, "z3", "rojo"):
         manifest[name]["version"] = subprocess.check_output(
             [tools[name], "--version"], env=env, text=True, timeout=15).strip()
     if args.baseline:
@@ -66,7 +68,7 @@ def main():
         check(sha(path) == spec["sha256"], f"{path} changed")
         bug = spec["runtime"] == "failed"
         for backend, profile, level, flags in [("reference", "reference", None, []),
-                                               ("lune", "release", 2, ["--release"])]:
+                                               (emitted, "release", 2, ["--release"])]:
             data = run("test", path, backend, "failed" if bug else "ok",
                        "--root-only", "--fail-empty", *flags)
             res = data["result"]

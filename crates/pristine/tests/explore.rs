@@ -417,6 +417,74 @@ fn cli_reports_guard_replay_and_strict_luau_matches_all_optimization_profiles() 
 }
 
 #[test]
+fn r_engine_confirmations_replay_the_same_model_and_backend() {
+    let path = Path::new("tests/fixtures/explore/optional.pr");
+    let row = command(path, &["--confirm-r-engine", "--release"], "failed");
+    assert_eq!(row["inputs"]["confirm_r_engine"], true);
+    assert_eq!(row["inputs"]["confirm_lune"], false);
+    let confirmation = &row["result"]["confirmation"];
+    assert_eq!(confirmation["status"], "confirmed", "{row}");
+    assert_eq!(confirmation["backend"], "r-engine");
+    assert_eq!(confirmation["code"], "R0002");
+    let mut args = replay(&row);
+    assert_eq!(
+        run(&args, "failed")["result"]["confirmation"],
+        *confirmation
+    );
+    *args
+        .iter_mut()
+        .find(|a| *a == "--confirm-r-engine")
+        .unwrap() = "--confirm-lune".into();
+    let stale = run(&args, "invalid_input");
+    assert_eq!(stale["diagnostics"][0]["facts"]["issue"], "stale_replay");
+
+    command(
+        path,
+        &["--confirm-r-engine", "--confirm-lune"],
+        "invalid_input",
+    );
+    command(
+        path,
+        &["--confirm-lune", "--confirm-r-engine"],
+        "invalid_input",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let missing = std::process::Command::new(env!("CARGO_BIN_EXE_pristine"))
+        .arg("explore")
+        .arg(path)
+        .args(["--trace", "0,0,1,2", "--confirm-r-engine", "--json=v1"])
+        .env("PRISTINE_R_ENGINE", dir.path().join("missing"))
+        .output()
+        .unwrap();
+    let missing = json_report(missing, "tool_error");
+    assert_eq!(missing["diagnostics"][0]["facts"]["tool"], "r-engine");
+
+    let sampled = dir.path().join("sample.pr");
+    fs::write(&sampled, DUPLICATE).unwrap();
+    let fuzz = json_report(
+        support::cli(
+            "fuzz",
+            &sampled,
+            &[
+                "--model",
+                "lost confirmation",
+                "--seed",
+                "13",
+                "--runs",
+                "100",
+                "--confirm-r-engine",
+                "--json=v1",
+            ],
+        ),
+        "failed",
+    );
+    let confirmed = run(&replay(&fuzz), "failed");
+    assert_eq!(confirmed["result"]["confirmation"]["status"], "confirmed");
+    assert_eq!(confirmed["result"]["confirmation"]["backend"], "r-engine");
+    assert_eq!(confirmed["result"]["confirmation"]["id"], "duplicate");
+}
+
+#[test]
 fn machine_readable_fuzz_replay_detects_changed_choices_sources_and_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample game.pr");

@@ -1,6 +1,6 @@
 # Treasure haul
 
-Open a chest, lose the reply and retry. Expect `Found shell, retry shell, XP 25, receipts 1`. Run offline from the repository root with [Pristine and Lune](../../CONTRIBUTING.md#tool-setup).
+Open a chest, lose the reply and retry. Expect `Found shell, retry shell, XP 25, receipts 1`. Run offline from the repository root with [Pristine and r-engine](../../CONTRIBUTING.md#tool-setup).
 
 ```sh
 pristine resolve examples/treasure-haul --offline

@@ -57,7 +57,7 @@ fn properties(options: &[&str]) {
     assert_eq!(data["diagnostics"][0]["span"]["start"], 50, "{data}");
     assert_eq!(data["diagnostics"][0]["facts"]["test_index"], 0);
     assert_eq!(result["tests"][0]["diagnostic_index"], 0);
-    if result["backend"] == "lune" {
+    if result["backend"] != "reference" {
         assert_eq!(data["diagnostics"][0]["precision"], "approximate");
         assert_eq!(data["diagnostics"][0]["frames"][0]["span"]["line"], 2);
     }
@@ -171,7 +171,7 @@ fn selection(options: &[&str]) {
         child.find("false").unwrap(),
         "{error}"
     );
-    if result["backend"] == "lune" {
+    if result["backend"] != "reference" {
         assert_eq!(result["profile"], "release");
     }
 }
@@ -186,8 +186,8 @@ fn reference_minimized_properties_and_selection() {
 #[ignore = "requires pinned Lune and luau-analyze"]
 fn lune_minimized_properties_and_selection() {
     properties(&["--backend", "lune"]);
-    properties(&["--release", "--optimize", "0"]);
-    properties(&["--release"]);
+    properties(&["--backend", "lune", "--release", "--optimize", "0"]);
+    properties(&["--backend", "lune", "--release"]);
     selection(&["--backend", "lune"]);
     for input in ["seeded", "fail", "pass"] {
         let path = format!("tests/fixtures/properties/{input}.pr");
@@ -203,6 +203,13 @@ fn lune_minimized_properties_and_selection() {
             .unwrap();
         support::luau_analyze::check(input, &code);
     }
+}
+
+#[test]
+fn r_engine_minimized_properties_and_selection() {
+    properties(&["--backend", "r-engine"]);
+    properties(&["--release", "--optimize", "0"]);
+    selection(&["--backend", "r-engine"]);
 }
 
 #[test]
@@ -292,8 +299,11 @@ fn in_memory_sources_have_distinct_test_fingerprints() {
 fn missing_runner_is_a_tool_error() {
     let temp = tempfile::tempdir().unwrap();
     let data = report(
-        cli("tests/fixtures/properties/pass.pr", &["--release"])
-            .env("PRISTINE_LUNE", temp.path().join("missing")),
+        cli(
+            "tests/fixtures/properties/pass.pr",
+            &["--backend", "lune", "--release"],
+        )
+        .env("PRISTINE_LUNE", temp.path().join("missing")),
         "tool_error",
     );
     assert_eq!(data["diagnostics"][0]["facts"]["tool"], "lune");
@@ -331,7 +341,7 @@ fn reject_false_completion_and_corrupt_witness() {
         .unwrap();
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
         let data = report(
-            cli(&source, &["--release"]).env("PRISTINE_LUNE", &runner),
+            cli(&source, &["--backend", "lune", "--release"]).env("PRISTINE_LUNE", &runner),
             "incomplete",
         );
         assert_eq!(data["diagnostics"][0]["code"], "R0007");
@@ -339,7 +349,7 @@ fn reject_false_completion_and_corrupt_witness() {
 }
 
 #[test]
-#[ignore = "requires pinned Lune"]
+#[ignore = "requires pinned Lune and r-engine"]
 fn interrupted_suites_distinguish_partial_results() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("blocked.pr");
@@ -358,7 +368,7 @@ fn interrupted_suites_distinguish_partial_results() {
     "#,
     )
     .unwrap();
-    for options in [&[][..], &["--release"][..]] {
+    for options in [&[][..], &["--backend", "lune", "--release"], &["--release"]] {
         let data = report(&mut cli(&source, options), "incomplete");
         let result = &data["result"];
         assert_eq!(result["selected"], 3);

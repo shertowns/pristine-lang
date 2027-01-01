@@ -6,10 +6,11 @@ Run these checks from the repository root in Bash or Zsh.
 
 Install Rust with `rustfmt` and `clippy`, a C toolchain, Python 3.12+, Rojo 7 and Z3.
 
-Fetch dependencies and install the pinned [Lune](../tools/setup-lune.sh) and [Luau tools](../tools/setup-luau-analyze.sh) before going offline.
+Fetch dependencies and install the pinned [r-engine](../tools/setup-r-engine.sh), [Lune](../tools/setup-lune.sh) and [Luau tools](../tools/setup-luau-analyze.sh) before going offline. Prebuilt `r-engine` 0.41.0 archives cover macOS arm64, Linux x86_64 and Windows x86_64. On other hosts, use `PRISTINE_R_ENGINE` or `PATH`. Lune is still needed for the linked runner and direct low-level compiler tests.
 
 ```sh
 cargo fetch --locked
+tools/setup-r-engine.sh
 tools/setup-lune.sh
 tools/setup-luau-analyze.sh
 export PATH="$PWD/tools/.bin:$PATH"

@@ -5,8 +5,9 @@ mod corpus;
 mod differential;
 
 use crate::{
-    test_v1,
+    identity, test_v1,
     v1::{self, Envelope},
+    Backend,
 };
 use pristine::{project::inspect_input, EmitOptions, Module};
 use serde_json::{json, Value};
@@ -115,13 +116,14 @@ impl Options {
         if runs == 0 || seed.checked_add(runs - 1).is_none() {
             return Err("expected positive --runs with all seeds in the u64 range".into());
         }
-        let backend = backend.unwrap_or_else(|| if release { "lune" } else { "reference" }.into());
+        let backend =
+            backend.unwrap_or_else(|| if release { "r-engine" } else { "reference" }.into());
         match backend.as_str() {
             "reference" if release || optimize.is_some() => {
-                return Err("--release and --optimize require a Lune backend".into())
+                return Err("--release and --optimize require an emitted backend".into())
             }
-            "reference" | "lune" | "both" => (),
-            _ => return Err("--backend requires reference, lune or both".into()),
+            "reference" | "r-engine" | "lune" | "both" => (),
+            _ => return Err("--backend requires reference, r-engine, lune or both".into()),
         }
         Ok(Self {
             path,
@@ -179,7 +181,7 @@ impl Options {
 
 fn compiler(o: &Options, report: &mut Envelope) {
     report.result = json!({
-        "mode":"compiler", "seed":o.seed.to_string(), "runs":o.runs, "case":o.case,
+        "mode":"compiler", "backend":"r-engine", "seed":o.seed.to_string(), "runs":o.runs, "case":o.case,
         "completed":0, "programs":0, "comparisons":0, "profiles":["dev","release"],"optimize":[0,1,2],
         "replay":o.replay(o.seed,o.runs,o.case,None),
     });
@@ -221,10 +223,11 @@ fn compiler(o: &Options, report: &mut Envelope) {
 fn properties(o: &Options, m: &Module, report: &mut Envelope) {
     let path = o.path.as_deref().unwrap();
     let filter = o.filter.as_deref();
-    let backends: &[bool] = match o.backend.as_str() {
-        "both" => &[false, true],
-        "lune" => &[true],
-        _ => &[false],
+    let backends: &[Backend] = match o.backend.as_str() {
+        "both" => &[Backend::Reference, Backend::REngine],
+        "r-engine" => &[Backend::REngine],
+        "lune" => &[Backend::Lune],
+        _ => &[Backend::Reference],
     };
     let mut emit = if o.release {
         EmitOptions::release()
@@ -236,22 +239,33 @@ fn properties(o: &Options, m: &Module, report: &mut Envelope) {
     let settings = json!({
         "mode":"properties", "filter":filter, "backend":o.backend,
         "profile": if o.backend == "reference" { "reference" } else if emit.release { "release" } else { "dev" },
-        "optimize": backends.contains(&true).then_some(emit.optimize).flatten(),
+        "optimize": backends.iter().any(|b| b.emitted()).then_some(emit.optimize).flatten(),
     });
-    let fingerprint = |seed: u64, runs: u64| {
-        m.test_fingerprint(
-            json!([settings, seed.to_string(), runs])
-                .to_string()
-                .as_bytes(),
-        )
-    };
-    let hash = fingerprint(o.seed, o.runs);
     report.result = settings.clone();
     report.result["seed"] = o.seed.to_string().into();
     report.result["runs"] = o.runs.into();
     report.result["properties"] = count.into();
     report.result["completed"] = 0.into();
     report.result["trials_per_backend"] = 0.into();
+    let mut inputs = settings;
+    if backends.contains(&Backend::REngine) {
+        match identity::test_tools(Backend::REngine) {
+            Ok(tools) => inputs["tools"] = tools,
+            Err((tool, message)) => {
+                report.result["replay"] = json!({"supported":false,"argv":null});
+                report.error("tool_error", "E0000", &message, json!({"tool":tool}));
+                return;
+            }
+        }
+    }
+    let fingerprint = |seed: u64, runs: u64| {
+        m.test_fingerprint(
+            json!([inputs, seed.to_string(), runs])
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let hash = fingerprint(o.seed, o.runs);
     report.result["fingerprint"] = hash.clone().into();
     if o.fingerprint
         .as_ref()
@@ -279,7 +293,7 @@ fn properties(o: &Options, m: &Module, report: &mut Envelope) {
     let mut trials = 0;
     for offset in 0..o.runs {
         let seed = o.seed + offset;
-        for &use_lune in backends {
+        for &backend in backends {
             let suite = test_v1::run(
                 m,
                 path,
@@ -291,7 +305,7 @@ fn properties(o: &Options, m: &Module, report: &mut Envelope) {
                     root_only: true,
                     fail_empty: true,
                     replay_fingerprint: None,
-                    use_lune,
+                    backend,
                     emit,
                 },
             );

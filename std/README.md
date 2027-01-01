@@ -36,7 +36,7 @@ pristine run report average '[2,-1,5]'
 pristine test report --release
 ```
 
-Expect `Some(3.5)`. `--root-only` skips dependency tests and `--fail-empty` rejects empty selections. Install [Lune](../CONTRIBUTING.md#tool-setup) for `--release`.
+Expect `Some(3.5)`. `--root-only` skips dependency tests and `--fail-empty` rejects empty selections. Install [r-engine](../CONTRIBUTING.md#tool-setup) for `--release`.
 
 - Commit `pristine.lock`. It pins versions, source hashes and transitive dependencies such as `stats` → `math`. Check with `pristine resolve report --offline`. When a compiler update changes a hash, inspect the source, resolve again and review the diff.
 - Use `-- pristine:module <pkg>` markers for your Rojo modules. Reachable standard functions embed in the realm root before initializers. For a separate slot use `-- pristine:module std/<name>`, adding a realm prefix in dual builds, as in `server/std/roblox/leaderboard`.

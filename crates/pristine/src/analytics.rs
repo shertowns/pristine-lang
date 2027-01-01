@@ -7,12 +7,9 @@ impl Module {
     }
 }
 
-pub(super) fn emit_engine(
-    code: &mut String,
-    linked: bool,
-    features: engine::Features,
-    standalone: bool,
-) {
+pub(super) fn emit_engine(code: &mut String, host: engine::Host, features: engine::Features) {
+    let linked = host == engine::Host::Linked;
+    let standalone = host == engine::Host::Standalone;
     let (analytics, spatial, client) = (
         features.has_analytics,
         features.has_spatial,
@@ -26,7 +23,7 @@ pub(super) fn emit_engine(
         });
     }
     let mut init = String::new();
-    if client && (linked || standalone) {
+    if client && host != engine::Host::Lune {
         init.push_str("clientApi = clientBindings(clientService, clientEnumCameraCustom, rawByHandle, disposed, wrap, isClass)\n");
     }
     if spatial {
@@ -44,8 +41,10 @@ pub(super) fn emit_engine(
             "local function nativeGame(): any return game end\nlocal nativeNew = engineInstanceNew\n"
         } else if standalone {
             "local function nativeGame(): any return getfenv().game end\nlocal function nativeNew(name: string): any return getfenv().Instance.new(name) end\n"
+        } else if host == engine::Host::REngine {
+            "local function nativeGame(): any return game end\nlocal nativeNew = testInstanceNew\n"
         } else {
-            "local function nativeGame(): any error('native Roblox services require a Roblox host') end\nlocal nativeNew = luneInstanceNew\n"
+            "local function nativeGame(): any error('native Roblox services require a Roblox host') end\nlocal nativeNew = testInstanceNew\n"
         });
         let mut conversions = std::collections::HashSet::from([
             "importRobloxValue".to_owned(),
@@ -55,7 +54,7 @@ pub(super) fn emit_engine(
             include_str!("roblox_props.luau"),
             &mut conversions,
         ));
-        let (connect, movement, direction) = if linked || standalone {
+        let (connect, movement, direction) = if host != engine::Host::Lune {
             ("return subscribe(live(raw)[name], kinds, handler)", "", "")
         } else {
             native.push_str(include_str!("bindings/test_signal.luau"));
@@ -136,7 +135,7 @@ pub(super) fn emit_engine(
         methods.push_str("    orderedBest = orderedBest, orderedTop = orderedTop,\n");
     }
     if client {
-        if linked || standalone {
+        if host != engine::Host::Lune {
             methods.push_str("    client = clientApi,\n");
         } else {
             methods.push_str("    client = setmetatable({}, {__index = function(_: any, op: string): any error('Engine.' .. op .. ' requires the Luau client runtime',2) end}),\n");
@@ -158,7 +157,7 @@ pub(super) fn emit_engine(
             .replace(
                 "-- @before-destroy",
                 if !linked && !standalone && features.world_events {
-                    "if luneRobloxHost() ~= nil then
+                    "if engineService('Workspace') ~= nil then
                         if childrenOnly then
                             for _, child in raw:GetChildren() do testDestroy(child) end
                         else testDestroy(raw) end
@@ -171,7 +170,7 @@ pub(super) fn emit_engine(
             .replace(
                 "-- @after-parent",
                 if !linked && !standalone && features.world_events {
-                    "if luneRobloxHost() ~= nil then testParent(raw) end"
+                    "if engineService('Workspace') ~= nil then testParent(raw) end"
                 } else {
                     ""
                 },

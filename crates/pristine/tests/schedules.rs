@@ -445,7 +445,15 @@ fn scheduled_output_requires_the_extra_field_and_valid_seed_choice() {
         let data = report(
             cli(
                 FILE,
-                &["--test-indices", "4", "--schedule", "[]", "--release"],
+                &[
+                    "--test-indices",
+                    "4",
+                    "--schedule",
+                    "[]",
+                    "--backend",
+                    "lune",
+                    "--release",
+                ],
             )
             .env("PRISTINE_LUNE", &fake),
             "incomplete",

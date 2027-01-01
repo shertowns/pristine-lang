@@ -189,8 +189,15 @@ impl Module {
         target: Target<'_>,
         options: EmitOptions,
     ) -> Result<(String, Vec<String>)> {
-        self.emit_reported(target, options, None, false, false, Chunk::Whole)
-            .map(|(code, copies, _, _)| (code, copies))
+        self.emit_reported(
+            target,
+            options,
+            Destination::Direct,
+            false,
+            false,
+            Chunk::Whole,
+        )
+        .map(|(code, copies, _, _)| (code, copies))
     }
 
     /// Emit Luau along with a Luau-line -> Pristine file:line:col source map.
@@ -207,8 +214,43 @@ impl Module {
         target: Target<'_>,
         options: EmitOptions,
     ) -> Result<(String, sourcemap::SourceMap)> {
-        self.emit_reported(target, options, None, false, true, Chunk::Whole)
-            .map(|(code, _, _, map)| (code, map))
+        self.emit_reported(
+            target,
+            options,
+            Destination::Direct,
+            false,
+            true,
+            Chunk::Whole,
+        )
+        .map(|(code, _, _, map)| (code, map))
+    }
+
+    pub fn uses_native_roblox(&self) -> bool {
+        self.features.has_native || self.test_features.has_native
+    }
+
+    pub fn r_engine_context(&self) -> &'static str {
+        match self.root_realm {
+            packages::Realm::Server => "server",
+            packages::Realm::Plugin => "edit",
+            packages::Realm::Client | packages::Realm::Shared => "client",
+        }
+    }
+
+    pub fn emit_for_r_engine(
+        &self,
+        target: Target<'_>,
+        options: EmitOptions,
+    ) -> Result<(String, sourcemap::SourceMap)> {
+        self.emit_reported(
+            target,
+            options,
+            Destination::REngine,
+            false,
+            true,
+            Chunk::Whole,
+        )
+        .map(|(code, _, _, map)| (code, map))
     }
 
     /// Arithmetic check decisions from the same pass that emits each operation.
@@ -220,7 +262,7 @@ impl Module {
         self.emit_reported(
             target,
             EmitOptions::dev(optimize),
-            None,
+            Destination::Direct,
             true,
             false,
             Chunk::Whole,
@@ -232,7 +274,7 @@ impl Module {
         &self,
         target: Target<'_>,
         options: EmitOptions,
-        part: Option<&placement::Part<'_>>,
+        destination: Destination<'_>,
         report: bool,
         collect_map: bool,
         mut chunk: Chunk<'_>,
@@ -242,6 +284,14 @@ impl Module {
         Vec<release_checks::CheckSite>,
         sourcemap::SourceMap,
     )> {
+        let (part, host) = match destination {
+            Destination::Linked(part) => (Some(part), engine::Host::Linked),
+            Destination::REngine => (None, engine::Host::REngine),
+            Destination::Direct if matches!(target, Target::Module | Target::ModelTrace { .. }) => {
+                (None, engine::Host::Standalone)
+            }
+            Destination::Direct => (None, engine::Host::Lune),
+        };
         let mut out = String::new();
         if options.native {
             out.push_str("--!native\n");
@@ -426,10 +476,15 @@ impl Module {
             if imports {
                 out.push_str("type EngineHandle = typeof(newproxy(false))\n");
             } else {
-                engine::emit_runtime(&mut out, part.is_some(), features, &target);
+                engine::emit_runtime(&mut out, host, features, &target);
             }
         }
         if provided {
+            out.push_str(if host == engine::Host::REngine {
+                include_str!("../r_engine_players.luau")
+            } else {
+                "local function testPlayer(world: any, id: number): any\n    local player = world.newInstance('Player')\n    player.UserId = id\n    return player\nend\n"
+            });
             out.push_str(include_str!("../test_providers.luau"));
         }
         if !model_trace
@@ -1735,6 +1790,9 @@ impl Module {
                         );
                     }
                     if t.providers.is_some() {
+                        if host == engine::Host::REngine {
+                            out.push_str("    __provided.close()\n");
+                        }
                         out.push_str(
                             "    engine = __original\n    task_state.virtualTime = __time\nend\n",
                         );
@@ -2172,7 +2230,7 @@ impl Module {
                 if !features.has_scopes {
                     adapter.push_str(DEFAULT_HOST);
                 }
-                engine::emit_runtime(&mut adapter, false, features, &target);
+                engine::emit_runtime(&mut adapter, host, features, &target);
                 insert_rt(&mut out, header_len, &adapter);
             } else if self.features.has_engine || self.test_features.has_engine {
                 // Shared type IDs can still refer to the opaque handle alias.

@@ -6,7 +6,7 @@
 
 - [Language and API reference](docs/llm-reference.md) — syntax, effects, builtins, standard library exports, Roblox APIs, remotes, Rojo, CLI and diagnostics.
 - [Quick start](README.md#quick-start) — `init`, `bindings inspect`, scoped Roblox resources and `build` for a server, client and shared project.
-- [Tool setup](CONTRIBUTING.md#tool-setup) — Rojo, Lune, Z3 and Luau analyzer requirements.
+- [Tool setup](CONTRIBUTING.md#tool-setup) — Rojo, r-engine, Lune, Z3 and Luau analyzer requirements.
 
 ## Code rules
 

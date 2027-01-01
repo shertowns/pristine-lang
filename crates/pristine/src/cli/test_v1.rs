@@ -1,6 +1,6 @@
-//! Versioned test reports. Both runners use the same test selection, property
+//! Versioned test reports. All runners use the same test selection, property
 //! domains and source snapshot. The legacy --json and text formats stay intact.
-use crate::{run_lune_output, unescape_lune_field, v1};
+use crate::{unescape_luau_field, v1, Backend};
 use pristine::{
     schedule::{Schedule, Trace},
     EmitOptions, EmitTarget, Module, SourceMap, TestCase, TestPlan,
@@ -17,7 +17,7 @@ pub(super) struct Options<'a> {
     pub root_only: bool,
     pub fail_empty: bool,
     pub replay_fingerprint: Option<&'a str>,
-    pub use_lune: bool,
+    pub backend: Backend,
     pub emit: EmitOptions,
 }
 
@@ -36,16 +36,9 @@ impl<'a> Options<'a> {
             schedule: self.schedule,
         }
     }
-    fn backend(&self) -> &'static str {
-        if self.use_lune {
-            "lune"
-        } else {
-            "reference"
-        }
-    }
 
     pub(super) fn settings(&self) -> Value {
-        let profile = if !self.use_lune {
+        let profile = if !self.backend.emitted() {
             "reference"
         } else if self.emit.release {
             "release"
@@ -53,9 +46,9 @@ impl<'a> Options<'a> {
             "dev"
         };
         let mut settings = json!({
-            "backend": self.backend(),
+            "backend": self.backend.name(),
             "profile": profile,
-            "optimize": self.use_lune.then_some(self.emit.optimize).flatten(),
+            "optimize": self.backend.emitted().then_some(self.emit.optimize).flatten(),
             "seed": self.seed.to_string(),
             "filter": self.filter,
             "root_only": self.root_only,
@@ -79,11 +72,11 @@ impl<'a> Options<'a> {
             path.to_string_lossy().into_owned(),
             "--json=v1".into(),
             "--backend".into(),
-            self.backend().into(),
+            self.backend.name().into(),
             "--seed".into(),
             self.seed.to_string(),
         ];
-        if self.use_lune {
+        if self.backend.emitted() {
             if self.emit.release {
                 args.push("--release".into());
             }
@@ -134,7 +127,7 @@ fn diagnostic(code: &str, message: &str, facts: Value) -> Value {
     })
 }
 
-pub(super) fn lune_diagnostic(
+pub(super) fn luau_diagnostic(
     m: &Module,
     path: &Path,
     map: &SourceMap,
@@ -284,11 +277,11 @@ impl<'a> Suite<'a> {
         let case = self.expected.get(pos)?;
         let mut parts = line.split('\t');
         let index = parts.next()?.parse::<usize>().ok()?;
-        let name = unescape_lune_field(parts.next()?);
+        let name = unescape_luau_field(parts.next()?);
         let status = parts.next()?;
         let code = parts.next()?;
         let row = parts.next()?;
-        let message = unescape_lune_field(parts.next()?);
+        let message = unescape_luau_field(parts.next()?);
         let schedule = match options.schedule {
             Some(schedule) => Some(schedule.from_lune(parts.next()?)?),
             None => None,
@@ -315,7 +308,7 @@ impl<'a> Suite<'a> {
                 };
                 let code = if code.is_empty() { "R0000" } else { code };
                 (
-                    Some(lune_diagnostic(m, self.path, map, code, &message)),
+                    Some(luau_diagnostic(m, self.path, map, code, &message)),
                     inputs,
                 )
             }
@@ -325,20 +318,23 @@ impl<'a> Suite<'a> {
         Some(())
     }
 
-    fn lune(&mut self, m: &Module, options: &Options<'_>) -> Result<(), (&'static str, Value)> {
+    fn emitted(&mut self, m: &Module, options: &Options<'_>) -> Result<(), (&'static str, Value)> {
         let target = EmitTarget::PlannedTests {
             seed: options.seed,
             plan: options.plan(),
         };
-        let (script, map) = m
-            .emit_with_sourcemap_options(target, options.emit)
+        let backend = options.backend;
+        let (script, map) = backend
+            .emit(m, target, options.emit)
             .map_err(|d| ("failed", v1::diagnostic(self.path, &d)))?;
-        let (output, complete) = run_lune_output(&script, options.emit.optimize).map_err(|e| {
-            (
-                "tool_error",
-                diagnostic("E0000", &e, json!({"tool":"lune"})),
-            )
-        })?;
+        let (output, complete) = backend
+            .run(m, &script, options.emit.optimize)
+            .map_err(|e| {
+                (
+                    "tool_error",
+                    diagnostic("E0000", &e, json!({"tool":backend.name()})),
+                )
+            })?;
         let mut received = 0;
         let mut malformed = false;
         for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -355,12 +351,12 @@ impl<'a> Suite<'a> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             let message = if stderr.is_empty() {
-                format!("Lune exited with {}", output.status)
+                format!("{} exited with {}", backend.label(), output.status)
             } else {
                 stderr.into_owned()
             };
-            let mut error = lune_diagnostic(m, self.path, &map, "E0000", &message);
-            error["facts"] = json!({"tool":"lune", "exit_code":output.status.code()});
+            let mut error = luau_diagnostic(m, self.path, &map, "E0000", &message);
+            error["facts"] = json!({"tool":backend.name(), "exit_code":output.status.code()});
             return Err(("tool_error", error));
         }
         if !stderr.is_empty() {
@@ -372,7 +368,7 @@ impl<'a> Suite<'a> {
                 "incomplete",
                 diagnostic(
                     "R0007",
-                    "incomplete Lune test run",
+                    &format!("incomplete {} test run", backend.label()),
                     json!({
                         "issue": if malformed { "unexpected_result" } else { "incomplete_run" },
                         "expected": self.expected.len(), "received": received, "next_test_index": next,
@@ -389,8 +385,10 @@ pub(super) fn run(m: &Module, path: &Path, options: Options<'_>) -> Report {
     let mut selected = m.test_cases(options.filter, options.root_only);
     selected.retain(|case| options.plan().includes(case.index));
     let mut suite = Suite::new(path, selected);
-    let tools = (options.indices.is_some() || options.schedule.is_some())
-        .then(|| crate::identity::test_tools(options.use_lune))
+    let tools = (options.indices.is_some()
+        || options.schedule.is_some()
+        || options.backend == Backend::REngine)
+        .then(|| crate::identity::test_tools(options.backend))
         .transpose();
     let fingerprint = tools.as_ref().ok().map(|tools| {
         let mut settings = result.clone();
@@ -452,8 +450,8 @@ pub(super) fn run(m: &Module, path: &Path, options: Options<'_>) -> Report {
         ))
     } else if suite.expected.is_empty() && options.indices.is_some() {
         Ok(())
-    } else if options.use_lune {
-        suite.lune(m, &options)
+    } else if options.backend.emitted() {
+        suite.emitted(m, &options)
     } else {
         suite.reference(m, &options)
     };

@@ -95,7 +95,7 @@ def check_pure(cli, where, label, flags):
         tests = row["result"]
         require(row["command"] == "test" and row["outcome"] == "ok" and
                 tests["selected"] == tests["completed"] == tests["passed"] == count and
-                tests["backend"] == ("lune" if flags else "reference"), row)
+                tests["backend"] == ("r-engine" if flags else "reference"), row)
 
 
 def exercise(place, runner, out, schedule, case, level, expected):
@@ -128,7 +128,9 @@ def main():
     parser.add_argument("--quick", action="store_true", help="release at level 2 only")
     args = parser.parse_args()
     cli, out = args.compiler.resolve(), args.evidence.resolve()
-    os.environ.setdefault("PRISTINE_LUNE", str(ROOT / "tools/.bin/lune"))
+    suffix = ".exe" if os.name == "nt" else ""
+    os.environ.setdefault("PRISTINE_LUNE", str(ROOT / "tools/.bin" / ("lune" + suffix)))
+    os.environ.setdefault("PRISTINE_R_ENGINE", str(ROOT / "tools/.bin" / ("r-engine" + suffix)))
     os.environ["PRISTINE_API_DUMP_OFFLINE"] = "1"
     require(sha(SCHEDULE) == "a2f6ca1c73f735aa1bcb1c5bda9e6234d2a0ebfa66f0c7210097b7524b8c7439",
             "schedule changed")
@@ -149,6 +151,7 @@ def main():
     total = sum(map(len, faults.values()))
     require(faults.keys() == FAULTS.keys() and len(cases) == 9 and total == 12, "unexpected case set")
     summary = {"compiler": sha(cli), "driver": sha(DRIVER), "runner": sha(RUNNER),
+               "r-engine": sha(Path(os.environ["PRISTINE_R_ENGINE"])),
                "lune": sha(Path(os.environ["PRISTINE_LUNE"])), "scenario": sha(SCENARIO),
                "schedule": sha(SCHEDULE), "recovery": sha(RECOVERY),
                "configurations": [], "controls": 0, "mutants": 0, "replays": 0}
@@ -164,7 +167,7 @@ def main():
             if args.quick and not (release and level == 2):
                 continue
             label = ("release" if release else "dev") + "-" + str(level)
-            flags = ["--backend", "lune", "--optimize", str(level)] + (["--release"] if release else [])
+            flags = ["--backend", "r-engine", "--optimize", str(level)] + (["--release"] if release else [])
             check_pure(cli, out / "control", label, flags)
             summary["configurations"].append(label)
             for fault, runner in runners.items():

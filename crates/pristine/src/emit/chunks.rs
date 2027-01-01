@@ -77,8 +77,15 @@ impl Module {
         slot_path: &str,
     ) -> Result<(String, Vec<(String, String)>)> {
         let emit = |chunk: Chunk<'_>| {
-            self.emit_reported(Target::Module, options, Some(part), false, false, chunk)
-                .map(|(code, ..)| code)
+            self.emit_reported(
+                Target::Module,
+                options,
+                Destination::Linked(part),
+                false,
+                false,
+                chunk,
+            )
+            .map(|(code, ..)| code)
         };
         let mut plan = Plan::default();
         let whole = emit(Chunk::Measure(&mut plan))?;

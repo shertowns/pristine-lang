@@ -45,7 +45,7 @@ Read one JSON object from stdout even on failure. Logs use stderr. Reject malfor
 
 Branch on `code` and `facts`. Display `message` for context and `attached` for secondary diagnostics. Accept unknown fields or empty `facts`.
 
-`file` and `span` can be null. Byte offsets `start` and `end` use a zero-based, half-open UTF-8 range. Lines and columns start at 1. Check `precision` for `exact`, `approximate` or `unavailable`. Generated Lune frames can have zero-width spans.
+`file` and `span` can be null. Byte offsets `start` and `end` use a zero-based, half-open UTF-8 range. Lines and columns start at 1. Check `precision` for `exact`, `approximate` or `unavailable`. Generated Luau frames (`r-engine` and Lune) can have zero-width spans.
 
 | Diagnostic | Fields in `facts` |
 |---|---|
@@ -64,6 +64,7 @@ pristine test crates/pristine/tests/fixtures/properties/seeded.pr --json=v1 --se
 
 Expect `R0002` with `n = {"type":"int","value":2646645908401725}`. If `result.replay.supported` is true, execute `result.replay.argv` directly in the original working directory with the same tools. `--replay-fingerprint` reports `facts.issue == "stale_replay"` if sources, compiler version or settings changed.
 
+- `--backend` selects `reference`, `r-engine` or `lune`. Native Roblox code and `--release` default to `r-engine`. Other tests default to `reference`.
 - `--test-indices 0,3,5` selects increasing graph indices matching `--filter` and `--root-only`. Use `'[]'` for an empty selection.
 - [`--affected`](quality-tools.md#rerun-affected-tests) reports `eligible`, `skipped`, `reason`, `cache`, `shared`, `conservative`, `always` and `require_nonempty` under `result.affected`. A full cache hit can pass `--fail-empty` with `selected == 0`. Its replay uses `--test-indices '[]'` and clears `fail_empty`.
 - [`--schedule-seed U64`](quality-tools.md#find-a-lost-award) adds `result.campaign`, per-row `schedule.widths` and `schedule.choices`. On failure check `result.reduction`. A status of `requires_suite` retains whole-suite replay. `--schedule INDICES` replays one test. Expect `E0254` for invalid selection or prefix and `R0007` for a decision limit.

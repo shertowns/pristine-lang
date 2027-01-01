@@ -414,6 +414,8 @@ fn profiles_seeds_and_selection_scopes_cannot_share_a_green_result() {
         &["--seed", "18446744073709551615"],
         &["--backend", "lune"],
         &["--backend", "lune", "--optimize", "1"],
+        &["--backend", "lune", "--release"],
+        &["--backend", "r-engine"],
         &["--release"],
         &["--root-only"],
         &["--filter", "value", "--fail-empty"],
@@ -470,9 +472,13 @@ fn changed_luau_runner_or_interruption_cannot_use_or_advance_a_baseline() {
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |expected| {
         report(
-            cli(&cache, &path, &["--affected", "--release"])
-                .env("PRISTINE_LUNE", &runner)
-                .env("REAL_LUNE", support::lune_bin()),
+            cli(
+                &cache,
+                &path,
+                &["--affected", "--backend", "lune", "--release"],
+            )
+            .env("PRISTINE_LUNE", &runner)
+            .env("REAL_LUNE", support::lune_bin()),
             expected,
         )
     };
