@@ -45,7 +45,7 @@ pub(super) fn emit_engine(
         } else if standalone {
             "local function nativeGame(): any return getfenv().game end\nlocal function nativeNew(name: string): any return getfenv().Instance.new(name) end\n"
         } else {
-            "local function nativeGame(): any error('native Roblox services require a Roblox host') end\nlocal function nativeNew(name: string): any return luneRobloxHost().Instance.new(name) end\n"
+            "local function nativeGame(): any error('native Roblox services require a Roblox host') end\nlocal nativeNew = luneInstanceNew\n"
         });
         let mut conversions = std::collections::HashSet::from([
             "importRobloxValue".to_owned(),

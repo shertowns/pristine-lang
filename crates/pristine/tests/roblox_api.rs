@@ -282,6 +282,60 @@ fn typed_native_calls_and_connections_run_in_strict_luau() {
 }
 
 #[test]
+fn lune_initializes_assembly_velocities_on_new_base_parts() {
+    let source = r#"test "borrowed part" {
+    let created = Engine.create("Part", Engine.workspace())
+    match created {
+        Some(raw) => match Engine.asBasePart(raw) {
+            Some(handle) => {
+                let part = Roblox.fromHandle(handle)
+                let zero = Engine.vector(0, 0, 0)
+                assert part.AssemblyLinearVelocity == zero
+                assert part.AssemblyAngularVelocity == zero
+                let motion = Engine.vector(2, -3.5, 1)
+                part.setAssemblyLinearVelocity(motion)
+                assert part.AssemblyAngularVelocity == zero
+                part.setAssemblyAngularVelocity(Engine.vector(0, 4, 0))
+                let again = Roblox.fromHandle(handle)
+                assert again.AssemblyLinearVelocity == motion
+                assert again.AssemblyAngularVelocity == Engine.vector(0, 4, 0)
+            },
+            None => { assert false }
+        },
+        None => { assert false }
+    }
+}
+test "native parts" {
+    let zero = Engine.vector(0, 0, 0)
+    let part = Roblox.new("Part")
+    assert part.AssemblyLinearVelocity == zero
+    assert part.AssemblyAngularVelocity == zero
+    part.Destroy()
+    let scope = Scope.new()
+    let pad = Roblox.newIn(scope, "SpawnLocation")
+    assert pad.AssemblyLinearVelocity == zero
+    assert pad.AssemblyAngularVelocity == zero
+    dispose(scope)
+}"#;
+    let dir = support::temp_project(
+        "[crate]\nname='motion'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes','roblox']\n",
+        source,
+    );
+    let module = compile_input(dir.path()).ok().unwrap();
+    for opts in [EmitOptions::default(), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        luau_analyze::check_clean("assembly_velocity", &code);
+        let mut args = vec!["--backend", "lune", "--root-only", "--json=v1"];
+        if opts.release {
+            args.push("--release");
+        }
+        let out = support::assert_ok(support::cli("test", dir.path(), &args));
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["result"]["passed"], 2, "{report}");
+    }
+}
+
+#[test]
 fn lune_reports_missing_native_events_at_the_subscription() {
     let source = r#"test "borrowed humanoid" {
     let model = Engine.create("Model", Engine.workspace())

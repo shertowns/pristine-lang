@@ -96,6 +96,8 @@ For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` 
 
 Headless Lune 0.11.2 lacks some events in the Roblox catalog, including `Humanoid.StateChanged` on instances borrowed through `Roblox.fromHandle`. Pass state changes directly to your handler logic in headless tests and check the native listener in Studio Play.
 
+In Pristine's headless Lune tests, the test adapter initializes new `BasePart` instances with zero `AssemblyLinearVelocity` and `AssemblyAngularVelocity`, and explicit writes to them can be read back. Physics does not advance in this adapter, so check physics-driven motion in Studio Play.
+
 If a call requires `io(roblox)` and returns an option, bind the result before unwrapping it. Write `let part = Roblox.cast(i, "Part")` followed by `if let p = part[] { ... }`. The speculative expression inside `if let` or to the left of `??` cannot perform that effect.
 
 ### Realms and callbacks
