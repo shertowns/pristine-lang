@@ -1,4 +1,5 @@
 use super::api::{self, Access, Api, Class, Kind, Member, TypeRef};
+use super::native::{has_physical_properties, PHYSICAL_ARITIES, PHYSICAL_FIELDS};
 use super::source::Input;
 use super::{catalog, lookup, Result, REVIEW_SHA256};
 use serde::Serialize;
@@ -85,6 +86,45 @@ fn row(api: &Api, receiver: &str, owner: &Class, m: &Member, access: Access) -> 
         result["release_state"] = m.release_state.clone();
     }
     result
+}
+
+fn inspect_physical_properties(api: &Api, member: &str, mode: &str) -> Result<String> {
+    let (access, returns) = match member {
+        "new" => (Access::Call, "Roblox.PhysicalProperties"),
+        field if PHYSICAL_FIELDS.contains(&field) => (Access::Read, "number"),
+        _ => return Err(format!("unknown Roblox member PhysicalProperties.{member}")),
+    };
+    if mode != access.name() {
+        return Err(format!(
+            "PhysicalProperties.{member} does not support {mode}"
+        ));
+    }
+    let mut overloads = Vec::new();
+    let mut native = json!({
+        "returns": [returns], "context": "frame", "realm": "any",
+    });
+    if access == Access::Call {
+        native["name"] = json!("Roblox.physicalProperties");
+        native["effects"] = json!(["io(roblox)"]);
+        if api.family("Material").is_some() {
+            overloads.push(json!({"arguments": ["Enum.Material"], "returns": [returns]}));
+        }
+        for n in PHYSICAL_ARITIES {
+            overloads.push(json!({
+                "arguments": vec!["number"; n], "fields": PHYSICAL_FIELDS[..n], "returns": [returns]
+            }));
+        }
+    } else {
+        native["arguments"] = json!([]);
+        native["effects"] = json!(["reads", "io(roblox)"]);
+        overloads.push(json!({"arguments": [], "returns": [returns]}));
+    }
+    json_text(&json!({
+        "receiver": "PhysicalProperties", "member": member, "access": mode,
+        "origin": "native_datatype", "adapter": "roblox", "reviewed": false,
+        "kind": if access == Access::Call { "Constructor" } else { "Property" },
+        "read_only": access == Access::Read, "native": native, "overloads": overloads,
+    }))
 }
 
 fn json_text(value: &impl Serialize) -> Result<String> {
@@ -309,6 +349,9 @@ fn render(args: &[String]) -> Result<String> {
         }
         ["generate", class] if !class.starts_with('-') => generate(api, Some(class)),
         ["inspect", receiver, member, mode] => {
+            if *receiver == "PhysicalProperties" && has_physical_properties(api) {
+                return inspect_physical_properties(api, member, mode);
+            }
             api.require_class(receiver)?;
             let (owner, m) = api.lookup(receiver, member)
                 .ok_or_else(|| format!("unknown Roblox member {receiver}.{member}"))?;

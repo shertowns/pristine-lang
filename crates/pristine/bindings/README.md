@@ -142,9 +142,29 @@ pub fn increment(args: Roblox.Tuple) -> Roblox.Tuple in no_yield {
 - `Roblox.value(v)` boxes a variant. `Roblox.asBool`, `asInt`, `asNumber`, `asString`, `asArray` and `asDictionary` return options. The last two accept plain tables with dense positive integer keys or string keys respectively. An empty table fits either shape. Check nested values separately.
 - `Roblox.array(...)` and `Roblox.tuple(...)` use zero-based `.get(i)` and `.len()`. Tuples preserve nil slots and expand in the final variadic position. `Roblox.dictionary("k", v)` uses `.get("k")`. Use `Roblox.callback(|args| { args })` for a packed-tuple callback.
 - `Instances` maps to `Array<Roblox.Instance>`. Scalars, binary strings and supported spatial values convert directly. Host datatypes such as `Roblox.TweenInfo` stay opaque. `Enum.Font` and `Font` are distinct.
+- `Roblox.physicalProperties(...)` produces `Roblox.PhysicalProperties` from `Enum.Material` or 3, 5 or 6 numeric arguments (density, friction, elasticity, friction weight, elasticity weight, acoustic absorption). Its read-only fields are `Density`, `Friction`, `Elasticity`, `FrictionWeight`, `ElasticityWeight` and `AcousticAbsorption`. Inspect the constructor with `pristine bindings inspect PhysicalProperties new call`.
 - Native `Roblox.*` values such as `Roblox.Dictionary` and `Roblox.Motor6D` cannot live inside `atom<T>`, even wrapped in `Option` (`E0232`). Capture native `Roblox.Motor6D` handles in closures and store copyable transform data such as `CFrame`, `Vector3` or plain records in atoms.
 
 Packing, unpacking and reading local collections are pure. In a retryable transform, decode the snapshot on each invocation and construct a fresh value from it. For instance, `Roblox.asDictionary(args.get(0))` checks the saved record. If it returns `Some(record)`, use `Roblox.asArray(record.get("items"))` to check the item list.
+
+This function reads `part.CurrentPhysicalProperties` and keeps `Density`, `Friction`, `FrictionWeight` and `AcousticAbsorption` while setting elasticity to 0 and elasticity weight to 100. Reset custom properties with `part.setCustomPhysicalProperties(None)`.
+
+```pristine
+pub fn setZeroElasticity(part: Roblox.Part) uses reads, writes, io(roblox) {
+    let current = part.CurrentPhysicalProperties
+    let props = Roblox.physicalProperties(
+        current.Density,
+        current.Friction,
+        0,
+        current.FrictionWeight,
+        100,
+        current.AcousticAbsorption
+    )
+    part.setCustomPhysicalProperties(Some(props))
+}
+```
+
+Lune 0.11.2 has no default for `part.CurrentPhysicalProperties`. For headless tests, use `Roblox.physicalProperties(Enum.Material.Ice)` to get the material defaults.
 
 ## Choosing a catalog
 

@@ -203,6 +203,32 @@ pub fn ancestry(h: Roblox.Part) -> Connection uses io(roblox), writes {
     })
 }
 
+pub fn materialPhysics() -> Roblox.PhysicalProperties uses io(roblox) {
+    Roblox.physicalProperties(Enum.Material.Neon)
+}
+
+pub fn basicPhysics() -> Roblox.PhysicalProperties uses io(roblox) {
+    Roblox.physicalProperties(2, 0.25, 0.5)
+}
+
+pub fn weightedPhysics() -> Roblox.PhysicalProperties uses io(roblox) {
+    Roblox.physicalProperties(2, 0.25, 0.5, 3, 4)
+}
+
+pub fn adjustPhysics(h: Roblox.Part, friction: number) -> Option<Roblox.PhysicalProperties> uses io(roblox), reads, writes in frame {
+    let p = h.CurrentPhysicalProperties
+    let next = Roblox.physicalProperties(
+        p.Density, friction, p.Elasticity, p.FrictionWeight, p.ElasticityWeight, p.AcousticAbsorption
+    )
+    h.setCustomPhysicalProperties(Some(next))
+    h.CustomPhysicalProperties
+}
+
+pub fn checkFriction(p: Roblox.PhysicalProperties) -> number uses reads, io(roblox) {
+    assert p.Friction == Roblox.read(p, "Friction")
+    p.Friction
+}
+
 pub fn resetPhysics(h: Roblox.Part) -> Option<Roblox.PhysicalProperties> uses io(roblox), reads, writes {
     h.setCustomPhysicalProperties(None)
     h.CustomPhysicalProperties

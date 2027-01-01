@@ -37,7 +37,7 @@ TEST_PROFILES = (
     ("lune", "release", 2, ("--release",)),
 )
 ROBLOX_GLOBALS = [
-    "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo",
+    "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo", "PhysicalProperties",
     "Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font", "NumberSequence", "NumberSequenceKeypoint",
 ]
 REPAIR_KIND = {"E0201": "type_mismatch", "E0222": "effects", "E0230": "ownership", "E0232": "ownership"}

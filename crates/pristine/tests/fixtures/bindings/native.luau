@@ -177,7 +177,25 @@ local sub = api.ancestry(raw)
 invoke(raw, nil)
 assert(not pcall(invoke, raw, container))
 sub.close()
-assert(api.resetPhysics(raw) == nil)
+local physical = rbx.PhysicalProperties.new
+local function checkPhysics(actual, expected)
+    assert(typeof(actual) == "PhysicalProperties")
+    for _, field in {"Density", "Friction", "Elasticity", "FrictionWeight", "ElasticityWeight", "AcousticAbsorption"} do
+        assert(actual[field] == expected[field], field)
+    end
+end
+checkPhysics(api.materialPhysics(), physical(rbx.Enum.Material.Neon))
+checkPhysics(api.basicPhysics(), physical(2, 0.25, 0.5))
+checkPhysics(api.weightedPhysics(), physical(2, 0.25, 0.5, 3, 4))
+raw.CurrentPhysicalProperties = physical(2, 0.25, 0.5, 3, 4, 0.125)
+local adjusted = api.adjustPhysics(raw, 0.75)
+checkPhysics(adjusted, physical(2, 0.75, 0.5, 3, 4, 0.125))
+assert(raw.CustomPhysicalProperties == adjusted and api.checkFriction(adjusted) == 0.75)
+assert(raw.CurrentPhysicalProperties.Friction == 0.25)
+assert(api.resetPhysics(raw) == nil and raw.CustomPhysicalProperties == nil)
+local invalid = {Friction = math.huge}
+mocks[invalid] = "PhysicalProperties"
+rejects("nonfinite number", api.checkFriction, invalid)
 local tint = api.tint(part)
 assert(tint[1] == 12 and tint[2] == 34 and tint[3] == 56)
 local move = api.motion(part)
