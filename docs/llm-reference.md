@@ -32,7 +32,7 @@ pub type Health = number where 0 <= self && self <= 1000;
 
 record Point { x: int, y: int }  // nominal value record (private fields outside crate unless wire/const)
 resource record Session { conn: Connection, id: int }
-enum Hit { Blocked, Damage(amount: int) }
+pub enum Hit { Blocked, Damage(amount: int) }
 
 signal OnScored: fn(int) -> () uses reads, writes in no_yield;  // package-private
 
@@ -60,7 +60,7 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 - `match val { E.A(x) => expr, _ => { stmts; expr } }`. Commas after block arms are optional. A block without a value returns `()`. Ignore payloads with `E.Hit(_, _)`.
 - Closures at `fn(...)` sites include `|x| expr`, `|a, b| { ... }`, `|| expr`.
 - Records and spread use `Point { x: 1, y }`, `Point { ..base, x: 2 }`, `Point { x: 2, ..base }`.
-- Other values include `Hit.Blocked`, `Hit.Damage(10)`, `Some(v)`, `None`, `Ok(v)`, `Err(e)`, tuples of 2+ values `(a, b)` with projection `t.0`, arrays `[a, b, c]`.
+- Other values include `Some(v)`, `None`, `Ok(v)`, `Err(e)`, tuples of 2+ values `(a, b)` (`t.0`), arrays `[a, b, c]`. Importing an explicit `pub enum` by name (`use dep::Hit;`) permits `Hit.Blocked`, payload `Hit.Damage(10)` and exhaustive bare-variant `match h { Blocked => 0, Damage(n) => n }` across packages. Exporting only a type alias to a private enum keeps variants private.
 - Loop with `for x in arr` or a set, `for i in range(start, end)`, `while cond max(bound)`, `for (k, v) in map`, `for item in rx` (`yields`) or `for (k, item) in owner_map.drain()`. Use `break`, `continue`, `return`.
 Operators, low to high, group left to right.
 
@@ -77,16 +77,16 @@ Operators, low to high, group left to right.
 - `bool`, `()`, `int` (±9007199254740991), `u32` (0..2³²−1), `i32` (−2³¹..2³¹−1), `number` (finite binary64). Integer overflow or nonfinite arithmetic raises `R0001` except wrapping word operations.
 - `string` is UTF-8. Use `as_bytes(s)` for ordering. Raw `bytes` support equality and ordering, with CLI form `0x...`.
 - Refine `number` in aliases, fields or parameters. `Health[x] ?? 0` catches out-of-range values. A refined value widens to `number` except through `inout`.
-- Dense `Array<T>` uses zero-based indices. `Array<Option<T>>` keeps absent slots via a sentinel. `Map<K,V>` distinguishes missing keys from stored `None`. Keys can be `string`, `bytes`, `int`, `u32`, `i32`, `bool`, `Player`, `Instance`, payload-free enums or tuples/records of keys. `Set<T>` uses these key types. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
+- Dense 0-based `Array<T>` (`Array<Option<T>>` keeps absent slots via sentinel). `Map<K,V>` separates missing keys from stored `None`. `Map`/`Set<T>` keys are `string bytes int u32 i32 bool Player Instance`, payload-free enums or key tuples/records. `atom<T>` shares state. `OwnerMap<K,V>` owns resources.
 - `fn(A,B) -> R uses ... in ... authority(...)` excludes `uses fails` as a function value.
 - Functions and aliases take up to 8 type parameters, e.g. `fn apply<A,B,F: fn(A) -> B>(x:A, f:F) -> B`. Infer from arguments, closures, bounds and expected results or write `map<int,string>(xs,f)`. `T: data` permits atom payloads, e.g. `fn read<T: data>(a: atom<T>) -> T uses reads { a.get() }`. Callbacks and affine resources cannot satisfy this bound. Data bounds, options, results, tuples and map values specialize at call sites. Export concrete wrappers to Luau.
 
 - **Assets**: `ImageAsset`, `SoundAsset`, `MeshAsset`.
 - **Roblox value types**: `Color3`, `Vector2`, `Vector3`, `CFrame`, `UDim`, `UDim2`, `Font`, `NumberSequenceKeypoint`, `NumberSequence`, `SpatialHit`, and all `Enum.Family` types (§6).
 - **Roblox handle types**:
-  - Cross-realm / world handles: `Instance`, `Folder`, `AudioPlayer`, `Model`, `Player`, `OwnedInstance` (affine clone owner), `BasePart`, `Part`, `MeshPart`, `Humanoid`, `Sound`, `ProximityPrompt`, `Highlight`, `Attachment`, `PointLight`, `SpotLight`, `SurfaceLight`, `ParticleEmitter`.
-  - Client handles (built-in, `realm = "client"`): `Camera`, `CameraSubject`, `GuiObject`, `GuiButton`, `Frame`, `ScreenGui`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `TextBox`, `CanvasGroup`, `ScrollingFrame`, plus native UI types `UiBuilder`, `UiView`, `UiSurface`.
-- **Realm & task types**: `AppScope`, `Scope`, `TaskScope`, `TaskScope<io(...)>`, `Connection`, `Spawner<...>`, `Sender<T>`, `Receiver<T>`, `OneshotSender<T>`, `OneshotReceiver<T>`, `Completion<T>`, `Outcome<T>`, `Admission<T>`, `Panic`.
+  - Cross-realm / world handles: `Instance Folder AudioPlayer Model Player`, `OwnedInstance` (affine clone owner), `BasePart Part MeshPart Humanoid Sound ProximityPrompt Highlight Attachment PointLight SpotLight SurfaceLight ParticleEmitter`.
+  - Client handles (built-in, `realm = "client"`): `Camera CameraSubject GuiObject GuiButton Frame ScreenGui TextLabel TextButton ImageLabel ImageButton TextBox CanvasGroup ScrollingFrame`, plus native UI types `UiBuilder UiView UiSurface`.
+- **Realm & task types**: `AppScope Scope TaskScope TaskScope<io(...)> Connection Spawner<...> Sender<T> Receiver<T> OneshotSender<T> OneshotReceiver<T> Completion<T> Outcome<T> Admission<T> Panic`.
 
 ## 4. Effects, Call Contexts, Authority & Realms
 

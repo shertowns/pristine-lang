@@ -177,7 +177,7 @@ struct Parser<'a> {
     data_bounds: generic::DataBounds,
     shared_types: Vec<(Type, Span, generic::DataBounds)>,
     aliases: std::collections::HashMap<String, generic::Alias>,
-    declared_aliases: std::collections::HashMap<String, generic::Alias>,
+    declared_types: std::collections::HashMap<String, project::TypeBinding>,
     alias_positions: std::collections::HashMap<&'a str, usize>,
     in_alias: bool,
     derived: bool,
@@ -629,9 +629,12 @@ pub(super) fn module_at(
     offset: usize,
     module_id: usize,
     applied: Vec<Applied>,
-    available: &std::collections::HashMap<(String, String), generic::Alias>,
+    available: &std::collections::HashMap<(String, String), project::TypeBinding>,
     source_file: Option<&project::SourceFile>,
 ) -> Result<(Module, Vec<(Name, Name)>)> {
+    use project::TypeBinding;
+    use std::collections::{HashMap, HashSet};
+
     let tokens = lex(src)?;
     let mut types = std::collections::HashMap::new();
     let mut alias_positions = std::collections::HashMap::new();
@@ -683,10 +686,8 @@ pub(super) fn module_at(
     let mut constants = Vec::new();
     let mut remotes = Vec::new();
     let mut imports = Vec::new();
-    let mut alias_origins: std::collections::HashMap<String, (String, String, usize)> =
-        Default::default();
-    let mut remote_origins: std::collections::HashMap<String, (String, String, usize)> =
-        Default::default();
+    let mut type_origins = HashMap::<String, (String, HashSet<usize>)>::new();
+    let mut imported_enums = HashMap::new();
     let mut functions = Vec::new();
     let mut test_features = engine::Features::default();
     let mut models = Vec::new();
@@ -708,7 +709,7 @@ pub(super) fn module_at(
                 p.name()?
             };
             p.expect("::")?;
-            let functions_list = if p.take("{") {
+            let names = if p.take("{") {
                 let mut names = Vec::new();
                 while p.peek().s != "}" {
                     names.push(p.name()?);
@@ -725,50 +726,45 @@ pub(super) fn module_at(
                 vec![p.name()?]
             };
             p.expect(";")?;
-            for function in functions_list {
-                let file_id = source_file.map_or(0, |s| s.file_id_at(function.span.start));
-                if let Some(alias_ty) =
-                    available.get(&(alias.text.clone(), format!("{}.Request", function.text)))
-                {
-                    let key = format!("{}.Request", function.text);
-                    if p.types.contains_key(&key) {
-                        let same_from_other_file =
-                            remote_origins.get(&key).is_some_and(|(a, n, f)| {
-                                a == &alias.text && n == &function.text && *f != file_id
-                            });
-                        if !same_from_other_file {
-                            return Err(error("E0202", function.span, "duplicate remote import"));
-                        }
+            for name in names {
+                let request = (alias.text.clone(), format!("{}.Request", name.text));
+                let Some(((_, key), &binding)) = available
+                    .get_key_value(&request)
+                    .or_else(|| available.get_key_value(&(alias.text.clone(), name.text.clone())))
+                else {
+                    imports.push((alias.clone(), name));
+                    continue;
+                };
+                if matches!(binding, TypeBinding::Alias(a) if !a.public) {
+                    return Err(error("E0402", name.span, "private type alias"));
+                }
+                let file_id = source_file.map_or(0, |s| s.file_id_at(name.span.start));
+                if p.types.contains_key(key) || p.aliases.contains_key(key) {
+                    if type_origins
+                        .get_mut(key)
+                        .is_some_and(|(dep, files)| *dep == alias.text && files.insert(file_id))
+                    {
+                        continue;
+                    }
+                    let message = if matches!(binding, TypeBinding::Request(_)) {
+                        "duplicate remote import"
                     } else {
-                        p.types.insert(key.clone(), alias_ty.body);
-                        remote_origins.insert(key, (alias.text.clone(), function.text, file_id));
+                        "duplicate imported type"
+                    };
+                    return Err(error("E0202", name.span, message));
+                }
+                type_origins.insert(key.clone(), (alias.text.clone(), HashSet::from([file_id])));
+                match binding {
+                    TypeBinding::Alias(a) => {
+                        p.aliases.insert(key.clone(), a);
                     }
-                } else if let Some(&ty) =
-                    available.get(&(alias.text.clone(), function.text.clone()))
-                {
-                    if !ty.public {
-                        return Err(error("E0402", function.span, "private type alias"));
+                    TypeBinding::Enum(id) => {
+                        p.types.insert(key.clone(), Type::Nominal(id));
+                        imported_enums.insert(key.clone(), id);
                     }
-                    if p.types.contains_key(&function.text) {
-                        return Err(error("E0202", function.span, "duplicate imported type"));
+                    TypeBinding::Request(ty) => {
+                        p.types.insert(key.clone(), ty);
                     }
-                    if p.aliases.contains_key(&function.text) {
-                        let same_from_other_file =
-                            alias_origins.get(&function.text).is_some_and(|(a, n, f)| {
-                                a == &alias.text && n == &function.text && *f != file_id
-                            });
-                        if !same_from_other_file {
-                            return Err(error("E0202", function.span, "duplicate imported type"));
-                        }
-                    } else {
-                        p.aliases.insert(function.text.clone(), ty);
-                        alias_origins.insert(
-                            function.text.clone(),
-                            (alias.text.clone(), function.text, file_id),
-                        );
-                    }
-                } else {
-                    imports.push((alias.clone(), function));
                 }
             }
         } else if p.take("model") {
@@ -868,6 +864,13 @@ pub(super) fn module_at(
             }
             if matches!(p.peek().s, "record" | "enum") {
                 let d = p.declaration()?;
+                if public && matches!(d.shape, Shape::Enum(_)) {
+                    let Type::Nominal(id) = d.id else {
+                        unreachable!()
+                    };
+                    p.declared_types
+                        .insert(d.name.text.clone(), TypeBinding::Enum(id));
+                }
                 declarations.push(d);
                 continue;
             }
@@ -938,7 +941,8 @@ pub(super) fn module_at(
             applied: p.applied,
             map_keys: p.map_keys,
             shared_types: p.shared_types,
-            aliases: p.declared_aliases,
+            declared_types: p.declared_types,
+            imported_enums,
             declarations,
             functions,
             models,

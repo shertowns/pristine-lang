@@ -374,8 +374,7 @@ impl Checker {
         {
             return Ok(());
         }
-        // Only local enum variants are constructible. An imported alias
-        // does not expose a package's private representation.
+        // A local alias can construct only an enum visible in this package.
         if let Some(&ty) = self.enum_aliases.get(&name.text) {
             let values = args
                 .into_iter()

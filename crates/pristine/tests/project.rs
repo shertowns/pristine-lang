@@ -245,6 +245,119 @@ fn same_named_records_belong_to_their_package() {
 }
 
 #[test]
+fn public_enum_imports_support_construction_and_matching_across_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    package(
+        &root.join("shared"),
+        "shared",
+        "",
+        r#"
+pub enum Direction { Up, Out, Step(distance: int) }
+pub fn echo(d: Direction) -> Direction { d }
+test "dependency" { assert echo(Direction.Up) == Direction.Up }
+"#,
+    );
+    package(
+        root,
+        "client",
+        "shared={path='shared'}",
+        r#"
+use shared::{Direction, echo};
+mod steps;
+fn sample() -> Direction { Direction.Up }
+pub fn distance(d: Direction) -> int {
+    match echo(d) { Up => 1, Out => 0, Step(n) => n }
+}
+test "consumer" {
+    assert distance(sample()) == 1
+    assert distance(Direction.Out) == 0
+    assert distance(step()) == 42
+    assert match echo(step()) { Direction.Up => false, Direction.Out => false, Direction.Step(n) => n == 42 }
+}
+"#,
+    );
+    fs::write(
+        root.join("src/steps.pr"),
+        "use shared::Direction; fn step() -> Direction { Direction.Step(42) }",
+    )
+    .unwrap();
+    for flags in [
+        &["--backend", "reference"][..],
+        &["--backend", "lune", "--release"][..],
+    ] {
+        assert_eq!(success(cli(root, "test", flags)), "2 tests passed\n");
+    }
+    luau_analyze::check("public-enum", &success(cli(root, "emit", &[])));
+}
+
+#[test]
+fn imported_enum_visibility_is_nominal_and_requires_a_direct_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    package(
+        &root.join("shared"),
+        "shared",
+        "",
+        r#"
+pub enum Direction { Up, Out, Step(distance: int) }
+pub type DirectionType = Direction;
+enum Secret { Hidden }
+pub type Token = Secret;
+pub fn token() -> Token { Secret.Hidden }
+"#,
+    );
+    package(
+        &root.join("other"),
+        "other",
+        "",
+        "pub enum Direction { Up, Out } pub fn other() -> Direction { Direction.Up }",
+    );
+    package(
+        &root.join("middle"),
+        "middle",
+        "shared={path='../shared'}",
+        "use shared::Direction; pub fn up() -> Direction { Direction.Up }",
+    );
+    package(
+        &root.join("values"),
+        "values",
+        "",
+        "pub fn Direction() -> int { 1 }",
+    );
+    let deps = "shared={path='shared'}\nother={path='other'}\nmiddle={path='middle'}\nvalues={path='values'}";
+    package(root, "client", deps, "");
+    for (source, code) in [
+        ("use shared::Direction; fn f() -> Direction { Direction.Missing }", "E0204"),
+        ("use shared::Direction; fn f() -> Direction { Direction.Step(true) }", "E0201"),
+        ("use shared::Direction; fn f() -> Direction { Direction.Step }", "E0205"),
+        ("use shared::Direction; fn f(d: Direction) -> int { match d { Up => 1, Out => 0 } }", "E0208"),
+        ("use shared::Direction; use other::Direction;", "E0202"),
+        ("use shared::Direction; use shared::Direction;", "E0202"),
+        ("use shared::Direction; record Direction { x: int }", "E0202"),
+        ("use shared::Direction; const Direction: int = 0", "E0202"),
+        ("use shared::Direction; fn Direction() {}", "E0202"),
+        ("use shared::Direction; use values::Direction;", "E0202"),
+        ("use values::Direction; use shared::Direction;", "E0202"),
+        ("pub enum Direction { Up } pub fn Direction() {}", "E0202"),
+        ("use shared::Direction; use other::other; fn f() -> Direction { other() }", "E0201"),
+        ("use shared::Direction; use other::other; fn f() -> int { match other() { Up => 1, Out => 0 } }", "E0201"),
+        ("use middle::Direction;", "E0401"),
+        ("use middle::up; fn f() -> bool { match up() { Up => true, _ => false } }", "E0201"),
+        ("use shared::DirectionType; fn f() -> DirectionType { DirectionType.Up }", "E0204"),
+        ("use shared::Token; fn f() -> Token { Token.Hidden }", "E0204"),
+        ("use shared::{Token, token}; type Local = Token; fn f() -> Local { Local.Hidden }", "E0204"),
+        ("use shared::token; fn f() -> bool { match token() { Hidden => true } }", "E0201"),
+    ] {
+        fs::write(root.join("src/lib.pr"), source).unwrap();
+        let Err(pristine::project::InputError::Source(d)) = pristine::project::compile_input(root) else {
+            panic!("expected {code} for {source}");
+        };
+        assert_eq!(d.code, code, "{source}: {}", d.message);
+    }
+}
+
+#[test]
 fn strict_luau_cross_package_exports() {
     let project = fixture();
     let emitted = success(cli(project.path(), "emit", &[]));
