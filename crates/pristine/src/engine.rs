@@ -535,13 +535,19 @@ pub(crate) fn emit_runtime(
             include_str!("spatial_test_services.luau")
         });
         code.push_str(include_str!("camera.luau"));
-        let filters = if host == Host::REngine {
-            ""
+        let (filters, raycast) = if host == Host::REngine {
+            code.push_str(include_str!("r_engine_raycast.luau"));
+            ("", "rEngineRaycast")
         } else {
-            "        if not linkedRuntime then return nil end\n"
+            (
+                "        if not linkedRuntime then return nil end\n",
+                "service(\"Workspace\"):Raycast",
+            )
         };
         code.push_str(
-            &include_str!("spatial.luau").replace("        -- @exclude-guard\n", filters),
+            &include_str!("spatial.luau")
+                .replace("        -- @exclude-guard\n", filters)
+                .replace("workspaceRaycast", raycast),
         );
     }
     analytics::emit_engine(code, host, features);
