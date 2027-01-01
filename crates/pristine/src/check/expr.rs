@@ -1893,6 +1893,17 @@ impl Checker {
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Name(n) => *locals.types.get(&n.text).ok_or_else(|| {
+                if self.leading_minus_refs.contains(&n.span.start) {
+                    return error(
+                        "E0204",
+                        n.span,
+                        format!(
+                            "unknown binding '{}'. The leading '-' continues the initializer as subtraction. \
+                             Use 'return -...' or end the initializer with ';'.",
+                            n.text
+                        ),
+                    );
+                }
                 let hint = suggest(
                     &n.text,
                     locals

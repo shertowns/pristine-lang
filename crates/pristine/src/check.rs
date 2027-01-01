@@ -400,6 +400,7 @@ pub(super) struct Signature {
     result: Type,
 }
 struct Checker {
+    leading_minus_refs: HashSet<usize>,
     test_services: Option<std::collections::BTreeSet<crate::providers::Service>>,
     enum_aliases: HashMap<String, Type>,
     uses_roblox_enum: bool,
@@ -999,6 +1000,7 @@ pub(super) fn module(
         constants::Constant::collect_types(&constant.value, &mut constant_records)?;
     }
     let mut c = Checker {
+        leading_minus_refs: std::mem::take(&mut m.leading_minus_refs),
         test_services: None,
         enum_aliases: m
             .aliases

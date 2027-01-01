@@ -122,6 +122,38 @@ impl<'a> Parser<'a> {
         }
         Statement::If(binding, cond, yes, no)
     }
+
+    // Only a subtraction on the initializer's outer infix chain could start
+    // a separate expression. A parenthesized expression starts before its left operand.
+    fn note_leading_minus(&mut self, binding: &Name, mut expr: &Expr) {
+        while let ExprKind::Bin(op, left, right) = &expr.kind {
+            if left.span.start != expr.span.start {
+                break;
+            }
+            expr = left;
+            if !matches!(op, Op::Sub) {
+                continue;
+            }
+            let i = self.tokens.partition_point(|t| t.span.end <= left.span.end);
+            let Some(minus) = self.tokens.get(i) else {
+                break;
+            };
+            if minus.s == "-" && minus.newline_before {
+                right.walk(|node| {
+                    if let AstNode::Expr(Expr {
+                        kind: ExprKind::Name(n),
+                        ..
+                    }) = node
+                    {
+                        if n.text == binding.text {
+                            self.leading_minus_refs.insert(n.span.start);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     pub(super) fn block(&mut self) -> Result<Block> {
         self.nested(Self::block_inner)
     }
@@ -275,6 +307,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let e = self.expr(0)?;
+                self.note_leading_minus(&name, &e);
                 statements.push(if mutable {
                     Statement::Var(name, ty, e)
                 } else {

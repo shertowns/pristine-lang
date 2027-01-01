@@ -16,8 +16,8 @@
 - Use `//` for line comments.
 - Strings compare by UTF-8 bytes. Escape with `\\`, `\"`, `\n`, `\r`, `\t`, `\0`.
 - Decimal `42` and hex `0xff` default to `int`. Context can infer `u32`, `i32` or `number`. Finite floats use `.`, `e` or `E` (`0.5`, `1e-3`).
-- The lexer reserves `record`, `enum`, `match`, `fn`, `pub`, `const`, `if`, `else`, `let`, `inout`, `var`, `option`, `uses`, `fails`, `test`, `assert`, `true`, `false`, `int`, `bool`, `string`, `number`, `u32`, `i32`.
-- Context determines the meaning of `mod` (top-level `mod name;` vs expression `mod[a, b]`), `use`, `type`, `signal`, `resource`, `remote`, `scene`, `asset`, `model`, `property`, `requires`, `ensures`, `in`, `authority`, `where`, `for`, `range`, `while`, `max`, `return`, `break`, `continue`, `sync`, `race`, `branch`, `defer`, `deinit`, `async`, `close`, `join`, `dispose`, `move`, `spawn`, `detach`, `try`, `Some`, `None`, `Ok`, `Err`.
+- The lexer reserves `record enum match fn pub const if else let inout var option uses fails test assert true false int bool string number u32 i32`.
+- Context determines the meaning of `mod` (top-level `mod name;` vs expression `mod[a, b]`) and `use type signal resource remote scene asset model property requires ensures in authority where for range while max return break continue sync race branch defer deinit async close join dispose move spawn detach try Some None Ok Err`.
 
 ### Top-Level Declarations
 ```pristine
@@ -54,7 +54,7 @@ property "commutativity" (a: int, b: int) { assert min(a, b) == min(b, a) } // p
 `pub derive Diver as diver version 2` generates checked encode/decode/restore/version/diff/patch functions. See [schemas](roblox-schemas.md) for `json_decode_strict<T>` and budgets. In a test, isolate services with `provide { Clock.fixed(1), Players.simulated(), DataStore.simulated(), Marketplace.simulated() } { ... }`.
 
 ### Statements & Expressions
-- Bind with `let x = e` or `var x: T = e`. Either can omit the type. Discard a non-affine result with `let _ = e`. Unpack tuples with `let (a, _, b) = t` and owned records with `let Rec { a, b: alias } = r`.
+- Bind with `let x = e` or `var x: T = e`. Either can omit the type. Discard a non-affine result with `let _ = e`. Unpack tuples with `let (a, _, b) = t` and owned records with `let Rec { a, b: alias } = r`. An initial `-` on the next line continues a binding as subtraction, so end the binding with `;` for a negative block value or write `return -x`.
 - Assign to `var` or `inout` places with `x = e`, `rec.field = e`, `m[k] = v`, `arr[i] = v`. An invalid array write traps `R0001`.
 - `if cond { a } else if cond2 { b } else { c }` requires equally typed arms. Only statements can omit `else`. A guard such as `if d == 0 { return 0 }` narrows `d != 0`. Use `if let v = failable[x] { ... }` for failure.
 - `match val { E.A(x) => expr, _ => { stmts; expr } }`. Commas after block arms are optional. A block without a value returns `()`. Ignore payloads with `E.Hit(_, _)`.

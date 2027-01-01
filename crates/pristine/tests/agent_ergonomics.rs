@@ -6,6 +6,52 @@ use std::fs;
 use support::luau_analyze;
 
 #[test]
+fn leading_minus_explains_a_binding_used_in_its_own_initializer() {
+    let source = "fn offset(a: number, b: number) -> number {\n    let edge = min(a, b)\n    -min(edge, 0.0)\n}";
+    for text in [
+        source.to_owned(),
+        source
+            .replace("let edge", "var edge: number")
+            .replace(")\n    -", ") // bound\r\n    -"),
+        "fn f(edges: int) -> int { let edge = edges\n -edge + 1 }".to_owned(),
+    ] {
+        let d = compile(&text).err().expect(&text);
+        assert_eq!(d.code, "E0204");
+        assert_eq!(d.span.start, text.rfind("edge").unwrap());
+        assert_eq!(&text[d.span.start..d.span.end], "edge");
+        assert!(d.message.contains("unknown binding 'edge'"));
+        assert!(d.message.contains("subtraction"), "{}", d.message);
+        assert!(d.message.contains("return -"), "{}", d.message);
+        assert!(!d.message.contains("did you mean"));
+    }
+
+    for expr in [
+        "a - edge",
+        "a -\nedge",
+        "a\n -other",
+        "a\n +edge",
+        "a +\n -edge",
+        "(a\n -edge)",
+        "min(a\n -edge, 0)",
+        "edge\n -a",
+    ] {
+        let d = compile(&format!("fn f(a: int) -> int {{ let edge = {expr} }}"))
+            .err()
+            .expect(expr);
+        assert_eq!(d.code, "E0204", "{expr}");
+        assert!(!d.message.contains("return -"), "{expr}");
+    }
+    for body in [
+        "let edge = a\nreturn -edge",
+        "let edge = a;\n-edge",
+        "let edge = 0\n-a\nedge",
+    ] {
+        let m = compile(&format!("pub fn f(a: int) -> int {{ {body} }}")).unwrap();
+        assert_eq!(m.run("f", &[Value::Int(3)]).unwrap(), Value::Int(-3));
+    }
+}
+
+#[test]
 fn newline_before_tuple_array_and_block_match_arms_parse_cleanly() {
     let source = r#"
 fn get_val(x: int) -> int { x + 1 }
