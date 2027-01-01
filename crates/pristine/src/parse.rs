@@ -171,6 +171,7 @@ struct Parser<'a> {
     branches: bool,
     activation: usize,
     scope_names: Vec<String>,
+    leading_minus_refs: std::collections::HashSet<usize>,
     resources: std::collections::HashMap<String, (OwnerKind, Name)>,
     map_keys: Vec<(Type, Span)>,
     data_bounds: generic::DataBounds,
@@ -928,6 +929,7 @@ pub(super) fn module_at(
     Ok((
         Module {
             constants,
+            leading_minus_refs: p.leading_minus_refs,
             has_asset_types: p.has_asset_types,
             remotes,
             features: p.features,

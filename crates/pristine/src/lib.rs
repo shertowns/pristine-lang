@@ -941,6 +941,7 @@ struct Test {
 #[derive(Default)]
 pub struct Module {
     constants: Vec<constants::Constant>,
+    leading_minus_refs: std::collections::HashSet<usize>,
     generated_sources: std::collections::BTreeMap<std::path::PathBuf, project::GeneratedSource>,
     source_routes: std::collections::BTreeMap<std::path::PathBuf, String>,
     has_asset_types: bool,
