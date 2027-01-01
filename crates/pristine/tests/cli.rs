@@ -164,7 +164,10 @@ fn lune_rejects_suspended_calls_and_partial_test_results() {
     "#,
     )
     .unwrap();
-    for opts in [&["--backend", "lune"][..], &["--release"]] {
+    for opts in [
+        &["--backend", "lune"][..],
+        &["--backend", "lune", "--release"],
+    ] {
         let run = |cmd, args: &[&str]| support::cli(cmd, &file, &[opts, args].concat());
         let call = run("run", &["wait"]);
         assert!(!call.status.success());

@@ -411,9 +411,17 @@ impl Features {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Host {
+    Linked,
+    Standalone,
+    Lune,
+    REngine,
+}
+
 pub(crate) fn emit_runtime(
     code: &mut String,
-    linked: bool,
+    host: Host,
     features: Features,
     target: &EmitTarget<'_>,
 ) {
@@ -424,8 +432,9 @@ pub(crate) fn emit_runtime(
     if spatial {
         code.push_str("local spatialKinds: {[string]: any} = {}\n");
     }
-    let standalone =
-        !linked && matches!(target, EmitTarget::Module | EmitTarget::ModelTrace { .. });
+    let linked = host == Host::Linked;
+    let standalone = host == Host::Standalone;
+    let roblox = matches!(host, Host::Linked | Host::REngine);
     code.push_str(if linked || standalone {
         "local function newEngine()\n"
     } else {
@@ -468,7 +477,7 @@ pub(crate) fn emit_runtime(
     code.push_str("    Workspace = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
     // Headless clients have no PlayerGui root. Match the reference host:
     // never manufacture a GUI handle under an ordinary Workspace instance.
-    let native_client = client && (linked || standalone);
+    let native_client = client && host != Host::Lune;
     if native_client {
         code.push_str("    PlayerGui = { readName = true, readClassName = true, callWaitForChild = true, callIsDescendantOf = true },\n");
         for class in CLIENT_GUI_CLASSES {
@@ -480,11 +489,13 @@ pub(crate) fn emit_runtime(
     code.push_str("}\n");
     code.push_str(if linked {
         "local playersService = rawget(state, 'playersService') :: (() -> any)?\n"
+    } else if host == Host::REngine {
+        "local function playersService(): any return game:GetService('Players') end\n"
     } else {
         "local playersService: (() -> any)? = nil\n"
     });
     code.push_str(include_str!("players.luau"));
-    code.push_str(if linked {
+    code.push_str(if roblox {
         "local function randomHost(): any return Random end\n"
     } else {
         "local function randomHost(): any return getfenv().Random end\n"
@@ -493,14 +504,13 @@ pub(crate) fn emit_runtime(
         "local linkedRuntime: boolean = true\nlocal function engineService(name: string): any return game:GetService(name) end\nlocal function engineInstanceNew(className: string): any return Instance.new(className) end\nlocal function engineTweenInfo(duration: number, style: any, dir: any): any return TweenInfo.new(duration, style, dir) end\nlocal function httpContentType(mime: string): any if mime == 'text/plain' then return Enum.HttpContentType.TextPlain elseif mime == 'application/x-www-form-urlencoded' then return Enum.HttpContentType.ApplicationUrlEncoded else return Enum.HttpContentType.ApplicationJson end end\n"
     } else if standalone {
         include_str!("standalone_services.luau")
+    } else if host == Host::REngine {
+        concat!("local linkedRuntime: boolean = false\n", include_str!("r_engine_instances.luau"), include_str!("engine_test_services.luau"))
     } else {
-        "local linkedRuntime: boolean = false\nlocal function luneRobloxHost(): any return (require :: any)('@lune/roblox') end\n"
+        concat!("local linkedRuntime: boolean = false\n", include_str!("lune_instances.luau"), include_str!("engine_test_services.luau"))
     });
-    if !linked && !standalone {
-        code.push_str(include_str!("engine_test_services.luau"));
-    }
     if native_client {
-        code.push_str(if linked {
+        code.push_str(if roblox {
             "local function clientService(name: string): any assert(game:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return game:GetService(name) end\nlocal function clientEnumCameraCustom(): any return Enum.CameraType.Custom end\n"
         } else {
             "local function clientService(name: string): any local g = getfenv().game; assert(g and g:GetService('RunService'):IsClient(), 'client binding requires the Roblox client'); return g:GetService(name) end\nlocal function clientEnumCameraCustom(): any return getfenv().Enum.CameraType.Custom end\n"
@@ -510,14 +520,14 @@ pub(crate) fn emit_runtime(
     if spatial {
         // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.
         // Standalone Lune/Module targets load datatypes from @lune/roblox or the host environment.
-        code.push_str(if linked {
+        code.push_str(if roblox {
             "local function geometryTypes(): any return { Color3 = Color3, Vector2 = Vector2, Vector3 = Vector3, CFrame = CFrame, UDim = UDim, UDim2 = UDim2, Font = Font, Enum = Enum, NumberSequenceKeypoint = NumberSequenceKeypoint, NumberSequence = NumberSequence, RaycastParams = RaycastParams, OverlapParams = OverlapParams, TweenInfo = TweenInfo, PhysicalProperties = PhysicalProperties } end\n"
         } else if matches!(target, EmitTarget::Module) {
             "local function geometryTypes(): any return getfenv() end\n"
         } else {
             "local function geometryTypes(): any return (require :: any)('@lune/roblox') end\n"
         });
-        code.push_str(if linked {
+        code.push_str(if roblox {
             "local function spatialService(name: string): any return game:GetService(name) end\n"
         } else if standalone {
             "local function spatialService(_name: string): any error(\"requires linked Roblox service\") end\n"
@@ -525,9 +535,16 @@ pub(crate) fn emit_runtime(
             include_str!("spatial_test_services.luau")
         });
         code.push_str(include_str!("camera.luau"));
-        code.push_str(include_str!("spatial.luau"));
+        let filters = if host == Host::REngine {
+            ""
+        } else {
+            "        if not linkedRuntime then return nil end\n"
+        };
+        code.push_str(
+            &include_str!("spatial.luau").replace("        -- @exclude-guard\n", filters),
+        );
     }
-    analytics::emit_engine(code, linked, features, standalone);
+    analytics::emit_engine(code, host, features);
     code.push_str("\nend\n");
     if linked {
         code.push_str("state.engine = state.engine or newEngine()\nlocal engine = state.engine\n");

@@ -36,15 +36,22 @@ class QualificationTests(unittest.TestCase):
 
     def test_partial_duplicate_empty_or_wrong_backend_cannot_pass(self):
         rows = [dict(index=i, status="passed", root=True) for i in (0, 3)]
-        data = dict(backend="lune", profile="dev", optimize=0, root_only=True, fail_empty=True,
+        data = dict(backend="r-engine", profile="dev", optimize=0, root_only=True, fail_empty=True,
                     completed=2, passed=2, selected=2, root_selected=2, failed=0, tests=rows)
-        self.assertEqual(qualify.completed_tests(data, "lune", "dev", 0), rows)
-        for edit in (dict(completed=1), dict(backend="reference"), dict(failed=1), dict(root_selected=1),
+        self.assertEqual(qualify.completed_tests(data, "r-engine", "dev", 0), rows)
+        for edit in (dict(completed=1), dict(backend="lune"), dict(backend="reference"), dict(failed=1), dict(root_selected=1),
                      dict(profile="release"), dict(optimize=2), dict(root_only=False), dict(fail_empty=False),
                      dict(tests=[rows[0], rows[0]]), dict(tests=[rows[0], dict(rows[1], status="failed")]),
                      dict(completed=0, passed=0, selected=0, root_selected=0, tests=[])):
             with self.subTest(edit=edit), self.assertRaises(RuntimeError):
-                qualify.completed_tests(dict(data, **edit), "lune", "dev", 0)
+                qualify.completed_tests(dict(data, **edit), "r-engine", "dev", 0)
+
+    def test_release_default_and_explicit_runners_are_distinct(self):
+        profiles = {(b, p): flags for b, p, _, flags in qualify.TEST_PROFILES}
+        self.assertEqual(profiles["r-engine", "release"], ("--release",))
+        self.assertEqual(profiles["lune", "release"], ("--backend", "lune", "--release"))
+        for backend in ("r-engine", "lune"):
+            self.assertEqual(profiles[backend, "dev"], ("--backend", backend, "--optimize", "0"))
 
     def test_strict_check_requires_every_linked_script_and_real_directives(self):
         run = object.__new__(qualify.Qualification)

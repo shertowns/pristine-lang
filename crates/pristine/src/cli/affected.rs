@@ -100,7 +100,7 @@ fn select(
     let settings = options.settings();
     let namespace = sha(json!([key, settings]).to_string());
     let file = directory.join(format!("{namespace}.json"));
-    let tools = identity::test_tools(options.use_lune).map_err(|_| "unavailable")?;
+    let tools = identity::test_tools(options.backend).map_err(|_| "unavailable")?;
     // Resolved asset IDs are part of deps.structure. Track an edit even
     // when the game does not yet use the corresponding asset in a function.
     let assets = if input.is_dir() {

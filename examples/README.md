@@ -16,7 +16,7 @@ Build `.rbxlx` files in `target/` with [Rojo 7](../CONTRIBUTING.md#tool-setup). 
 
 ## Game rules
 
-Demos and reference tests use `pristine` alone. Release tests use Lune.
+Demos and reference tests use `pristine` alone. Release tests use [r-engine](../CONTRIBUTING.md#tool-setup).
 
 ```sh
 pristine run examples/daily-rewards demo

@@ -145,7 +145,6 @@ local testServiceHost = (function()
         },
         CollectionService = {
             HasTag = function(_self: any, inst: any, tag: string): boolean
-                -- Lune rejects property access after an ancestor was destroyed.
                 local ok, tagged = pcall(function() return inst:HasTag(tag) end)
                 return ok and tagged == true
             end,
@@ -184,8 +183,7 @@ local testServiceHost = (function()
     return function(name: string): any
         if name == "Workspace" then
             if mockWorkspace == nil then
-                local rbx = luneRobloxHost()
-                if rbx ~= nil then mockWorkspace = rbx.Instance.new("Workspace") end
+                mockWorkspace = testWorkspace()
             end
             if mockWorkspace ~= nil then return mockWorkspace end
         end
@@ -195,21 +193,13 @@ local testServiceHost = (function()
     end
 end)()
 local function engineService(name: string): any return testServiceHost(name) end
-if testWorld then testWorld.service = engineService end
-local function luneInstanceNew(className: string): any
-    local rbx = luneRobloxHost()
-    if rbx == nil then error('requires linked Roblox runtime', 0) end
-    local instance = rbx.Instance.new(className)
-    if instance:IsA("BasePart") then
-        -- Lune 0.11.2 has no defaults for these assembly properties.
-        instance.AssemblyLinearVelocity = rbx.Vector3.zero
-        instance.AssemblyAngularVelocity = rbx.Vector3.zero
-    end
-    return instance
+if testWorld then
+    testWorld.service = engineService
+    testWorld.newInstance = testInstanceNew
 end
 local function engineInstanceNew(className: string): any
     if className == "DataStoreGetOptions" then return {UseCache = true} end
-    return luneInstanceNew(className)
+    return testInstanceNew(className)
 end
 local function engineTweenInfo(_d: number, _s: any, _dir: any): any return {} end
 local function httpContentType(mime: string): any return mime end

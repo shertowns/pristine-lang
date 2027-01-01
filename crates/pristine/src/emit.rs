@@ -132,6 +132,12 @@ impl Target<'_> {
 }
 pub use Target as EmitTarget;
 
+enum Destination<'a> {
+    Direct,
+    REngine,
+    Linked(&'a placement::Part<'a>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockMode {
     Ordinary,

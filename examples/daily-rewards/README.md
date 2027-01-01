@@ -1,6 +1,6 @@
 # Daily reward policies
 
-Run from the repository root with [Pristine and Lune](../../CONTRIBUTING.md#tool-setup) on `PATH`. The demo uses UTC seconds and monotonic milliseconds. Expect `Day 2 balance 1,150 coins, next claim in 00:01:30`.
+Run from the repository root with [Pristine and r-engine](../../CONTRIBUTING.md#tool-setup) on `PATH`. The demo uses UTC seconds and monotonic milliseconds. Expect `Day 2 balance 1,150 coins, next claim in 00:01:30`.
 
 ```sh
 pristine run examples/daily-rewards demo
@@ -24,7 +24,7 @@ Use [profiles](../../docs/roblox-profiles.md) for conditional saves and receipts
 
 Show confirmed balances with [owner replication](../../docs/roblox-replication.md). Keep [predictions](../../docs/roblox-prediction.md) cosmetic and use [scoped watchers](../../docs/roblox-lifecycle.md) for cleanup. The server authenticates players and controls grants.
 
-Run the Roblox package tests offline with Lune.
+Run the Roblox package tests offline with `r-engine`.
 
 ```sh
 for pkg in profile commerce leaderboard lifecycle entities replica_server replica_client prediction_server prediction_client; do

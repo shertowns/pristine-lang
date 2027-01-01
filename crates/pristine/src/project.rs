@@ -649,8 +649,11 @@ impl Build<'_> {
         self.output.features.merge(module.features);
         self.output.test_features.merge(module.test_features);
         self.output.has_asset_types |= module.has_asset_types;
-        if root && package.capabilities.contains(&Effect::Io("remotes")) {
-            self.output.transport_realm = Some(package.realm);
+        if root {
+            self.output.root_realm = package.realm;
+            if package.capabilities.contains(&Effect::Io("remotes")) {
+                self.output.transport_realm = Some(package.realm);
+            }
         }
         for mut remote in module.remotes {
             remote.source = Some(source.clone());

@@ -951,6 +951,7 @@ pub struct Module {
     remote_uses: std::collections::BTreeSet<String>,
     remote_targets: std::cell::RefCell<Vec<(String, ModelInstance, Vec<u8>)>>,
     remote_outbox: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
+    root_realm: packages::Realm,
     transport_realm: Option<packages::Realm>,
     proof_inputs: verify::cache::Inputs,
     proof_assumptions: std::collections::BTreeMap<String, Vec<verify::ReturnAssumption>>,

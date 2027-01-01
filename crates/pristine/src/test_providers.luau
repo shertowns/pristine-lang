@@ -1,7 +1,7 @@
 -- Only test targets can instantiate or control this host. Each provided test
 -- swaps the engine captured by the same compiled functions for one fresh world.
 local function __provide(time: number?, simulateInput: boolean): (any, any)
-    local world: any = { failRead = 0, failWrite = 0, loseReply = 0, writes = 0, passes = {}, prompts = 0, users = {} }
+    local world: any = { failRead = 0, failWrite = 0, loseReply = 0, writes = 0, passes = {}, prompts = 0, users = {}, instances = {} }
     if simulateInput then world.input = {} end
     local api: any = table.clone(newEngine(world) :: any)
     local control: any = {}
@@ -107,8 +107,7 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
         function api.kick(_player: any, _message: string) return true end
         local function join(id: number, connected: boolean)
             for _, p in players do assert(api.userId(p) ~= id, "duplicate simulated user") end
-            local player = (require :: any)("@lune/roblox").Instance.new("Player")
-            player.UserId = id
+            local player = testPlayer(world, id)
             local handle = assert(api.wrap(player))
             raw[handle] = player
             characters[handle] = {}
@@ -149,13 +148,15 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
                 fire(removing, player)
                 table.remove(players, i)
                 ready[player] = false
+                local release: ((any) -> ())? = world.release
+                if release then release(raw[player]) end
             end
             return true
         end
         function control.respawn(player: any)
             assert(api.underPlayers(player), "simulated player has left")
             control.despawn(player)
-            local model = (require :: any)("@lune/roblox").Instance.new("Model")
+            local model = world.newInstance("Model")
             model.Name = "Character"
             model.Parent = world.service("Workspace")
             raw[player].Character = model
@@ -165,6 +166,11 @@ local function __provide(time: number?, simulateInput: boolean): (any, any)
             fire(characters[player], handle)
             return handle
         end
+    end
+    function control.close()
+        for instance in world.instances do instance:Destroy() end
+        local restore: (() -> ())? = world.restore
+        if restore then restore() end
     end
     return table.freeze(api), control
 end

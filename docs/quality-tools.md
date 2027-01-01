@@ -1,6 +1,6 @@
 # Lint, fuzz and replay tests
 
-Use `pristine` alone for lint, reference properties, simulated services, schedules and `--affected`. Install [Lune](../CONTRIBUTING.md#tool-setup) to compare emitted Luau. Run `pristine resolve PROJECT` to record dependency changes. The checks below leave `pristine.lock` untouched. See [model exploration](models.md) for stateful protocols.
+Use `pristine` alone for lint, reference properties, simulated services, schedules and `--affected`. Install [r-engine](../CONTRIBUTING.md#tool-setup) for `--release`, generated fuzzing and property comparison. Install Lune only for explicit `--backend lune` compatibility. Run `pristine resolve PROJECT` to record dependency changes. The checks below leave `pristine.lock` untouched. See [model exploration](models.md) for stateful protocols and `--confirm-r-engine`.
 
 ## Inspect code size and complexity
 
@@ -79,7 +79,7 @@ property "exact decimal round trip" (n: int) {
 ```
 
 - Start with 10 consecutive `u64` seeds from `1` by default. Parameters can be `()`, `bool`, `int`, `i32`, `u32`, finite or refined `number`, `string` and plain records of these types.
-- Select root properties by substring with `--filter`. An empty selection fails. The default backend is `reference`. Use `--backend lune` or `--backend both` to run Luau. `--release` implies Lune unless you set a backend. Choose `--optimize 0|1|2`.
+- Select root properties by substring with `--filter`. An empty selection fails. The default backend is `reference`. Use `--backend r-engine`, `--backend lune` for explicit Lune compatibility or `--backend both` to compare `reference` vs `r-engine`. `--release` uses `r-engine` unless you set another backend. Choose `--optimize 0|1|2`.
 - On the first failure Pristine shrinks inputs within the failing seed. Check `result.stopped_seed`, `result.stopped_backend` and `result.tests[].inputs`. Run `result.replay.argv` from the same directory.
 
 This deliberate failure shrinks `n` to `2646645908401725`.
@@ -96,7 +96,7 @@ pristine fuzz --seed 20261204 --runs 500 --json=v1
 pristine fuzz --seed 20261204 --case 138
 ```
 
-Omit the project path to compare backends. Each seed runs 216 programs with 18 inputs across six dev and release profiles (`-O0`, `-O1`, `-O2`), yielding 23,328 comparisons. The default is one seed, `20261204`. New cases append to preserve indices.
+Omit the project path for generated fuzzing. It compares the reference interpreter against `r-engine` across six dev and release profiles (`-O0`, `-O1`, `-O2`). Each seed runs 216 programs with 18 inputs, yielding 23,328 comparisons. The default is one seed, `20261204`. New cases append to preserve indices.
 
 | `--case` indices | Coverage |
 | --- | --- |
@@ -118,7 +118,7 @@ Omit the project path to compare backends. Each seed runs 216 programs with 18 i
 
 ## Test Roblox services in isolation
 
-Wrap a test in `provide { ... } { ... }` to run ordinary `Engine` calls against fresh simulated services in the reference interpreter and release Luau. Linked places always use real bindings.
+Wrap a test in `provide { ... } { ... }` to run ordinary `Engine` calls against fresh simulated services in the reference interpreter and emitted Luau. Linked places always use real bindings.
 
 ```toml
 [crate]
@@ -154,7 +154,7 @@ Each queued fault fires once. Cancelled transforms skip lost replies. Stale read
 
 Use `pristine build --rojo` to bind DataStore, Marketplace, messaging and HTTP. Standalone `pristine emit` modules fail on those calls.
 
-The default test world has no colliders, even when you create parts. In reference and Lune tests (including `--release`), valid calls to `Engine.raycast`, `Engine.raycastAll` and `Engine.blockcast` return `None`. `Engine.partsInBox` and `Engine.partsInRadius` return empty arrays. Linked places use Roblox collision queries.
+In `reference` and `--backend lune` tests, the default test world has no colliders, even when you create parts. Valid calls to `Engine.raycast`, `Engine.raycastAll` and `Engine.blockcast` return `None`, and `Engine.partsInBox` and `Engine.partsInRadius` return empty arrays. `r-engine` and linked places delegate collision queries to `Workspace`.
 
 ## Reproduce timer interleavings
 

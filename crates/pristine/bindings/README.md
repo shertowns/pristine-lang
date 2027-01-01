@@ -1,6 +1,6 @@
 # Roblox bindings
 
-The offline catalog comes from Roblox’s [Full API dump](https://setup.rbxcdn.com/version-f5b76192db064e09-Full-API-Dump.json). It covers 983 classes, 9,294 declarations and 682 enum families. Native calls run in Roblox. The reference interpreter reports `E0301` for them.
+The offline catalog comes from Roblox’s [Full API dump](https://setup.rbxcdn.com/version-f5b76192db064e09-Full-API-Dump.json). It covers 983 classes, 9,294 declarations and 682 enum families. Native calls run in Roblox and headless `r-engine`. `pristine run` and `pristine test` default to `r-engine` for native Roblox code, and `--backend lune` remains for compatibility. The reference interpreter reports `E0301` for them.
 
 ## Inspect and generate
 
@@ -94,11 +94,9 @@ pub fn roundLabel(life: Lifetime, parent: Roblox.Folder) uses reads, writes, io(
 
 For a name collision use `Roblox.read`, `write`, `call`, `connect` or `install` with a literal member name, as in `Roblox.write(part, "Name", "Spawn")`. The same static checks apply.
 
-Headless Lune 0.11.2 lacks some events in the Roblox catalog, including `Humanoid.StateChanged` on instances borrowed through `Roblox.fromHandle`. Pass state changes directly to your handler logic in headless tests and check the native listener in Studio Play.
+Headless `r-engine` (pinned 0.41.0, see [Tool setup](../../../CONTRIBUTING.md#tool-setup)) is the default backend for native Roblox code. On `r-engine`, `BasePart.CurrentPhysicalProperties`, setting or clearing `CustomPhysicalProperties`, `BasePart` assembly velocity (`AssemblyLinearVelocity` and `AssemblyAngularVelocity`) and `Humanoid.StateChanged` subscriptions work directly. For movement tests on `r-engine`, place a rig in `Workspace` and step physics rather than testing a detached `Humanoid`. `Humanoid.MoveDirection` changes immediately on a rig after `Move`, while `GetMoveVelocity` can lag by a physics step, so check `MoveDirection` and `WalkSpeed` for immediate command tests. In client tests, read `Players.LocalPlayer` (an `Option`) instead of constructing a `Player`. `Players.simulated()` is server-only. Use Studio Play for actual gameplay validation.
 
-In Pristine's headless Lune tests, the test adapter initializes new `BasePart` instances with zero `AssemblyLinearVelocity` and `AssemblyAngularVelocity`, and explicit writes to them can be read back. Physics does not advance in this adapter, so check physics-driven motion in Studio Play.
-
-The Pristine Lune test adapter supports `human.Move(direction, false)` and `human.GetMoveVelocity()`. World-space input starts at zero. `GetMoveVelocity` returns intended velocity using the current `WalkSpeed`, preserves fractional input and caps magnitude at `WalkSpeed`. A zero command stops it. Camera-relative input (`true`) and real physics need Studio Play.
+Explicit `--backend lune` (Lune 0.11.2) behaves differently. Some catalog events are missing, including `Humanoid.StateChanged` on instances borrowed through `Roblox.fromHandle`, so pass state changes directly to your handler in Lune tests. Pristine's Lune test adapter initializes `AssemblyLinearVelocity` and `AssemblyAngularVelocity` to zero with readback and emulates world-space `human.Move(direction, false)` and `human.GetMoveVelocity()` without advancing physics. Under that adapter, `GetMoveVelocity` returns intended velocity from `WalkSpeed`, preserves fractional input up to `WalkSpeed` and stops on zero.
 
 If a call requires `io(roblox)` and returns an option, bind the result before unwrapping it. Write `let part = Roblox.cast(i, "Part")` followed by `if let p = part[] { ... }`. The speculative expression inside `if let` or to the left of `??` cannot perform that effect.
 
@@ -164,7 +162,7 @@ pub fn setZeroElasticity(part: Roblox.Part) uses reads, writes, io(roblox) {
 }
 ```
 
-Lune 0.11.2 has no default for `part.CurrentPhysicalProperties`. For headless tests, use `Roblox.physicalProperties(Enum.Material.Ice)` to get the material defaults.
+`r-engine` supplies `part.CurrentPhysicalProperties` and supports setting or clearing `CustomPhysicalProperties`. Under `--backend lune`, Lune 0.11.2 has no default for `part.CurrentPhysicalProperties`. Use `Roblox.physicalProperties(Enum.Material.Ice)` for material defaults there.
 
 ## Choosing a catalog
 

@@ -1,7 +1,7 @@
 //! Evaluate each generated program once in the interpreter, then check exactly
 //! the same inputs and result (or runtime code) at all six Luau settings.
 use super::corpus;
-use crate::run_lune_output;
+use crate::r_engine;
 use pristine::{compile, EmitOptions, EmitTarget, Module, Value};
 use serde_json::{json, Value as Json};
 use std::fmt::Write;
@@ -28,7 +28,7 @@ impl Failure {
             outcome: "tool_error",
             code: "E0000",
             message,
-            facts: json!({"tool":"lune"}),
+            facts: json!({"tool":"r-engine"}),
         }
     }
 }
@@ -76,7 +76,7 @@ fn prepare(index: usize, source: String, inputs: &[Input]) -> Result<Program, Fa
     })
 }
 
-// Emit a bounded, single-line failure frame. Do not rely on Lune's exit status
+// Emit a bounded, single-line failure frame. Do not rely on the job status
 // alone. A suspended chunk can exit successfully without running every check.
 const CHECK: &str = r#"
 local count = 0
@@ -96,14 +96,14 @@ end
 "#;
 
 fn compare(programs: &[Program], inputs: &[Input], profile: EmitOptions) -> Result<(), Failure> {
-    let mut script = String::from(CHECK);
+    let level = profile.optimize.unwrap();
+    let mut script = format!("--!optimize {level}\n{CHECK}");
     for p in programs {
         let err = |message| Failure::program(p.index, &p.source, "emit", message);
         let code = p
             .module
             .emit_with_options(EmitTarget::Module, profile)
             .map_err(|e| err(format!("{}: {}", e.code, e.message)))?;
-        let level = profile.optimize.unwrap();
         if !code
             .lines()
             .take(2)
@@ -119,10 +119,11 @@ fn compare(programs: &[Program], inputs: &[Input], profile: EmitOptions) -> Resu
         .unwrap();
     }
     script.push_str("print('checked\\t' .. tostring(count))\n");
-    let (output, complete) = run_lune_output(&script, profile.optimize).map_err(Failure::runner)?;
+    let (output, complete) =
+        r_engine::run(&script, profile.optimize, "client").map_err(Failure::runner)?;
     if !output.status.success() {
         return Err(Failure::runner(format!(
-            "Lune exited with {}: {}",
+            "r-engine exited with {}: {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         )));
@@ -144,7 +145,7 @@ fn compare(programs: &[Program], inputs: &[Input], profile: EmitOptions) -> Resu
                 let (x, y, flag) = inputs[i];
                 let expected = &p.expected[i];
                 let mut failure = Failure::program(p.index, &p.source, "compare",
-                    format!("probe({x}, {y}, {flag}) expected {expected}, Lune returned ok={ok}, value={actual}"));
+                    format!("probe({x}, {y}, {flag}) expected {expected}, r-engine returned ok={ok}, value={actual}"));
                 failure.code = "F0002";
                 failure.facts["arguments"] = json!([x, y, flag]);
                 failure.facts["expected"] = expected.clone();

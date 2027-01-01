@@ -26,13 +26,14 @@ pristine explore examples/treasure-haul --require-exhaustive
 | Task | Additional tools |
 |---|---|
 | Place builds and [Studio checks](tools/studio/README.md) | Rojo 7 |
-| Emitted Luau tests and the [linked runner](docs/linked-runner.md) | Lune 0.11.2 |
+| Emitted Luau (`run`, `test`, generated `fuzz`, `--release`, `--confirm-r-engine` and native Roblox code) | r-engine 0.41.0 via `tools/setup-r-engine.sh`, `PRISTINE_R_ENGINE` or `PATH` |
+| [Linked runner](docs/linked-runner.md), direct low-level compiler tests and explicit `--backend lune` / `--confirm-lune` compatibility | Lune 0.11.2 via `tools/setup-lune.sh`, `PRISTINE_LUNE` or `PATH` |
 | Contract verification | Z3 on `PATH` or a solver executable in `PRISTINE_Z3` |
 | Fetch the latest Roblox API dump (`--latest`, `PRISTINE_API_DUMP=latest`) | Python 3.9+ and network access |
 | Load a local Studio API dump (`--dump FILE`, `PRISTINE_API_DUMP`) | None. Parsed in Rust |
 | [Release checks](docs/production-readiness.md#reproduce-the-local-checks) | Python 3.12+, pinned Luau tools and the tools above |
 
-The [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Add that directory to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.
+The [r-engine](tools/setup-r-engine.sh), [Lune](tools/setup-lune.sh) and [Luau](tools/setup-luau-analyze.sh) setup scripts install into `tools/.bin`. Pinned prebuilt `r-engine` 0.41.0 archives cover macOS arm64, Linux x86_64 and Windows x86_64. On other hosts, supply `r-engine` via `PRISTINE_R_ENGINE` or `PATH`. Add `tools/.bin` to `PATH` with `export PATH="$PWD/tools/.bin:$PATH"`. In a source checkout, `pristine` checks `PRISTINE_R_ENGINE` or `PRISTINE_LUNE`, then `tools/.bin`, then `PATH`. For CI, request [machine-readable reports](docs/cli-v1.md) with `--json=v1`.
 
 ### Luau analyzer
 

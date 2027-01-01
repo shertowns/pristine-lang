@@ -139,7 +139,7 @@ Operators, low to high, group left to right.
 - `let (tx,rx) = channel<T>()` gives a copyable sender and affine receiver. Both `oneshot<T>()` ends are affine. `match tx.send(v) { Ok(_) => ..., Err(v) => ... }` returns rejected payloads. Unconditional subexpressions and assignments accept owned payloads.
 - `rx.receive() -> Option<T>` needs `writes, yields` and leaves the receiver open. Consume it via `rx.finish()` (`Drained` queue or oneshot `Option<T>`), `for item in rx { ... }` or a consuming helper. `dispose(tx)` abandons a oneshot.
 - In `fn init(app: AppScope)` use `match spawn(app) { ... } { Ok(done) => ..., Err(work) => dispose(work) }`. `detach(app)` and `scope.spawner()` also support admission. `done.await()` needs `awaits` and yields `Done(v)`, `Cancelled` or `Panicked(p)`. `game.bind_to_close(|| { ... }) -> Result<(), ()>` registers shutdown.
-- `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` return `Array<R>` and need `yields in serial`. Direct, pure `in frame` workers use nonrecursive snapshots including captures. Exclude handles, `SpatialHit`, owners, atoms, sets, channels and closures as data. Configure Roblox Actors via `mod["$parallel"].configure(...)` and `pristine::parallel::ACTOR_WORKER_LUAU`. Reference and Lune run sequentially by default. Both range forms reject counts above 16,777,216 before dispatch.
+- `Parallel.map(items, worker)`, `Parallel.map_with(items, shared, worker)`, `Parallel.range(count, worker)`, `Parallel.range_with(count, shared, worker)` return `Array<R>` and need `yields in serial`. Direct, pure `in frame` workers use nonrecursive snapshots including captures. Exclude handles, `SpatialHit`, owners, atoms, sets, channels and closures as data. Configure Roblox Actors via `mod["$parallel"].configure(...)` and `pristine::parallel::ACTOR_WORKER_LUAU`. Reference, r-engine and Lune run sequentially. Both range forms reject counts above 16,777,216 before dispatch.
 - `let c = Tick.connect(handler)` also accepts `|n| { ... }` and optional second argument `scope`. Call `Tick.emit(42)`.
 
 ## 6. Roblox Engine, client, enums, properties and UI
@@ -290,7 +290,7 @@ Linked clients wait during root module loading for the used events in `Replicate
 - [Models](models.md) use pure functions. Write `model "name" {initial:init,actions:enabled,step:apply,invariant:valid}` for `()->S`, `(S)->Array<A>`, `(S,A)->S` and `(S)->bool|Result<(),string>`.
 - Attach `requires <pure_bool_expr>` and `ensures <pure_bool_expr>` clauses to `fn`.
 - Inside `ensures`, `result` names the return value and `old(expr)` captures entry values of `inout` parameters/fields.
-- `pristine verify` sends arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, assignments, branches, constant ranges (≤32 iterations), records, enums, maps and binary64 contracts to Z3. It can follow pure, non-generic, same-package helpers with `ensures` and by-value int/bool signatures up to eight calls deep.
+- `pristine verify` sends arithmetic, `to_number`, `abs`/`sign`/`min`/`max`/`clamp`, assignments, branches, constant ranges (≤32 iterations), records, enums, maps and binary64 contracts to Z3. Follows pure, non-generic, same-package helpers with `ensures` and by-value int/bool signatures up to 8 calls deep.
 - `verify = true` requires proof on build. Proved rows in `verify --json` include `runtime_checks`. See `pristine check-report` for elided checks. Release output defaults to `--!native`, `--!optimize 2`, mangling, inline guards and compact errors.
 
 ## 10. Manifest, Rojo, CLI and diagnostics
@@ -300,19 +300,19 @@ Linked clients wait during root module loading for the used events in `Replicate
 [crate]
 name = "my_game"
 version = "0.1.0"
-realm = "client"  # "shared" (default) | "server" | "client" | "plugin"
-capabilities = ["reads", "writes"]  # default ["fails"]
-verify = false  # require proofs on build
-release = false  # root default, CLI flags override
+realm = "client" # shared (default)|server|client|plugin
+capabilities = ["reads", "writes"] # default ["fails"]
+verify = false # require proofs
+release = false # CLI overrides
 
 [dependencies]
 random = { std = "random" }
 local = { path = "../local" }
-lib = { git = "https://...", tag = "v1.0.0" } # supports tag | branch | rev
+lib = { git = "https://...", tag = "v1.0.0" } # tag|branch|rev
 ```
 
 ### Rojo Place Markers
-Use one `-- pristine:module <crate_name>` per package and `-- pristine:bootstrap` per realm. Dual builds prefix modules with `server/` or `client/` and append the realm to bootstrap. Bundled helpers embed in root or use `std/name`. Optional `fn init(app: AppScope)` runs in dependency order before root `pub fn start()`. Keep server code out of `ReplicatedStorage` and `ReplicatedFirst`. Large packages [split automatically](../CONTRIBUTING.md#split-packages).
+One `-- pristine:module <name>` per package and `-- pristine:bootstrap` per realm (dual builds add `server/` or `client/` prefix and realm suffix). Bundled helpers embed in root or use `std/name`. Optional `fn init(app: AppScope)` runs in dep order before `pub fn start()`. Keep server code out of `ReplicatedStorage`/`ReplicatedFirst`. Large packages [split automatically](../CONTRIBUTING.md#split-packages).
 
 ### CLI Commands
 ```sh
@@ -325,13 +325,13 @@ pristine emit-tree PROJECT [--client CLIENT] --rojo FILE [FLAGS]
 pristine emit PATH [--copy-report] [--sourcemap MAP.json] [-o OUT.luau] [FLAGS]
 pristine run PATH FN [ARG ...] [RUN]
 pristine test PATH [--seed U64] [--filter SUBSTR] [--json|--json=v1] [--root-only] [--fail-empty] [--affected|--test-indices IDS] [--schedule IDS|--schedule-seed U64 [--schedule-runs N]] [RUN]
-pristine explore PATH [NAME] [--require-exhaustive|--runs N|--trace INDICES] [--confirm-lune] [--json=v1]
+pristine explore PATH [NAME] [--require-exhaustive|--runs N|--trace INDICES] [--confirm-r-engine|--confirm-lune] [--json=v1]
 pristine verify PATH [--json|--json=v1]
 pristine resolve PROJECT [--offline]
 pristine std [NAME]
 pristine lint PATH [--include-tests] [--metrics-only] [--max-cc N] [--max-loc N] [--max-file-loc N] [--max-nesting N] [--max-params N] [--json=v1]
 pristine fuzz [--seed U64] [--runs N] [--case INDEX] [--json=v1]
-pristine fuzz PATH [--model NAME] [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|lune|both] [--release] [--optimize 0|1|2] [--json=v1]
+pristine fuzz PATH [--model NAME] [--seed U64] [--runs N] [--filter SUBSTR] [--backend reference|r-engine|lune|both] [--confirm-r-engine|--confirm-lune] [--release] [--optimize 0|1|2] [--json=v1]
 pristine check-report PATH [--json]
 pristine bindings stats
 pristine bindings props [CLASS] [--json]
@@ -341,24 +341,24 @@ pristine bindings generate [CLASS]
 pristine bindings generate --reviewed
 pristine bindings luau [CLASS] [--plugin]
 ```
-Use `--latest` or `--dump FILE` for one bindings command (except `--reviewed`). Set `PRISTINE_API_DUMP` to `latest` or a file path for compilation. Local dumps need no Python. Set `PRISTINE_Z3` to override the solver executable.
+`--latest`/`--dump FILE` overrides bindings (not `--reviewed`). `PRISTINE_API_DUMP=latest|FILE` overrides compile (no Python for local dumps). Env: `PRISTINE_R_ENGINE`, `PRISTINE_LUNE`, `PRISTINE_Z3`.
 
-`PATH` = file/project. `FLAGS` = `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` = `--backend reference|lune` (default reference), `--release` (Lune), `--optimize 0|1|2`.
+`PATH` = file/project. `FLAGS` = `--release --no-native --no-mangle --optimize 0|1|2`. `RUN` = `--backend reference|r-engine|lune`, `--release`, `--optimize 0|1|2`. Native, `--release` and generated `fuzz` use `r-engine`. Property `both` compares `reference` vs `r-engine`. Models use `--confirm-r-engine`.
 
-Check exit 0 and [v1](cli-v1.md) `ok`. Replay `result.replay.argv`. See [quality tools](quality-tools.md) and [linked runner](linked-runner.md).
+Check exit 0, [v1](cli-v1.md) `ok`, `result.replay.argv`. See [quality](quality-tools.md), [linked runner](linked-runner.md).
 
 ### Diagnostics
 
 | Code | Check |
 |---|---|
 | `E0001`–`E0002`, `E0101` | Syntax, nesting, numeric literals |
-| `E0201`–`E0214` | Names, types, return values, arity, match coverage, assignments, refinements |
-| `E0220`–`E0225` | Effects, contexts, authority, capabilities, callables and signals |
-| `E0230`–`E0232` | Affine ownership, endpoints, Roblox handles and properties |
+| `E0201`–`E0214` | Names, types, returns, arity, match coverage, assigns, refinements |
+| `E0220`–`E0225` | Effects, contexts, authority, capabilities, callables, signals |
+| `E0230`–`E0232` | Affine ownership, endpoints, Roblox handles, properties |
 | `E0250`–`E0254` | Properties, remotes, models, schedules |
-| `E0260`–`E0262` | Placement, scenes and assets |
-| `E0301`, `E0302` | Host values, arguments and [compiler limits](quality-tools.md#source-size-and-generated-luau) |
-| `E0401`–`E0402` | Modules and imports |
+| `E0260`–`E0262` | Placement, scenes, assets |
+| `E0301`, `E0302` | Host values, args, [compiler limits](quality-tools.md#source-size-and-generated-luau) |
+| `E0401`–`E0402` | Modules, imports |
 
 ## 11. Verified Canonical Examples
 

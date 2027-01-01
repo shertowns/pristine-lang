@@ -2,7 +2,7 @@
 
 [Route the ferry](src/lib.pr) via piers 2 and 1 to reach Pier 3 in six seconds instead of ten. A late cancellation from the first trip must leave the second trip intact.
 
-Run from the repository root with [Pristine and Lune](../../CONTRIBUTING.md#tool-setup) on `PATH`.
+Run from the repository root with [Pristine and r-engine](../../CONTRIBUTING.md#tool-setup) on `PATH`.
 
 ```sh
 pristine resolve examples/harbor-ferry --offline

@@ -10,7 +10,7 @@ Divers start on cells 0 and 11. Both head for the boat at 2. Reefs block 1 and 5
 
 [One flow field](src/lib.pr) guides both divers one cell per 100 ms. Each frame runs at most eight updates, discards excess whole ticks and carries the remainder. Recompute the field when the map or destination changes.
 
-Run from the repository root with [Pristine and Lune](../../CONTRIBUTING.md#tool-setup) on `PATH`.
+Run from the repository root with [Pristine and r-engine](../../CONTRIBUTING.md#tool-setup) on `PATH`.
 
 ```sh
 pristine resolve examples/reef-patrol --offline

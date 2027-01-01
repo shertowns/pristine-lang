@@ -99,7 +99,7 @@ fn minimized_counterexamples_replay_just_the_stopped_seed() {
     }"#,
     )
     .unwrap();
-    for backend in ["reference", "lune"] {
+    for backend in ["reference", "lune", "r-engine"] {
         let data = report(
             &mut fuzz(&[
                 path.to_str().unwrap(),
@@ -134,6 +134,7 @@ fn compiler_case_replays_exactly_and_bad_options_do_not_run() {
         &mut fuzz(&["--seed", "18446744073709551615", "--case", "0"]),
         "ok",
     );
+    assert_eq!(a["result"]["backend"], "r-engine");
     assert_eq!(a["result"]["comparisons"], 18 * 6);
     assert_eq!(a["result"]["programs"], 1);
     assert_eq!(report(&mut replay(&a), "ok"), a);
@@ -156,16 +157,21 @@ fn compiler_case_replays_exactly_and_bad_options_do_not_run() {
 
 #[test]
 fn missing_runner_fails_both_modes_without_false_success() {
-    for args in [
-        &["--case", "0"][..],
-        &["tests/fixtures/properties/seeded.pr", "--release"],
+    let source = "tests/fixtures/properties/seeded.pr";
+    for (args, tool) in [
+        (&["--case", "0"][..], "r-engine"),
+        (&[source, "--backend", "lune", "--release"], "lune"),
+        (&[source, "--release"], "r-engine"),
+        (&[source, "--backend", "both"], "r-engine"),
     ] {
         let data = report(
-            fuzz(args).env("PRISTINE_LUNE", "/pristine-no-such-runner"),
+            fuzz(args)
+                .env("PRISTINE_LUNE", "/pristine-no-such-runner")
+                .env("PRISTINE_R_ENGINE", "/pristine-no-such-runner"),
             "tool_error",
         );
         assert_eq!(data["result"]["completed"], 0);
-        assert_eq!(data["diagnostics"][0]["facts"]["tool"], "lune");
+        assert_eq!(data["diagnostics"][0]["facts"]["tool"], tool);
     }
 }
 
@@ -175,20 +181,24 @@ fn differential_oracle_rejects_mutated_code_and_incomplete_batches() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let runner = dir.path().join("runner");
-    // Change the executed probe, while retaining the real compiler, interpreter,
-    // Lune process, emitted check and completion protocol.
+    let real = std::env::var_os("PRISTINE_R_ENGINE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| support::repo().join("tools/.bin/r-engine"));
+    let real = if real.components().count() > 1 {
+        std::path::absolute(real).unwrap()
+    } else {
+        real
+    };
+    let executable = real.to_string_lossy().replace('\'', "'\\''");
+    // Mutate the emitted probe in the job sent to the real runner.
     fs::write(
         &runner,
-        r#"#!/bin/sh
-sed 's/check(m.probe,/check(function() return 123 end,/g' | "$REAL_LUNE" "$@"
-"#,
+        format!("#!/bin/sh\nsed 's/check(m.probe,/check(function() return 123 end,/g' | '{executable}' \"$@\"\n"),
     )
     .unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
     let data = report(
-        fuzz(&["--seed", "12", "--runs", "3", "--case", "0"])
-            .env("PRISTINE_LUNE", &runner)
-            .env("REAL_LUNE", support::lune_bin()),
+        fuzz(&["--seed", "12", "--runs", "3", "--case", "0"]).env("PRISTINE_R_ENGINE", &runner),
         "failed",
     );
     let d = &data["diagnostics"][0];
@@ -201,19 +211,25 @@ sed 's/check(m.probe,/check(function() return 123 end,/g' | "$REAL_LUNE" "$@"
     assert_eq!(d["facts"]["arguments"], json!([0, 0, false]));
     assert!(d["facts"]["source"].as_str().unwrap().contains("x + y"));
     assert_eq!(report(&mut replay(&data), "ok")["result"]["programs"], 1);
+    let done = "__PRISTINE_RUN_COMPLETE__";
     for transcript in [
-        "",
-        "checked\\t18",
-        "checked\\t17\\n__PRISTINE_RUN_COMPLETE__",
-        "mismatch\\t18\\ttrue\\t123\\n__PRISTINE_RUN_COMPLETE__",
+        &[][..],
+        &["checked\t18"],
+        &["checked\t17", done],
+        &["mismatch\t18\ttrue\t123", done],
     ] {
+        let messages: Vec<_> = transcript
+            .iter()
+            .map(|line| json!({"kind":"print", "message":line}))
+            .collect();
+        let reply = json!({"id":"pristine", "code":0, "summary":{"status":"ok","errors":0,"output":messages}});
         fs::write(
             &runner,
-            format!("#!/bin/sh\ncat >/dev/null\nprintf '{transcript}\\n'\n"),
+            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{reply}'\n"),
         )
         .unwrap();
         let data = report(
-            fuzz(&["--case", "0"]).env("PRISTINE_LUNE", &runner),
+            fuzz(&["--case", "0"]).env("PRISTINE_R_ENGINE", &runner),
             "incomplete",
         );
         assert_eq!(data["result"]["completed"], 0);

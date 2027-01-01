@@ -9,7 +9,7 @@ pristine resolve examples/treasure-haul --offline
 pristine explore examples/treasure-haul --list
 pristine explore examples/treasure-haul "chest recovery" --require-exhaustive
 pristine fuzz examples/treasure-haul --model "chest recovery" --seed 13 --runs 12 --max-depth 20
-pristine explore examples/treasure-haul --trace 1,0,2,0,1,5,1,2,5 --confirm-lune --release
+pristine explore examples/treasure-haul --trace 1,0,2,0,1,5,1,2,5 --confirm-r-engine --release
 ```
 
 [Chest recovery](../examples/treasure-haul/src/recovery.pr) calls `open_saved` and `replay` for two chests, disconnects, lost replies and retries. Expect 110 states and 472 transitions. Each trace choice indexes the current action array from zero. See [failure controls](../crates/pristine/tests/explore.rs). Test live services, permissions and quotas separately.
@@ -73,9 +73,9 @@ Allow up to 4,096 actions per state, 64 MiB retained state and 2 MiB intermediat
 ## Reproduce a failure
 
 ```sh
-pristine fuzz crates/pristine/tests/fixtures/explore/duplicate.pr --model "lost confirmation" --seed 13 --runs 10 --confirm-lune --release --json=v1
+pristine fuzz crates/pristine/tests/fixtures/explore/duplicate.pr --model "lost confirmation" --seed 13 --runs 10 --confirm-r-engine --release --json=v1
 ```
 
-The command above should fail. Pass `result.replay.argv` directly to a process runner. Changes to the compiler, sources, settings, assets, model name or choices produce `stale_replay`. With `--confirm-lune` the fingerprint also covers Lune, profile and `--optimize`.
+The command above should fail. Pass `result.replay.argv` directly to a process runner. Changes to the compiler, sources, settings, assets, model name or choices produce `stale_replay`. With `--confirm-r-engine` (or compatibility `--confirm-lune`) the fingerprint also covers the runner, profile and `--optimize`.
 
-The interpreter explores the model. `--confirm-lune` replays a witness in emitted Luau and compares the final step, phase, code, invariant ID and assertion span. Passing searches without `--trace` report `result.confirmation.status == "no_trace"`. See [CLI reports](cli-v1.md) and [quality tools](quality-tools.md).
+The interpreter explores the model. `--confirm-r-engine` replays a witness in emitted Luau on `r-engine`, and `--confirm-lune` remains for explicit Lune compatibility. Confirmation compares the final step, phase, code, invariant ID and assertion span. Passing searches without `--trace` report `result.confirmation.status == "no_trace"`. See [CLI reports](cli-v1.md) and [quality tools](quality-tools.md).

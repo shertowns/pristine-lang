@@ -1,8 +1,9 @@
 //! Stateful model checks and witness replay share one command path, whether
 //! invoked as a breadth-first search or through the fuzzer.
 use crate::{
-    identity, run_lune_output, test_v1, unescape_lune_field,
+    identity, test_v1, unescape_luau_field,
     v1::{self, Envelope},
+    Backend,
 };
 use pristine::{
     explore::{Limits, Mode, Report, Verdict, MAX_ACTIONS, MAX_DEPTH},
@@ -24,7 +25,7 @@ struct Options {
     trace: Option<Vec<usize>>,
     fingerprint: Option<String>,
     exhaustive: bool,
-    confirm: bool,
+    confirm: Option<Backend>,
     release: bool,
     optimize: Option<u8>,
 }
@@ -92,7 +93,12 @@ impl Options {
                 "--max-states" => opts.limits.max_states = count(value()?)?,
                 "--max-transitions" => opts.limits.max_transitions = count(value()?)?,
                 "--require-exhaustive" if !fuzz => opts.exhaustive = true,
-                "--confirm-lune" => opts.confirm = true,
+                "--confirm-r-engine" | "--confirm-lune" => {
+                    if opts.confirm.is_some() {
+                        return Err("select only one confirmation backend".into());
+                    }
+                    opts.confirm = Some(Backend::parse(arg.trim_start_matches("--confirm-"))?);
+                }
                 "--release" => opts.release = true,
                 "--optimize" => {
                     opts.optimize = Some(
@@ -116,8 +122,8 @@ impl Options {
         if opts.runs.is_none() && opts.seed.is_some() {
             return Err("--seed needs --runs for sampling".into());
         }
-        if !opts.confirm && (opts.release || opts.optimize.is_some()) {
-            return Err("Luau settings require --confirm-lune".into());
+        if opts.confirm.is_none() && (opts.release || opts.optimize.is_some()) {
+            return Err("Luau settings require --confirm-r-engine or --confirm-lune".into());
         }
         if opts.trace.is_none() && opts.fingerprint.is_some() {
             return Err("--replay-fingerprint requires --trace".into());
@@ -167,8 +173,8 @@ impl Options {
             "--replay-fingerprint".into(),
             fingerprint.clone(),
         ];
-        if self.confirm {
-            argv.push("--confirm-lune".into())
+        if let Some(backend) = self.confirm {
+            argv.push(format!("--confirm-{}", backend.name()))
         }
         if self.release {
             argv.push("--release".into())
@@ -209,18 +215,19 @@ fn confirm(
     o: &Options,
     name: &str,
     r: &Report,
+    backend: Backend,
     emit: EmitOptions,
     output: &mut Envelope,
 ) {
     let Some(trace) = &r.trace else {
-        output.result["confirmation"] = json!({"status":"no_trace"});
+        output.result["confirmation"] = json!({"status":"no_trace","backend":backend.name()});
         return;
     };
     let target = EmitTarget::ModelTrace {
         model: name,
         choices: &trace.choices,
     };
-    let (script, map) = match m.emit_with_sourcemap_options(target, emit) {
+    let (script, map) = match backend.emit(m, target, emit) {
         Ok(pair) => pair,
         Err(d) => {
             output.outcome = "failed";
@@ -228,10 +235,10 @@ fn confirm(
             return;
         }
     };
-    let (result, complete) = match run_lune_output(&script, emit.optimize) {
+    let (result, complete) = match backend.run(m, &script, emit.optimize) {
         Ok(pair) => pair,
         Err(e) => {
-            output.error("tool_error", "E0000", &e, json!({"tool":"lune"}));
+            output.error("tool_error", "E0000", &e, json!({"tool":backend.name()}));
             return;
         }
     };
@@ -245,20 +252,20 @@ fn confirm(
         .splitn(4, '\t')
         .collect::<Vec<_>>();
     if !complete || !result.status.success() || frames.next().is_some() || fields.len() != 4 {
-        output.result["confirmation"] = json!({"status":"incomplete"});
+        output.result["confirmation"] = json!({"status":"incomplete","backend":backend.name()});
         let message = String::from_utf8_lossy(&result.stderr);
         output.error(
             "incomplete",
             "R0007",
-            "Lune did not finish one model replay",
-            json!({"tool":"lune","stderr":message}),
+            &format!("{} did not finish one model replay", backend.label()),
+            json!({"tool":backend.name(),"stderr":message}),
         );
         return;
     }
     let phase = fields[0];
     let position = fields[1].parse::<usize>().ok();
     let code = fields[2];
-    let detail = unescape_lune_field(fields[3]);
+    let detail = unescape_luau_field(fields[3]);
     // Several clauses in one function can produce identical codes and
     // causes. Match both the originating source file and the exact clause.
     let site_matches = if let Some(f) = r.failure.as_ref().filter(|f| {
@@ -288,12 +295,12 @@ fn confirm(
         } else {
             phase == "complete" && code == "ok"
         };
-    let mut check = json!({"status":if matched {"confirmed"} else {"diverged"},
+    let mut check = json!({"backend":backend.name(),"status":if matched {"confirmed"} else {"diverged"},
         "phase":phase,"code":code,"depth":position,"profile":if emit.release{"release"}else{"dev"},"optimize":emit.optimize});
     if code == "R0011" {
         check["id"] = detail.into()
     } else if code != "ok" {
-        check["diagnostic"] = test_v1::lune_diagnostic(m, &o.path, &map, code, &detail)
+        check["diagnostic"] = test_v1::luau_diagnostic(m, &o.path, &map, code, &detail)
     }
     output.result["confirmation"] = check;
     if !matched {
@@ -342,16 +349,14 @@ fn campaign(o: &Options, m: &Module, out: &mut Envelope) -> Result<(), String> {
         out.inputs["limits"] = json!(o.limits)
     }
     out.inputs["require_exhaustive"] = o.exhaustive.into();
-    out.inputs["confirm_lune"] = o.confirm.into();
-    let fingerprint = |indices: &[usize]| -> Result<String, String> {
-        let runner = if o.confirm {
-            Some((identity::lune()?, emit.release, emit.optimize))
-        } else {
-            None
-        };
+    out.inputs["confirm_lune"] = (o.confirm == Some(Backend::Lune)).into();
+    out.inputs["confirm_r_engine"] = (o.confirm == Some(Backend::REngine)).into();
+    let fingerprint = |indices: &[usize]| -> Result<String, (&'static str, String)> {
+        let backend = o.confirm.unwrap_or(Backend::Reference);
+        let runner = o.confirm.map(|b| (b.name(), emit.release, emit.optimize));
         let settings = json!([
             "model-trace-v1",
-            identity::compiler()?,
+            identity::test_tools(backend)?,
             name,
             indices,
             runner
@@ -370,8 +375,8 @@ fn campaign(o: &Options, m: &Module, out: &mut Envelope) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            Err(e) => {
-                out.error("tool_error", "E0000", &e, json!({}));
+            Err((tool, e)) => {
+                out.error("tool_error", "E0000", &e, json!({"tool":tool}));
                 return Ok(());
             }
         }
@@ -412,16 +417,16 @@ fn campaign(o: &Options, m: &Module, out: &mut Envelope) -> Result<(), String> {
             Some(hash) => hash.clone(),
             None => match fingerprint(&trace.choices) {
                 Ok(hash) => hash,
-                Err(e) => {
-                    out.error("tool_error", "E0000", &e, json!({}));
+                Err((tool, e)) => {
+                    out.error("tool_error", "E0000", &e, json!({"tool":tool}));
                     return Ok(());
                 }
             },
         };
         out.result["replay"] = o.replay(name, &trace.choices, hash);
     }
-    if o.confirm {
-        confirm(m, o, name, &report, emit, out)
+    if let Some(backend) = o.confirm {
+        confirm(m, o, name, &report, backend, emit, out)
     }
     Ok(())
 }
@@ -458,7 +463,12 @@ fn render(out: &Envelope) -> Result<(), String> {
         }
     }
     if let Some(status) = r["confirmation"]["status"].as_str() {
-        crate::write_text(format_args!("Lune {status}\n"))?
+        let backend = if r["confirmation"]["backend"] == "lune" {
+            "Lune"
+        } else {
+            "r-engine"
+        };
+        crate::write_text(format_args!("{backend} {status}\n"))?
     }
     if out.outcome == "ok" {
         return Ok(());
