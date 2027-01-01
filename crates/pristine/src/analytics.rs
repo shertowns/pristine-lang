@@ -55,14 +55,26 @@ pub(super) fn emit_engine(
             include_str!("roblox_props.luau"),
             &mut conversions,
         ));
-        let connect = if linked || standalone {
-            "return subscribe(live(raw)[name], kinds, handler)"
+        let (connect, movement, direction) = if linked || standalone {
+            ("return subscribe(live(raw)[name], kinds, handler)", "", "")
         } else {
             native.push_str(include_str!("bindings/test_signal.luau"));
-            "return subscribe(luneSignal(live(raw), name), kinds, handler)"
+            native.push_str(include_str!("bindings/test_movement.luau"));
+            (
+                "return subscribe(luneSignal(live(raw), name), kinds, handler)",
+                "        if (name == 'Move' or name == 'GetMoveVelocity') and typeof(raw) == nativeType and raw.ClassName == 'Humanoid' then
+            return fromNative(result, luneMovement(raw, name, ...))
+        end\n",
+                "            if name == 'MoveDirection' and typeof(raw) == nativeType and live(raw).ClassName == 'Humanoid' then
+                return fromNative(tag, luneMovement(raw, name))
+            end\n",
+            )
         };
         native.push_str(
-            &include_str!("bindings/runtime.luau").replace("-- @native-connect", connect),
+            &include_str!("bindings/runtime.luau")
+                .replace("-- @native-connect", connect)
+                .replace("        -- @native-movement\n", movement)
+                .replace("            -- @native-direction\n", direction),
         );
         methods.push_str("    native = nativeApi,\n");
     }

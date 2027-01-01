@@ -98,6 +98,8 @@ Headless Lune 0.11.2 lacks some events in the Roblox catalog, including `Humanoi
 
 In Pristine's headless Lune tests, the test adapter initializes new `BasePart` instances with zero `AssemblyLinearVelocity` and `AssemblyAngularVelocity`, and explicit writes to them can be read back. Physics does not advance in this adapter, so check physics-driven motion in Studio Play.
 
+The Pristine Lune test adapter supports `human.Move(direction, false)` and `human.GetMoveVelocity()`. World-space input starts at zero. `GetMoveVelocity` returns intended velocity using the current `WalkSpeed`, preserves fractional input and caps magnitude at `WalkSpeed`. A zero command stops it. Camera-relative input (`true`) and real physics need Studio Play.
+
 If a call requires `io(roblox)` and returns an option, bind the result before unwrapping it. Write `let part = Roblox.cast(i, "Part")` followed by `if let p = part[] { ... }`. The speculative expression inside `if let` or to the left of `??` cannot perform that effect.
 
 ### Realms and callbacks

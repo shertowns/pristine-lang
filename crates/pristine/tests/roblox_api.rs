@@ -336,6 +336,98 @@ test "native parts" {
 }
 
 #[test]
+fn lune_tracks_world_space_humanoid_input_without_simulating_physics() {
+    let source = r#"pub fn steer(h: Roblox.Humanoid, direction: Vector3) uses reads, writes, io(roblox) {
+    h.Move(direction, false)
+}
+test "movement input" {
+    provide { Clock.fixed(1) } {
+        let scope = Scope.new()
+        let human = Roblox.newIn(scope, "Humanoid")
+        let other = Roblox.newIn(scope, "Humanoid")
+        let zero = Engine.vector(0, 0, 0)
+        assert human.GetMoveVelocity() == zero
+        assert human.MoveDirection == zero
+        human.setWalkSpeed(10)
+        steer(human, Engine.vector(0.5, 0, 0))
+        assert human.MoveDirection == Engine.vector(1, 0, 0)
+        assert human.GetMoveVelocity() == Engine.vector(5, 0, 0)
+        assert other.GetMoveVelocity() == zero
+        match Roblox.cloneIn(scope, human) {
+            Some(copy) => match Roblox.cast(copy, "Humanoid") {
+                Some(clone) => {
+                    assert clone.MoveDirection == zero
+                    assert clone.GetMoveVelocity() == zero
+                },
+                None => { assert false }
+            },
+            None => { assert false }
+        }
+        human.setWalkSpeed(6)
+        assert human.GetMoveVelocity() == Engine.vector(3, 0, 0)
+        human.Move(Engine.vector(0, 0, -2))
+        assert human.GetMoveVelocity() == Engine.vector(0, 0, -6)
+        human.Move(zero, false)
+        assert human.GetMoveVelocity() == zero
+        assert human.MoveDirection == zero
+        dispose(scope)
+    }
+}
+fn borrowed() uses reads, writes, io(roblox) {
+    let created = Engine.create("Model", Engine.workspace())
+    let model = created[] ?? { assert false return }
+    let instance = Engine.create("Humanoid", model)
+    let raw = instance[] ?? { assert false return }
+    let handle = Engine.asHumanoid(raw)[] ?? { assert false return }
+    let first = Roblox.fromHandle(handle)
+    first.setWalkSpeed(10)
+    first.Move(Engine.vector(3, 0, 4))
+    let again = Roblox.fromHandle(handle)
+    assert again.GetMoveVelocity() == Engine.vector(6, 0, 8)
+}
+test "borrowed humanoid" { borrowed() }
+test "camera relative" {
+    let human = Roblox.new("Humanoid")
+    human.Move(Engine.vector(0, 0, -1), true)
+}
+test "destroyed humanoid" {
+    let human = Roblox.new("Humanoid")
+    human.Destroy()
+    let _ = human.GetMoveVelocity()
+}"#;
+    let dir = support::temp_project(
+        "[crate]\nname='movement'\nversion='1.0.0'\nrealm='client'\ncapabilities=['reads','writes','roblox']\n",
+        source,
+    );
+    let module = compile_input(dir.path()).ok().unwrap();
+    for opts in [EmitOptions::default(), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        luau_analyze::check_clean("humanoid_movement", &code);
+        let production = module.emit_with_options(EmitTarget::Module, opts).unwrap();
+        assert!(!production.contains("luneMovement"));
+        let mut args = vec!["--backend", "lune", "--root-only", "--json=v1"];
+        if opts.release {
+            args.push("--release");
+        }
+        let out = support::cli("test", dir.path(), &args);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["result"]["passed"], 2, "{report}");
+        assert_eq!(report["result"]["failed"], 2, "{report}");
+        let errors = &report["diagnostics"];
+        let camera = errors[0]["message"].as_str().unwrap();
+        assert!(
+            camera.contains("camera-relative Humanoid.Move") && camera.contains("Studio Play"),
+            "{camera}"
+        );
+        let destroyed = errors[1]["message"].as_str().unwrap();
+        assert!(
+            destroyed.contains("native Roblox instance was destroyed"),
+            "{destroyed}"
+        );
+    }
+}
+
+#[test]
 fn lune_reports_missing_native_events_at_the_subscription() {
     let source = r#"test "borrowed humanoid" {
     let model = Engine.create("Model", Engine.workspace())
